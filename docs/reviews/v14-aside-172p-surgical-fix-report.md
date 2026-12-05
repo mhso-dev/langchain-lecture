@@ -37,3 +37,16 @@
 - 보호 공유 파일(`web/assets/css/style.css`, `web/assets/js/app.js`, `pyproject.toml`, `uv.lock`, `.env`) 변경: **0건**
 - `scripts/run_deploy_gate.py`: 정상 후보 `DEPLOY_ALLOW (exit 0)` / 비유한 지표 변이 `DEPLOY_BLOCK (exit 1)` 확인
 - `pytest tests/ -q`, `apps/daypilot` 백엔드 `pytest` · `check_api_types.py` · 프론트엔드 `tsc --noEmit`: 전 항목 통과
+
+---
+
+## 3. 2차 · 3차 회귀 재검토 반영 및 검수 사이클 최종 마감
+
+- **2차 재검토 반영 (`104e5c4` · `run_2d3c3e1ee4bd`)**:
+  - `02-13` 웹 코드 `OpenAIError` import 보완 및 미완료(`incomplete`) 질문·답변 쌍의 다음 턴 API 문맥 제외(`build_api_input`)
+  - `03-14b` `P100` 3곳 복원, `03-15` 캐시 미적중 실측/적중 가정 비용 분리, `03-16` 12강 인용 형식 표기 정정, `03-05`·`04-01`·`10-02`·`11-01` 문구 정리
+  - `11-05` `pareto_verdict_row` 비수치 거부 행 안전 포맷 보강 및 `Unit 12`(`09`·`10`·`12`) 교차 문구 통일
+  - `Unit 05~06` 19개 페이지 97개 `.output-note` 친절 해설 복원·최신 수치 동기화 및 `06-07` `Q03` 과보류 트레이드오프 서론 반영
+- **3차 최종 검토 반영 및 마감**:
+  - 직전 우선 수정 3건 및 동반 수정 전량 `해결` 확인(신규 코드·수치 회귀 `0건`)
+  - 잔여 문구 3곳(`05-07` `thread_id` 자동 복원 시 체크포인터 범위 한정, `06-05` `dev` 필터링 설명 통일, `06-03` 원인 계층 조사 완화)까지 최종 반영 후 프로덕션 배포 마감
