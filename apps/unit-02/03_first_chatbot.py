@@ -27,8 +27,8 @@ def get_openai_client():
 
 
 def build_api_input(messages):
-    """화면용 부가 정보(warning)는 빼고 API가 받는 role·content만 남깁니다."""
-    return [{"role": m["role"], "content": m["content"]} for m in messages]
+    """미완료 질문·답변 쌍을 제외하고 API가 받는 role·content만 남깁니다."""
+    return [{"role": m["role"], "content": m["content"]} for m in messages if not m.get("incomplete")]
 
 
 # ① 세션 상태 초기화: 처음 접속했을 때 딱 한 번만 실행됩니다.
@@ -92,7 +92,7 @@ if prompt := st.chat_input("메시지를 입력하세요..."):
         st.markdown(response.output_text)
 
     # 답이 중간에 끊겼다면(status="incomplete") 사유(incomplete_details.reason)에 맞는 경고 문구를 함께 저장합니다.
-    # 05강의 answer_grounded()는 미완료 답을 버렸지만, 이 챗봇은 잘린 답과 경고 배너를 함께 보여 줍니다(의도적인 UX 차이).
+    # 화면에는 잘린 답과 경고를 보여 주지만, 08강처럼 미완료 쌍을 다음 요청의 이력으로 보내지 않습니다.
     warning = None
     if response.status == "incomplete":
         reason = getattr(response.incomplete_details, "reason", None)
@@ -101,10 +101,12 @@ if prompt := st.chat_input("메시지를 입력하세요..."):
         else:
             warning = f"⚠️ 답변이 완결되지 않았습니다(사유: {reason}). 한도를 늘려도 해결되지 않을 수 있으니 질문·지시문을 점검하세요."
 
-    # 호출이 성공한 뒤에야 user·assistant 두 턴을 한 쌍으로 저장합니다.
+    # 화면에는 잘린 답도 보존하되, 미완료 쌍의 양쪽에 표시해 다음 API 입력에서 함께 제외합니다.
+    incomplete = response.status == "incomplete"
+    user_msg["incomplete"] = incomplete
     st.session_state["messages"].extend([
         user_msg,
-        {"role": "assistant", "content": response.output_text, "warning": warning},
+        {"role": "assistant", "content": response.output_text, "warning": warning, "incomplete": incomplete},
     ])
     st.session_state["api_call_count"] += 1
     st.session_state["total_tokens"] += response.usage.total_tokens

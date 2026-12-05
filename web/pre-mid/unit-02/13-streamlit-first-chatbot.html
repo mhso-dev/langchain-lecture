@@ -44,9 +44,9 @@
       </p>
       <ol>
         <li><strong>클라이언트 캐싱 (<code>@st.cache_resource</code>)</strong>: 매 Rerun마다 <code>OpenAI()</code> 연결 객체를 새로 만들지 않고 캐시에 보관한 객체를 재사용합니다.</li>
-        <li><strong>API 페이로드 정제 (<code>build_api_input</code>)</strong>: 화면 표시용 <code>warning</code>(잘림 경고) 키는 빼고 Responses API가 요구하는 <code>{"role", "content"}</code>만 골라 전달합니다.</li>
+        <li><strong>API 페이로드 정제 (<code>build_api_input</code>)</strong>: <code>incomplete</code> 표시가 있는 질문·답변 쌍을 함께 제외하고, 화면 표시용 <code>warning</code>·<code>incomplete</code> 키는 빼고 Responses API가 요구하는 <code>{"role", "content"}</code>만 골라 전달합니다.</li>
         <li><strong>바다코끼리 연산자 원샷 가드 (<code>if prompt := st.chat_input(...):</code>)</strong>: <code>:=</code> 기호는 <strong>채팅 입력값을 <code>prompt</code> 변수에 대입하는 동시에 비어 있지 않은 질문 문자열일 때만 <code>if</code> 블록 안으로 진입</strong>하는 1줄 파이썬 문법(Unit 01-11 브리지)입니다!</li>
-        <li><strong>잘림 경고</strong>: <code>response.status == "incomplete"</code>이면 <code>response.incomplete_details.reason</code>을 확인해 사유에 맞는 경고 문구(<code>max_output_tokens</code>면 한도 상향 안내, 그 밖의 사유면 입력 점검 안내)를 답변과 함께 <code>messages</code>에 저장해 두고, 대화를 다시 그릴 때 <code>st.warning()</code> 배너로 보여 줍니다. 05강의 <code>answer_grounded()</code>는 미완료 답을 아예 버렸지만(엄격 차단), 사람이 직접 읽는 챗봇 화면에서는 잘린 답과 경고 배너를 함께 보여 주는 쪽을 택했습니다. 정책이 어긋난 것이 아니라 의도적인 UX 차이입니다.</li>
+        <li><strong>잘림 경고</strong>: <code>response.status == "incomplete"</code>이면 <code>response.incomplete_details.reason</code>을 확인해 사유에 맞는 경고 문구(<code>max_output_tokens</code>면 한도 상향 안내, 그 밖의 사유면 입력 점검 안내)를 답변과 함께 <code>messages</code>에 저장해 두고, 대화를 다시 그릴 때 <code>st.warning()</code> 배너로 보여 줍니다. 05강의 <code>answer_grounded()</code>는 미완료 답을 아예 버렸지만(엄격 차단), 사람이 직접 읽는 챗봇 화면에서는 잘린 답과 경고 배너를 함께 보여 주는 쪽을 택했습니다. 화면 표시와 API 이력은 분리합니다. 미완료 응답의 질문·답변 양쪽에 <code>incomplete: True</code>를 표시해 다음 요청에서는 쌍 전체를 제외하므로, 08강처럼 완료된 대화만 재전송하고 고립된 user 턴도 만들지 않습니다.</li>
       </ol>
 
 
@@ -64,7 +64,7 @@ from streamlit import logger as st_logger
 #    logging.disable(...) 대신, Streamlit 로거의 수준만 ERROR로 올립니다(다른 라이브러리 경고는 그대로 보입니다).
 st.get_option("logger.level")     # Streamlit 설정을 먼저 읽어 둡니다(생략하면 아래 지정이 기본값으로 되돌아갑니다).
 st_logger.set_log_level("ERROR")  # 되돌리려면 st_logger.set_log_level("INFO")
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 
 CHATBOT_APP = ROOT / "apps" / "unit-02" / "03_first_chatbot.py"
 print("챗봇 앱 경로:", CHATBOT_APP.relative_to(ROOT), "| 존재 여부:", CHATBOT_APP.exists())</code></pre>
@@ -97,8 +97,8 @@ else:
       <p>화면용 메시지에서 role과 content만 추려 전송용 목록을 만듭니다.</p>
       <div class="code-block-header"><span>Python · 전송용 메시지 정제 (셀 3)</span></div>
       <pre><code>def build_api_input(messages):
-    """화면용 부가 정보(warning)는 빼고 API가 받는 role·content만 남깁니다."""
-    <span class="code-hl" data-tip="응답의 화면 표시용 warning 필드를 빼고 모델에 보낼 role과 content만 남깁니다.">return [{"role": m["role"], "content": m["content"]} for m in messages]</span>
+    """미완료 질문·답변 쌍을 제외하고 API가 받는 role·content만 남깁니다."""
+    <span class="code-hl" data-tip="incomplete 표시가 있는 질문·답변 쌍을 제외하고, 화면용 필드 없이 role과 content만 보냅니다.">return [{"role": m["role"], "content": m["content"]} for m in messages if not m.get("incomplete")]</span>
 
 sample_ui_messages = [
     {"role": "user", "content": "내일 오후 3시에 판교 회의 기억해 줘."},
@@ -106,13 +106,20 @@ sample_ui_messages = [
 ]
 clean_payload = build_api_input(sample_ui_messages)
 print("정제된 API 전송용 리스트:", clean_payload)
-assert "warning" not in clean_payload[1]</code></pre>
+assert "warning" not in clean_payload[1]
+# 화면에는 미완료 쌍을 남기지만 다음 요청에는 그 질문과 답변 모두 보내지 않습니다.
+incomplete_pair = [
+    {"role": "user", "content": "긴 답을 부탁해", "incomplete": True},
+    {"role": "assistant", "content": "잘린 답", "warning": "한도 도달", "incomplete": True},
+]
+next_user = {"role": "user", "content": "다음 질문"}
+assert build_api_input(sample_ui_messages + incomplete_pair + [next_user]) == clean_payload + [next_user]</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_streamlit_first_chatbot.ipynb · 셀 3 stdout)</span></div>
         <pre class="nb-output-pre"><code>정제된 API 전송용 리스트: [{'role': 'user', 'content': '내일 오후 3시에 판교 회의 기억해 줘.'}, {'role': 'assistant', 'content': '네, 오후 3시 판교 회의를 기억하겠습니다.'}]
 </code></pre>
       </div>
-      <div class="output-note">두 번째 메시지에는 화면용 warning 키가 없습니다. 사용자와 어시스턴트 순서와 본문은 그대로입니다.</div>
+      <div class="output-note">두 번째 메시지에는 화면용 warning 키가 없습니다. 정상 완료 쌍의 순서와 본문은 그대로이며, 마지막 assert는 미완료 질문·답변 쌍을 함께 제외하고 새 질문은 유지하는지 확인합니다.</div>
 
       <h2>2. 모의 호출(실제 API 호출·과금 없음)</h2>
       <p>API 키 없이 셀 4만 실행해도 됩니다. 리스트의 첫 값은 제출된 질문이고, 두 <code>None</code>은 온도를 바꾼 두 번의 재실행입니다. 매번 실행하는 위치와 새 입력을 확인한 뒤 실행하는 위치에 카운터를 하나씩 둡니다.</p>
@@ -144,7 +151,7 @@ for event, prompt in zip(events, chat_input_returns):
         <strong>출력 읽기</strong> 세 줄은 <strong>모의 호출(실제 API 호출·과금 없음)</strong> 결과입니다. 마지막 줄의 3회와 1회는 각각 입력 조건 바깥과 안쪽에서 카운터를 올린 횟수입니다.</div>
 
       <h3>실제 앱에서 요청이 일어나는 위치</h3>
-      <p>아래 코드에서 질문은 <code>user_msg</code> 변수에만 담아 두었다가, <strong>호출이 성공한 뒤</strong> 답변과 한 쌍으로 <code>messages</code>에 저장합니다. 호출 전에 먼저 <code>append</code>해 두면 네트워크 오류·요청 한도 초과 같은 예외가 났을 때 답이 없는 user 턴만 기록에 남아, 다음 요청에 user 메시지가 연달아 전송됩니다. 08강 <code>send_turn()</code>에서 지킨 "성공한 턴만 저장" 원칙을 화면 앱에도 그대로 적용한 것입니다. 호출이 실패하면 <code>st.error()</code>로 알리고 <code>st.stop()</code>으로 이번 실행을 끝냅니다.</p>
+      <p>아래 코드에서 질문은 <code>user_msg</code> 변수에만 담아 두었다가, <strong>호출이 성공한 뒤</strong> 답변과 한 쌍으로 <code>messages</code>에 저장합니다. 호출 전에 먼저 <code>append</code>해 두면 네트워크 오류·요청 한도 초과 같은 예외가 났을 때 답이 없는 user 턴만 기록에 남아, 다음 요청에 user 메시지가 연달아 전송됩니다. 08강 <code>send_turn()</code>의 원칙에 맞춰 다음 API 요청에는 정상 완료된 쌍만 재전송합니다. 미완료 쌍은 화면 기록에만 남기고 <code>build_api_input()</code>에서 함께 제외합니다. 호출이 실패하면 <code>st.error()</code>로 알리고 <code>st.stop()</code>으로 이번 실행을 끝냅니다.</p>
       <div class="io-grid">
         <div class="io-panel">
           <div class="io-panel-header input">📥 03_first_chatbot.py 핵심 채팅 처리 구조</div>
@@ -171,7 +178,7 @@ for event, prompt in zip(events, chat_input_returns):
         st.markdown(response.output_text)
 
     # 답이 중간에 끊겼다면(status="incomplete") 사유(incomplete_details.reason)에 맞는 경고 문구를 함께 저장합니다.
-    # 05강의 answer_grounded()는 미완료 답을 버렸지만, 이 챗봇은 잘린 답과 경고 배너를 함께 보여 줍니다(의도적인 UX 차이).
+    # 화면에는 잘린 답과 경고를 보여 주지만, 08강처럼 미완료 쌍을 다음 요청의 이력으로 보내지 않습니다.
     warning = None
     if response.status == "incomplete":
         reason = getattr(response.incomplete_details, "reason", None)
@@ -180,10 +187,12 @@ for event, prompt in zip(events, chat_input_returns):
         else:
             warning = f"⚠️ 답변이 완결되지 않았습니다(사유: {reason}). 한도를 늘려도 해결되지 않을 수 있으니 질문·지시문을 점검하세요."
 
-    # 호출이 성공한 뒤에야 user·assistant 두 턴을 한 쌍으로 저장합니다.
+    # 화면에는 잘린 답도 보존하되, 미완료 쌍의 양쪽에 표시해 다음 API 입력에서 함께 제외합니다.
+    incomplete = response.status == "incomplete"
+    user_msg["incomplete"] = incomplete
     st.session_state["messages"].extend([
         user_msg,
-        {"role": "assistant", "content": response.output_text, "warning": warning},
+        {"role": "assistant", "content": response.output_text, "warning": warning, "incomplete": incomplete},
     ])
     st.session_state["api_call_count"] += 1
     st.session_state["total_tokens"] += response.usage.total_tokens
