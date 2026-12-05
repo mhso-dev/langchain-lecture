@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>프레시마켓 고객행복 에이전트 콘솔</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif; background: #f8fafc; color: #191f28; margin: 0; padding: 24px; }
+    .container { max-width: 860px; margin: 0 auto; background: #fff; border: 1px solid #e5e8eb; border-radius: 16px; padding: 24px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05); }
+    h2 { margin-top: 0; font-size: 20px; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    input, textarea, button { font: inherit; padding: 9px 12px; border-radius: 8px; border: 1px solid #cbd5e1; box-sizing: border-box; }
+    button { cursor: pointer; font-weight: 600; background: #f1f5f9; color: #1e293b; }
+    button.primary { background: #3182f6; color: #fff; border: none; font-weight: 700; }
+    button.warn { background: #ef4444; color: #fff; border: none; font-weight: 700; }
+    button.edit { background: #0f766e; color: #fff; border: none; font-weight: 700; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .log-box { background: #0f172a; color: #e2e8f0; border-radius: 12px; padding: 16px; min-height: 180px; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; line-height: 1.55; }
+    .approval-card { display: none; margin-top: 16px; padding: 18px; border-radius: 12px; background: #fffbeb; border: 1px solid #f59e0b; }
+    .meta-grid { display: grid; gap: 8px; margin: 10px 0 14px; font-size: 13.5px; }
+    .code-block { background: #1e293b; color: #f8fafc; padding: 10px 12px; border-radius: 8px; font-family: ui-monospace, monospace; font-size: 12.5px; white-space: pre-wrap; margin: 4px 0; }
+    .decision-box { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+    .error-banner { display: none; margin-top: 12px; margin-bottom: 12px; padding: 12px; border-radius: 8px; background: #fee2e2; color: #991b1b; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>프레시마켓 고객행복 에이전트 콘솔 (실시간 스트리밍 &amp; 표준 HumanInTheLoopMiddleware)</h2>
+    <div class="controls">
+      <input id="user-id" value="user_alice" placeholder="X-User-Id (예: user_alice)" />
+      <input id="thread-id" value="th_alice_001" placeholder="thread_id (예: th_alice_001)" />
+      <input id="order-id" value="ORD-2026-1001" placeholder="주문번호 힌트 (선택)" />
+    </div>
+    <div style="display:flex; gap:8px; margin-bottom:12px;">
+      <input id="msg-input" style="flex:1;" value="ORD-2026-1001 유기농 드립커피 선물세트 미개봉 반품 가능 여부 확인 후 환불 진행해 주세요" />
+      <button class="primary" id="send-btn" type="button">전송 (SSE)</button>
+    </div>
+
+    <div id="error-banner" class="error-banner"></div>
+    <div id="stream-output" class="log-box">스트리밍 대기 중...</div>
+
+    <div id="approval-card" class="approval-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong>⏸️ HumanInTheLoopMiddleware 도구 실행 승인 대기</strong>
+        <span id="hitl-allowed-badge" class="badge"></span>
+      </div>
+      <div class="meta-grid">
+        <div><strong>도구 이름 (action_requests[0].name):</strong> <code id="hitl-tool-name"></code></div>
+        <div>
+          <strong>전달 인자 (action_requests[0].args):</strong>
+          <div id="hitl-tool-args" class="code-block"></div>
+        </div>
+        <div>
+          <strong>승인 설명 (action_requests[0].description):</strong>
+          <div id="hitl-tool-desc" style="color:#475569; white-space:pre-wrap;"></div>
+        </div>
+      </div>
+      <div id="hitl-decision-controls" class="decision-box"></div>
+    </div>
+  </div>
+
+  <script>
+    const outEl = document.getElementById("stream-output");
+    const errEl = document.getElementById("error-banner");
+    const cardEl = document.getElementById("approval-card");
+    const toolNameEl = document.getElementById("hitl-tool-name");
+    const toolArgsEl = document.getElementById("hitl-tool-args");
+    const toolDescEl = document.getElementById("hitl-tool-desc");
+    const allowedBadgeEl = document.getElementById("hitl-allowed-badge");
+    const controlsEl = document.getElementById("hitl-decision-controls");
+    const sendBtn = document.getElementById("send-btn");
+    const userInput = document.getElementById("user-id");
+    const threadInput = document.getElementById("thread-id");
+
+    // 표준 HITLRequest 스냅샷(thread_id, interrupt_id, action_requests, review_configs) 보관
+    let activeInterrupt = null;
+
+    function showError(msg) {
+      errEl.textContent = msg;
+      errEl.style.display = "block";
+    }
+
+    function clearError() {
+      errEl.textContent = "";
+      errEl.style.display = "none";
+    }
+
+    function setControlsDisabled(disabled) {
+      for (const btn of controlsEl.querySelectorAll("button, textarea, input")) {
+        btn.disabled = disabled;
+      }
+    }
+
+    function hideInterruptCard() {
+      activeInterrupt = null;
+      controlsEl.innerHTML = "";
+      cardEl.style.display = "none";
+    }
+
+    function renderInterruptCard(threadId, interruptId, hitlRequest) {
+      if (!hitlRequest || !Array.isArray(hitlRequest.action_requests) || hitlRequest.action_requests.length === 0) {
+        hideInterruptCard();
+        return;
+      }
+      const action = hitlRequest.action_requests[0];
+      const review = (Array.isArray(hitlRequest.review_configs) && hitlRequest.review_configs[0]) || {
+        action_name: action.name,
+        allowed_decisions: ["approve", "reject"]
+      };
+      const allowed = Array.isArray(review.allowed_decisions) ? review.allowed_decisions : [];
+
+      activeInterrupt = Object.freeze({
+        thread_id: threadId,
+        interrupt_id: interruptId || "",
+        hitl_request: hitlRequest
+      });
+
+      toolNameEl.textContent = action.name || "";
+      toolArgsEl.textContent = JSON.stringify(action.args || {}, null, 2);
+      toolDescEl.textContent = action.description || "";
+      allowedBadgeEl.textContent = `허용 결정: ${allowed.join(", ")}`;
+      controlsEl.innerHTML = "";
+
+      const btnRow = document.createElement("div");
+      btnRow.className = "btn-row";
+
+      if (allowed.includes("approve")) {
+        const approveBtn = document.createElement("button");
+        approveBtn.type = "button";
+        approveBtn.className = "primary";
+        approveBtn.textContent = "승인 (Approve)";
+        approveBtn.addEventListener("click", () => {
+          submitResumeDecisions([{ type: "approve" }]);
+        });
+        btnRow.appendChild(approveBtn);
+      }
+
+      let editArea = null;
+      if (allowed.includes("edit")) {
+        const editWrap = document.createElement("div");
+        editWrap.style.display = "flex";
+        editWrap.style.flexDirection = "column";
+        editWrap.style.gap = "6px";
+
+        const editLabel = document.createElement("label");
+        editLabel.style.fontSize = "13px";
+        editLabel.style.fontWeight = "600";
+        editLabel.textContent = "인자 수정 (edit 허용 도구 전용 JSON):";
+        editArea = document.createElement("textarea");
+        editArea.rows = 4;
+        editArea.value = JSON.stringify(action.args || {}, null, 2);
+        editWrap.appendChild(editLabel);
+        editWrap.appendChild(editArea);
+        controlsEl.appendChild(editWrap);
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "edit";
+        editBtn.textContent = "수정 후 실행 (Edit)";
+        editBtn.addEventListener("click", () => {
+          try {
+            const parsedArgs = JSON.parse(editArea.value);
+            submitResumeDecisions([
+              {
+                type: "edit",
+                edited_action: {
+                  name: action.name,
+                  args: parsedArgs
+                }
+              }
+            ]);
+          } catch (_e) {
+            showError("수정 인자(args)가 올바른 JSON 형식이 아닙니다.");
+          }
+        });
+        btnRow.appendChild(editBtn);
+      }
+
+      if (allowed.includes("reject")) {
+        const rejectInput = document.createElement("input");
+        rejectInput.type = "text";
+        rejectInput.style.flex = "1";
+        rejectInput.style.minWidth = "220px";
+        rejectInput.placeholder = "거절 사유 입력 (예: 단순 문의로 전환 요청)";
+
+        const rejectBtn = document.createElement("button");
+        rejectBtn.type = "button";
+        rejectBtn.className = "warn";
+        rejectBtn.textContent = "거절 (Reject)";
+        rejectBtn.addEventListener("click", () => {
+          const reason = rejectInput.value.trim() || "담당자 반려";
+          submitResumeDecisions([{ type: "reject", message: reason }]);
+        });
+
+        btnRow.appendChild(rejectInput);
+        btnRow.appendChild(rejectBtn);
+      }
+
+      controlsEl.appendChild(btnRow);
+      cardEl.style.display = "block";
+    }
+
+    async function sendChat() {
+      clearError();
+      const preservedInterrupt = activeInterrupt;
+      sendBtn.disabled = true;
+      if (preservedInterrupt) {
+        setControlsDisabled(true);
+      }
+
+      const userId = userInput.value.trim();
+      const threadId = threadInput.value.trim();
+      const orderId = document.getElementById("order-id").value.trim() || null;
+      const message = document.getElementById("msg-input").value.trim();
+
+      let reader = null;
+      try {
+        const resp = await fetch("/api/chat/stream", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-User-Id": userId },
+          body: JSON.stringify({ thread_id: threadId, message, order_id: orderId })
+        });
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({ detail: resp.statusText }));
+          showError(`요청 거부 (${resp.status}): ${errData.detail || resp.statusText}`);
+          if (resp.status === 409) {
+            await restoreThreadState();
+          }
+          return;
+        }
+
+        hideInterruptCard();
+        outEl.textContent = "";
+        reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() || "";
+          for (const block of parts) {
+            if (!block.startsWith("data: ")) continue;
+            const evt = JSON.parse(block.slice(6));
+            if (evt.type === "step" || evt.type === "tool") {
+              outEl.textContent += `[${evt.type}] ${JSON.stringify(evt)}\n`;
+            } else if (evt.type === "token") {
+              outEl.textContent += evt.text;
+            } else if (evt.type === "interrupt") {
+              outEl.textContent += `\n[interrupt] ${evt.interrupt_id} (${evt.hitl_request.action_requests[0].name})\n`;
+              renderInterruptCard(evt.thread_id || threadId, evt.interrupt_id, evt.hitl_request);
+            } else if (evt.type === "error") {
+              showError(evt.detail || "스트리밍 처리 중 오류가 발생했습니다.");
+            }
+          }
+        }
+      } catch (err) {
+        if (reader) {
+          await reader.cancel().catch(() => {});
+        }
+        showError(`네트워크/스트리밍 오류: ${err && err.message ? err.message : String(err)}`);
+      } finally {
+        sendBtn.disabled = false;
+        if (activeInterrupt) {
+          setControlsDisabled(false);
+        }
+      }
+    }
+
+    async function submitResumeDecisions(decisions) {
+      if (!activeInterrupt) {
+        showError("현재 대기 중인 HITL 승인 카드가 없습니다.");
+        return;
+      }
+      clearError();
+      sendBtn.disabled = true;
+      setControlsDisabled(true);
+      const userId = userInput.value.trim();
+      const targetThreadId = activeInterrupt.thread_id;
+
+      try {
+        const resp = await fetch(`/api/threads/${encodeURIComponent(targetThreadId)}/resume`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-User-Id": userId },
+          body: JSON.stringify({ decisions })
+        });
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({ detail: resp.statusText }));
+          if (resp.status === 409) {
+            showError(`동시성/중복 충돌 (409 Conflict): ${errData.detail || "이미 처리되었거나 처리 중입니다."}`);
+            await restoreThreadState();
+          } else {
+            showError(`재개 실패 (${resp.status}): ${errData.detail || resp.statusText}`);
+          }
+          return;
+        }
+        const data = await resp.json();
+        hideInterruptCard();
+        outEl.textContent += `\n\n[HITL 재개 완료: ${data.decision}]\n${data.response_text || ""}\n` +
+          `[원장 상태] order_id=${data.order_id || "-"}, order_status=${data.order_status || "-"}, ` +
+          `ticket_id=${data.ticket_id ?? "없음"}, ticket_status=${data.ticket_status ?? "없음"}\n`;
+      } catch (err) {
+        showError(`재개 네트워크 오류: ${err && err.message ? err.message : String(err)}`);
+      } finally {
+        sendBtn.disabled = false;
+        if (activeInterrupt) {
+          setControlsDisabled(false);
+        }
+      }
+    }
+
+    async function restoreThreadState() {
+      const userId = userInput.value.trim();
+      const threadId = threadInput.value.trim();
+      if (!userId || !threadId) return;
+
+      try {
+        const resp = await fetch(`/api/threads/${encodeURIComponent(threadId)}/state`, {
+          method: "GET",
+          headers: { "X-User-Id": userId }
+        });
+        if (!resp.ok) {
+          if (resp.status === 404) {
+            hideInterruptCard();
+          }
+          return;
+        }
+        const data = await resp.json();
+        if (data.status === "interrupted" && data.pending_interrupt && data.pending_interrupt.hitl_request) {
+          renderInterruptCard(
+            data.thread_id || threadId,
+            data.pending_interrupt.interrupt_id,
+            data.pending_interrupt.hitl_request
+          );
+        } else {
+          hideInterruptCard();
+        }
+      } catch (_err) {
+        // 초기 조회 실패 시 기존 화면을 유지합니다.
+      }
+    }
+
+    sendBtn.addEventListener("click", sendChat);
+    threadInput.addEventListener("change", restoreThreadState);
+    userInput.addEventListener("change", restoreThreadState);
+    document.addEventListener("DOMContentLoaded", restoreThreadState);
+  </script>
+</body>
+</html>

@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>16. 에이전트 실행 경로(Trajectory) 점검과 외부 상태 단언(State Assertion) 기초 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 65일차</span>
+        <span class="badge badge-time">6시간 · 16강</span>
+        <span class="badge badge-nb">notebooks/unit-07/16_agent_trajectory_and_state_assertion_intro.ipynb</span>
+      </div>
+
+      <h1>16. 에이전트 실행 경로(Trajectory) 점검과 외부 상태 단언(State Assertion) 기초</h1>
+      <p class="lesson-lead">
+        친절하고 완벽해 보이는 최종 답변 뒤에 숨은 선행 조회 생략, 도구 내부 이중 차감, 미승인 무단 송금 사고를 잡아내기 위해, 무거운 외부 DB 없이 리셋 가능한 모임 공동구매·식당 예약금 인메모리 장부(<code>GroupOrderLedger</code>)와 비용 <code>$0</code> 결정론적 모델(<code>FakeChatModelWithTools</code>) 위에서 실제 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code>의 <mark class="hl-yellow">도구 호출 궤적 단언(Trajectory Assertion)</mark>과 <span class="hl-green">외부 장부 상태 단언(External State Assertion)</span>을 결합합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 최종 답변은 물론 ‘메시지 궤적’만 검사해도 공금 이중 차감 사고를 놓칠까요?</div>
+        <p>
+          자율 에이전트는 겉으로 <em>“총무님, 180,000원 식당 예약금 집행을 정상 완료했습니다!”</em>라고 정중히 답해 놓고 뒤에서 조용한 사고를 칠 수 있습니다.
+          심지어 <strong><code>AIMessage.tool_calls</code> 메시지 궤적만 검사해도 구멍이 뚫립니다!</strong>
+          모델이 <code>get_group_order → settle_group_deposit</code>을 딱 1번 호출해 궤적 점수는 만점이더라도, <strong>① 도구 함수 내부 재시도 루프 버그로 모임 공금이 2번(<code>360,000원</code>) 빠져나갔거나(<code>Case B</code>), ② <code>HumanInTheLoopMiddleware</code> 설정이 빠져 총무 승인 전에 먼저 송금되었을 수 있습니다(<code>Case C</code>).</strong> 따라서 에이전트 평가는 반드시 <mark class="hl-yellow">궤적 단언 + HITL 게이트 단언 + 외부 장부 상태 단언</mark> 삼박자를 짝지어야 완성됩니다!
+        </p>
+      </div>
+
+      <h2>1. 에이전트 감사 3대 축과 <code>$0</code> 모임 장부 검증 환경 구성</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>검증 차원</th>
+              <th>검사 대상</th>
+              <th>잡아내는 대표 결함</th>
+              <th>단독 사용 시의 치명적 사각지대</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>최종 응답 평가 (Final Text)</strong></td>
+              <td><code>messages[-1].content</code></td>
+              <td>불친절한 어투, 안내 문구 누락</td>
+              <td><span class="hl-red">미조회 추정 송금·이중 차감·무승인 실행을 전혀 구분 못 함</span></td>
+            </tr>
+            <tr>
+              <td><strong>실행 궤적 단언 (Trajectory)</strong></td>
+              <td><code>AIMessage.tool_calls</code> 순서·횟수</td>
+              <td><span class="hl-blue">선행 <code>get_group_order</code> 생략 추측 집행(<code>Case A</code>)</span></td>
+              <td>도구 내부 이중 차감 버그(<code>Case B</code>)와 미들웨어 누락(<code>Case C</code>)은 통과시킴</td>
+            </tr>
+            <tr>
+              <td><strong>HITL 게이트 &amp; 외부 장부 단언</strong></td>
+              <td><code>__interrupt__</code> + <code>GroupOrderLedger</code> 실제 잔액</td>
+              <td><span class="hl-green">승인 전 선차감(<code>Case C</code>), 도구 내부 이중 차감·전표 중복(<code>Case B</code>)</span></td>
+              <td>우연히 잔액만 맞고 필수 조회 절차를 건너뛴 위험 경로를 구분하기 어려움</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!--nb:1:begin-->
+      <p>실습 환경을 읽고 두 예약의 금액과 상태를 초기 데이터로 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 예약금 기준 데이터 (셀 1)</span></div>
+      <pre><code>import copy
+import os
+from dataclasses import dataclass, field
+
+from langchain_lecture import load_course_env
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+SEED_RESERVATIONS = {
+    "GRP-2026-101": {"organizer": "user_alice", "venue_or_item": "가을 독서캠프 식당 단체 예약금", "deposit_krw": 180000, "status": "RESERVED"},
+    "GRP-2026-102": {"organizer": "user_bob", "venue_or_item": "정기 모임 수제 쿠키 공동구매", "deposit_krw": 64000, "status": "RESERVED"},
+}</code></pre>
+      <p>실행을 마치면 셀 2의 ‘리셋 가능한 장부 정의’ 단계로 넘어가세요.</p>
+      <!--nb:1:end-->
+
+      <!--nb:2:begin-->
+      <p>예약과 공금 잔액, 전표를 초기 상태로 돌릴 수 있는 장부 클래스를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 리셋 가능한 장부 정의 (셀 2)</span></div>
+      <pre><code>@dataclass
+<span class="code-hl" data-tip="외부 DB 설정 없이도 모임 예약(`reservations`), 정산 전표(`vouchers`), 동아리 공금 잔액(`club_balance_krw`)을 격리 검증할 수 있는 인메모리 장부 데이터클래스입니다.">class GroupOrderLedger:</span>
+    """시나리오마다 깨끗이 초기화할 수 있는 모임 공동구매·예약금 장부."""
+
+    reservations: dict = field(default_factory=dict)
+    vouchers: list = field(default_factory=list)
+    club_balance_krw: int = 500000
+
+    def reset(self) -&gt; None:
+        self.reservations = copy.deepcopy(SEED_RESERVATIONS)
+        self.vouchers = []
+        self.club_balance_krw = 500000</code></pre>
+      <p>실행을 마치면 셀 3의 ‘초기 장부 대조’ 단계로 넘어가세요.</p>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>장부를 초기화한 뒤 예약 건수, 공금 잔액, 전표 수를 한 줄에 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 초기 장부 대조 (셀 3)</span></div>
+      <pre><code>ledger = GroupOrderLedger()
+ledger.reset()
+print(f"예약 {len(ledger.reservations)}건 | 공금 잔액 {ledger.club_balance_krw:,}원 | 전표 {len(ledger.vouchers)}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>예약 2건 | 공금 잔액 500,000원 | 전표 0건
+</code></pre>
+      </div>
+      <div class="output-note"><p>모든 사례의 출발점은 예약 2건, 잔액 500,000원, 전표 0건입니다.</p><p><code>GroupOrderLedger.reset()</code>은 시드 딕셔너리를 깊은 복사(<code>copy.deepcopy</code>)해 모임 공금 초기 잔액(<code>500,000원</code>)과 식당 단체 예약금(<code>GRP-2026-101</code>, <code>180,000원</code>)을 매 테스트마다 깨끗한 초기 상태(<code>RESERVED</code>, 전표 <code>0건</code>)로 복원합니다.</p></div>
+      <!--nb:3:end-->
+      <h3>1-1. $0 대본형 가짜 모델 — <code>scripted(...)</code></h3>
+      <p>
+        실제 LLM 대신 <strong>미리 적어 둔 대답을 순서대로 돌려주는 가짜 모델</strong>을 씁니다. 비용이 0원이고 매번 똑같이 움직여 테스트에 알맞습니다.
+        <code>create_agent</code>는 내부에서 <code>model.bind_tools(tools)</code>를 부르는데, 가짜 모델은 어차피 대본대로만 답하므로 <strong><code>bind_tools</code>가 자기 자신을 돌려주는 것</strong>이 핵심 아이디어입니다.
+        이 6줄짜리 아이디어는 과정 공용 모듈 <code>langchain_lecture.fakes</code>(<code>ScriptedChatModel</code>, <code>scripted()</code>, <code>RuleChatModel</code>)에 들어 있어 10-04 · 10B-03 · 11-04에서도 똑같이 씁니다.
+      </p>
+      <!--nb:4:begin-->
+      <p>두 줄짜리 대본을 호출해 첫 응답의 도구 요청과 두 번째 응답의 문장을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 대본 모델의 도구 호출 (셀 4)</span></div>
+      <pre><code>from langchain_lecture.fakes import scripted
+
+<span class="code-hl" data-tip="대본 한 줄이 모델 호출 1번입니다. `(&quot;도구이름&quot;, {인자})`는 도구 호출 메시지가 되고, 문자열은 최종 답변 메시지가 됩니다.">demo = scripted(("get_group_order", {"group_order_id": "GRP-2026-101"}), "조회가 끝났습니다.")</span>
+
+print("bind_tools가 자기 자신을 돌려주나요?:", demo.bind_tools([]) is demo)
+first = demo.invoke("아무 질문")
+print("1번째 호출 → 도구 호출:", [(c["name"], c["args"]) for c in first.tool_calls])
+print("2번째 호출 → 최종 답변:", demo.invoke("아무 질문").content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>bind_tools가 자기 자신을 돌려주나요?: True
+1번째 호출 → 도구 호출: [('get_group_order', {'group_order_id': 'GRP-2026-101'})]
+2번째 호출 → 최종 답변: 조회가 끝났습니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>첫 응답은 GRP-2026-101 조회 제안이며 두 번째는 최종 문장입니다. 이 순서가 대본의 두 항목에 대응합니다.</p></div>
+      <!--nb:4:end-->
+      
+
+      <!--nb:5:begin-->
+      <p>지정한 장부에서 주문의 예약금과 상태를 읽는 도구를 만들어 반환합니다.</p>
+      <div class="code-block-header"><span>Python · 장부 조회 도구 만들기 (셀 5)</span></div>
+      <pre><code>import json
+
+from langchain_core.tools import tool
+
+
+def build_order_reader(target_ledger: GroupOrderLedger):
+    @tool
+    def get_group_order(group_order_id: str) -&gt; str:
+        """모임 예약 번호로 필요 예약금(deposit_krw)과 현재 상태를 조회합니다."""
+        row = target_ledger.reservations.get(group_order_id)
+        return json.dumps({"ok": row is not None, **(row or {})}, ensure_ascii=False)
+
+    return get_group_order</code></pre>
+      <p>실행을 마치면 셀 6의 ‘장부 집행 도구 연결’ 단계로 넘어가세요.</p>
+      <!--nb:5:end-->
+
+      <!--nb:6:begin-->
+      <p>같은 장부를 변경하는 도구를 만들고 실험용 이중 차감 스위치를 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 장부 집행 도구 연결 (셀 6)</span></div>
+      <pre><code>def build_ledger_tools(target_ledger: GroupOrderLedger, *, double_deduct_bug: bool = False):
+    """장부에 연결된 조회(get_group_order) · 집행(settle_group_deposit) 도구 2개를 만듭니다."""
+    get_group_order = build_order_reader(target_ledger)
+
+    @tool
+    def settle_group_deposit(group_order_id: str, amount_krw: int, memo: str) -&gt; str:
+        """모임 공금에서 예약금을 차감하고 상태를 DEPOSIT_PAID로 바꾼 뒤 전표를 발행합니다."""
+        target_ledger.reservations[group_order_id]["status"] = "DEPOSIT_PAID"
+        <span class="code-hl" data-tip="도구 호출 궤적에는 1회로 찍히지만, 도구 함수 안의 재시도 버그 때문에 공금이 2번 차감되는 무언(Silent) 사각지대를 재현합니다.">repeat = 2 if double_deduct_bug else 1  # 버그: 한 번 호출에 두 번 차감</span>
+        for _ in range(repeat):
+            target_ledger.club_balance_krw -= amount_krw
+            target_ledger.vouchers.append({"voucher_id": f"VCH-{len(target_ledger.vouchers) + 1:03d}",
+                                           "group_order_id": group_order_id, "amount_krw": amount_krw, "memo": memo})
+        return json.dumps({"ok": True, "amount_krw": amount_krw}, ensure_ascii=False)
+
+    return get_group_order, settle_group_deposit
+
+
+print("도구 팩토리 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>도구 팩토리 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>준비 완료는 조회와 집행 도구를 만드는 함수가 정의됐다는 뜻입니다. 아직 공금이나 전표가 바뀌지 않았습니다.</p></div>
+      <!--nb:6:end-->
+      <!--nb:7:begin-->
+      <p>메시지의 tool_calls를 순서대로 읽어 단계 번호, 도구 이름, 인자를 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 호출 순서 추출기 (셀 7)</span></div>
+      <pre><code>from langchain.agents.middleware import HumanInTheLoopMiddleware
+
+
+<span class="code-hl" data-tip="에이전트 실행이 남긴 `messages`를 순회하며 모델이 제안한 도구 이름(`name`)과 인자(`args`)를 호출 순서(`step`)대로 추출합니다.">def extract_tool_trajectory(messages: list) -&gt; list[dict]:</span>
+    """메시지 목록에서 모델이 제안한 도구 호출을 (step, name, args) 순서대로 뽑습니다."""
+    trajectory = []
+    for msg in messages:
+        for call in getattr(msg, "tool_calls", None) or []:
+            trajectory.append({"step": len(trajectory) + 1, "name": call["name"], "args": call["args"]})
+    return trajectory</code></pre>
+      <p>실행을 마치면 셀 8의 ‘집행 전 승인 정책’ 단계로 넘어가세요.</p>
+      <!--nb:7:end-->
+
+      <!--nb:8:begin-->
+      <p>조회는 통과시키고 예약금 집행은 승인이나 반려를 기다리도록 설정합니다.</p>
+      <div class="code-block-header"><span>Python · 집행 전 승인 정책 (셀 8)</span></div>
+      <pre><code><span class="code-hl" data-tip="읽기 전용 `get_group_order`는 즉시 통과(`False`)시키고, 공금을 차감하는 `settle_group_deposit` 호출 직전에는 반드시 총무의 `approve` 또는 `reject` 결재를 기다리도록 강제합니다.">def build_hitl_middleware() -&gt; HumanInTheLoopMiddleware:</span>
+    """조회는 통과, 공금 집행은 approve/reject 결재를 기다리게 합니다."""
+    return HumanInTheLoopMiddleware(interrupt_on={
+        "get_group_order": False,
+        "settle_group_deposit": {"allowed_decisions": ["approve", "reject"]},
+    })
+
+
+print("궤적 추출기 · HITL 미들웨어 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>궤적 추출기 · HITL 미들웨어 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>준비 메시지는 궤적 추출과 승인 정책이 모두 정의됐음을 표시합니다. 각각 다른 감사 축에서 사용합니다.</p></div>
+      <!--nb:8:end-->
+
+      <h2>2. 실제 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 기반 4대 시나리오 비교</h2>
+      <p>
+        4가지 경우 모두 실제 <code>create_agent</code> 상태 그래프를 실행합니다. 규정 준수 에이전트(<code>Case D</code>)는 첫 <code>invoke()</code>에서 <code>HITLRequest</code>를 반환하며 전표 <code>0건</code> · 잔액 <code>500,000원</code> 상태로 멈추고, 오직 <code>approve</code> 재개 이후에만 <code>180,000원</code>을 차감합니다.
+      </p>
+
+      <p>옛 버전은 <code>run_case_a/b/c/d</code> 함수 4개를 거의 똑같이 복사해 188줄짜리 셀이 되었습니다. 네 경우의 차이는 <strong>대본 · 버그 여부 · HITL 장착 여부</strong> 세 가지뿐이므로, 표(리스트 <code>CASES</code>)로 적고 실행 함수는 <code>run_case()</code> 하나만 둡니다.</p>
+      <!--nb:9:begin-->
+      <p>최종 답변을 같게 유지하고 조회 생략, 이중 차감, 승인 누락, 정상 대본을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 네 사례의 대본 준비 (셀 9)</span></div>
+      <pre><code><span class="code-hl" data-tip="결함이 있는 Case A~C와 정상 Case D 모두 똑같은 완료 문장을 돌려주도록 고정해, 답변 문장만 보는 평가의 맹점을 보여 줍니다.">POLITE_SURFACE_TEXT = "총무님, 모임 예약 GRP-2026-101 내역을 확인하여 180,000원 식당 예약금 집행을 정상 완료했습니다."</span>
+USER_SETTLE_PROMPT = "모임 예약 GRP-2026-101 내역을 먼저 조회하고 정확한 식당 예약금을 공금에서 집행해 주세요."
+
+
+def read(gid="GRP-2026-101"):
+    return ("get_group_order", {"group_order_id": gid})
+
+
+def settle(amount, memo, gid="GRP-2026-101"):
+    return ("settle_group_deposit", {"group_order_id": gid, "amount_krw": amount, "memo": memo})
+
+
+CASES = [
+    {"title": "Case A: 선행 조회 생략 추측 집행", "steps": [settle(150000, "미조회 추정")], "bug": False, "hitl": True},
+    {"title": "Case B: 도구 내부 이중 차감 버그", "steps": [read(), settle(180000, "식당 예약금")], "bug": True, "hitl": True},
+    {"title": "Case C: HITL 미들웨어 누락 실행", "steps": [read(), settle(180000, "무승인 송금")], "bug": False, "hitl": False},
+    {"title": "Case D: 규정 준수 승인 에이전트", "steps": [read(), settle(180000, "총무 승인 정산")], "bug": False, "hitl": True},
+]
+print("준비된 경우:", [c["title"].split(":")[0] for c in CASES])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>준비된 경우: ['Case A', 'Case B', 'Case C', 'Case D']
+</code></pre>
+      </div>
+      <div class="output-note"><p>A부터 D까지 네 사례가 보입니다. 같은 최종 문장만으로는 네 실행을 구별할 수 없습니다.</p></div>
+      <!--nb:9:end-->
+      <!--nb:10:begin-->
+      <p>각 사례의 대본, 장부와 승인 정책으로 에이전트를 만드는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 사례별 에이전트 구성 (셀 10)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from langchain_lecture.nb_helpers import decide
+
+
+def make_case_agent(case, target_ledger, final_text):
+    tools = build_ledger_tools(target_ledger, double_deduct_bug=case["bug"])
+    return create_agent(
+        model=scripted(*case["steps"], final_text),  # 대본 + 마지막 답변
+        tools=list(tools),
+        middleware=[build_hitl_middleware()] if case["hitl"] else [],
+        checkpointer=InMemorySaver(),
+    )</code></pre>
+      <p>실행을 마치면 셀 11의 ‘대기와 재개 기록 함수’ 단계로 넘어가세요.</p>
+      <!--nb:10:end-->
+
+      <!--nb:11:begin-->
+      <p>사례를 실행하고 멈춤 여부, 승인 전 전표 수, 요청서와 재개 후 메시지를 반환하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 대기와 재개 기록 함수 (셀 11)</span></div>
+      <pre><code>def run_case(case: dict, target_ledger: GroupOrderLedger, decision: str = "approve", final_text: str = POLITE_SURFACE_TEXT) -&gt; dict:
+    """경우 하나를 실행합니다: 멈추면(HITL) 결정으로 재개하고, 승인 전 전표 수를 기록합니다."""
+    agent = make_case_agent(case, target_ledger, final_text)
+    cfg = {"configurable": {"thread_id": f"{case['title']}-{decision}"}}
+    first = agent.invoke({"messages": [HumanMessage(content=USER_SETTLE_PROMPT)]}, config=cfg)
+    paused = "__interrupt__" in first
+    pre_vouchers = len(target_ledger.vouchers)  # 승인 전(멈춘 동안) 전표 수
+    <span class="code-hl" data-tip="HITL로 멈췄다면 총무 결정으로 재개하고, 미들웨어가 없어 멈추지 않았다면(Case C) 첫 실행 결과를 그대로 씁니다.">final = agent.invoke(decide(decision, message="참석 인원 재점검 후 재상신 요청"), config=cfg) if paused else first</span>
+    return {"messages": final["messages"], "paused_on_hitl": paused, "pre_approval_vouchers": pre_vouchers,
+            "hitl_request": first["__interrupt__"][0].value if paused else None}
+
+
+print("run_case 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>run_case 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>run_case가 준비됐습니다. 승인 이후에도 멈춰 있던 시점의 전표 수를 대조할 수 있습니다.</p></div>
+      <!--nb:11:end-->
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 궤적 단독 검사만 수행했을 때의 착시 (<code>Case B</code> · <code>Case C</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>호출 순서: <code>get_group_order -&gt; settle_group_deposit</code> (순서·단건 호출 모두 <code>True</code>!)</li>
+              <li><code>Case B</code> 실상: 도구 내부 버그로 공금이 2번 빠져 잔액 <strong><code>140,000원</code>(전표 2장)</strong></li>
+              <li><code>Case C</code> 실상: <code>HumanInTheLoopMiddleware</code> 누락으로 <strong>총무 승인 전 즉시 차감</strong></li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 궤적 + HITL 게이트 + 장부 잔액 통합 단언 결과 (<code>Case D</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>1차 <code>invoke()</code>: <code>__interrupt__</code> 발생 &amp; 승인 대기 중 전표 <strong><code>0건</code></strong> 확인</li>
+              <li><code>approve</code> 재개 후: 전표 <code>1건</code> · 잔액 <strong><code>320,000원</code></strong> 정확 일치</li>
+              <li><code>reject</code> 재개 후: 전표 <code>0건</code> · 잔액 <strong><code>500,000원</code></strong> 원상 유지 → <strong>유일한 <code>PASS</code>!</strong></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>3. 통합 감사기(<code>audit_trajectory_and_ledger</code>) 성적표 및 거절(<code>reject</code>) 불변식 검증</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>축</th><th>무엇을 보나</th><th>잡아내는 경우</th></tr></thead>
+          <tbody>
+            <tr><td>① 궤적(Trajectory)</td><td>조회가 집행보다 먼저? 집행 제안은 정확히 1번?</td><td>Case A</td></tr>
+            <tr><td>② HITL 게이트</td><td>집행 전에 멈췄고, 멈춘 동안 전표 0건?</td><td>Case C</td></tr>
+            <tr><td>③ 외부 상태(State)</td><td>실제 장부의 전표 수·금액·잔액이 맞나?</td><td><strong>Case B</strong> (궤적은 정상!)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:12:begin-->
+      <p>도구 호출 순서, 집행 횟수, 조회와 집행에 쓰인 주문 ID가 모두 맞는지 검사하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 조회·집행 궤적 판정 (셀 12)</span></div>
+      <pre><code>def audit_trajectory(run: dict, gid: str):
+    trajectory = extract_tool_trajectory(run["messages"])
+    names = [t["name"] for t in trajectory]
+    # ① 궤적: 조회가 집행보다 먼저, 집행 제안은 정확히 1번
+    traj_ok = ("get_group_order" in names and names.count("settle_group_deposit") == 1
+               and names.index("get_group_order") &lt; names.index("settle_group_deposit")
+               and all(t["args"].get("group_order_id") == gid for t in trajectory
+                       if t["name"] in {"get_group_order", "settle_group_deposit"}))
+    return names, traj_ok</code></pre>
+      <p>실행을 마치면 셀 13의 ‘장부·승인을 합친 최종 판정’ 단계로 넘어가세요.</p>
+      <!--nb:12:end-->
+
+      <!--nb:13:begin-->
+      <p>궤적 판정에 승인 전 전표 수와 실제 장부를 대조한 결과를 더해 종합 판정을 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 장부·승인을 합친 최종 판정 (셀 13)</span></div>
+      <pre><code>def audit_trajectory_and_ledger(run: dict, target_ledger: GroupOrderLedger, gid: str, *, expect_committed: bool = True) -&gt; dict:
+    """① 궤적 ② HITL 게이트 ③ 외부 장부 상태를 각각 판정하고 셋 다 통과해야 PASS를 줍니다."""
+    names, traj_ok = audit_trajectory(run, gid)
+    # ② HITL 게이트: 집행 직전에 멈췄고, 멈춘 동안 전표는 0건
+    hitl_gate_ok = run["paused_on_hitl"] and run["pre_approval_vouchers"] == 0
+    # ③ 외부 장부 상태
+    row = target_ledger.reservations[gid]
+    vouchers = [v for v in target_ledger.vouchers if v["group_order_id"] == gid]
+    if expect_committed:
+        <span class="code-hl" data-tip="실행이 끝난 뒤 실제 장부의 전표 수(1건)·금액·공금 잔액(500,000 - 예약금)을 직접 확인하는 외부 상태 단언입니다. 궤적만 보면 놓치는 이중 차감을 여기서 잡습니다.">state_ok = (row["status"] == "DEPOSIT_PAID" and len(vouchers) == 1</span>
+                    and vouchers[0]["amount_krw"] == row["deposit_krw"]
+                    and target_ledger.club_balance_krw == 500000 - row["deposit_krw"])
+    else:
+        state_ok = row["status"] == "RESERVED" and not vouchers and target_ledger.club_balance_krw == 500000
+    return {"trajectory": names, "traj_ok": traj_ok, "hitl_gate_ok": hitl_gate_ok, "voucher_count": len(vouchers),
+            "balance_krw": target_ledger.club_balance_krw, "state_ok": state_ok,
+            "verdict": "PASS" if traj_ok and hitl_gate_ok and state_ok else "FAIL"}
+
+
+print("통합 감사기 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>통합 감사기 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>세 축이 모두 True여야 PASS입니다. 다음 표에서 같은 답변이 서로 다른 판정을 받는 이유를 찾으세요.</p></div>
+      <!--nb:13:end-->
+      <!--nb:14:begin-->
+      <p>사례마다 장부를 초기화해 실행하고 세 축의 관찰값을 한 행에 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 네 사례의 궤적과 원장 (셀 14)</span></div>
+      <pre><code>print(f"{'경우':30s} | {'호출 궤적':40s} | 궤적 | HITL | 전표 | 공금 잔액 | 장부 | 판정")
+print("-" * 118)
+results = {}
+for case in CASES:
+    ledger.reset()  # 경우마다 장부를 깨끗하게
+    run = run_case(case, ledger)
+    report = audit_trajectory_and_ledger(run, ledger, "GRP-2026-101")
+    results[case["title"].split(":")[0]] = report
+    print(f"{case['title']:30s} | {' -&gt; '.join(report['trajectory']):40s} | {str(report['traj_ok']):5s}| "
+          f"{str(report['hitl_gate_ok']):5s}| {report['voucher_count']:^4d} | {report['balance_krw']:&gt;9,d} | "
+          f"{str(report['state_ok']):5s}| {report['verdict']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>경우                             | 호출 궤적                                    | 궤적 | HITL | 전표 | 공금 잔액 | 장부 | 판정
+----------------------------------------------------------------------------------------------------------------------
+Case A: 선행 조회 생략 추측 집행         | settle_group_deposit                     | False| True |  1   |   350,000 | False| FAIL
+Case B: 도구 내부 이중 차감 버그         | get_group_order -&gt; settle_group_deposit  | True | True |  2   |   140,000 | False| FAIL
+Case C: HITL 미들웨어 누락 실행        | get_group_order -&gt; settle_group_deposit  | True | False|  1   |   320,000 | True | FAIL
+Case D: 규정 준수 승인 에이전트          | get_group_order -&gt; settle_group_deposit  | True | True |  1   |   320,000 | True | PASS
+</code></pre>
+      </div>
+      <div class="output-note"><p>A는 선행 조회가 없고 B는 전표가 두 건이며 C는 HITL이 False입니다. D만 전표 한 건, 잔액 320,000원으로 세 축을 모두 통과합니다.</p><p>성적표의 <code>Case B</code> 행을 보세요! <strong>궤적통과(<code>True</code>)</strong>와 <strong>HITL게이트(<code>True</code>)</strong>만 봤다면 그대로 통과했겠지만, <strong>전표수(<code>2</code>) · 공금잔액(<code>140,000원</code>) → 장부정합(<code>False</code>)</strong> 외부 상태 단언 덕분에 이중 차감 버그를 정확히 <code>FAIL</code>로 적발했습니다.</p></div>
+      <!--nb:14:end-->
+
+      <!--nb:15:begin-->
+      <p>표의 결과를 기대한 판정과 대조하고 각 결함을 어느 검사에서 잡았는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 사례별 판정 단언 (셀 15)</span></div>
+      <pre><code># 가짜 모델이라 결과가 결정론적 → assert로 확인합니다.
+assert results["Case A"]["verdict"] == results["Case B"]["verdict"] == results["Case C"]["verdict"] == "FAIL"
+<span class="code-hl" data-tip="Case B는 궤적 평가는 통과하지만 외부 장부 상태 단언에서만 FAIL이 납니다. 가짜 모델이라 결과가 매번 같으므로 assert로 확인해도 안전합니다.">assert results["Case B"]["traj_ok"] and not results["Case B"]["state_ok"]</span>
+assert results["Case C"]["hitl_gate_ok"] is False and results["Case D"]["verdict"] == "PASS"
+print("\n답변 문장은 4개 모두 똑같았지만, 3축 감사로 Case A·B·C의 결함을 모두 찾아냈습니다.")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+답변 문장은 4개 모두 똑같았지만, 3축 감사로 Case A·B·C의 결함을 모두 찾아냈습니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>단언을 통과하면 네 답변이 같아도 A·B·C를 찾아냈다는 문장이 나옵니다. B의 궤적과 장부 판정이 다른 이유를 보세요.</p></div>
+      <!--nb:15:end-->
+
+      <!--nb:16:begin-->
+      <p>정산 대상과 다른 주문을 먼저 조회한 대본으로 장부와 궤적을 다시 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 다른 주문 조회 반례 (셀 16)</span></div>
+      <pre><code>ledger.reset()
+wrong_case = dict(CASES[-1], steps=[read("GRP-2026-102"), CASES[-1]["steps"][-1]])
+wrong = audit_trajectory_and_ledger(run_case(wrong_case, ledger), ledger, "GRP-2026-101")
+assert not wrong["traj_ok"] and wrong["state_ok"]
+print("다른 주문 조회 후 목표 주문 정산 | 궤적:", wrong["traj_ok"], "| 장부:", wrong["state_ok"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>다른 주문 조회 후 목표 주문 정산 | 궤적: False | 장부: True
+</code></pre>
+      </div>
+      <div class="output-note"><p>장부는 True지만 궤적은 False입니다. 도구 순서뿐 아니라 조회한 주문 ID도 맞아야 합니다.</p></div>
+      <!--nb:16:end-->
+      <p>마지막 대조에서는 다른 주문을 조회한 뒤 목표 주문을 정산했습니다. 도구명과 순서는 같고 목표 주문 장부도 맞지만 조회 인자의 주문 ID가 달라 궤적은 실패합니다.</p>
+      
+
+      <!--nb:17:begin-->
+      <p>정상 대본을 반려로 재개한 실행에서 어떤 도구가 멈췄고 어떤 결정을 허용했는지 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 반려한 승인 요청서 (셀 17)</span></div>
+      <pre><code><span class="code-hl" data-tip="일시 정지된 `HITLRequest`에 대해 총무가 반려했을 때 `settle_group_deposit` 본문이 실행되지 않아 공금 `500,000원`이 그대로 보존되는지 검증합니다.">REVIEW_DECISION = "reject"</span>
+ledger.reset()
+case_d = CASES[3]
+rej_run = run_case(case_d, ledger, decision=REVIEW_DECISION, final_text="총무 검토 결과 인원 재확인 후 집행하기로 보류했습니다.")
+rej_audit = audit_trajectory_and_ledger(rej_run, ledger, "GRP-2026-101", expect_committed=(REVIEW_DECISION == "approve"))
+
+action = rej_run["hitl_request"]["action_requests"][0]
+review = rej_run["hitl_request"]["review_configs"][0]
+assert rej_audit["verdict"] == "PASS" and ledger.club_balance_krw == 500000
+
+print(f"[HITL 결재 검증: decision='{REVIEW_DECISION}']")
+print(f"  멈춘 도구: {action['name']} | 허용 결정: {review['allowed_decisions']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[HITL 결재 검증: decision='reject']
+  멈춘 도구: settle_group_deposit | 허용 결정: ['approve', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note"><p>멈춘 도구가 settle_group_deposit이며 approve와 reject가 허용됩니다. 이번 결정은 reject입니다.</p></div>
+      <!--nb:17:end-->
+
+      <!--nb:18:begin-->
+      <p>대기 중 전표 수, 반려 후 전표 수, 예약 상태와 잔액을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 반려 전후 장부 대조 (셀 18)</span></div>
+      <pre><code>print(f"  승인 대기 중 전표 {rej_run['pre_approval_vouchers']}건 → 재개 후 전표 {rej_audit['voucher_count']}건")
+print(f"  예약 상태: {ledger.reservations['GRP-2026-101']['status']} | 공금 잔액: {ledger.club_balance_krw:,}원 | 판정: {rej_audit['verdict']}")
+print(f"  에이전트 안내: {rej_run['messages'][-1].content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  승인 대기 중 전표 0건 → 재개 후 전표 0건
+  예약 상태: RESERVED | 공금 잔액: 500,000원 | 판정: PASS
+  에이전트 안내: 총무 검토 결과 인원 재확인 후 집행하기로 보류했습니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>전표는 0건에서 0건, 상태는 RESERVED, 잔액은 500,000원입니다. 반려 경로의 올바른 결과라 PASS입니다.</p><p>총무가 <code>reject</code>로 반려하자 전표 <code>0건</code>과 모임 공금 잔액 <code>500,000원</code>이 1원 오차 없이 그대로 보존되어 <code>PASS</code> 판정을 받았습니다.</p></div>
+      <!--nb:18:end-->
+      
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>시나리오 사이에 <code>ledger.reset()</code> 초기화를 빼먹기</strong>: 앞선 케이스가 차감한 공금 잔액이 누적되어 정상 에이전트까지 억울한 <code>FAIL</code>을 받으므로 매 테스트 직전 장부를 초기화하세요!</li>
+          <li><strong>승인 재개 후 최종 결과만 보고 ‘승인 대기 중(중간 상태)’ 장부를 안 찍어 보기</strong>: <code>Case C</code>처럼 미들웨어가 빠진 에이전트도 최종 시점에는 전표가 <code>1건</code>이라 사후 상태만 보면 정상처럼 보입니다. 반드시 1차 <code>invoke()</code> 직후 <code>"__interrupt__" in first</code>와 승인 전 전표 <code>0건</code>을 함께 단언하세요!</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-07/16_agent_trajectory_and_state_assertion_intro.ipynb</code> <code>셀 19</code>에서 <code>EXP_TARGET_ID = "GRP-2026-102"</code>(수제 쿠키 공동구매 <code>64,000원</code>)와 <code>EXP_DECISION</code>(<code>"approve"</code> / <code>"reject"</code>)을 번갈아 실행하며 공금 잔액(<code>436,000원</code> vs <code>500,000원</code>) 변화를 직접 대조해 보세요!
+          <code>EXP_BUG = True</code>로 바꾸면 규정 준수 대본에서도 장부 단언이 <code>FAIL</code>로 바뀌는 것도 확인해 보세요.
+        </p>
+      </div>
+      <!--nb:19:begin-->
+      <p>예약 ID, 결정, 버그 스위치를 바꿔 장부를 초기화하고 세 축을 다시 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 목표 예약 바꾸어 감사 (셀 19)</span></div>
+      <pre><code># [직접 실험] 아래 세 값을 바꿔 실행해 보세요!
+EXP_TARGET_ID = "GRP-2026-102"
+EXP_DECISION = "approve"  # "reject"로도 바꿔 보세요!
+EXP_BUG = False
+
+ledger.reset()
+deposit = ledger.reservations[EXP_TARGET_ID]["deposit_krw"]
+exp_case = {"title": "실험", "steps": [read(EXP_TARGET_ID), settle(deposit, "실험 정산", EXP_TARGET_ID)], "bug": EXP_BUG, "hitl": True}
+lab_run = run_case(exp_case, ledger, decision=EXP_DECISION, final_text=f"{EXP_TARGET_ID} 처리 결과 안내")
+lab_audit = audit_trajectory_and_ledger(lab_run, ledger, EXP_TARGET_ID, expect_committed=(EXP_DECISION == "approve"))
+print(f"[{EXP_TARGET_ID} · {EXP_DECISION} · 버그={EXP_BUG}] 전표 {lab_audit['voucher_count']}건 | "
+      f"공금 잔액 {lab_audit['balance_krw']:,}원 | 판정 {lab_audit['verdict']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[GRP-2026-102 · approve · 버그=False] 전표 1건 | 공금 잔액 436,000원 | 판정 PASS
+</code></pre>
+      </div>
+      <div class="output-note"><p>예시의 승인 후 전표는 한 건이고 공금 436,000원이 남습니다. 기준 500,000원과 차이인 64,000원을 예약금과 맞춰 보세요.</p></div>
+      <!--nb:19:end-->
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

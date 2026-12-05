@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>01. 전반부 이용가이드의 pgvector 이관과 Chroma 기준선 대조 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-09/01-pgvector-migration-and-chroma-comparison.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 09 · 69일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-09/01_pgvector_migration_and_chroma_comparison.ipynb</span>
+      </div>
+
+      <h1>01. 전반부 이용가이드의 <code>pgvector</code> 이관과 Chroma 기준선 대조</h1>
+      <p class="lesson-lead">
+        로컬 폴더에 따로 저장하던 프레시마켓 이용가이드 19개 청크를 고객·주문 원장이 살아 숨 쉬는 <mark class="hl-yellow">PostgreSQL(<code>pgvector</code>)</mark> 안으로 통합합니다. <span class="hl-blue"><code>vector(1536)</code> 컬럼과 <code>HNSW</code> 코사인 인덱스</span>를 구축해 Chroma 기준선과 Top-3 일치율을 실측하고, 관계형 DB만의 특권인 <span class="hl-green">주문 원장 단일 SQL <code>JOIN</code> 검색</span>까지 익혀 봅니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 별도 로컬 폴더(Chroma)에 두던 이용가이드 벡터를 PostgreSQL(<code>pgvector</code>)로 합칠까요?</div>
+        <p>
+          비유하자면 로컬 <code>Chroma</code>는 내 책상 서랍에 둔 <strong>개인용 카드 색인함</strong>과 같습니다. 혼자 노트북으로 실험할 때는 설치도 쉽고 빠르지만, 서버 컴퓨터를 2대·3대로 늘리는 순간 문제가 생깁니다.
+          1번 서버 서랍에만 새 약관을 넣어 두면 2번 서버에 접속한 고객은 옛날 약관으로 안내받고, 주문 정보는 PostgreSQL 금고에 있는데 약관 벡터만 따로 놀아 백업·복구 시점도 어긋나기 쉽습니다.
+        </p>
+        <p>
+          PostgreSQL의 공식 확장인 <mark class="hl-yellow"><code>pgvector</code></mark>를 사용하면 고객·주문·티켓 원장이 들어 있는 <strong>바로 그 데이터베이스 테이블 안에 <code>vector(1536)</code> 컬럼을 나란히 저장</strong>할 수 있습니다.
+          덕분에 <span class="hl-green">트랜잭션 백업 일원화, 엄격한 SQL <code>CHECK</code> 제약조건, 그리고 주문 테이블과의 즉석 <code>JOIN</code> 검색</span>을 추가 인프라 없이 한꺼번에 얻게 됩니다!
+        </p>
+      </div>
+
+      <h2>1. 로컬 파일 Chroma vs 운영 PostgreSQL(<code>pgvector</code>) 아키텍처 대조</h2>
+      <p>
+        물론 모든 프로젝트가 무조건 <code>pgvector</code>만 써야 하는 것은 아닙니다. 아래 표를 통해 우리 팀의 배포 구조와 데이터 결합 요구사항에 맞는 선택 기준을 먼저 세워 봅시다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>로컬 임베디드 <code>Chroma</code></th>
+              <th>PostgreSQL + <code>pgvector</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>저장 위치 · 공유</strong></td>
+              <td>컨테이너/호스트 로컬 파일시스템 (다중 서버 공유 시 별도 서버 모드 필요)</td>
+              <td><span class="hl-green">모든 FastAPI 워커·컨테이너가 단일 DB 커넥션 풀로 즉시 공유</span></td>
+            </tr>
+            <tr>
+              <td><strong>메타데이터 무결성</strong></td>
+              <td>자유로운 JSON 딕셔너리 (오타 필드가 들어가도 저장 시점에 통과됨)</td>
+              <td><span class="hl-blue"><code>NOT NULL</code>, <code>CHECK (version IN ('v1.0', 'v2.0'))</code> 등 스키마 강제</span></td>
+            </tr>
+            <tr>
+              <td><strong>비즈니스 원장 결합</strong></td>
+              <td>RDB에서 주문 조회 후 애플리케이션에서 필터 값을 꺼내 2차 벡터 쿼리</td>
+              <td><span class="hl-green"><code>orders JOIN manual_embeddings</code> 단일 SQL로 판본·권한 동시 필터링</span></td>
+            </tr>
+            <tr>
+              <td><strong>거리 연산자 &amp; 인덱스</strong></td>
+              <td>컬렉션 생성 시 <code>hnsw:space</code> (기본 <code>l2</code>, 선택 <code>cosine</code>)</td>
+              <td><code>&lt;-&gt;</code>(L2), <span class="hl-blue"><code>&lt;=&gt;</code>(코사인 거리)</span>, <code>&lt;#&gt;</code>(음수 내적) + <code>HNSW</code> 인덱스</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. 동일 임베딩 생성 및 <code>care_u09_01.manual_embeddings</code> 적재</h2>
+      <p>
+        전반부 Unit 03에서 사용한 청킹 방식(<code>chunk_size=300, chunk_overlap=50</code>, 총 <strong>19개 청크</strong>)으로 프레시마켓 이용가이드 3종을 불러와 임베딩을 딱 한 번 계산한 뒤,
+        <code>chroma_u09_01</code> 폴더와 PostgreSQL <code>care_u09_01.manual_embeddings</code> 테이블 양쪽에 똑같이 적재해 보겠습니다.
+      </p>
+      <p>
+        이때 <span class="hl-red">쿼리에서는 코사인 거리(<code>&lt;=&gt;</code>)를 쓰면서 인덱스를 L2 연산자 클래스(<code>vector_l2_ops</code>)로 잘못 만들면 PostgreSQL이 인덱스를 타지 못합니다.</span>
+        반드시 코사인 연산자 짝꿍인 <span class="hl-blue"><code>vector_cosine_ops</code></span>로 <code>HNSW</code> 인덱스를 생성하세요.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔍 벡터 인덱스 돋보기 — <code>pgvector HNSW</code> vs <code>IVFFlat</code> 비교 및 <code>::vector</code> 캐스팅</div>
+        <ul>
+          <li><strong><code>HNSW</code> (Hierarchical Navigable Small World · 실무 기본 권장)</strong>: 가까운 문단끼리 다층 거미줄 그래프(고속도로 → 국도 → 골목길)로 연결해 빠르게 근사 탐색하는 인덱스입니다. <strong>빈 테이블에도 사전 학습 없이 즉시 생성</strong>할 수 있고 데이터가 추가되어도 검색 정확도(Recall)가 안정적입니다.</li>
+          <li><strong><code>IVFFlat</code> (Inverted File Flat)</strong>: 전체 벡터를 <code>K</code>개 군집(클러스터) 방으로 먼저 나눈 뒤 인접한 방만 뒤지는 방식입니다. 메모리 점유는 적지만, 데이터가 충분히 쌓인 뒤에 중심점을 학습시켜 빌드해야 제 성능이 나옵니다.</li>
+          <li><strong><code>%s::vector</code> 타입 캐스팅</strong>: PostgreSQL의 <code>::타입</code> 문법은 파이썬이 넘긴 숫자 배열 파라미터(<code>%s</code>)를 일반 배열이 아닌 <code>pgvector</code> 전용 벡터 자료형으로 해석하라고 명시하는 표식입니다.</li>
+        </ul>
+      </div>
+
+      <p>실습용 테이블을 초기화하고 각각 몇 행이 들어 있는지 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 DB 스키마 초기화 (셀 1)</span></div>
+      <pre><code>from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import shutil
+from collections import Counter
+from pgvector.psycopg import register_vector
+from langchain_chroma import Chroma
+from langchain_openai import OpenAIEmbeddings
+from langchain_lecture.rag_baseline import load_manual_pages, split_manual_pages
+from langchain_lecture.post_mid_db import init_care_desk_schema, get_schema_conn
+
+# 1) 격리된 PostgreSQL 스키마(care_u09_01) 초기화 및 이용가이드 19개 청크 준비
+SCHEMA_NAME = "care_u09_01"
+table_counts = init_care_desk_schema(SCHEMA_NAME, reset=True)
+print(f"[1] PostgreSQL 스키마 초기화 완료 ({SCHEMA_NAME}): {table_counts}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1] PostgreSQL 스키마 초기화 완료 (care_u09_01): {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2}
+</code></pre>
+      </div>
+      <div class="output-note">orders의 5건이 뒤에서 판본별 주문 검색에 사용할 원장입니다. 고객 3명과 스레드 2개도 확인하세요.</div>
+
+      <p>원문을 300자씩 나누고 모델과 판본별로 개수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 이용가이드 청크 분포 (셀 2)</span></div>
+      <pre><code># 2) 공식 이용가이드 원문을 로드해 300자 단위(overlap 50자)로 분할한 뒤 모델·판본별 청크 분포 집계
+pages = load_manual_pages()
+chunks = split_manual_pages(pages, chunk_size=300, chunk_overlap=50)
+dist = Counter((c.metadata["product_model"], c.metadata["version"], c.metadata["is_latest"]) for c in chunks)
+print(f"[2] 분할된 프레시마켓 이용가이드 총 청크 수: {len(chunks)}개")
+for (model, ver, is_latest), cnt in sorted(dist.items()):
+    print(f"    - model={model}, version={ver}, is_latest={str(is_latest):5s} -&gt; {cnt}개 청크")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[2] 분할된 프레시마켓 이용가이드 총 청크 수: 19개
+    - model=B200, version=v2.0, is_latest=True  -&gt; 4개 청크
+    - model=P100, version=v1.0, is_latest=False -&gt; 7개 청크
+    - model=P100, version=v2.0, is_latest=True  -&gt; 8개 청크
+</code></pre>
+      </div>
+      <div class="output-note">B200 최신판 4개, P100 구판 7개와 최신판 8개의 합이 19인지 확인하세요.</div>
+
+      <p>두 저장소가 공유할 청크 ID와 벡터를 한 번만 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 공통 임베딩 계산 (셀 3)</span></div>
+      <pre><code>import chromadb
+
+# 1) text-embedding-3-small(1536차원) 임베딩 모델 및 청크 텍스트·메타데이터·고유 ID 배열 준비
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+texts = [c.page_content for c in chunks]
+metadatas = [dict(c.metadata) for c in chunks]
+ids = [c.metadata["chunk_id"] for c in chunks]
+
+# 19개 청크 임베딩을 1회만 계산해 Chroma와 pgvector 양쪽에 공유
+<span class="code-hl" data-tip="19개 이용가이드 청크의 `1536`차원 임베딩 벡터를 단 1회만 배치 생성해 로컬 `Chroma`와 PostgreSQL `pgvector` 양쪽에 동일하게 주입합니다. 저장소 이관 정합성 실험에서는 동일한 부동소수점 벡터를 공유해야 API 호출 비용 중복을 막고 순수 검색 엔진 거리 계산 오차(`1e-5` 미만)만 정밀 비교할 수 있습니다.">doc_vectors = embeddings.embed_documents(texts)</span></code></pre>
+      <p>doc_vectors를 다음 셀의 컬렉션에 그대로 넣습니다.</p>
+
+      <p>실습 컬렉션을 초기화하고 텍스트·메타데이터·임베딩을 같은 순서로 적재합니다.</p>
+      <div class="code-block-header"><span>Python · Chroma 코사인 컬렉션 적재 (셀 4)</span></div>
+      <pre><code># 2) 재실행 멱등성을 위해 기존 로컬 Chroma 디렉토리를 초기화하고 코사인 컬렉션에 기준선 적재
+chroma_dir = get_data_dir() / "chroma_u09_01"
+if chroma_dir.exists():
+    shutil.rmtree(chroma_dir)
+
+chroma_client = chromadb.PersistentClient(path=str(chroma_dir))
+<span class="code-hl" data-tip="전반부 RAG 기준선 역할을 할 영속 `Chroma` 컬렉션을 초기화해 동일 청크·메타데이터·임베딩 벡터를 적재합니다. 동일 질문을 두 저장소에 보내면 이관 전후 Top-K 순위가 달라졌는지 대조할 수 있습니다.">chroma_col = chroma_client.get_or_create_collection(</span>
+    name="u09_01_manuals_cosine",
+    <span class="code-hl" data-tip="`Chroma`의 기본 거리 함수는 `L2(제곱 유클리드)`이므로 `pgvector`의 코사인 거리 연산자와 1:1로 수치를 맞추기 위해 `hnsw:space='cosine'`을 명시합니다. 두 벡터 저장소의 거리 척도(L2 vs Cosine vs Inner Product)가 다르면 상위 검색 순위와 임계값 필터 기준이 어긋나므로 이관 시 반드시 통일해야 합니다.">metadata={"hnsw:space": "cosine"},</span>
+)
+chroma_col.add(
+    ids=ids,
+    embeddings=doc_vectors,
+    documents=texts,
+    metadatas=metadatas,
+)</code></pre>
+      <p>chroma_col에 적재한 행 수는 다음 셀에서 확인합니다.</p>
+
+      <p>LangChain 래퍼를 연결하고 컬렉션의 행 수와 첫 벡터의 길이를 출력합니다.</p>
+      <div class="code-block-header"><span>Python · Chroma 적재 건수와 차원 확인 (셀 5)</span></div>
+      <pre><code># 3) LangChain Chroma 래퍼 연결 및 적재 건수(19개)·임베딩 차원(1536) 확인
+chroma_vs = Chroma(
+    client=chroma_client,
+    collection_name="u09_01_manuals_cosine",
+    embedding_function=embeddings,
+    collection_metadata={"hnsw:space": "cosine"},
+)
+print(f"Chroma 기준선 적재 완료: {chroma_col.count()}개 | 벡터 차원={len(doc_vectors[0])} | 폴더={chroma_dir.name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>Chroma 기준선 적재 완료: 19개 | 벡터 차원=1536 | 폴더=chroma_u09_01
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>text-embedding-3-small</code> 모델로 생성한 1,536차원 실수 벡터 19개를 변수 <code>doc_vectors</code>에 먼저 담아 두었습니다. 또한 Chroma의 기본 거리(<code>l2</code>) 대신 <code>hnsw:space="cosine"</code>을 지정해 두었기 때문에, 다음 단계에서 <code>pgvector</code>의 코사인 거리 연산자(<code>&lt;=&gt;</code>)와 소수점 여섯째 자리까지 공정하게 맞대조할 수 있어요.
+      </div>
+
+      <p>하나의 연결에서 벡터 열과 HNSW 인덱스를 만들고 커밋합니다.</p>
+      <div class="code-block-header"><span>Python · pgvector 테이블과 인덱스 생성 (셀 6)</span></div>
+      <pre><code># 1) pgvector 어댑터 등록 후 정형 메타데이터 제약 + vector(1536) + HNSW 코사인 인덱스 생성
+with get_schema_conn(SCHEMA_NAME) as conn:
+    <span class="code-hl" data-tip="`pgvector.psycopg.register_vector(conn)`를 호출해 파이썬 `list[float]` 배열과 PostgreSQL `vector` 컬럼 타입 사이의 자동 직렬화·역직렬화 어댑터를 등록합니다. 커넥션마다 이 등록을 빠뜨리면 벡터 바인딩이나 조회 시 문자열 파싱 오류가 발생하므로 커넥션 풀 `configure` 콜백에 넣는 것이 실무 표준입니다.">register_vector(conn)</span>
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            CREATE TABLE manual_embeddings (
+                chunk_id TEXT PRIMARY KEY,
+                source_file TEXT NOT NULL,
+                product_model TEXT NOT NULL CHECK (product_model IN ('P100', 'B200')),
+                version TEXT NOT NULL CHECK (version IN ('v1.0', 'v2.0')),
+                is_latest BOOLEAN NOT NULL,
+                page_num INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                <span class="code-hl" data-tip="`text-embedding-3-small` 출력 차원에 맞춰 `vector(1536)` 고정 차원 컬럼과 `product_model`·`version` `CHECK` 제약 조건을 한 테이블에 선언합니다. 벡터와 정형 메타데이터가 단일 ACID 테이블에 공존하므로 문서 갱신 시 벡터와 판본 메타데이터가 불일치하는 동기화 지연이 사라집니다.">embedding vector(1536) NOT NULL</span>
+            );
+            CREATE INDEX manual_embeddings_hnsw_cosine_idx
+                <span class="code-hl" data-tip="`USING hnsw (embedding vector_cosine_ops)`로 대규모 청크에서도 빠른 근사 최근접 이웃 탐색을 수행하는 **HNSW 코사인 인덱스**를 생성합니다. `IVFFlat`과 달리 빈 테이블에서도 사전 군집 학습 없이 즉시 생성할 수 있고 데이터 추가 시 재현율(Recall) 저하가 적어 실서비스 기본 인덱스로 권장됩니다.">ON manual_embeddings USING hnsw (embedding vector_cosine_ops);</span>
+            """
+        )
+        conn.commit()
+print("manual_embeddings 테이블 + HNSW 코사인 인덱스 생성 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>manual_embeddings 테이블 + HNSW 코사인 인덱스 생성 완료
+</code></pre>
+      </div>
+      <div class="output-note">완료 문구는 DDL 커밋 후에 나옵니다. 실제 인덱스 이름은 뒤에서 pg_indexes로 확인합니다.</div>
+
+      <p>각 청크의 식별자와 본문에 같은 위치의 벡터를 붙여 행 목록을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 삽입할 행 구성 (셀 7)</span></div>
+      <pre><code># 2) 19개 이용가이드 청크와 사전 계산된 1536차원 벡터를 executemany 배치로 일괄 적재
+rows_to_insert = [
+    (
+        c.metadata["chunk_id"],
+        c.metadata["source_file"],
+        c.metadata["product_model"],
+        c.metadata["version"],
+        bool(c.metadata["is_latest"]),
+        int(c.metadata["page_num"]),
+        c.page_content,
+        vec,
+    )
+    for c, vec in zip(chunks, doc_vectors)
+]</code></pre>
+      <p>rows_to_insert의 값 순서를 다음 INSERT의 열 순서와 맞춰 보세요.</p>
+
+      <p>벡터를 일괄 삽입하고 커밋한 뒤 테이블의 행 수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 벡터 일괄 적재와 행 수 확인 (셀 8)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    <span class="code-hl" data-tip="`pgvector.psycopg.register_vector(conn)`를 호출해 파이썬 `list[float]` 배열과 PostgreSQL `vector` 컬럼 타입 사이의 자동 직렬화·역직렬화 어댑터를 등록합니다. 커넥션마다 이 등록을 빠뜨리면 벡터 바인딩이나 조회 시 문자열 파싱 오류가 발생하므로 커넥션 풀 `configure` 콜백에 넣는 것이 실무 표준입니다.">register_vector(conn)</span>
+    with conn.cursor() as cur:
+        # 파라미터 바인딩(%s)으로 19개 청크 행을 안전하게 일괄 INSERT 후 트랜잭션 커밋
+        cur.executemany(
+            """
+            INSERT INTO manual_embeddings (
+                chunk_id, source_file, product_model, version, is_latest, page_num, content, embedding
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s);
+            """,
+            rows_to_insert,
+        )
+    conn.commit()
+    with conn.cursor() as cur:
+        # 3) 적재된 총 행 수 및 pg_indexes 시스템 카탈로그의 HNSW 인덱스 등록 상태 확인
+        cur.execute("SELECT COUNT(*) AS cnt FROM manual_embeddings;")
+        pg_cnt = cur.fetchone()["cnt"]
+print(f"pgvector 적재 행 수: {pg_cnt}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>pgvector 적재 행 수: 19건
+</code></pre>
+      </div>
+      <div class="output-note">pgvector의 19건이 앞에서 센 Chroma의 청크 수와 같습니다.</div>
+
+      <p>시스템 카탈로그에서 방금 적재한 테이블의 인덱스 이름을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 등록된 인덱스 조회 (셀 9)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT indexname, indexdef FROM pg_indexes "
+            "WHERE schemaname = %s AND tablename = 'manual_embeddings' ORDER BY indexname;",
+            (SCHEMA_NAME,),
+        )
+        idx_rows = cur.fetchall()
+for r in idx_rows:
+    print(f"  - 인덱스: {r['indexname']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  - 인덱스: manual_embeddings_hnsw_cosine_idx
+  - 인덱스: manual_embeddings_pkey
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 19개 행이 모두 들어갔고, 직접 만든 <code>manual_embeddings_hnsw_cosine_idx</code>와 기본키 인덱스가 <code>pg_indexes</code> 카탈로그에 보입니다.
+      </div>
+
+      <h2>3. 기준선 정밀 대조: Chroma 필터 vs <code>pgvector</code> SQL Top-3</h2>
+      <p>
+        이제 현행 <code>P100</code> 이용가이드(<code>product_model = 'P100' AND is_latest = TRUE</code>) 범위에서 단순 변심 반품 조건을 물어보고, 두 엔진이 뽑아 올린 상위 3개 문단과 코사인 거리를 나란히 비교합니다.
+        참고로 <mark class="hl-yellow"><code>embedding &lt;=&gt; %s::vector</code>가 반환하는 값은 ‘코사인 유사도’가 아니라 ‘코사인 거리(<code>1 - 유사도</code>)’</mark>이므로 <strong>숫자가 작을수록(<code>0</code>에 가까울수록) 질문과 뜻이 가까운 문단</strong>입니다.
+      </p>
+
+      <p>반품 질문을 벡터로 바꾸고 P100 최신판 청크 세 개를 검색합니다.</p>
+      <div class="code-block-header"><span>Python · Chroma 기준 순위 저장 (셀 10)</span></div>
+      <pre><code># 기준 질문을 단일 질의 벡터(query_vec)로 변환해 Chroma와 pgvector 양쪽에 동일 투입
+query_text = "단순 변심으로 반품할 때 기한과 개봉 시 조건이 어떻게 되나요?"
+query_vec = embeddings.embed_query(query_text)
+
+# 1) Chroma 기준선 Top-3 (동일 질의 벡터 직접 전달)
+chroma_raw = chroma_col.query(
+    query_embeddings=[query_vec],
+    n_results=3,
+    where={"$and": [{"product_model": "P100"}, {"is_latest": True}]},
+    include=["metadatas", "distances"],
+)
+chroma_top3 = list(zip(chroma_raw["ids"][0], chroma_raw["distances"][0]))</code></pre>
+      <p>chroma_top3에 청크 ID와 거리가 저장됩니다. 다음 검색에도 같은 query_vec을 사용합니다.</p>
+
+      <p>같은 질문 벡터와 모델·판본 조건으로 PostgreSQL에서 세 행을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · pgvector 비교 순위 저장 (셀 11)</span></div>
+      <pre><code># 2) PostgreSQL pgvector SQL Top-3
+with get_schema_conn(SCHEMA_NAME) as conn:
+    <span class="code-hl" data-tip="`pgvector.psycopg.register_vector(conn)`를 호출해 파이썬 `list[float]` 배열과 PostgreSQL `vector` 컬럼 타입 사이의 자동 직렬화·역직렬화 어댑터를 등록합니다. 커넥션마다 이 등록을 빠뜨리면 벡터 바인딩이나 조회 시 문자열 파싱 오류가 발생하므로 커넥션 풀 `configure` 콜백에 넣는 것이 실무 표준입니다.">register_vector(conn)</span>
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT chunk_id, version, page_num, (embedding &lt;=&gt; %s::vector) AS cosine_dist
+            FROM manual_embeddings
+            <span class="code-hl" data-tip="표준 SQL `WHERE` 절로 `product_model='P100'`이면서 최신 판본(`is_latest=TRUE`)인 청크만 정확히 필터링합니다. 별도 전용 필터 DSL(`$and` 중첩 딕셔너리 등)을 배울 필요 없이 익숙한 관계형 SQL 조건식과 인덱스를 그대로 결합할 수 있습니다.">WHERE product_model = 'P100' AND is_latest = TRUE</span>
+            <span class="code-hl" data-tip="`pgvector`의 **코사인 거리 연산자(`1 - 코사인 유사도`)**를 기준으로 오름차순 정렬해 질의 벡터와 의미적으로 가장 가까운 상위 3개 청크를 추출합니다. 코사인 거리는 값이 **작을수록(`0`에 가까울수록)** 유사도가 높다는 뜻이므로 반드시 `ASC`(기본 오름차순)로 정렬해야 가장 유사한 문서가 1위로 올라옵니다.">ORDER BY embedding &lt;=&gt; %s::vector</span>
+            LIMIT 3;
+            """,
+            (query_vec, query_vec),
+        )
+        pg_top3 = cur.fetchall()</code></pre>
+      <p>pg_top3와 chroma_top3가 준비됐습니다. 다음 셀에서 같은 순위끼리 대조합니다.</p>
+
+      <p>순위별 청크 ID를 검사하고 거리 차이를 한 표로 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 두 검색기의 순위와 거리 검산 (셀 12)</span></div>
+      <pre><code># 3) 두 엔진의 Top-3 청크 ID 순위 일치 및 부동소수점 코사인 거리 오차(1e-5 미만) 단언
+<span class="code-hl" data-tip="동일 질의 벡터와 필터 조건에서 `Chroma` Top-3 `chunk_id` 순서와 `pgvector` Top-3 결과가 **1위부터 3위까지 100% 일치**하고 거리 오차도 `1e-5` 미만임을 검증합니다. 이는 기준 질문 하나의 순위·거리 비교입니다. 셀 15의 네 질문에서는 순위만 대조합니다.">assert [cid for cid, _ in chroma_top3] == [r["chunk_id"] for r in pg_top3]</span>
+print(f"질문: '{query_text}'")
+print("순위 | Chroma chunk_id                        | Chroma 거리 | pgvector 거리 | 오차")
+print("-" * 86)
+for rank, ((c_id, c_dist), p_row) in enumerate(zip(chroma_top3, pg_top3), 1):
+    diff = abs(float(c_dist) - float(p_row["cosine_dist"]))
+    assert diff &lt; 1e-5
+    print(f" #{rank}  | {c_id:38s} | {c_dist:11.6f} | {p_row['cosine_dist']:13.6f} | {diff:.2e}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>질문: '단순 변심으로 반품할 때 기한과 개봉 시 조건이 어떻게 되나요?'
+순위 | Chroma chunk_id                        | Chroma 거리 | pgvector 거리 | 오차
+--------------------------------------------------------------------------------------
+ #1  | freshmarket_p100_guide_v2_v2.0_p1_c009 |    0.670573 |      0.670572 | 3.93e-08
+ #2  | freshmarket_p100_guide_v2_v2.0_p2_c012 |    0.725954 |      0.725954 | 1.61e-07
+ #3  | freshmarket_p100_guide_v2_v2.0_p1_c010 |    0.746189 |      0.746189 | 2.90e-08
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>P100</code> 현행판(<code>is_latest = TRUE</code>) 조건에서 두 저장소가 반환한 Top-3 청크 ID(<code>p1_c009 → p2_c012 → p1_c010</code>)가 <strong>1위부터 3위까지 100% 일치</strong>합니다! 기준 질문에서 세 순위의 최대 거리 차이는 <code>1.61e-07</code>로 허용 오차 <code>1e-5</code>보다 작습니다. 아래 네 질문은 각각 같은 벡터와 필터를 사용해 두 저장소의 Top-3 순위만 비교합니다. 정답 문서를 찾았는지 평가하려면 질문별 정답 문서와 검색 결과를 따로 대조해야 합니다.
+      </div>
+
+      <p>반품·해동·보냉백·운영시간 질문마다 모델과 최신판 필터를 지정합니다.</p>
+      <div class="code-block-header"><span>Python · 비교 질문 네 개 준비 (셀 13)</span></div>
+      <pre><code># 1) 반품·해동·보냉백·운영시간 4대 대표 질문 세트에 대해 Chroma vs pgvector Top-3 순위 전수 대조
+eval_queries = [
+    ("Q1_P100_반품", "주문 후 마음이 바뀌어 단순 변심 반품하고 싶은데 며칠 이내 가능한가요?", "P100", True),
+    ("Q2_P100_해동", "수령 알림 후 냉동 식품을 상온에 방치해 해동됐을 때 무상 반품이 되나요?", "P100", True),
+    ("Q3_B200_보냉백", "베이직 B200 등급도 다회용 알루미늄 보냉백 자동 회수를 지원하나요?", "B200", True),
+    ("Q4_P100_전체", "1588-0100 고객행복센터 평일 상담 운영 시간을 알려주세요.", "P100", False),
+]</code></pre>
+      <p>마지막 질문의 False는 구판도 검색 후보에 넣겠다는 뜻입니다.</p>
+
+      <p>최신판만 고른 경우와 모든 판본을 고른 경우의 SQL을 함수에 담습니다.</p>
+      <div class="code-block-header"><span>Python · 판본 조건별 검색 함수 (셀 14)</span></div>
+      <pre><code>def pg_ids_for_question(conn, model, latest_only, q_emb):
+    with conn.cursor() as cur:
+        if latest_only:
+            cur.execute(
+                "SELECT chunk_id FROM manual_embeddings "
+                "WHERE product_model = %s AND is_latest = TRUE "
+                "ORDER BY embedding &lt;=&gt; %s::vector LIMIT 3;",
+                (model, q_emb),
+            )
+        else:
+            cur.execute(
+                "SELECT chunk_id FROM manual_embeddings "
+                "WHERE product_model = %s "
+                "ORDER BY embedding &lt;=&gt; %s::vector LIMIT 3;",
+                (model, q_emb),
+            )
+        p_ids = [r["chunk_id"] for r in cur.fetchall()]
+    return p_ids</code></pre>
+      <p>각 호출은 검색 순서대로 청크 ID 세 개를 돌려줍니다.</p>
+
+      <p>같은 질문 벡터로 두 검색기를 호출하고 세 청크의 순서를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 네 질문의 순위 대조 (셀 15)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    <span class="code-hl" data-tip="`pgvector.psycopg.register_vector(conn)`를 호출해 파이썬 `list[float]` 배열과 PostgreSQL `vector` 컬럼 타입 사이의 자동 직렬화·역직렬화 어댑터를 등록합니다. 커넥션마다 이 등록을 빠뜨리면 벡터 바인딩이나 조회 시 문자열 파싱 오류가 발생하므로 커넥션 풀 `configure` 콜백에 넣는 것이 실무 표준입니다.">register_vector(conn)</span>
+    for label, q_str, model, latest_only in eval_queries:
+        q_emb = embeddings.embed_query(q_str)
+        where_chroma = (
+            {"$and": [{"product_model": model}, {"is_latest": True}]}
+            if latest_only
+            else {"product_model": model}
+        )
+        c_ids = chroma_col.query(
+            query_embeddings=[q_emb], n_results=3, where=where_chroma
+        )["ids"][0]
+
+        p_ids = pg_ids_for_question(conn, model, latest_only, q_emb)
+        # 2) 4개 평가 질의 모두 Top-3 chunk_id 리스트가 100% 일치하는지 단언 검증
+        assert c_ids == p_ids, f"불일치 발생: {label} -&gt; {c_ids} vs {p_ids}"
+        print(f"[{label}] Top-3 완전 일치 = {c_ids == p_ids} | 1위={p_ids[0]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[Q1_P100_반품] Top-3 완전 일치 = True | 1위=freshmarket_p100_guide_v2_v2.0_p1_c009
+[Q2_P100_해동] Top-3 완전 일치 = True | 1위=freshmarket_p100_guide_v2_v2.0_p1_c009
+[Q3_B200_보냉백] Top-3 완전 일치 = True | 1위=freshmarket_b200_guide_v2_v2.0_p1_c017
+[Q4_P100_전체] Top-3 완전 일치 = True | 1위=freshmarket_p100_guide_v1_v1.0_p3_c006
+</code></pre>
+      </div>
+      <div class="output-note">네 줄 모두 True인지 확인하세요. 마지막 질문은 구판까지 허용해 1위 ID에 v1.0이 나타납니다.</div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 Chroma 필터 표현식 (딕셔너리 중첩 문법)</div>
+          <div class="io-panel-body">
+            <pre><code>where={
+  "$and": [
+    {"product_model": "P100"},
+    {"is_latest": True}
+  ]
+}</code></pre>
+            <p style="margin-top:8px;">복합 조건이 늘어날수록 전용 <code>$and</code>·<code>$or</code> JSON 연산자를 중첩해 작성해야 합니다.</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 pgvector 표준 SQL 조건절 (직관적 관계형 필터)</div>
+          <div class="io-panel-body">
+            <pre><code>WHERE product_model = 'P100'
+  AND is_latest = TRUE
+ORDER BY embedding &lt;=&gt; %s::vector
+LIMIT 3;</code></pre>
+            <p style="margin-top:8px;">익숙한 표준 SQL <code>WHERE</code> 절을 그대로 쓰며, 결과 Top-3는 Chroma 기준선과 100% 동일합니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <h2>4. <code>pgvector</code>만의 결정적 무기 — 주문 원장(<code>orders</code>) 단일 SQL <code>JOIN</code></h2>
+      <p>
+        고객이 <em>“내 주문 건 박스 개봉했는데 반품 돼요?”</em>라고 물었을 때, 2025년 구약관(<code>v1.0</code>) 구매자와 2026년 개정약관(<code>v2.0</code>) 구매자에게 적용되는 약관이 다릅니다.
+        <code>pgvector</code>에서는 애플리케이션에서 두 번 쿼리할 필요 없이 <span class="hl-green"><code>orders</code> 테이블의 <code>product_model</code>·<code>manual_version</code>과 <code>manual_embeddings</code>를 곧바로 <code>JOIN</code></span>해 해당 고객에게 효력이 있는 판본 안에서만 가장 가까운 조항을 꺼낼 수 있습니다.
+      </p>
+
+      <p>질문을 임베딩하고 주문의 모델과 판본을 동시에 맞추는 SQL을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 판본을 연결하는 JOIN 작성 (셀 16)</span></div>
+      <pre><code># 1) 개봉 후 반품 가능 여부 질문을 임베딩 벡터로 변환
+join_q = "밀봉 포장이나 택배 박스 개봉 후 단순 변심 반품이 가능한가요?"
+join_vec = embeddings.embed_query(join_q)
+join_sql = (
+    """
+    SELECT o.order_id, o.user_id, o.product_model, o.manual_version,
+           m.chunk_id, ROUND((1 - (m.embedding &lt;=&gt; %s::vector))::numeric, 4) AS cosine_sim,
+           LEFT(REPLACE(m.content, E'\n', ' '), 68) AS snippet
+    FROM orders AS o
+    <span class="code-hl" data-tip="`orders` 원장 테이블과 `manual_embeddings` 벡터 테이블을 `product_model`·`manual_version` 복합 조건으로 **단일 SQL `JOIN`**하여 검색합니다. 애플리케이션에서 DB 조회 후 벡터 DB를 따로 부르는 2회 네트워크 왕복 없이, 한 번의 쿼리로 주문 판본과 100% 일치하는 약관 청크만 원자적으로 찾아냅니다.">JOIN manual_embeddings AS m</span>
+      <span class="code-hl" data-tip="`orders` 원장 테이블과 `manual_embeddings` 벡터 테이블을 `product_model`·`manual_version` 복합 조건으로 **단일 SQL `JOIN`**하여 검색합니다. 애플리케이션에서 DB 조회 후 벡터 DB를 따로 부르는 2회 네트워크 왕복 없이, 한 번의 쿼리로 주문 판본과 100% 일치하는 약관 청크만 원자적으로 찾아냅니다.">ON m.product_model = o.product_model</span>
+     <span class="code-hl" data-tip="`orders` 원장 테이블과 `manual_embeddings` 벡터 테이블을 `product_model`·`manual_version` 복합 조건으로 **단일 SQL `JOIN`**하여 검색합니다. 애플리케이션에서 DB 조회 후 벡터 DB를 따로 부르는 2회 네트워크 왕복 없이, 한 번의 쿼리로 주문 판본과 100% 일치하는 약관 청크만 원자적으로 찾아냅니다.">AND m.version = o.manual_version</span>
+    WHERE o.order_id = %s
+    ORDER BY m.embedding &lt;=&gt; %s::vector
+    LIMIT 1;
+    """
+)</code></pre>
+      <p>다음 셀은 주문번호만 바꾸어 같은 SQL을 두 번 실행합니다.</p>
+
+      <p>구판 주문과 개정판 주문에 대해 1위 조항과 발췌문을 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 주문별 적용 판본 확인 (셀 17)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    <span class="code-hl" data-tip="`pgvector.psycopg.register_vector(conn)`를 호출해 파이썬 `list[float]` 배열과 PostgreSQL `vector` 컬럼 타입 사이의 자동 직렬화·역직렬화 어댑터를 등록합니다. 커넥션마다 이 등록을 빠뜨리면 벡터 바인딩이나 조회 시 문자열 파싱 오류가 발생하므로 커넥션 풀 `configure` 콜백에 넣는 것이 실무 표준입니다.">register_vector(conn)</span>
+    with conn.cursor() as cur:
+        # 2) 구판 주문(v1.0)과 개정판 주문(v2.0) 각각에 대해 orders ⋈ manual_embeddings 단일 SQL JOIN 실행
+        for target_order_id in ["ORD-2025-0401", "ORD-2026-1001"]:
+            cur.execute(
+                join_sql,
+                (join_vec, target_order_id, join_vec),
+            )
+            # 3) 각 주문의 실제 적용 판본(v1.0 vs v2.0)에 해당하는 1위 이용가이드 조항과 코사인 유사도 출력
+            hit = cur.fetchone()
+            print(
+                f"[{hit['order_id']} · {hit['user_id']} · 적용판본={hit['manual_version']}] "
+                f"1위 청크={hit['chunk_id']} (유사도={hit['cosine_sim']})"
+            )
+            print(f"  발췌: {hit['snippet']}...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[ORD-2025-0401 · user_bob · 적용판본=v1.0] 1위 청크=freshmarket_p100_guide_v1_v1.0_p1_c002 (유사도=0.4809)
+  발췌: 무료 새벽배송 기준 건당 20,000원 이상 주문 시 무료 배송 미만 시 3,000원 신선도 보장 기간 수령 후 48시간 ...
+[ORD-2026-1001 · user_alice · 적용판본=v2.0] 1위 청크=freshmarket_p100_guide_v2_v2.0_p1_c010 (유사도=0.4424)
+  발췌: 이내로 연장되었습니다. 단, 외관 훼손이나 본품 개봉이 없는 미사용 일반 상품 기준이며, 외포장 택배 박스 개봉만 한 미사...
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 똑같은 질문(<em>“밀봉 포장이나 택배 박스 개봉 후 단순 변심 반품이 가능한가요?”</em>)을 던졌지만, SQL <code>JOIN</code>이 각 주문의 <code>manual_version</code> 컬럼을 자동으로 물고 들어가면서 <code>ORD-2025-0401</code>(박민준 님)에는 <strong><code>v1.0</code> 구약관 청크(<code>c002</code>)</strong>를, <code>ORD-2026-1001</code>(김서연 님)에는 <strong><code>v2.0</code> 현행 규정 청크(<code>c010</code>)</strong>를 단 한 번의 DB 왕복으로 정확히 찾아냈습니다!
+      </div>
+
+      <p>같은 결과 세 개에 거리와 1에서 거리를 뺀 값을 나란히 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 거리에서 유사도로 변환 (셀 18)</span></div>
+      <pre><code># pgvector 코사인 거리(&lt;=&gt;, 0에 가까울수록 유사)와 코사인 유사도(1 - 거리, 1에 가까울수록 유사) 변환 관계 확인
+with get_schema_conn(SCHEMA_NAME) as conn:
+    register_vector(conn)
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT chunk_id,
+                   ROUND((embedding &lt;=&gt; %s::vector)::numeric, 4) AS cosine_distance,
+                   ROUND((1 - (embedding &lt;=&gt; %s::vector))::numeric, 4) AS cosine_similarity
+            FROM manual_embeddings
+            <span class="code-hl" data-tip="표준 SQL `WHERE` 절로 `product_model='P100'`이면서 최신 판본(`is_latest=TRUE`)인 청크만 정확히 필터링합니다. 별도 전용 필터 DSL(`$and` 중첩 딕셔너리 등)을 배울 필요 없이 익숙한 관계형 SQL 조건식과 인덱스를 그대로 결합할 수 있습니다.">WHERE product_model = 'P100' AND is_latest = TRUE</span>
+            ORDER BY embedding &lt;=&gt; %s::vector ASC
+            LIMIT 3;
+            """,
+            (query_vec, query_vec, query_vec),
+        )
+        for idx, row in enumerate(cur.fetchall(), 1):
+            print(
+                f"  #{idx} | {row['chunk_id']} | 거리(작을수록 가까움)={row['cosine_distance']} "
+                f"| 유사도(클수록 가까움)={row['cosine_similarity']}"
+            )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  #1 | freshmarket_p100_guide_v2_v2.0_p1_c009 | 거리(작을수록 가까움)=0.6706 | 유사도(클수록 가까움)=0.3294
+  #2 | freshmarket_p100_guide_v2_v2.0_p2_c012 | 거리(작을수록 가까움)=0.7260 | 유사도(클수록 가까움)=0.2740
+  #3 | freshmarket_p100_guide_v2_v2.0_p1_c010 | 거리(작을수록 가까움)=0.7462 | 유사도(클수록 가까움)=0.2538
+</code></pre>
+      </div>
+      <div class="output-note">1위의 0.6706과 0.3294를 더하면 1입니다. 아래로 갈수록 거리는 커지고 유사도는 작아집니다.</div>
+
+      <p>모델·최신판·반환 개수를 정해 Chroma에서 검색하고 현재 조건을 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 실험 필터로 Chroma 검색 (셀 19)</span></div>
+      <pre><code># === 학생 실험 파라미터 ===
+TARGET_MODEL = "B200"
+ONLY_LATEST = True
+TOP_K = 3
+CUSTOM_QUERY = "다회용 알루미늄 보냉백을 문 앞에 두면 자동 회수되나요?"
+
+# [실습 미션] 모델·최신판본 필터·TOP_K를 자유롭게 바꿔 Chroma와 pgvector 검색 결과 일치를 실험해 보세요.
+exp_vec = embeddings.embed_query(CUSTOM_QUERY)
+exp_where = (
+    {"$and": [{"product_model": TARGET_MODEL}, {"is_latest": True}]}
+    if ONLY_LATEST
+    else {"product_model": TARGET_MODEL}
+)
+exp_chroma = chroma_col.query(
+    query_embeddings=[exp_vec], n_results=TOP_K, where=exp_where
+)["ids"][0]
+print(f"[실험 조건] model={TARGET_MODEL}, only_latest={ONLY_LATEST}, k={TOP_K}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[실험 조건] model=B200, only_latest=True, k=3
+</code></pre>
+      </div>
+      <div class="output-note">B200, True, 3은 방금 실행한 검색의 조건입니다. 값을 바꾸면 이 셀부터 다시 실행하세요.</div>
+
+      <p>앞의 조건으로 SQL을 실행한 뒤 청크 목록을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 같은 필터로 pgvector 검산 (셀 20)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    register_vector(conn)
+    with conn.cursor() as cur:
+        sql = (
+            "SELECT chunk_id, version, ROUND((embedding &lt;=&gt; %s::vector)::numeric, 4) AS dist "
+            "FROM manual_embeddings WHERE product_model = %s "
+            + ("AND is_latest = TRUE " if ONLY_LATEST else "")
+            + "ORDER BY embedding &lt;=&gt; %s::vector LIMIT %s;"
+        )
+        cur.execute(sql, (exp_vec, TARGET_MODEL, exp_vec, TOP_K))
+        exp_pg = cur.fetchall()
+print(f"[일치 검증] Chroma == pgvector -&gt; {exp_chroma == [r['chunk_id'] for r in exp_pg]}")
+for idx, r in enumerate(exp_pg, 1):
+    print(f"  #{idx} | {r['chunk_id']} (판본={r['version']}, 거리={r['dist']})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[일치 검증] Chroma == pgvector -&gt; True
+  #1 | freshmarket_b200_guide_v2_v2.0_p1_c018 (판본=v2.0, 거리=0.5934)
+  #2 | freshmarket_b200_guide_v2_v2.0_p1_c016 (판본=v2.0, 거리=0.5948)
+  #3 | freshmarket_b200_guide_v2_v2.0_p1_c017 (판본=v2.0, 거리=0.5961)
+</code></pre>
+      </div>
+      <div class="output-note">True는 반환된 ID와 순서가 같다는 뜻입니다. 기본 설정에서는 B200 최신판 세 건이 거리 오름차순으로 나옵니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong><code>ORDER BY embedding &lt;=&gt; %s::vector DESC</code>로 거꾸로 정렬하기</strong>: <span class="hl-red"><code>&lt;=&gt;</code>는 거리를 뜻하므로 <code>DESC</code>를 붙이면 질문과 가장 동떨어진 엉뚱한 문단이 1등으로 뽑힙니다!</span> 기본값인 오름차순(<code>ASC</code>)을 유지하고, <code>0~1</code> 유사도 점수가 필요할 때만 <code>SELECT 1 - (embedding &lt;=&gt; %s::vector) AS similarity</code>로 변환해 표시하세요.</li>
+          <li><strong>커넥션에 <code>register_vector(conn)</code> 등록을 빠뜨리기</strong>: 등록 없이 Python 리스트를 그대로 바인딩하면 PostgreSQL이 일반 배열(<code>numeric[]</code>)로 오인해 <code>operator does not exist</code> 타입 오류를 발생시킵니다.</li>
+          <li><strong>임베딩 모델을 바꿨는데 <code>vector(1536)</code> 차원을 그대로 두기</strong>: <code>text-embedding-3-large</code>(기본 3,072차원) 등으로 모델을 변경할 때는 테이블 컬럼 차원 또는 API <code>dimensions</code> 파라미터를 반드시 함께 맞춰야 합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-09/01_pgvector_migration_and_chroma_comparison.ipynb</code>를 열고 셀 19에서 값을 바꾼 뒤 셀 20까지 실행하여 다음을 직접 수행해 보세요.
+        </p>
+        <ol>
+          <li><code>TARGET_MODEL = "B200"</code>과 <code>"P100"</code>을 번갈아 넣고 다회용 알루미늄 보냉백 자동 회수·무료 배송 기준 관련 질문을 던져 두 저장소의 Top-3가 계속 100% 일치하는지 확인해 보세요.</li>
+          <li><code>ONLY_LATEST = False</code>로 바꿨을 때 <code>P100</code>의 구약관(<code>v1.0</code>)과 개정약관(<code>v2.0</code>) 청크가 함께 후보에 올라오는 순위 변화를 관찰해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

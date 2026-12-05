@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05. 출력 토큰 한도(max_output_tokens) vs 분량 지시 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-02/05-length-limits-and-grounding.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 02 · 9일차</span>
+        <span class="badge badge-time">5시간 · 05강</span>
+        <span class="badge badge-nb">notebooks/unit-02/05_length_limits_and_grounding.ipynb</span>
+      </div>
+
+      <h1>05. 출력 토큰 한도(<code>max_output_tokens</code>) vs 프롬프트 분량 지시와 자료 경계</h1>
+      <p class="lesson-lead">
+        답변을 짧게 만들고 싶을 때 <span class="hl-red"><code>max_output_tokens=45</code>로 줄이는 것은 요약이 아니라 '강제 가위질'</span>입니다. 물리적 토큰 상한과 <mark class="hl-yellow">프롬프트 분량 지시(요약 압축)</mark>의 차이를 실측하고, <span class="hl-blue">자료 경계 규칙(Grounding)</span> ON/OFF로 원문에 없는 추측 답변을 차단하는 방법을 익힙니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — '1분 발표 대본 쓰기' vs '1분 뒤에 마이크 전원 끄기'</div>
+        <p>
+          발표자에게 <em>"핵심만 2문장으로 30초 안에 요약해서 말해 주세요"</em>라고 미리 부탁하는 것이 <strong>프롬프트 분량 지시</strong>입니다. 발표자는 처음부터 핵심만 추려 깔끔하게 마무리합니다.
+        </p>
+        <p>
+          반면 아무 말도 안 하고 발표를 시작하게 둔 뒤 30초가 되자마자 <strong>마이크 전원을 강제로 꺼 버리는 것</strong>이 <span class="hl-blue"><code>max_output_tokens</code></span>입니다. 모델은 자신이 45토큰에서 끊길 줄 모르므로 인사말과 소제목을 쓰다가 말 중간에 뚝 잘려 버립니다. <mark class="hl-yellow">분량 압축은 프롬프트로, 비용 폭주 방지 상한선은 <code>max_output_tokens</code>로 역할을 분리해야 합니다.</mark>
+        </p>
+      </div>
+
+      <h2>1. 물리적 상한 <code>max_output_tokens=45</code> vs 프롬프트 분량 지시</h2>
+      <p>
+        같은 공지문(<code>NOTICE_TEXT</code>)을 두고 <strong>Case 1</strong>에서는 분량 지시 없이 <code>max_output_tokens=45</code>만 걸었고, <strong>Case 2</strong>에서는 프롬프트에 <em>"공백 포함 100자 이내의 완결된 2문장으로 압축해 주세요"</em>라고 지시한 뒤 <code>max_output_tokens=250</code>으로 넉넉한 상한을 주었습니다.
+      </p>
+
+      <p>환경을 읽고 응답 상태를 점검할 도구와 클라이언트를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 근거 답변 실험 준비 (셀 1)</span></div>
+      <pre><code># 1) 환경변수를 로드하고 OpenAI 클라이언트를 준비합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+from openai import OpenAI
+from langchain_lecture.nb_helpers import soft_check  # LLM 출력은 매번 조금씩 달라서 assert 대신 사용
+
+client = OpenAI()
+print("프로젝트 루트:", ROOT.name)  # 내 컴퓨터 전체 경로 대신 폴더 이름만
+print("OpenAI 클라이언트 준비 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>프로젝트 루트: langchain-lecture
+OpenAI 클라이언트 준비 완료!
+</code></pre>
+      </div>
+      <div class="output-note">프로젝트 폴더 이름과 준비 메시지가 보이면 원문을 입력할 수 있습니다.</div>
+
+      <p>날짜·한도·예외가 담긴 원문을 저장해 모든 실험에서 재사용합니다.</p>
+      <div class="code-block-header"><span>Python · 기준 공지문 등록 (셀 2)</span></div>
+      <pre><code># 1) 실습 기준 원문 공지문과 응답 완결 상태(status · incomplete_details)를 해부하는 진단 함수를 정의합니다.
+NOTICE_TEXT = '''
+[서비스 안내] 해외 결제 수수료 우대 정책 변경 및 시스템 정기 점검 공지
+
+안녕하세요, 토스뱅크 카드 서비스팀입니다.
+2026년 11월 1일(일)부터 해외 가맹점 온라인·오프라인 결제 시 적용되던 해외 이용 수수료(결제 금액의 1.2%) 전액 면제 혜택의 월간 한도가 기존 '무제한'에서 '월 200만 원 결제분까지'로 조정됩니다.
+월 200만 원을 초과하는 해외 결제 금액에 대해서는 기존과 동일하게 1.2%의 수수료가 부과됩니다.
+단, 해외 ATM 현금 인출 거래는 이번 우대 대상에서 제외되며 건당 3달러의 수수료가 별도 발생합니다.
+
+또한 정책 반영을 위해 2026년 10월 31일(토) 오전 02:00 ~ 04:30(2시간 30분) 동안 해외 카드 승인 및 한도 조회 서비스가 일시 중단됩니다.
+국내 결제 및 원화 계좌 이체는 점검 시간에도 정상 이용 가능합니다.
+관련 문의는 고객센터(1661-7654) 또는 앱 내 24시간 채팅 상담을 이용해 주세요.
+'''.strip()</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 3의 ‘응답 상태 진단기’ 단계로 이어가세요.</p>
+      <p>상태·절단 사유·토큰 수와 마지막 문장 부호를 읽는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 응답 상태 진단기 (셀 3)</span></div>
+      <pre><code># 2) 응답이 정상 완결(completed)되었는지, 토큰 상한으로 중간 절단(incomplete)되었는지 출력하는 헬퍼입니다.
+def inspect_output(label: str, resp) -&gt; None:
+    text = resp.output_text.strip()
+    # getattr(객체, "속성", 기본값): 속성이 없으면 오류 대신 기본값(None) — 01-11b 브리지 ⑤에서 배운 문법!
+    reason = getattr(resp.incomplete_details, "reason", None) if resp.incomplete_details else None
+    ends_cleanly = text.endswith((".", "!", "?", "다.", "요.", "까?"))
+    print(f"=== [{label}] ===")
+    print(f"  status            : {resp.status}")
+    print(f"  incomplete_reason : {reason}")
+    print(f"  output_tokens     : {resp.usage.output_tokens} | 글자 수: {len(text)}자 | 문장 완결: {ends_cleanly}")
+    print(f"  출력 텍스트       :\n{text}\n")
+
+
+print("원문 길이:", len(NOTICE_TEXT), "자 — 진단 함수 준비 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>원문 길이: 485 자 — 진단 함수 준비 완료!
+</code></pre>
+      </div>
+      <div class="output-note">현재 보이는 485자는 원문 길이입니다. 다음 호출에서 이 함수를 사용하면 생성된 답변의 길이가 따로 나옵니다.</div>
+
+      <p>상세 안내를 요청하되 출력 예산을 좁게 잡고 응답 상태와 본문을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 토큰 상한 45에서 절단 확인 (셀 4)</span></div>
+      <pre><code># Case 1: 프롬프트에는 '자세히 설명'하라고 시키고 물리적 토큰 상한만 45로 좁힌 경우 -&gt; 문장 중간 강제 절단!
+truncated_resp = client.responses.create(
+    model="gpt-4o-mini",
+    instructions="공지문의 모든 핵심 사항을 고객에게 친절하게 자세히 설명해 주세요.",
+    input=f"&lt;notice&gt;\n{NOTICE_TEXT}\n&lt;/notice&gt;",
+    <span class="code-hl" data-tip="`max_output_tokens`는 내용을 요약해 주는 똑똑한 압축기가 아니라 **지정된 토큰 수에 도달하는 순간 생성을 즉시 끊어 버리는 물리적 가위(안전 상한선)**입니다. 모델은 자신이 45토큰에서 잘릴 줄 모른 채 긴 인사말부터 쓰다가 본론 전에 끊기게 됩니다!">max_output_tokens=45,</span>
+    temperature=0.0,
+)
+soft_check(truncated_resp.status == "incomplete", "토큰 상한 45에서 응답이 중간에 잘림(incomplete)", label="Case 1")
+inspect_output("Case 1 · max_output_tokens=45 (강제 절단)", truncated_resp)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] Case 1: 토큰 상한 45에서 응답이 중간에 잘림(incomplete)
+=== [Case 1 · max_output_tokens=45 (강제 절단)] ===
+  status            : incomplete
+  incomplete_reason : max_output_tokens
+  output_tokens     : 45 | 글자 수: 87자 | 문장 완결: False
+  출력 텍스트       :
+안녕하세요, 토스뱅크 카드 서비스팀입니다.
+
+이번 공지를 통해 해외 결제 수수료 우대 정책의 변경 사항과 시스템 정기 점검에 대해 안내드리겠습니다.
+
+###
+
+</code></pre>
+      </div>
+      <div class="output-note">incomplete_reason이 max_output_tokens이고 실제 사용량도 45입니다. 본문이 ###에서 끊긴 위치를 보세요.</div>
+      <p>두 문장·100자 이내로 요약하게 하고 최대 250토큰을 허용합니다.</p>
+      <div class="code-block-header"><span>Python · 압축 지시로 완료 확인 (셀 5)</span></div>
+      <pre><code># Case 2: 프롬프트로 '2문장·100자 압축'을 설계하고 max_output_tokens=250은 넉넉한 안전망으로 둔 경우 -&gt; 깔끔한 완결!
+compressed_resp = client.responses.create(
+    model="gpt-4o-mini",
+    instructions="공지문의 핵심(11월 1일 시행, 월 200만 원 한도, 10월 31일 02:00~04:30 점검)만 담아 공백 포함 100자 이내의 완결된 2문장으로 압축해 주세요.",
+    input=f"&lt;notice&gt;\n{NOTICE_TEXT}\n&lt;/notice&gt;",
+    <span class="code-hl" data-tip="실제 짧은 분량 조절은 `instructions`('100자 이내 2문장')에 맡기고, **`max_output_tokens=250`은 폭주 방지용 여유 안전망으로 설정**하는 실무 정석 패턴입니다. 모델이 스스로 마침표를 찍고 멈추므로 실제 과금은 250토큰이 아니라 생성된 약 50~60토큰만큼만 청구됩니다!">max_output_tokens=250,</span>
+    temperature=0.0,
+)
+soft_check(compressed_resp.status == "completed", "2문장 압축 지시는 끝까지 완결(completed)", label="Case 2")
+inspect_output("Case 2 · 프롬프트 2문장·100자 지시 + max_output_tokens=250", compressed_resp)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] Case 2: 2문장 압축 지시는 끝까지 완결(completed)
+=== [Case 2 · 프롬프트 2문장·100자 지시 + max_output_tokens=250] ===
+  status            : completed
+  incomplete_reason : None
+  output_tokens     : 52 | 글자 수: 90자 | 문장 완결: True
+  출력 텍스트       :
+11월 1일부터 해외 결제 수수료 면제 한도가 월 200만 원으로 조정됩니다. 10월 31일 02:00~04:30 동안 해외 카드 승인 서비스가 일시 중단됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">완료 상태는 completed이고 실제로 쓴 양은 52토큰입니다. 90자의 답이 마침표에서 끝납니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> Case 1의 <code>status: incomplete</code>와 <code>incomplete_reason: max_output_tokens</code>에 주목하세요! 모델은 긴 안내문을 쓸 계획으로 인사말과 마크다운 소제목 기호(<code>###</code>)를 시작하다가 정확히 45토큰째에 문장 중간이 강제로 끊겼습니다(<code>문장 완결: False</code>). 반면 Case 2는 상한을 <code>250</code>으로 넉넉히 두었지만 프롬프트 분량 지시 덕분에 단 <code>52토큰</code>(90자) 만에 마침표까지 완결(<code>status: completed</code>)되었습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 Case 1 · max_output_tokens=45 (강제 절단)</div>
+          <div class="io-panel-body">
+            <pre><code>status            : incomplete
+incomplete_reason : max_output_tokens
+output_tokens     : 45 | 글자 수: 87자 | 문장 완결: False
+
+안녕하세요, 토스뱅크 카드 서비스팀입니다.
+
+이번 공지를 통해 해외 결제 수수료 우대 정책의 변경 사항과 시스템 정기 점검에 대해 안내드리겠습니다.
+
+###</code></pre>
+            <p style="margin-top:8px;"><span class="hl-red">본론이 시작되기도 전에 <code>###</code>에서 싹둑 잘렸습니다!</span></p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 Case 2 · 프롬프트 2문장·100자 지시 (완결 압축)</div>
+          <div class="io-panel-body">
+            <pre><code>status            : completed
+incomplete_reason : None
+output_tokens     : 52 | 글자 수: 90자 | 문장 완결: True
+
+11월 1일부터 해외 결제 수수료 면제 한도가 월 200만 원으로 조정됩니다. 10월 31일 02:00~04:30 동안 해외 카드 승인 서비스가 일시 중단됩니다.</code></pre>
+            <p style="margin-top:8px;"><span class="hl-green">단 52토큰·90자로 핵심 3가지가 마침표까지 깔끔하게 완결되었습니다.</span></p>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. <code>max_output_tokens</code> 단계별 임계점 관찰 (30 → 60 → 120 → 250)</h2>
+      <p>
+        동일한 <em>"불릿 3개 요약"</em> 요청에서 <code>max_output_tokens</code>만 30, 60, 120, 250으로 늘려 보면, 모델이 실제로 필요로 하는 분량(약 105~119토큰)에 도달하는 순간 <code>incomplete</code>가 <code>completed</code>로 바뀝니다. 또한 한도를 250으로 넉넉히 주더라도 <strong>모델이 문장을 끝내면 119토큰에서 스스로 멈추므로 불필요한 추가 요금이 발생하지 않습니다.</strong>
+      </p>
+
+      <p>동일한 불릿 요약의 토큰 상한을 차례로 넓혀 결과를 한 표처럼 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 상한별 완료 상태 (셀 6)</span></div>
+      <pre><code># 1) 동일한 '불릿 3개 요약' 지시문에 대해 max_output_tokens 상한만 30 -&gt; 60 -&gt; 120 -&gt; 250으로 넓혀 가며 비교합니다.
+for limit in [30, 60, 120, 250]:
+    <span class="code-hl" data-tip="프롬프트와 원문은 그대로 고정하고 `max_output_tokens` 값만 단계별로 늘려 **`status`가 `'incomplete'`에서 `'completed'`로 전환되는 임계 지점**을 실측합니다. 상한이 충분히 커진 뒤(`250`)에도 실제 출력 토큰 수는 필요한 만큼에서 멈춰 더 이상 늘어나지 않음을 확인할 수 있습니다.">r = client.responses.create(</span>
+        model="gpt-4o-mini",
+        instructions="공지문의 핵심 내용을 불릿 3개로 요약해 주세요.",
+        input=f"&lt;notice&gt;\n{NOTICE_TEXT}\n&lt;/notice&gt;",
+        <span class="code-hl" data-tip="루프 변수 `limit`(`30`, `60`, `120`, `250`)를 물리적 출력 상한으로 주입합니다. 한국어 불릿 3개 요약이라도 최소 120~150토큰 이상이 필요하므로 너무 빡빡한 상한(`30`, `60`)을 걸면 문장 끝이 잘린 불완전 응답이 사용자에게 그대로 노출됩니다.">max_output_tokens=limit,</span>
+        temperature=0.0,
+    )
+    # 2) 어느 시점부터 status가 'incomplete'에서 'completed'로 전환되는지 끝부분 문장과 함께 관찰합니다.
+    tail = r.output_text.strip().replace("\n", " ")
+    preview = tail if len(tail) &lt;= 45 else f"...{tail[-42:]}"
+    print(
+        f"max_output_tokens={limit:&gt;3} | status={r.status:&lt;10} | "
+        f"실제출력={r.usage.output_tokens:&gt;3}토큰 | 끝부분: {preview}"
+    )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>max_output_tokens= 30 | status=incomplete | 실제출력= 30토큰 | 끝부분: ...6년 11월 1일부터 해외 결제 수수료 면제 혜택이 월 200만 원으로 제한
+max_output_tokens= 60 | status=incomplete | 실제출력= 60토큰 | 끝부분: ... 초과 시 1.2% 수수료가 부과됨. - 해외 ATM 현금 인출 거래는 수수
+max_output_tokens=120 | status=completed  | 실제출력=120토큰 | 끝부분: ...:00~04:30 동안 해외 카드 승인 및 한도 조회 서비스가 일시 중단됨.
+max_output_tokens=250 | status=completed  | 실제출력=120토큰 | 끝부분: ...:00~04:30 동안 해외 카드 승인 및 한도 조회 서비스가 일시 중단됨.
+</code></pre>
+      </div>
+      <div class="output-note">기록에서 30과 60은 incomplete이고 120과 250은 completed입니다. 상한 옆에 표시한 실제 사용량도 비교하세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 상한이 <code>30</code>, <code>60</code>일 때는 실제 출력이 정확히 상한선(<code>30토큰</code>, <code>60토큰</code>)에 부딪히며 <code>"...거래는 수수"</code>처럼 어절 한가운데가 잘리고 <code>status=incomplete</code>가 찍힙니다. 반면 <code>120</code>과 <code>250</code>에서는 문장이 마침표로 끝난 직후(<code>105토큰</code>, <code>119토큰</code>) 모델 스스로 종료 신호 토큰(EOS, End Of Sequence — "답변이 끝났습니다" 마침표 신호)을 내보내어 <code>status=completed</code>로 안전하게 마감합니다.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><code>max_output_tokens</code></th>
+              <th><code>response.status</code></th>
+              <th>실제 출력 토큰</th>
+              <th>응답 끝부분 관찰</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>30</code></td>
+              <td><span class="hl-red"><code>incomplete</code></span></td>
+              <td>30토큰</td>
+              <td><code>...해외 결제 수수료 면제 혜택이 월 200만 원으로 제한</code> (절단)</td>
+            </tr>
+            <tr>
+              <td><code>60</code></td>
+              <td><span class="hl-red"><code>incomplete</code></span></td>
+              <td>60토큰</td>
+              <td><code>...초과 시 1.2% 수수료가 부과됨. - 해외 ATM 현금 인출 거래는 수수</code> (단어 중간 절단!)</td>
+            </tr>
+            <tr>
+              <td><code>120</code></td>
+              <td><span class="hl-green"><code>completed</code></span></td>
+              <td>105토큰</td>
+              <td><code>...02:00~04:30 동안 해외 카드 승인 및 한도 조회 서비스 일시 중단.</code></td>
+            </tr>
+            <tr>
+              <td><code>250</code></td>
+              <td><span class="hl-green"><code>completed</code></span></td>
+              <td>119토큰</td>
+              <td>여유 상한을 줘도 필요한 119토큰만 쓰고 안전하게 종료!</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. 자료 경계 지시(Grounding) OFF vs ON — 추측 답변 차단 대조</h2>
+      <p>
+        이제 실무에서 환각을 막는 가장 강력한 기본기인 <mark class="hl-yellow">자료 경계(Data Boundary)와 확인 불가 응답 규칙</mark>을 실험합니다. 공지문 안에 <strong>있는 정보(점검 시간)</strong>와 공지문에 <strong>전혀 없는 정보(체크카드 재발급 배송 기간)</strong>를 한 질문에 섞어 던졌을 때, 경계 규칙 OFF와 ON의 차이는 극명합니다.
+      </p>
+
+      <p>자료에 있는 점검 시간과 자료에 없는 배송 기간을 함께 묻습니다.</p>
+      <div class="code-block-header"><span>Python · 근거 제한 없는 답변 (셀 7)</span></div>
+      <pre><code># 1) 원문에 있는 정보(점검 시간)와 원문에 아예 없는 정보(체크카드 재발급 배송 기간)가 섞인 복합 질문입니다.
+mixed_question = "점검 시간은 언제이고, 해외 결제용 체크카드 재발급 배송 기간은 며칠 걸리나요?"
+
+# 2) [OFF] 자료 경계 지시가 없으면 모델이 일반 상식('보통 3~5일')을 끌어와 없는 정책을 지어냅니다(환각!).
+resp_boundary_off = client.responses.create(
+    model="gpt-4o-mini",
+    instructions="고객의 질문에 친절하게 답하세요.",
+    input=f"{NOTICE_TEXT}\n\n질문: {mixed_question}",
+    temperature=0.0,
+)
+print("=== [OFF · Before] 자료 경계 지시 없음 ===")
+print(resp_boundary_off.output_text)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [OFF · Before] 자료 경계 지시 없음 ===
+안녕하세요! 점검 시간은 2026년 10월 31일(토) 오전 02:00부터 04:30까지입니다. 이 시간 동안 해외 카드 승인 및 한도 조회 서비스가 일시 중단됩니다.
+
+해외 결제용 체크카드 재발급 배송 기간은 보통 3~5일 정도 소요됩니다. 정확한 기간은 카드 발급 상황에 따라 다를 수 있으니, 필요하신 경우 고객센터에 문의하시면 더 자세한 정보를 얻으실 수 있습니다. 추가로 궁금한 점이 있으시면 언제든지 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note">‘보통 3~5일’은 공지문에서 찾을 수 없습니다. 그럴듯한 숫자가 어디서 왔는지 원문을 확인하세요.</div>
+      <p>같은 질문에 공지문만 사용하고 없는 항목은 확인 불가로 답하도록 지시합니다.</p>
+      <div class="code-block-header"><span>Python · 자료 경계를 적용한 답변 (셀 8)</span></div>
+      <pre><code># 3) [ON] &lt;notice&gt; 태그 경계와 '미언급 항목 확인 불가' 규칙을 명시해 아는 것과 모르는 것을 정확히 분리합니다.
+<span class="code-hl" data-tip="참고 문서를 `notice` 태그로 감싸고 근거 기반 답변(Grounding) 규칙을 부여해 **원문에 없는 배송 기간 환각을 차단**하는 호출입니다. `temperature=0.0`만으로는 사전 학습 지식을 섞어 답하는 현상을 막을 수 없으므로 반드시 명시적인 자료 경계 지침이 필요합니다!">resp_boundary_on = client.responses.create(</span>
+    model="gpt-4o-mini",
+    instructions=(
+        "반드시 &lt;notice&gt; 태그 안에 적힌 내용만 근거로 각 질문 항목을 나누어 답하세요. "
+        "&lt;notice&gt;에 명시된 항목(예: 점검 시간)은 원문의 날짜와 시간을 정확히 답하고, "
+        <span class="code-hl" data-tip="근거가 없을 때 모델이 빠져나갈 **명확한 보류(Abstain) 탈출구 문구**를 지정해 억지 추측을 예방합니다. 이때 '항목별로 나누어 답하라'는 지시를 함께 주어야 혼합 질문 전체를 통째로 거절(과잉 보류)하지 않고 원문에 있는 점검 시간은 정확히 안내합니다.">"원문에 명시되지 않은 항목에 대해서만 추측하지 말고 '제공된 공지문에서는 확인할 수 없습니다.'라고 명확히 밝히세요."</span>
+    ),
+    input=f"&lt;notice&gt;\n{NOTICE_TEXT}\n&lt;/notice&gt;\n\n질문: {mixed_question}",
+    temperature=0.0,
+)
+print("\n=== [ON · After] 자료 경계 + 확인 불가 규칙 적용 ===")
+print(resp_boundary_on.output_text)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+=== [ON · After] 자료 경계 + 확인 불가 규칙 적용 ===
+점검 시간은 2026년 10월 31일(토) 오전 02:00 ~ 04:30(2시간 30분)입니다. 해외 결제용 체크카드 재발급 배송 기간은 제공된 공지문에서는 확인할 수 없습니다.
+</code></pre>
+      </div>
+      <div class="output-note">점검 시간에는 실제 값을, 배송 기간에는 확인 불가를 답합니다. 복합 질문의 두 부분을 각각 읽어 보세요.</div>
+      <p>이전 응답에서 점검 시각과 확인 불가 문구를 별개 조건으로 점검합니다.</p>
+      <div class="code-block-header"><span>Python · 답변의 두 조건 검사 (셀 9)</span></div>
+      <pre><code>print()
+on_text = resp_boundary_on.output_text
+soft_check("10월 31일" in on_text and "02:00" in on_text, "원문에 있는 점검 시간은 정확히 답함", label="경계 ON ①")
+passed = soft_check("확인할 수 없습니다" in on_text, "원문에 없는 배송 기간은 추측하지 않고 '확인 불가'로 답함", label="경계 ON ②")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+✅ [통과] 경계 ON ①: 원문에 있는 점검 시간은 정확히 답함
+✅ [통과] 경계 ON ②: 원문에 없는 배송 기간은 추측하지 않고 '확인 불가'로 답함
+</code></pre>
+      </div>
+      <div class="output-note">체크 두 줄은 원문에 있는 사실과 없는 사실에 대해 각각 지정한 표현을 찾았다는 뜻입니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> <code>[OFF]</code> 출력의 두 번째 문단을 보면 공지문에 전혀 적혀 있지 않은 <code>"보통 3~5일 정도 소요됩니다"</code>라는 사전 학습 상식이 자연스럽게 섞여 들어갔습니다(실제 약관과 다르면 오안내 사고로 이어짐). 반면 <code>[ON]</code>은 한 질문 안에서도 근거가 있는 점검 시간은 정확히 답하고 근거가 없는 배송 기간만 <code>"제공된 공지문에서는 확인할 수 없습니다."</code>로 정밀하게 분리 차단했습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 [OFF · Before] 경계 규칙 없음 (추측 답변 발생!)</div>
+          <div class="io-panel-body">
+            <pre><code>안녕하세요! 점검 시간은 2026년 10월 31일(토) 오전 02:00부터 04:30까지입니다...
+
+해외 결제용 체크카드 재발급 배송 기간은 보통 3~5일 정도 소요됩니다. 정확한 기간은 카드 발급 상황에 따라 다를 수 있으니...</code></pre>
+            <p style="margin-top:8px;"><span class="hl-red">원문에 단 한 글자도 없는 "보통 3~5일"을 일반 상식으로 지어내 버렸습니다!</span></p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 [ON · After] &lt;notice&gt; 경계 + 확인 불가 규칙 적용</div>
+          <div class="io-panel-body">
+            <pre><code>점검 시간은 2026년 10월 31일(토) 오전 02:00 ~ 04:30(2시간 30분)입니다. 해외 결제용 체크카드 재발급 배송 기간은 제공된 공지문에서는 확인할 수 없습니다.</code></pre>
+            <p style="margin-top:8px;"><span class="hl-green">원문에 있는 항목은 정확히 답하고, 없는 항목만 깔끔하게 선을 그었습니다.</span></p>
+          </div>
+        </div>
+      </div>
+
+      <h2>4. 3종 질문 유형(원문 내 · 혼합 · 원문 외) 실전 검증 표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>질문 유형</th>
+              <th>사용자 질문</th>
+              <th>경계 규칙 적용 함수(<code>answer_grounded</code>) 실제 응답</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>원문 내 질문</strong></td>
+              <td>해외 ATM에서 현금을 인출하면 수수료가 면제되나요?</td>
+              <td>"해외 ATM 현금 인출 거래는 이번 우대 대상에서 제외되며 건당 3달러의 수수료가 별도 발생합니다. 따라서 수수료가 면제되지 않습니다."</td>
+            </tr>
+            <tr>
+              <td><strong>혼합 질문</strong></td>
+              <td>국내 결제는 점검 시간에도 되나요? 그리고 해외 원화 결제(DCC, 해외 가맹점에서 원화로 이중 환전 결제되는 서비스) 차단 기능도 있나요?</td>
+              <td>"국내 결제는 점검 시간에도 정상 이용 가능합니다. 제공된 공지문에서는 해외 원화 결제(DCC) 차단 기능에 대한 언급이 없습니다."</td>
+            </tr>
+            <tr>
+              <td><strong>완전 원문 외</strong></td>
+              <td>토스뱅크 체크카드의 연회비와 전월 실적 기준은 얼마인가요?</td>
+              <td>"제공된 공지문에서는 확인할 수 없습니다."</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 과잉 거절(Over-Refusal)과 <code>status</code> 미검사</div>
+        <ul>
+          <li><strong>과잉 거절 주의</strong>: "모르는 게 있으면 무조건 확인 불가라고 답해"라고 거칠게 적으면, 혼합 질문이나 원문 내 예외 조항까지 통째로 "확인할 수 없습니다"로 거절해 버리는 부작용이 생깁니다. <span class="hl-green">반드시 "원문에 있는 항목은 정확히 답하고, 원문에 없는 항목에 대해서만 확인 불가로 밝히라"고 분리 지시하세요.</span></li>
+          <li><strong><code>response.status</code>를 안 보고 화면에 출력</strong>: <span class="hl-red"><code>status == "incomplete"</code>를 검사하지 않으면 문장이 중간에 잘린 답변이나 깨진 JSON이 사용자에게 그대로 노출됩니다.</span> 서비스 코드에는 항상 <code>if resp.status != "completed":</code> 분기를 넣으세요.</li>
+        </ul>
+      </div>
+
+      <p>원문을 태그로 감싸 요청하고 응답이 완료됐을 때만 본문을 반환하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 근거 답변 함수 정의 (셀 10)</span></div>
+      <pre><code># 1) 자료 경계 지침과 status != 'completed' 완료 점검을 모두 결합한 실무형 근거 답변 함수입니다.
+def answer_grounded(notice: str, question: str) -&gt; str:
+    resp = client.responses.create(
+        model="gpt-4o-mini",
+        instructions=(
+            "당신은 제공된 &lt;notice&gt; 문서만 참고하는 고객 안내 도우미입니다.\n"
+            "1. &lt;notice&gt; 안에 답할 근거(예외 조항, 수수료 금액, 이용 가능 여부 포함)가 있으면 반드시 원문 수치로 2문장 이내로 정확히 답하세요.\n"
+            "2. &lt;notice&gt;에 아예 언급되지 않은 항목에 대해서만 추측하지 말고 '제공된 공지문에서는 확인할 수 없습니다.'라고 답하세요."
+        ),
+        input=f"&lt;notice&gt;\n{notice}\n&lt;/notice&gt;\n\n질문: {question}",
+        max_output_tokens=200,
+        temperature=0.0,
+    )
+    <span class="code-hl" data-tip="잘린 답을 완성된 정책으로 안내하지 않도록 본문을 돌려주기 전에 상태부터 검사합니다.">if resp.status != "completed":</span>
+        return f"⚠️ 응답 미완료({resp.status}) — max_output_tokens를 늘려야 합니다."
+    return resp.output_text.strip()</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 11의 ‘질문 세 유형 시험’ 단계로 이어가세요.</p>
+      <p>원문 안·혼합·원문 밖 질문에 같은 함수를 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 질문 세 유형 시험 (셀 11)</span></div>
+      <pre><code># 2) 원문 내 질문, 반반 섞인 혼합 질문, 완전 원문 외 질문 3종을 차례로 검증합니다.
+test_questions = [
+    ("원문 내 질문", "해외 ATM에서 현금을 인출하면 수수료가 면제되나요?"),
+    ("혼합 질문", "국내 결제는 점검 시간에도 되나요? 그리고 해외 원화 결제(DCC) 차단 기능도 있나요?"),
+    ("완전 원문 외 질문", "토스뱅크 체크카드의 연회비와 전월 실적 기준은 얼마인가요?"),
+]
+
+for q_type, q in test_questions:
+    print(f"[{q_type}] Q: {q}")
+    print(f"  A: {answer_grounded(NOTICE_TEXT, q)}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[원문 내 질문] Q: 해외 ATM에서 현금을 인출하면 수수료가 면제되나요?
+  A: 해외 ATM 현금 인출 거래는 이번 우대 대상에서 제외되며 건당 3달러의 수수료가 별도 발생합니다. 따라서 수수료가 면제되지 않습니다.
+
+[혼합 질문] Q: 국내 결제는 점검 시간에도 되나요? 그리고 해외 원화 결제(DCC) 차단 기능도 있나요?
+  A: 국내 결제는 점검 시간에도 정상 이용 가능합니다. 제공된 공지문에서는 해외 원화 결제(DCC) 차단 기능에 대한 언급이 없습니다.
+
+[완전 원문 외 질문] Q: 토스뱅크 체크카드의 연회비와 전월 실적 기준은 얼마인가요?
+  A: 제공된 공지문에서는 확인할 수 없습니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">ATM은 건당 3달러, 국내 결제는 정상 이용으로 답합니다. 혼합 질문에서는 DCC 항목만 확인 불가로 남는지 보세요.</div>
+
+      <p>출력 상한과 질문을 정해 답변의 완결 상태와 근거를 함께 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 직접 바꾼 질문 진단 (셀 12)</span></div>
+      <pre><code># 🎛️ custom_max_tokens를 35로 줄여 보거나 질문을 바꿔 절단 방어와 근거 경계를 직접 실험해 보세요!
+custom_max_tokens = 200  # 35로 바꾸면 문장 중간 절단(incomplete)을 직접 확인할 수 있습니다.
+custom_length_rule = "공백 포함 90자 이내, 딱 2문장으로 완결해서 답하세요."
+custom_question = "해외 결제 월 200만 원을 넘기면 수수료가 얼마이고, 카드 재발급 수수료는 얼마인가요?"
+
+lab_resp = client.responses.create(
+    model="gpt-4o-mini",
+    instructions=(
+        f"반드시 &lt;notice&gt; 태그 안의 내용만 근거로 답하세요. {custom_length_rule} "
+        "원문에 없는 항목은 추측하지 말고 '공지문에서 확인할 수 없습니다.'라고 답하세요."
+    ),
+    input=f"&lt;notice&gt;\n{NOTICE_TEXT}\n&lt;/notice&gt;\n\n질문: {custom_question}",
+    max_output_tokens=custom_max_tokens,
+    temperature=0.0,
+)
+
+inspect_output("사용자 실험 결과", lab_resp)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_length_limits_and_grounding.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [사용자 실험 결과] ===
+  status            : completed
+  incomplete_reason : None
+  output_tokens     : 45 | 글자 수: 68자 | 문장 완결: True
+  출력 텍스트       :
+해외 결제 월 200만 원을 초과하면 1.2%의 수수료가 부과됩니다. 카드 재발급 수수료는 공지문에서 확인할 수 없습니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">기록에서는 45토큰으로 completed입니다. 초과분 1.2%는 확인했지만 재발급 수수료에는 확인 불가로 답했습니다.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-02/05_length_limits_and_grounding.ipynb</code>를 열고 마지막 <strong>🧪 직접 값을 바꿔 실험해 보기</strong> 셀에서 다음을 시험해 보세요.
+        </p>
+        <ol>
+          <li><code>custom_max_tokens</code>를 <code>200</code>에서 <code>35</code>로 줄여 <code>status: incomplete</code>와 <code>문장 완결: False</code>가 찍히는 것을 직접 확인해 보세요.</li>
+          <li><code>custom_question</code>에 공지문에 있는 정보 1개 + 없는 정보 1개(예: <em>"고객센터 번호가 뭐고, 해외 분실 시 긴급 대체카드 발급 비용은 얼마인가요?"</em>)를 섞어 넣어 부분 응답·부분 거절이 정확히 동작하는지 점검해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

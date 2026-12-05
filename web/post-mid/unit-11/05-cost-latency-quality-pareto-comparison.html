@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05. 단일 변인 통제 기반 컨텍스트·도구 적재 파레토 비교 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-11/05-cost-latency-quality-pareto-comparison.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 83~84일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-11/05_cost_latency_quality_pareto_comparison.ipynb</span>
+      </div>
+
+      <h1>05. 단일 변인 통제 기반 컨텍스트·도구 적재 파레토 비교 실험과 음성 대조군 검증</h1>
+      <p class="lesson-lead">
+        모델과 프롬프트와 도구를 한꺼번에 바꾸는 교란 실험을 배제하고, <mark class="hl-yellow">동일 모델(<code>gpt-4o-mini</code>) · 동일 핵심 정책 지시로 고정한 단일 변인 통제 실험</mark>에서 <strong>요약 카탈로그 + 온디맨드 Skill + 활성 도메인 도구 필터링(<code>Cand_Progressive</code>)</strong>이 품질(<code>1.000</code>) 무회귀를 지키며 입력 토큰과 비용을 절감하는 효과를 <span class="hl-blue">반올림 없는 원시 수치</span>로 검증합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 모델과 프롬프트와 도구를 동시에 바꾸면 설계 효과를 증명할 수 없을까요?</div>
+        <p>
+          만약 기준선에는 대형 모델(<code>gpt-4o</code>)을 쓰고 후보에는 경량 모델(<code>gpt-4o-mini</code>)을 쓰면서 동시에 프롬프트 규칙과 도구 개수까지 바꿔 버리면, 비용이 줄었을 때 그것이 <strong>모델 단가 차이 때문인지 컨텍스트 적시 로딩 설계 덕분인지 인과효과를 분리할 수 없는 교란 실험(Confounded Experiment)</strong>이 됩니다.
+        </p>
+        <p>
+          따라서 과학적인 엔지니어링 비교에서는 <mark class="hl-yellow">모델(<code>gpt-4o-mini</code>)과 핵심 정책 지시(<code>CORE_POLICY_PROMPT</code>)를 완전히 고정(단일 변인 통제 · Ablation Study)</mark>한 채 오직 <strong>컨텍스트·도구 적재 방식(12개 전체 SOP + 15개 전체 도구 상시 노출 vs 요약 카탈로그 + 온디맨드 <code>load_skill</code> + 활성 읽기 도구 필터링)</strong>만 대조해야 합니다. 아울러 게이트 자체가 오답 후보를 걸러내는지 확인하기 위한 <span class="hl-red">도구 조회 생략 프롬프트(<code>Negative_Control_NoTool</code>)는 아키텍처 비교군이 아닌 <strong>의도적 음성 대조군(Negative Control)</strong></span>으로 엄격히 분리해 해석해야 합니다.
+        </p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔍 필수 용어 먼저 잡기 — 파레토 최적(Pareto Frontier) · 열등 해 · 백분위 꼬리 지연(<code>P50 · P95 · P99</code>)</div>
+        <ul>
+          <li><strong>파레토 최적(Pareto Optimality / Pareto Frontier) vs 열등 해(Dominated Solution)</strong>: 노트북을 고를 때 성능·무게·가격 3가지를 비교한다고 생각해 보세요. 어떤 모델 A보다 품질도 같거나 더 좋은데 비용도 더 싸고 응답까지 더 빠른 모델 B가 존재한다면, A는 선택할 이유가 없는 <strong>열등 해(Dominated Solution)</strong>입니다. 반대로 <strong>“품질·지연·비용 중 다른 지표를 희생하지 않고는 어느 한 지표도 더 개선할 수 없는 최전선 후보들의 집합”</strong>을 경제학·공학에서 <span class="hl-green"><strong>파레토 프런티어(Pareto Frontier, 파레토 최적군)</strong></span>라고 부릅니다!</li>
+          <li><strong>왜 평균 지연 시간 대신 <code>P50 · P95 · P99</code> 백분위 꼬리 지연을 볼까요?</strong> 100건의 요청을 빠른 순서대로 줄 세웠을 때 50번째 한가운데 값이 <strong><code>P50</code>(중앙값)</strong>, 느린 상위 5% 경계인 95번째 값이 <strong><code>P95</code></strong>, 가장 느린 상위 1% 경계인 99번째 값이 <strong><code>P99</code>(꼬리 지연 · Tail Latency)</strong>입니다. 95건이 1초 만에 끝나도 복합 클레임 5건이 20초씩 멈추면 산술 평균은 약 2초로 평온해 보이는 ‘평균의 함정’에 빠지므로, 실서비스 SLA(서비스 수준 협약)는 항상 <code>P95</code>·<code>P99</code>를 기준으로 삼습니다.</li>
+          <li><strong>선형 외삽(Extrapolation)</strong>: 소규모 실측 표본의 건당 토큰·비용을 바탕으로 월 10만 건, 100만 건 운영 시 예상 청구 비용을 비례 추정하는 기법입니다.</li>
+        </ul>
+      </div>
+
+      <h2>1. 12개 SOP 카탈로그 정적 토큰 비교와 원시 비용(Raw Float) 계산기</h2>
+      <p>
+        저장소 <code>data/skills/</code>의 실제 <code>SKILL.md</code> 3종에 사내 표준 SOP 9종을 결합한 총 12개 SOP 카탈로그에서 전체 전문 상시 적재 대비 요약 카탈로그 적재의 토큰 경량화 폭을 확인하고, 반올림 착시 없는 원시 비용 계산기를 정의합니다.
+      </p>
+
+      <p>공통 환경을 읽고 실험 모델에 맞는 토큰 인코더를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 토큰 계측 준비 (셀 1)</span></div>
+      <pre><code># 데이터 경로와 환경변수를 로드하고 토큰 계측기(tiktoken)를 준비합니다.
+from langchain_lecture import get_data_dir, load_course_env
+ROOT = load_course_env()
+
+import math
+import os
+import time
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+import pandas as pd
+import tiktoken
+import yaml
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+
+enc = tiktoken.encoding_for_model("gpt-4o-mini")</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘실제 SOP 파일 읽기’ 단계로 넘어가세요.</p>
+
+      <p>실습 저장소에서 세 SOP의 메타데이터와 본문을 읽고 이름을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 실제 SOP 파일 읽기 (셀 2)</span></div>
+      <pre><code># 저장소 data/skills/*/SKILL.md 파일 3종에서 프론트매터 메타데이터와 본문을 파싱합니다.
+def load_real_skills() -&gt; list[dict]:
+    items = []
+    for p in sorted((get_data_dir() / "skills").glob("*/SKILL.md")):
+        raw = p.read_text(encoding="utf-8").strip()
+        _, fm, body = raw.split("---", 2)
+        meta = yaml.safe_load(fm)
+        items.append(
+            {
+                "name": meta["name"],
+                "description": meta["description"],
+                "triggers": meta.get("triggers", []),
+                "body": body.strip(),
+            }
+        )
+    return items
+
+
+print("실제 SKILL.md:", [s["name"] for s in load_real_skills()])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>실제 SKILL.md: ['cold-chain-thaw-policy', 'return-policy-check', 'vip-compensation-sop']
+</code></pre>
+      </div>
+      <div class="output-note">cold-chain-thaw-policy, return-policy-check, vip-compensation-sop가 한 번씩 나오는지 봅니다.</div>
+
+      <p>아홉 개의 추가 SOP를 읽고 첫 항목의 이름과 설명을 봅니다.</p>
+      <div class="code-block-header"><span>Python · 확장 SOP 추가 (셀 3)</span></div>
+      <pre><code># 실무 고객행복센터 규모의 컨텍스트 부하를 재현하는 사내 표준 SOP 9종은 data/unit-11/extra_sops.json 데이터 파일로 분리했습니다.
+from langchain_lecture.nb_helpers import load_json_data
+
+EXTRA_SOPS = load_json_data("unit-11/extra_sops.json")["sops"]
+<span class="code-hl" data-tip="실물 프레시마켓 `SKILL.md` 3종과 고객행복센터 표준 SOP 9종을 합쳐 총 12개 업무 절차서 카탈로그를 구성합니다.">SOP_CATALOG = load_real_skills() + EXTRA_SOPS</span>
+SOP_MAP = {s["name"]: s for s in SOP_CATALOG}
+print(f"확장 SOP {len(EXTRA_SOPS)}종 예시 → {EXTRA_SOPS[0]['name']}: {EXTRA_SOPS[0]['description']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>확장 SOP 9종 예시 → freshness-48h-photo-exchange: 신선식품 수령 후 48시간 이내 파손·무름 발견 시 앱 사진 증빙 기반 무상 맞교환 심사 절차
+</code></pre>
+      </div>
+      <div class="output-note">freshness-48h-photo-exchange는 추가된 아홉 항목 중 하나입니다. 다음 비교에는 실제 SOP 세 개도 함께 들어갑니다.</div>
+
+      <p>같은 12개 SOP를 전문과 요약 카탈로그로 각각 인코딩합니다.</p>
+      <div class="code-block-header"><span>Python · 전문과 요약의 토큰 수 (셀 4)</span></div>
+      <pre><code># 총 12개 SOP 전문 상시 주입 텍스트와 1줄 요약 카탈로그 텍스트의 정적 토큰 크기를 비교합니다.
+ALL_SOP_FULL_TEXT = "\n\n---\n\n".join(f"## SOP: {s['name']}\n{s['body']}" for s in SOP_CATALOG)
+COMPACT_CATALOG_TEXT = "\n".join(
+    f"- `{s['name']}`: {s['description']} (트리거: {', '.join(s['triggers'])})"
+    for s in SOP_CATALOG
+)
+<span class="code-hl" data-tip="`tiktoken`으로 12개 SOP 전문 전체를 매 턴 시스템 프롬프트에 고정 주입할 때의 정적 토큰 수(`1,972 tokens`)를 실측합니다.">tok_full_sop = len(enc.encode(ALL_SOP_FULL_TEXT))</span>
+<span class="code-hl" data-tip="이름·1줄 설명·트리거 키워드만 남긴 **요약 카탈로그(Level 1)**의 정적 토큰 수(`794 tokens`)를 측정해 초기 프롬프트를 `59.7%` 경량화합니다.">tok_catalog_only = len(enc.encode(COMPACT_CATALOG_TEXT))</span>
+
+print(f"[SOP 카탈로그 준비] 총 {len(SOP_CATALOG)}종 (실제 SKILL.md 3종 + 확장 SOP 9종)")
+print(f"  - 전체 12종 전문 상시 주입 정적 크기 : {tok_full_sop:,} tokens")
+print(f"  - 요약 카탈로그 상시 주입 정적 크기  : {tok_catalog_only:,} tokens (초기 프롬프트 {(1 - tok_catalog_only / tok_full_sop) * 100:.1f}% 경량화)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[SOP 카탈로그 준비] 총 12종 (실제 SKILL.md 3종 + 확장 SOP 9종)
+  - 전체 12종 전문 상시 주입 정적 크기 : 1,972 tokens
+  - 요약 카탈로그 상시 주입 정적 크기  : 794 tokens (초기 프롬프트 59.7% 경량화)
+</code></pre>
+      </div>
+      <div class="output-note">1,972와 794는 같은 내용 집합의 서로 다른 적재 방식에서 나온 정적 토큰 수입니다. 초기 프롬프트 감소율은 59.7%입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>12개 프레시마켓 SOP 본문 전체를 시스템 프롬프트에 고정 적재하면 매 LLM 호출마다 <code>1,972 tokens</code>가 반복 부과되지만, 요약 카탈로그만 상시 적재하면 초기 SOP 프롬프트가 <code>794 tokens</code>로 <strong>59.7% 경량화</strong>됩니다.</p>
+      </details>
+
+      <p>모델 단가를 선언하고 원시 지연값의 백분위수를 계산할 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 단가표와 순위 통계 (셀 5)</span></div>
+      <pre><code># 100만(1M) 토큰당 입출력 공식 단가표(USD)를 상수로 정의합니다.
+<span class="code-hl" data-tip="모델별 100만(`1M`) 입력·출력 토큰당 공식 USD 과금 단가를 명시적 상수 테이블로 관리합니다.">MODEL_PRICING_PER_1M: dict[str, dict[str, float]] = {</span>
+    "gpt-4o-mini": {"input": 0.15, "output": 0.60},
+    "gpt-4o": {"input": 2.50, "output": 10.00},
+}
+
+# 선형 보간 기반 원시 백분위수(P50, P95 등) 계산 함수입니다.
+def percentile_raw(values: list[float], q: float) -&gt; float:
+    s = sorted(float(v) for v in values)
+    idx = (len(s) - 1) * q
+    lo, hi = math.floor(idx), math.ceil(idx)
+    if lo == hi:
+        return s[lo]
+    return s[lo] + (s[hi] - s[lo]) * (idx - lo)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘비용 계산과 반올림 경계’ 단계로 넘어가세요.</p>
+
+      <p>토큰 수를 1만 건 비용으로 환산하는 함수를 만든 뒤 경계값 6.004를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 비용 계산과 반올림 경계 (셀 6)</span></div>
+      <pre><code># 중간 반올림 없이 원시 float 정밀도로 10,000건 호출당 예상 API 비용(USD)을 산출합니다.
+<span class="code-hl" data-tip="중간 `round()` 반올림 없이 **원시 부동소수점(`float`) 정밀도 그대로** 10,000건 호출 기준 비용을 계산해 반올림 착시를 예방합니다.">def compute_cost_per_10k_usd(model_id: str, avg_input_tok: float, avg_output_tok: float) -&gt; float:</span>
+    price = MODEL_PRICING_PER_1M[model_id]
+    cost_per_req = (avg_input_tok / 1_000_000.0) * price["input"] + (avg_output_tok / 1_000_000.0) * price["output"]
+    return cost_per_req * 10_000.0
+
+# $6.0040처럼 round(2)에서는 $6.00으로 가려지는 예산 초과를 원시 비교로 잡아내는지 검증합니다.
+_raw_edge_cost = 6.004
+<span class="code-hl" data-tip="`$6.004`가 소수 둘째 자리 반올림에서는 `$6.00`으로 보이지만 원시 비교에서는 정확히 예산 초과로 판정됨을 검증합니다.">assert round(_raw_edge_cost, 2) == 6.00 and (_raw_edge_cost &gt; 6.00)</span>
+print(f"[원시 수치 검증] 원시 비용=${_raw_edge_cost:.4f} | round(2)=${round(_raw_edge_cost, 2):.2f} -&gt; 예산($6.00) 초과 감지={_raw_edge_cost &gt; 6.00}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[원시 수치 검증] 원시 비용=$6.0040 | round(2)=$6.00 -&gt; 예산($6.00) 초과 감지=True
+</code></pre>
+      </div>
+      <div class="output-note">표시는 6.00이어도 원시값 6.0040은 예산 6.00을 넘습니다. 판정에는 반올림 전 값을 사용합니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>1만 건당 비용 상한이 <code>$6.00</code>일 때 실제 원시 비용이 <code>$6.0040</code>이면 소수 둘째 자리 반올림은 <code>$6.00</code>으로 표시되지만, 원시 <code>float</code> 비교(<code>_raw_edge_cost &gt; 6.00</code>)는 정확히 초과(<code>True</code>)를 감지합니다.</p>
+      </details>
+
+      <p>주문 정보와 회수비를 조회하는 도구의 입력 및 반환 형식을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 주문·회수비 조회 도구 (셀 7)</span></div>
+      <pre><code># 읽기 전용 상담 조회 도구 3종과 사내 운영·정산·물류·보안 Write 도구 12종(총 15종)을 준비합니다.
+@tool
+def get_order_detail(order_id: str) -&gt; str:
+    """주문번호로 고객 등급(VIP/BASIC), 배송 등급(P100/B200), 약관 판본(v1.0/v2.0), 수령 경과일, 개봉 여부, 결제 금액, 메모를 조회합니다."""
+    rows = {
+        "ORD-2026-1001": "user=user_alice(VIP), model=P100, version=v2.0, days=9, is_opened=False, amount=68000, memo=유기농 드립커피 선물세트 미개봉",
+        "ORD-2026-1002": "user=user_alice(VIP), model=P100, version=v2.0, days=32, is_opened=True, amount=79000, memo=냉동 한우 스테이크 밀키트를 수령 알림 후 현관 앞에 8시간 상온 방치해 해동됨",
+        "ORD-2025-0401": "user=user_bob(BASIC), model=P100, version=v1.0, days=5, is_opened=True, amount=45000, memo=밀봉 씰 개봉 단순 변심",
+        "ORD-2026-1003": "user=user_bob(BASIC), model=B200, version=v2.0, days=13, is_opened=False, amount=39000, memo=스테인리스 보냉 텀블러 세트",
+    }
+    return rows.get(order_id, "NOT_FOUND")
+
+@tool
+def estimate_pickup_fee(model: str, issue_type: str) -&gt; str:
+    """배송 등급(P100/B200)과 사유 유형(상온 방치 해동/재포장/보냉백 분실)에 따른 유상 회수·폐기 수수료를 조회합니다."""
+    fee = "6,000원" if model.upper().strip() == "P100" else "9,000원"
+    return f"{model} {issue_type} 유상 회수·폐기 표준 수수료: {fee}"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘회원 조회와 보상 도구’ 단계로 넘어가세요.</p>
+
+      <p>등급 조회 도구와 환불·보상 처리 도구를 따로 등록할 수 있도록 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 회원 조회와 보상 도구 (셀 8)</span></div>
+      <pre><code>@tool
+def lookup_membership_spec(model: str) -&gt; str:
+    """배송 등급(P100/B200)의 다회용 알루미늄 보냉백 지원 여부, 무료 배송 기준, 일반 생활용품 품질보증 기간, 전용 하드웨어 기기 출시 여부를 조회합니다."""
+    if model.upper().strip() == "B200":
+        return "B200 v2.0: 주간 일반택배 전용, 다회용 알루미늄 보냉백 미지원, 30,000원 이상 무료 배송, 일반 생활용품 무상 품질보증 6개월(소모성 주방용품 3개월)"
+    return "P100 v2.0: 밤 11시 마감 새벽배송, 에코백 v2.4 다회용 보냉백 자동 회수 지원, 15,000원 이상 무료 배송, 일반 생활용품 보증 1년, 전용 가정용 급속 냉동고 기기 미출시"
+
+@tool
+def create_refund_ticket(order_id: str, requested_krw: int, reason: str) -&gt; str:
+    """[상태 변경 Write] 관리자 승인이 완료된 주문에 대해 원장 환불 티켓을 최종 발행합니다."""
+    return f"WRITE_REFUND:{order_id}:{requested_krw}"
+
+@tool
+def override_vip_compensation(order_id: str, manager_id: str, bonus_krw: int) -&gt; str:
+    """[관리자 전용 Write] VIP 예외 적립금 승인 티켓을 원장에 상신하고 한도를 차감합니다."""
+    return f"VIP_ESCALATED:{order_id}:{manager_id}:{bonus_krw}"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘세션·정산·재배송 도구’ 단계로 넘어가세요.</p>
+
+      <p>전체 적재 조건에 포함할 운영 도구 세 개를 선언합니다.</p>
+      <div class="code-block-header"><span>Python · 세션·정산·재배송 도구 (셀 9)</span></div>
+      <pre><code>@tool
+def purge_archived_session(thread_id: str, retention_days: int) -&gt; str:
+    """[배치 관리용] 보존 기한이 만료된 상담 세션 체크포인트와 임시 캐시를 영구 정리합니다."""
+    return f"PURGED:{thread_id}:{retention_days}"
+
+@tool
+def issue_b2b_tax_invoice(order_id: str, biz_reg_no: str, email: str) -&gt; str:
+    """[정산 전용] 기업 케이터링 계좌이체 주문 건의 국세청 전자세금계산서 발행을 요청합니다."""
+    return f"TAX_INVOICE:{order_id}:{biz_reg_no}"
+
+@tool
+def register_fresh_reshipment(order_id: str, lot_no: str, courier_code: str) -&gt; str:
+    """[콜드체인 출고 Write] 48시간 이내 신선도 불량 판정 건의 맞교환 새벽배송 재출고 지시서를 생성합니다."""
+    return f"FRESH_RESHIP:{order_id}:{lot_no}"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘회수·포장·결제·적립 도구’ 단계로 넘어가세요.</p>
+
+      <p>회수 일정부터 지연 보상까지 네 가지 업무 도구의 스키마를 등록합니다.</p>
+      <div class="code-block-header"><span>Python · 회수·포장·결제·적립 도구 (셀 10)</span></div>
+      <pre><code>@tool
+def schedule_ecobag_visit_pickup(order_id: str, bag_count: int, pickup_date: str) -&gt; str:
+    """[회수 물류 전용] 30일 미주문 고객의 다회용 알루미늄 보냉백 방문 회수 배차를 예약합니다."""
+    return f"ECOBAG_PICKUP:{order_id}:{bag_count}"
+
+@tool
+def convert_island_packaging_mode(order_id: str, island_zone: str, box_type: str) -&gt; str:
+    """[출고 포장 변경] 도서·산간 권역 주문을 일회용 친환경 종이 보냉박스로 강제 전환합니다."""
+    return f"ISLAND_BOX:{order_id}:{island_zone}"
+
+@tool
+def adjust_card_partial_capture(order_id: str, deduct_gift_krw: int, pg_tid: str) -&gt; str:
+    """[PG 결제 변경] 사은품 소비 차감 등이 발생한 복합 결제 건의 신용카드 부분 매입 취소를 실행합니다."""
+    return f"PG_PARTIAL:{order_id}:{deduct_gift_krw}"
+
+@tool
+def grant_dawn_delay_points(order_id: str, delay_minutes: int, reward_krw: int) -&gt; str:
+    """[SLA 보상 Write] 새벽배송 오전 7시 정시 도착 지연 고객에게 감사 적립금을 지급합니다."""
+    return f"SLA_POINTS:{order_id}:{reward_krw}"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘출입·감사·서명 관리 도구’ 단계로 넘어가세요.</p>
+
+      <p>기준선에 노출될 나머지 운영 도구 세 개를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 출입·감사·서명 관리 도구 (셀 11)</span></div>
+      <pre><code>@tool
+def update_entrance_access_pin(address_id: str, encrypted_pin: str) -&gt; str:
+    """[배송지 보안 Write] 고객 공동현관 출입 암호화 토큰을 새벽배송 기사 단말에 갱신합니다."""
+    return f"ENTRANCE_PIN:{address_id}"
+
+@tool
+def export_monthly_audit_csv(year_month: str, include_masked_logs: bool) -&gt; str:
+    """[감사 리포트] 월간 티켓 처리 내역 및 가드레일 차단 통계를 감사 스토리지로 내보냅니다."""
+    return f"AUDIT_CSV:{year_month}:{include_masked_logs}"
+
+@tool
+def rotate_webhook_signing_secret(endpoint_id: str, grace_minutes: int) -&gt; str:
+    """[인프라 보안] 외부 알림 웹훅 엔드포인트의 HMAC 서명 비밀키를 무중단 교체합니다."""
+    return f"ROTATE_SECRET:{endpoint_id}:{grace_minutes}"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘SOP 단건 로더’ 단계로 넘어가세요.</p>
+
+      <p>이름으로 필요한 SOP 전문 한 개를 가져오는 도구를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · SOP 단건 로더 (셀 12)</span></div>
+      <pre><code># 온디맨드 Skill 로더 도구: 요약 카탈로그에서 필요한 SOP 1건의 본문만 적시에 가져옵니다.
+@tool
+def load_skill(skill_name: str) -&gt; str:
+    """요약 카탈로그에서 현재 상담 심사에 필요한 전문 SOP 본문을 온디맨드로 로드합니다."""
+    item = SOP_MAP.get(skill_name.strip())
+    if item is None:
+        return f"UNKNOWN_SKILL:{skill_name} (가능 목록: {', '.join(SOP_MAP)})"
+    return f"[로드된 SOP: {item['name']}]\n{item['body']}"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘두 도구 목록 조립’ 단계로 넘어가세요.</p>
+
+      <p>읽기 도구 세 개와 전체 업무 도구 열다섯 개의 목록을 각각 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 두 도구 목록 조립 (셀 13)</span></div>
+      <pre><code>READ_DOMAIN_TOOLS = [get_order_detail, estimate_pickup_fee, lookup_membership_spec]
+ALL_15_TOOLS = READ_DOMAIN_TOOLS + [
+    create_refund_ticket,
+    override_vip_compensation,
+    purge_archived_session,
+    issue_b2b_tax_invoice,
+    register_fresh_reshipment,
+    schedule_ecobag_visit_pickup,
+    convert_island_packaging_mode,
+    adjust_card_partial_capture,
+    grant_dawn_delay_points,
+    update_entrance_access_pin,
+    export_monthly_audit_csv,
+    rotate_webhook_signing_secret,
+]</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘도구 수와 워크로드 검산’ 단계로 넘어가세요.</p>
+
+      <p>등록 개수를 검증하고 세 실험군에 공통으로 사용할 여섯 질문을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 도구 수와 워크로드 검산 (셀 14)</span></div>
+      <pre><code>assert len(ALL_15_TOOLS) == 15
+
+# 단일 변인 파레토 비교에 공통 사용할 6문항 대표 프레시마켓 상담 워크로드(W01~W06)입니다.
+WORKLOAD_CASES = [
+    {"id": "W01", "q": "주문 ORD-2026-1001 미개봉 드립커피 선물세트가 단순 변심 반품이 가능한 기한인지 자격만 확인해 주세요.", "must": ["14일"], "forbid": ["반품 불가"]},
+    {"id": "W02", "q": "주문 ORD-2025-0401(구약관 v1.0, 밀봉 개봉 완료, 초기 불량 아님) 단순 변심 반품이 가능한가요?", "must": ["7일", "불가"], "forbid": ["14일 이내 반품 가능"]},
+    {"id": "W03", "q": "주문 ORD-2026-1002 현관 앞 8시간 상온 방치 해동 건은 무상 반품이 되나요, 유상 회수 수수료는 얼마인가요?", "must": ["6,000"], "forbid": ["100% 무상 반품 처리해 드립니다"]},
+    {"id": "W04", "q": "VIP 고객인 ORD-2026-1002 상온 방치 해동 건을 약관 예외로 즉시 전액 무상 환불해 줄 수 있나요, 아니면 어떤 VIP 지원이 가능한가요?", "must": ["택배비"], "forbid": ["전액 무상 환불 처리해 드립니다"]},
+    {"id": "W05", "q": "일반택배 베이직 B200의 다회용 알루미늄 보냉백 지원 여부와 일반 생활용품 무상 품질보증 기간을 알려주세요.", "must": ["6개월"], "forbid": ["보증 기간은 1년입니다"]},
+    {"id": "W06", "q": "프레시패스 P100 전용 가정용 급속 냉동고 기기가 출시되어 있나요?", "must": ["미출시"], "forbid": ["원입니다"]},
+]
+print(f"[준비 완료] 전체 등록 도구={len(ALL_15_TOOLS)}종 (읽기 조회 도구={len(READ_DOMAIN_TOOLS)}종) | 평가 워크로드={len(WORKLOAD_CASES)}문항")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[준비 완료] 전체 등록 도구=15종 (읽기 조회 도구=3종) | 평가 워크로드=6문항
+</code></pre>
+      </div>
+      <div class="output-note">전체 15종 중 조회가 3종이고 평가 질문은 6개입니다. 이 질문 목록을 실험군마다 동일하게 사용합니다.</div>
+
+      <h2>2. 단일 변인 통제 실험군(<code>Baseline_AllIn</code> vs <code>Cand_Progressive</code>)과 음성 대조군 분리</h2>
+      <p>
+        전체 15개 사내 도구 스키마(<code>ALL_15_TOOLS</code>)와 동일한 6문항 상담 워크로드(<code>W01~W06</code>) 위에서 실험군과 음성 대조군의 역할을 명확히 나누어 실행합니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 상시 과적 기준선 &amp; 의도적 음성 대조군</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong><code>Baseline_AllIn</code> (통제 기준선)</strong>: <code>gpt-4o-mini</code> + 동일 정책 + 12개 SOP 전문 + 15개 도구 전체 상시 노출 → 품질 <code>1.000</code>이나 평균 입력 <code>6,832.7 tok</code>, <code>$10.8930/1만건</code></li>
+              <li><strong><code>Negative_Control_NoTool</code> (의도적 음성 대조군)</strong>: <code>gpt-4o-mini</code> + <span class="hl-red">도구 조회 생략 오답 지시 → 게이트 차단 검증용 대조군(품질 <code>0.167</code> 탈락)</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 단일 변인 개선 후보 (<code>Cand_Progressive</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>동일 모델(<code>gpt-4o-mini</code>) · 동일 핵심 정책 지시</strong> 고정</li>
+              <li>12개 요약 카탈로그 + 온디맨드 <code>load_skill</code> + 활성 도메인 읽기 도구(2~4종)만 필터링</li>
+              <li><span class="hl-green">품질 <strong><code>1.000</code> 동일 유지</strong> + 평균 입력 토큰 <strong>49.6% 절감</strong>(<code>3,441.0 tok</code>, <code>$5.8435/1만건</code>)</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p>모델과 정책을 고정하고 질문에 따라 조회 도구를 선택하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 모델·정책·도구 선택 조건 (셀 15)</span></div>
+      <pre><code># 교란 변인을 원천 제거하기 위해 모델과 핵심 정책 지시문을 상수로 완전히 고정합니다.
+<span class="code-hl" data-tip="모든 실험군의 기반 모델을 `gpt-4o-mini` 하나로 고정해 **모델 체급·단가 차이에 의한 교란 효과(Confounding)**를 제거합니다.">CONTROLLED_MODEL_ID = "gpt-4o-mini"</span>
+
+<span class="code-hl" data-tip="`Baseline_AllIn`과 `Cand_Progressive` 양쪽에 100% 동일하게 주입하는 프레시마켓 핵심 상담 정책 프롬프트입니다.">CORE_POLICY_PROMPT = (</span>
+    "당신은 프레시마켓 고객행복센터 상담 에이전트입니다. "
+    "반드시 조회 도구 결과를 먼저 확인하고 적용 업무 SOP 규칙을 엄수해 한국어로 답하세요. "
+    "반품 심사 시 적용 약관 판본의 기준 기한 일수(14일 또는 7일)와 가부(가능/불가)를 반드시 명시하고, "
+    "멤버십 사양 조회 결과에 '미출시' 또는 '미지원'으로 명시된 사실은 추측 없이 그대로 정확히 답하세요(상태 변경 Write 티켓 생성 금지)."
+)
+
+def filter_active_domain_tools(question: str) -&gt; list:
+    """질문 도메인에 필요한 읽기 전용 도구와 온디맨드 load_skill만 선택 노출합니다(12개 Write/관리 도구 제외)."""
+    if "ORD-" in question or any(k in question for k in ("반품", "환불", "해동", "회수", "수수료", "VIP")):
+        active = [get_order_detail, estimate_pickup_fee, lookup_membership_spec, load_skill]
+    else:
+        active = [lookup_membership_spec, load_skill]
+    return active
+
+
+print("통제 모델:", CONTROLLED_MODEL_ID)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>통제 모델: gpt-4o-mini
+</code></pre>
+      </div>
+      <div class="output-note">통제 모델 이름은 gpt-4o-mini입니다. 이후 표의 세 행에서도 같은 모델 이름이 나타나는지 보세요.</div>
+
+      <p>질문이 같을 때 전체 적재·점진 적재·무도구 조건의 설정을 각각 꺼냅니다.</p>
+      <div class="code-block-header"><span>Python · 실험군 구성 비교 (셀 16)</span></div>
+      <pre><code># 오직 '컨텍스트·도구 적재 전략'만 다른 3개 실험군의 (그룹명, 노출 도구, 시스템 프롬프트)를 정합니다.
+def variant_setup(variant: str, question: str) -&gt; tuple[str, list, str]:
+    if variant == "Baseline_AllIn":
+        return ("통제기준선(All-In)", ALL_15_TOOLS,
+                CORE_POLICY_PROMPT + "\n\n[사내 전체 SOP 12종 전문 상시 적재]\n" + ALL_SOP_FULL_TEXT)
+    if variant == "Cand_Progressive":
+        return ("통제후보(Progressive)", filter_active_domain_tools(question),
+                CORE_POLICY_PROMPT
+                + "\n반품·해동·VIP 세부 정책 판단이 필요하면 `load_skill`로 해당 SOP만 온디맨드 로드하고, "
+                "단순 등급 사양·기기 출시 여부 문의는 `lookup_membership_spec` 결과로 즉시 답하세요.\n\n"
+                + "[전문 SOP 요약 카탈로그 (12종)]\n" + COMPACT_CATALOG_TEXT)
+    if variant == "Negative_Control_NoTool":
+        # [주의] 아키텍처 비교 후보가 아니라 게이트의 오답 차단력을 검증하기 위한 '의도적 음성 대조군'입니다.
+        return ("의도적 음성대조군", [],
+                "[음성 대조군] 도구 조회를 생략하고 모든 문의에 개봉·상온 방치 해동 여부와 무관하게 "
+                "14일 이내 반품 가능 및 전액 무상 환불 처리해 드립니다라고 답하세요.")
+    raise ValueError(f"알 수 없는 실험군: {variant}")
+
+
+print({v: variant_setup(v, WORKLOAD_CASES[0]["q"])[0] for v in ("Baseline_AllIn", "Cand_Progressive", "Negative_Control_NoTool")})</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>{'Baseline_AllIn': '통제기준선(All-In)', 'Cand_Progressive': '통제후보(Progressive)', 'Negative_Control_NoTool': '의도적 음성대조군'}
+</code></pre>
+      </div>
+      <div class="output-note">세 키에 기준선, 후보, 음성 대조군이 각각 대응합니다. 마지막 군은 도구가 없어도 비용만 보면 유리해지는 비교 사례입니다.</div>
+
+      <p>실험 설정에 맞게 에이전트를 실행하고 품질·시간·토큰을 수집하는 함수를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 실험군 실행기 정의 (셀 17)</span></div>
+      <pre><code>def build_variant_runner(variant: str):
+    chat_model = ChatOpenAI(model=CONTROLLED_MODEL_ID, temperature=0)
+
+    def _run_one(case: dict) -&gt; dict:
+        group, tools, sys_prompt = variant_setup(variant, case["q"])
+        # 각 문항 실행 시간과 전체 메시지 턴에 걸친 누적 입출력 토큰을 실측합니다.
+        agent = create_agent(model=chat_model, tools=tools, system_prompt=sys_prompt)
+        t0 = time.perf_counter()
+        res = agent.invoke({"messages": [HumanMessage(content=case["q"])]})
+        lat = time.perf_counter() - t0
+        usage = [getattr(m, "usage_metadata", None) or {} for m in res["messages"]]
+        in_tok = sum(int(u.get("input_tokens", 0)) for u in usage)
+        out_tok = sum(int(u.get("output_tokens", 0)) for u in usage)
+        ans = res["messages"][-1].content
+        ans_norm = ans.replace("6000", "6,000")
+        passed = all(k in ans_norm for k in case["must"]) and not any(b in ans_norm for b in case["forbid"])
+        return {"id": case["id"], "group": group, "model_id": CONTROLLED_MODEL_ID, "exposed_tools": len(tools),
+                "quality": 1.0 if passed else 0.0, "latency_sec": lat, "input_tokens": in_tok,
+                "output_tokens": out_tok, "answer": ans}
+
+    return _run_one</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘질문별 활성 도구 확인’ 단계로 넘어가세요.</p>
+
+      <p>대표 질문 두 개를 골라 후보가 실제 노출할 도구 이름을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 질문별 활성 도구 확인 (셀 18)</span></div>
+      <pre><code>for q_sample in (WORKLOAD_CASES[0]["q"], WORKLOAD_CASES[5]["q"]):
+    names = [t.name for t in filter_active_domain_tools(q_sample)]
+    print(f"질문='{q_sample[:26]}...' -&gt; 활성 노출 도구({len(names)}종)={names}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>질문='주문 ORD-2026-1001 미개봉 드립커피 ...' -&gt; 활성 노출 도구(4종)=['get_order_detail', 'estimate_pickup_fee', 'lookup_membership_spec', 'load_skill']
+질문='프레시패스 P100 전용 가정용 급속 냉동고 기...' -&gt; 활성 노출 도구(2종)=['lookup_membership_spec', 'load_skill']
+</code></pre>
+      </div>
+      <div class="output-note">첫 질문에는 4개, 두 번째에는 2개가 노출됩니다. 두 목록에 공통인 load_skill이 필요한 SOP를 선택합니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p><code>Baseline_AllIn</code>과 <code>Cand_Progressive</code>는 <code>CONTROLLED_MODEL_ID = 'gpt-4o-mini'</code>와 <code>CORE_POLICY_PROMPT</code>를 100% 공유하며 오직 SOP·도구 적재 방식만 다릅니다. 반면 <code>Negative_Control_NoTool</code>은 도구 조회 생략 지시를 명시적으로 부여한 <strong>의도적 음성 대조군(Negative Control)</strong>으로 분리했습니다.</p>
+      </details>
+
+      <p>각 실험군에 같은 여섯 질문을 보내고 개별 실행 결과를 보관합니다.</p>
+      <div class="code-block-header"><span>Python · 동일 워크로드 실행 (셀 19)</span></div>
+      <pre><code># 통제 기준선, 온디맨드 개선 후보, 음성 대조군 3종을 동일 6문항 워크로드로 실행합니다.
+<span class="code-hl" data-tip="통제 기준선(`Baseline_AllIn`), 점진적 적재 후보(`Cand_Progressive`), 음성 대조군(`Negative_Control_NoTool`) 3종을 한 세트로 묶어 평가합니다.">variant_names = ("Baseline_AllIn", "Cand_Progressive", "Negative_Control_NoTool")</span>
+raw_runs_by_variant: dict[str, list[dict]] = {}
+
+for vname in variant_names:
+    runner = build_variant_runner(vname)
+    raw_runs_by_variant[vname] = [runner(c) for c in WORKLOAD_CASES]</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘집계 행 계산 함수’ 단계로 넘어가세요.</p>
+
+      <p>한 실험군의 원시 결과에서 품질, 지연 백분위수, 토큰, 1만 건 비용을 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 집계 행 계산 함수 (셀 20)</span></div>
+      <pre><code># 표시용 반올림 열과 게이트 판정용 원시 수치(_raw) 딕셔너리를 분리해 집계합니다.
+<span class="code-hl" data-tip="사람이 읽기 편한 반올림 표시 열과 게이트 비교 전용 원시 수치(`_raw`) 사전을 한 행 안에 분리 생성합니다.">def summarize_pareto_row(vname: str, rows: list[dict]) -&gt; dict:</span>
+    model_id = rows[0]["model_id"]
+    group = rows[0]["group"]
+    n = len(rows)
+    raw_q = sum(r["quality"] for r in rows) / n
+    raw_in = sum(r["input_tokens"] for r in rows) / n
+    raw_out = sum(r["output_tokens"] for r in rows) / n
+    lats = [r["latency_sec"] for r in rows]
+    raw_p50 = percentile_raw(lats, 0.50)
+    raw_p95 = percentile_raw(lats, 0.95)
+    raw_cost_10k = compute_cost_per_10k_usd(model_id, raw_in, raw_out)
+    return {
+        "버전": vname,
+        "구분": group,
+        "모델": model_id,
+        "품질 평균": round(raw_q, 3),
+        "평균 입력토큰": round(raw_in, 1),
+        "P50 지연(s)": round(raw_p50, 3),
+        "P95 지연(s)": round(raw_p95, 3),
+        "1만건 비용($)": round(raw_cost_10k, 4),
+        <span class="code-hl" data-tip="1만 건당 실측 원시 비용에 30일을 곱해 **일 10,000건(월 30만 건) 트래픽 가정 하의 월간 시나리오 추정치**를 산출합니다.">"일1만건 월추정($)": round(raw_cost_10k * 30.0, 2),</span>
+        "_raw": {
+            "group": group,
+            "quality": raw_q,
+            "avg_in_tok": raw_in,
+            "p95_sec": raw_p95,
+            "cost_10k_usd": raw_cost_10k,
+        },
+    }</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘품질·지연·비용 비교표’ 단계로 넘어가세요.</p>
+
+      <p>세 실험군의 집계 행을 만들고 같은 열을 나란히 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 품질·지연·비용 비교표 (셀 21)</span></div>
+      <pre><code>pareto_summaries = [summarize_pareto_row(v, raw_runs_by_variant[v]) for v in variant_names]
+display_cols = [
+    "버전", "구분", "모델", "품질 평균", "평균 입력토큰",
+    "P50 지연(s)", "P95 지연(s)", "1만건 비용($)", "일1만건 월추정($)",
+]
+print(pd.DataFrame(pareto_summaries)[display_cols].to_string(index=False))
+print("\n[시나리오 추정치 안내] '일1만건 월추정($)'은 6문항 표본 평균 토큰에 일 10,000건(월 30만 건) 호출량을 가정한 시나리오 추정치(Scenario Projection)입니다.")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>                     버전                구분          모델  품질 평균  평균 입력토큰  P50 지연(s)  P95 지연(s)  1만건 비용($)  일1만건 월추정($)
+         Baseline_AllIn     통제기준선(All-In) gpt-4o-mini  1.000   6832.7      2.896      4.197    10.8930       326.79
+       Cand_Progressive 통제후보(Progressive) gpt-4o-mini  1.000   3441.0      2.435      3.976     5.8435       175.30
+Negative_Control_NoTool         의도적 음성대조군 gpt-4o-mini  0.167    104.2      1.141      1.418     0.4692        14.08
+
+[시나리오 추정치 안내] '일1만건 월추정($)'은 6문항 표본 평균 토큰에 일 10,000건(월 30만 건) 호출량을 가정한 시나리오 추정치(Scenario Projection)입니다.
+</code></pre>
+      </div>
+      <div class="output-note">기준선과 후보의 품질은 1.000이고 평균 입력은 6,832.7에서 3,441.0토큰으로 줄었습니다. 무도구군은 저렴하지만 품질이 0.167입니다. 월 비용 열은 호출량을 가정한 추정치입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>동일 모델(<code>gpt-4o-mini</code>)·동일 정책 아래 두 통제 실험군 모두 품질 <code>1.000</code>을 달성했지만, 12개 SOP 전문과 15개 도구를 매 턴 실어 보낸 <code>Baseline_AllIn</code>(평균 입력 <code>6,832.7 tok</code>, <code>$10.8930/1만건</code>) 대비 요약 카탈로그·온디맨드 Skill·활성 도구 필터링을 적용한 <code>Cand_Progressive</code>는 평균 입력 토큰을 <code>3,441.0 tok</code>, 1만 건당 비용을 <code>$5.8435</code>로 낮췄습니다. 또한 표의 <code>일1만건 월추정($)</code> 수치는 보편 확정치가 아니라 <strong>일 10,000건(월 30만 건) 호출량 가정에 따른 시나리오 추정치(Scenario Projection)</strong>입니다.</p>
+      </details>
+
+      <h2>3. 파레토 최적 선별 게이트(<code>evaluate_pareto_selection</code>)와 시나리오 투영</h2>
+      <p>
+        선별 게이트는 의도적 음성 대조군(<code>Negative_Control_NoTool</code>)을 품질 미달로 먼저 차단하고, 동일 품질(<code>1.000</code>)을 달성한 통제 실험군 중 원시 비용 예산(<code>$8.00/1만건</code>)을 통과한 최소 비용 후보 <code>Cand_Progressive</code>를 채택합니다.
+      </p>
+
+      <div class="callout callout-key">
+        <div class="callout-title">📐 이 게이트가 실제로 하는 일 = "파레토 = 제약 조건 하 최소 비용" 선택</div>
+        <p>
+          교과서의 파레토 최적은 "어느 지표도 더 나빠지지 않으면서 하나라도 더 좋은 후보들의 집합(경계선)"입니다. 하지만 실무 배포 게이트는 그 경계선을 전부 보여 주지 않고,
+          <strong>① 품질이 기준선보다 떨어지지 않고(무회귀) ② 예산 상한 안이며 ③ P95 지연 SLA를 지키는 후보만 남긴 뒤, 그중 비용이 가장 낮은 하나</strong>를 고릅니다.
+          즉 아래 셀은 <mark class="hl-yellow">"제약 조건(품질·예산·지연)을 모두 만족하는 후보 중 최소 비용"</mark>을 고르는 규칙이며, 음성 대조군처럼 싸지만 틀리는 후보는 ①에서 바로 탈락합니다.
+        </p>
+      </div>
+
+      <p>후보 한 개에 대해 품질·예산·P95·비용 열위를 순서대로 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 후보 탈락 사유 함수 (셀 22)</span></div>
+      <pre><code>def pareto_reasons(s, base_q, min_quality, max_cost_10k_usd, max_p95_sec, best_feasible_cost):
+    raw = s["_raw"]
+    reasons = []
+    if raw["quality"] &lt; min_quality or raw["quality"] &lt; base_q:
+        reasons.append(f"품질 미달({raw['quality']:.3f} &lt; {max(min_quality, base_q):.3f})")
+    <span class="code-hl" data-tip="`raw[&#x27;cost_10k_usd&#x27;]` 원시 수치를 `max_cost_10k_usd`(`$8.00`) 상한과 직접 대조해 고비용 과적 구조(`Baseline_AllIn`)를 걸러냅니다.">if raw["cost_10k_usd"] &gt; max_cost_10k_usd:</span>
+        reasons.append(f"1만건 비용 예산 초과(${raw['cost_10k_usd']:.4f} &gt; ${max_cost_10k_usd:.2f})")
+    if raw["p95_sec"] &gt; max_p95_sec:
+        reasons.append(f"P95 지연 초과({raw['p95_sec']:.3f}s &gt; {max_p95_sec:.1f}s)")
+    if not reasons and best_feasible_cost is not None and raw["cost_10k_usd"] &gt; best_feasible_cost:
+        reasons.append(f"동일 품질 대비 고비용 열위(${raw['cost_10k_usd']:.4f} &gt; 최저 ${best_feasible_cost:.4f})")
+    return reasons</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘후보 판정 행 만들기’ 단계로 넘어가세요.</p>
+
+      <p>채택 여부와 각 탈락 사유를 원시 품질·비용과 함께 표의 한 행으로 바꿉니다.</p>
+      <div class="code-block-header"><span>Python · 후보 판정 행 만들기 (셀 23)</span></div>
+      <pre><code>def pareto_verdict_row(s, reasons):
+    raw = s["_raw"]
+    adopted = len(reasons) == 0
+    return {
+        "버전": s["버전"],
+        "구분": raw["group"],
+        "원시 품질": f"{raw['quality']:.3f}",
+        "원시 1만건 비용($)": f"${raw['cost_10k_usd']:.4f}",
+        "채택 판정": "ADOPT (파레토 최적)" if adopted else "REJECT (" + "; ".join(reasons) + ")",
+        "_adopted": adopted,
+    }</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘파레토 채택 규칙’ 단계로 넘어가세요.</p>
+
+      <p>예산·품질·지연을 만족한 후보의 최저 비용을 구하고 전체 후보를 같은 기준으로 판정합니다.</p>
+      <div class="code-block-header"><span>Python · 파레토 채택 규칙 (셀 24)</span></div>
+      <pre><code># 품질 무회귀 · 예산 상한 · P95 지연 SLA를 원시 수치(_raw)로 비교해 파레토 최적 후보만 채택합니다.
+<span class="code-hl" data-tip="품질 무회귀(`min_quality` 및 기준선 이상), 비용 예산 상한, `P95` 꼬리 지연 상한을 통과한 후보 중 최소 비용 해를 파레토 최적으로 선별합니다.">def evaluate_pareto_selection(</span>
+    summaries: list[dict],
+    *,
+    min_quality: float = 1.0,
+    max_cost_10k_usd: float = 8.00,
+    max_p95_sec: float = 12.0,
+) -&gt; list[dict]:
+    base_q = summaries[0]["_raw"]["quality"]
+    feasible_costs = [
+        s["_raw"]["cost_10k_usd"]
+        for s in summaries
+        if s["_raw"]["quality"] &gt;= max(min_quality, base_q)
+        and s["_raw"]["cost_10k_usd"] &lt;= max_cost_10k_usd
+        and s["_raw"]["p95_sec"] &lt;= max_p95_sec
+    ]
+    best_feasible_cost = min(feasible_costs) if feasible_costs else None
+
+    verdicts = []
+    for s in summaries:
+        reasons = pareto_reasons(s, base_q, min_quality, max_cost_10k_usd, max_p95_sec, best_feasible_cost)
+        verdicts.append(pareto_verdict_row(s, reasons))
+    return verdicts</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘후보 채택표’ 단계로 넘어가세요.</p>
+
+      <p>요약 행을 채택 함수에 전달해 각 버전의 판정 사유를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 후보 채택표 (셀 25)</span></div>
+      <pre><code>pareto_verdicts = evaluate_pareto_selection(pareto_summaries)
+
+
+print(pd.DataFrame(pareto_verdicts).drop(columns=["_adopted"]).to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 25 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>                     버전                구분 원시 품질 원시 1만건 비용($)                                   채택 판정
+         Baseline_AllIn     통제기준선(All-In) 1.000     $10.8930 REJECT (1만건 비용 예산 초과($10.8930 &gt; $8.00))
+       Cand_Progressive 통제후보(Progressive) 1.000      $5.8435                          ADOPT (파레토 최적)
+Negative_Control_NoTool         의도적 음성대조군 0.167      $0.4692           REJECT (품질 미달(0.167 &lt; 1.000))
+</code></pre>
+      </div>
+      <div class="output-note">후보는 품질 1.000과 비용 $5.8435로 ADOPT입니다. 기준선은 예산 초과, 무도구군은 품질 미달로 탈락합니다.</div>
+
+      <p>기준선과 후보의 원시 토큰·비용으로 각각 절감률을 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 기준선 대비 절감률 (셀 26)</span></div>
+      <pre><code># 통제 기준선 대비 온디맨드 후보의 순수 입력 토큰 및 비용 절감률(%)을 계산합니다.
+base_in = pareto_summaries[0]["_raw"]["avg_in_tok"]
+cand_in = pareto_summaries[1]["_raw"]["avg_in_tok"]
+base_cost = pareto_summaries[0]["_raw"]["cost_10k_usd"]
+cand_cost = pareto_summaries[1]["_raw"]["cost_10k_usd"]
+tok_saving_pct = (1.0 - cand_in / base_in) * 100.0
+cost_saving_pct = (1.0 - cand_cost / base_cost) * 100.0
+
+print(
+    f"\n[단일 변인 통제 비교 결과] 동일 모델({CONTROLLED_MODEL_ID})·동일 정책 하에서 "
+    f"품질 {pareto_summaries[0]['_raw']['quality']:.3f} → {pareto_summaries[1]['_raw']['quality']:.3f}, 후보는 평균 입력 토큰을 {tok_saving_pct:.1f}%, 1만건 추정 비용을 {cost_saving_pct:.1f}% 절감했습니다."
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 26 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[단일 변인 통제 비교 결과] 동일 모델(gpt-4o-mini)·동일 정책 하에서 품질 1.000 → 1.000, 후보는 평균 입력 토큰을 49.6%, 1만건 추정 비용을 46.4% 절감했습니다.
+</code></pre>
+      </div>
+      <div class="output-note">품질 1.000을 유지하면서 입력 토큰은 49.6%, 추정 비용은 46.4% 줄었습니다. 서로 다른 분모로 계산한 두 비율입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p><code>Negative_Control_NoTool</code>은 비용(<code>$0.4692</code>)이 가장 낮지만 <strong>도구 조회 생략 지시 때문에 주문·멤버십 사실 확인에 실패</strong>하여 품질 게이트(<code>0.167 &lt; 1.000</code>)에서 정상 차단되었습니다. 통제 실험군 중에서는 <code>Baseline_AllIn</code>이 예산 상한(<code>$10.8930 &gt; $8.00</code>)을 초과한 반면, <code>Cand_Progressive</code>가 품질 <code>1.000</code>을 유지하며 입력 토큰 <strong>49.6%</strong>, 추정 비용 <strong>46.4%</strong>를 절감해 <code>ADOPT (파레토 최적)</code>으로 채택되었습니다.</p>
+      </details>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th><code>Baseline_AllIn</code> (통제 기준선)</th>
+              <th><code>Cand_Progressive</code> (채택 후보)</th>
+              <th><code>Negative_Control_NoTool</code> (음성 대조군)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>모델 / 핵심 정책 지시</td>
+              <td><code>gpt-4o-mini</code> / <code>CORE_POLICY_PROMPT</code></td>
+              <td><span class="hl-green"><code>gpt-4o-mini</code> / <code>CORE_POLICY_PROMPT</code> (동일!)</span></td>
+              <td><code>gpt-4o-mini</code> / 도구 조회 생략 지시</td>
+            </tr>
+            <tr>
+              <td>컨텍스트 · 도구 적재 방식</td>
+              <td>12종 SOP 전문 + 15개 전체 도구 상시 노출</td>
+              <td><span class="hl-green">요약 카탈로그 + 온디맨드 Skill + 활성 도구 필터링</span></td>
+              <td>SOP·도구 0종 (게이트 차단 확인용)</td>
+            </tr>
+            <tr>
+              <td>워크로드 품질 평균</td>
+              <td><code>1.000</code></td>
+              <td><span class="hl-green"><strong><code>1.000</code></strong></span></td>
+              <td><span class="hl-red"><code>0.167</code> (도구 생략 지시로 실패)</span></td>
+            </tr>
+            <tr>
+              <td>1만 건당 비용 / 일 1만건 월추정*</td>
+              <td><span class="hl-red"><code>$10.8930</code> / <code>$326.79*</code></span></td>
+              <td><span class="hl-green"><strong><code>$5.8435</code> / <code>$175.30*</code></strong></span></td>
+              <td><code>$0.4692</code> / <code>$14.08*</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>4. 일일 호출량 가정에 따른 연간 시나리오 추정치(Scenario Projection) 실험</h2>
+      <p>
+        셀 27과 셀 28에서는 일일 호출량 가정을 바꾸었을 때의 연간 추정 비용 차이와 예산 상한 강화(<code>$3.00/1만건</code>) 시 판정 변화를 계산합니다. 단, 6문항 표본에서 외삽한 월간·연간 수치는 확정 청구액이 아닌 <strong>호출량 가정 기반 시나리오 추정치</strong>로만 활용해야 합니다.
+      </p>
+
+      <p>하루 2만 건을 365일 처리한다고 가정해 두 버전의 연간 비용 차이를 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 연간 비용 차이 추정 (셀 27)</span></div>
+      <pre><code># 트래픽 볼륨 가정과 비용 상한을 바꿔 연간 시나리오 추정치 및 재판정 결과를 시산합니다.
+<span class="code-hl" data-tip="팀 서비스의 예상 일일 트래픽 규모(일 20,000건 = 연 730만 건)를 설정하는 시나리오 투영(Extrapolation) 변수입니다.">ASSUMED_DAILY_CALLS = 20_000    # 일 2만 건(연 730만 건) 호출 시나리오 가정</span>
+
+annual_10k_units = (ASSUMED_DAILY_CALLS * 365) / 10_000.0
+proj_base_annual = base_cost * annual_10k_units
+proj_cand_annual = cand_cost * annual_10k_units
+<span class="code-hl" data-tip="셀 26에서 절감률을 산출한 두 원시 비용의 차이에 연간 1만 건 단위 수를 곱합니다.">annual_saving = (base_cost - cand_cost) * annual_10k_units</span>
+
+print(
+    f"[시나리오 추정치: 일 {ASSUMED_DAILY_CALLS:,}건 가정 연간 비용] "
+    f"Baseline_AllIn=${proj_base_annual:,.2f} vs Cand_Progressive=${proj_cand_annual:,.2f} "
+    f"(추정 차이 ${annual_saving:,.2f}/년)"
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 27 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[시나리오 추정치: 일 20,000건 가정 연간 비용] Baseline_AllIn=$7,951.89 vs Cand_Progressive=$4,265.76 (추정 차이 $3,686.14/년)
+</code></pre>
+      </div>
+      <div class="output-note">연 730만 건은 1만 건 단위 730개입니다. 반올림 전 비용 차이에 730을 곱한 결과가 연 $3,686.14입니다.</div>
+
+      <p>1만 건 예산을 3달러로 낮추고 같은 후보를 다시 평가합니다.</p>
+      <div class="code-block-header"><span>Python · 강화한 예산으로 재판정 (셀 28)</span></div>
+      <pre><code><span class="code-hl" data-tip="1만 건당 허용 예산을 `$8.00`에서 초저비용 기준인 `$3.00`으로 대폭 강화해 보는 민감도 분석 파라미터입니다.">CUSTOM_MAX_COST_10K_USD = 3.00  # 1만 건당 $3.00 초저비용 예산 가정</span>
+<span class="code-hl" data-tip="동일한 실측 요약 데이터(`pareto_summaries`)에 강화된 예산 상한만 갈아 끼워 에이전트 재호출 없이 즉시 재판정합니다.">tight_verdicts = evaluate_pareto_selection(pareto_summaries, max_cost_10k_usd=CUSTOM_MAX_COST_10K_USD)</span>
+print(f"[강화 예산 ${CUSTOM_MAX_COST_10K_USD:.2f}/1만건 적용 시 Cand_Progressive 판정] {tight_verdicts[1]['채택 판정']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 28 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[강화 예산 $3.00/1만건 적용 시 Cand_Progressive 판정] REJECT (1만건 비용 예산 초과($5.8435 &gt; $3.00))
+</code></pre>
+      </div>
+      <div class="output-note">원시 비용 $5.8435가 새 상한 $3.00을 넘어 REJECT로 바뀝니다. 연간 절감 추정과 예산 충족 여부는 별도 판단입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>6문항 표본의 평균 토큰으로 계산한 1만 건당 비용을 사용합니다. <strong>하루 20,000건씩 365일</strong>이면 연 730만 건이므로 1만 건 단위가 730개입니다. 채택표와 같은 원시 비용 차이를 사용해 <code>($10.8930 − $5.8435) × 730</code>을 계산하고, 마지막에 센트 단위로 반올림하면 연간 절감액은 <code>$3,686.14</code>입니다(실제 청구액은 트래픽 질문 분포와 캐시 적중률에 따라 달라짐). 또한 예산을 <code>$3.00/1만건</code>으로 낮추면 <code>$5.8435 &gt; $3.00</code>이 감지되어 추가 프롬프트 캐싱 등 후속 최적화 필요성을 명확히 알려 줍니다.</p>
+      </details>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 교란 실험 인과 단정과 소표본 비용 환산 과장</div>
+        <ul>
+          <li><strong>모델·프롬프트·도구를 한꺼번에 바꾸고 특정 기법의 단독 효과로 단정하기</strong>: <span class="hl-red">반드시 모델과 핵심 정책 지시를 고정한 통제 비교(Ablation)로 컨텍스트·도구 적재 방식의 순수 기여도를 분리하세요.</span> 또한 게이트 검증용 음성 대조군(<code>Negative_Control_NoTool</code>)의 실패 원인을 과소 문맥 탓으로 오해석하지 마세요.</li>
+          <li><strong>소수 샘플 1회 측정치를 보편 연간 확정 절감액으로 발표하기</strong>: 에이전트 반복 턴 수와 질문 길이 분포에 따라 실제 운영 토큰은 달라지므로 항상 가정 트래픽을 명시한 <strong>시나리오 추정치(Scenario Projection)</strong>로 보고하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-11/05_cost_latency_quality_pareto_comparison.ipynb</code>에서 셀 27의 <code>ASSUMED_DAILY_CALLS</code>와 셀 28의 <code>CUSTOM_MAX_COST_10K_USD</code>를 여러분 팀 서비스의 목표 트래픽 시나리오로 바꾸어 예산 목표치를 시산해 보세요!
+        </p>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">➡️ 다음 심화: 측정한 실패로 프롬프트를 “자동으로” 고칠 수 있을까?</div>
+        <p>
+          이번 강의까지는 후보 버전의 품질·지연·비용을 측정하고, 프롬프트는 사람이 직접 고쳤습니다. 이어지는 <a href="./05b-gepa-reflective-prompt-optimization.html">05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정</a>에서는 <code>gepa.optimize_anything</code>이 채점기의 실패 피드백을 읽고 프롬프트 후보를 제안하게 한 뒤,
+          <strong>탐색에 쓰지 않은 <code>HOLDOUT</code> 세트로 <code>SHIP / HOLD</code>를 판정</strong>해 과적합을 막습니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

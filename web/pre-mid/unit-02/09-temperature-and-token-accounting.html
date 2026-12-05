@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>09. temperature 샘플링과 입출력 토큰 정산 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-02/09-temperature-and-token-accounting.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 02 · 11일차</span>
+        <span class="badge badge-time">4시간 · 09강</span>
+        <span class="badge badge-nb">notebooks/unit-02/09_temperature_and_token_accounting.ipynb</span>
+      </div>
+
+      <h1>09. <code>temperature</code> 샘플링과 입출력 · 추론 토큰 정산</h1>
+      <p class="lesson-lead">
+        <mark class="hl-yellow">필수 실습</mark>은 두 가지입니다. 셀 5~9에서 같은 요청을 온도 <code>0.0</code>과 <code>0.9</code>로 보낸 결과를 비교하고, 셀 10에서 한 요청의 <code>usage</code> 한 줄을 읽습니다.
+        확률 계산과 멀티턴 누적 장부, 출력 상한 비교, 추론 토큰 장부는 <strong>[선택 실습]</strong>입니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — <code>temperature</code>는 "다음 단어 룰렛의 기울기" 조절 노브입니다</div>
+        <p>
+          언어 모델은 문장 끝에 올 다음 토큰 후보마다 점수(로짓, Logit)를 매기고, 이를 확률(%)로 바꾼 뒤 룰렛을 돌려 한 단어를 뽑습니다.
+          예를 들어 <em>"오늘 점심 메뉴로는 따뜻한 ___"</em> 뒤에 <strong>국밥(3.2점), 라멘(2.6점), 우동(2.1점), 파스타(1.2점)</strong>가 후보로 올랐다고 해 봅시다.
+        </p>
+        <p>
+          이 가상 점수에서는 온도가 낮을수록 1위 후보인 국밥에 선택 확률이 몰립니다. 온도를 높이면 라멘·우동·파스타도 선택될 기회가 커집니다.
+        </p>
+      </div>
+
+      <h2>1. [필수 실습] 온도 두 조건에서 같은 슬로건 요청 비교하기</h2>
+      <p>
+        환경 준비 셀을 실행한 뒤 셀 5~9로 이동하세요. 셀 2~4는 온도가 확률을 바꾸는 과정을 계산해 보고 싶은 학습자를 위한 선택 예제입니다.
+      </p>
+
+      <p>확률 계산과 표 작성을 위한 모듈을 불러오고 기본 모델을 정합니다.</p>
+      <div class="code-block-header"><span>Python · 실험 환경과 모델 준비 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 표 집계용 pandas와 OpenAI 클라이언트를 준비합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import math
+import pandas as pd
+from openai import OpenAI
+from langchain_lecture.nb_helpers import soft_check  # LLM 출력은 매번 조금씩 달라서 assert 대신 사용
+
+client = OpenAI()
+MODEL = "gpt-4o-mini"
+print("환경 로드 완료! 모델:", MODEL)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>환경 로드 완료! 모델: gpt-4o-mini
+</code></pre>
+      </div>
+      <div class="output-note">gpt-4o-mini가 이 실험에서 지정한 모델입니다. 추론 모델 실습에서는 다른 이름을 사용합니다.</div>
+
+      <details><summary>[선택 실습] 표와 가상 점수로 Softmax 확률 계산하기 (셀 2~4)</summary>
+      <div class="callout callout-primer">
+        <p>🐼 <strong>pandas 30초 워밍업</strong> — <code>pd.DataFrame(딕셔너리 리스트)</code>는 "딕셔너리 한 개 = 표의 한 줄"로 바꿔 주는 <strong>엑셀 표 만들기 도구</strong>입니다. 이 강의에서 처음 써요.</p>
+      </div>
+      <p>메뉴와 가격을 딕셔너리로 적고 DataFrame의 행과 열로 바꿉니다.</p>
+      <div class="code-block-header"><span>Python · 두 행의 표 만들기 (셀 2)</span></div>
+      <pre><code># 1) 딕셔너리 리스트 → 표: 키는 열 이름, 딕셔너리 하나가 한 줄이 됩니다.
+rows_demo = [
+    {"메뉴": "국밥", "가격": 9000},
+    {"메뉴": "라멘", "가격": 11000},
+]
+demo_df = pd.DataFrame(rows_demo)
+print(demo_df.to_string(index=False))  # index=False: 왼쪽 0, 1 번호 숨기기</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>메뉴    가격
+국밥  9000
+라멘 11000
+</code></pre>
+      </div>
+      <div class="output-note">국밥과 라멘이 한 행씩, 메뉴와 가격이 한 열씩 나옵니다. 뒤의 토큰 장부도 같은 방식으로 만듭니다.</div>
+
+      <p>가상 로짓에 온도를 적용하는 함수를 작성하고 메뉴 후보 네 개를 정합니다.</p>
+      <div class="code-block-header"><span>Python · 온도별 확률 함수와 후보 (셀 3)</span></div>
+      <pre><code># 1) 후보 토큰의 원시 로짓(logit) 점수를 temperature로 나눈 뒤 Softmax 확률(%)로 변환하는 수식 시뮬레이터입니다.
+def softmax_with_temp(logits: dict[str, float], temperature: float) -&gt; dict[str, float]:
+    """로짓 딕셔너리에 temperature를 적용한 확률 분포를 계산합니다."""
+    scaled = {tok: score / temperature for tok, score in logits.items()}  # 낮을수록 격차 확대, 높을수록 평탄화!
+    max_val = max(scaled.values())  # 오버플로 방지용 안정화
+    exps = {tok: math.exp(val - max_val) for tok, val in scaled.items()}
+    total = sum(exps.values())
+    return {tok: round(val / total * 100, 1) for tok, val in exps.items()}
+
+# 2) 문맥: "오늘 점심 메뉴로는 따뜻한 ___" 다음 후보 토큰 점수(가상 예시)에 대해 온도별 선택 확률을 비교합니다.
+candidate_logits = {
+    "국밥": 3.2,
+    "라멘": 2.6,
+    "우동": 2.1,
+    "파스타": 1.2,
+}</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 4의 ‘메뉴 선택 확률 비교’ 단계로 이어가세요.</p>
+      <p>세 온도에서 후보별 확률을 계산해 표로 펼칩니다.</p>
+      <div class="code-block-header"><span>Python · 메뉴 선택 확률 비교 (셀 4)</span></div>
+      <pre><code>rows = []
+for temp in [0.2, 0.7, 1.5]:
+    probs = softmax_with_temp(candidate_logits, temp)
+    row = {"temperature": temp}          # 한 줄(행)을 딕셔너리로 만들고
+    for tok, pct in probs.items():       # 후보 토큰마다 '국밥 (%)' 같은 열을 하나씩 추가합니다.
+        row[f"{tok} (%)"] = pct
+    rows.append(row)
+
+prob_df = pd.DataFrame(rows)
+print("temperature별 다음 토큰 선택 확률(%):")
+print(prob_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>temperature별 다음 토큰 선택 확률(%):
+ temperature  국밥 (%)  라멘 (%)  우동 (%)  파스타 (%)
+         0.2    94.9     4.7     0.4      0.0
+         0.7    59.2    25.1    12.3      3.4
+         1.5    41.4    27.8    19.9     10.9
+</code></pre>
+      </div>
+      <div class="output-note">국밥은 온도 0.2에서 94.9%, 1.5에서 41.4%입니다. 온도를 높였을 때 다른 후보들의 몫도 함께 살펴보세요.</div>
+
+      </details>
+
+      <p>같은 요청을 지정한 온도에서 다섯 번 보내 답을 모으는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 슬로건 반복 생성 함수 (셀 5)</span></div>
+      <pre><code># 1) 창의적 표현이 어울리는 개강 축하 슬로건 생성 프롬프트를 준비합니다.
+SLOGAN_PROMPT = (
+    "신입 AI 개발자 부트캠프 개강을 축하하는 짧고 재치 있는 한국어 슬로건을 "
+    "딱 한 문장(25자 이내)으로 만들어 줘."
+)
+
+# 2) 같은 프롬프트를 지정한 temperature로 n번 반복 호출해 문장 다양성을 측정합니다.
+def sample_n_times(prompt: str, temperature: float, n: int = 5) -&gt; list[str]:
+    outputs = []
+    for _ in range(n):
+        <span class="code-hl" data-tip="여기서는 이전 답변을 보내지 않습니다. 같은 프롬프트로 독립 호출을 반복해 온도별 문장을 모읍니다.">resp = client.responses.create(</span>
+            model=MODEL,
+            input=prompt,
+            <span class="code-hl" data-tip="두 조건에서 입력 문장과 출력 상한은 같고, 다음 토큰을 선택하는 온도만 달라집니다.">temperature=temperature,</span>
+            max_output_tokens=60,
+        )
+        outputs.append(resp.output_text.strip())
+    return outputs</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 6의 ‘온도 0.0의 슬로건 수집’ 단계로 이어가세요.</p>
+      <p>동일한 슬로건을 낮은 온도에서 다섯 번 요청해 문자열 리스트에 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 온도 0.0의 슬로건 수집 (셀 6)</span></div>
+      <pre><code># 3) 낮은 온도 설정(0.0)과 창의적 브레인스토밍 설정(0.9)의 5회 고유 문장 수를 비교합니다.
+<span class="code-hl" data-tip="이번 저장 표본은 고유 문장 1/5입니다. 낮은 온도에서도 다른 표현이나 틀린 답이 나올 수 있습니다.">low_temp_outputs = sample_n_times(SLOGAN_PROMPT, temperature=0.0, n=5)</span></code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 7의 ‘낮은 온도에서 다섯 번 생성’ 단계로 이어가세요.</p>
+      <p>온도 0.0으로 얻은 다섯 문장과 중복을 제외한 개수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 낮은 온도에서 다섯 번 생성 (셀 7)</span></div>
+      <pre><code>print(f"=== temperature=0.0 (고유 문장 수: {len(set(low_temp_outputs))}/5) ===")
+for i, text in enumerate(low_temp_outputs, 1):
+    print(f"  {i}. {text}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== temperature=0.0 (고유 문장 수: 1/5) ===
+  1. "AI의 미래, 당신의 손끝에서!"
+  2. "AI의 미래, 당신의 손끝에서!"
+  3. "AI의 미래, 당신의 손끝에서!"
+  4. "AI의 미래, 당신의 손끝에서!"
+  5. "AI의 미래, 당신의 손끝에서!"
+</code></pre>
+      </div>
+      <div class="output-note">기록에서는 같은 슬로건이 다섯 번 나와 고유 문장 수가 1입니다. 이는 이번 표본에서 관찰한 값입니다.</div>
+      <p>같은 요청을 높은 온도에서 다섯 번 보내 별도 리스트에 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 온도 0.9의 슬로건 수집 (셀 8)</span></div>
+      <pre><code><span class="code-hl" data-tip="이번 저장 표본은 고유 문장 5/5입니다. 다시 실행하면 중복이 생길 수 있으므로 새 목록에서 고유 문장을 셉니다.">high_temp_outputs = sample_n_times(SLOGAN_PROMPT, temperature=0.9, n=5)</span></code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 9의 ‘높은 온도에서 다섯 번 생성’ 단계로 이어가세요.</p>
+      <p>저장한 높은 온도의 표본을 열어 다섯 문장을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 높은 온도에서 다섯 번 생성 (셀 9)</span></div>
+      <pre><code>print(f"\n=== temperature=0.9 (고유 문장 수: {len(set(high_temp_outputs))}/5) ===")
+for i, text in enumerate(high_temp_outputs, 1):
+    print(f"  {i}. {text}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+=== temperature=0.9 (고유 문장 수: 5/5) ===
+  1. "코드의 미래, 당신의 손에서!"
+  2. "AI의 미래, 지금 여기서 시작해요!"
+  3. "코드로 만드는 미래, 함께 시작해요!"
+  4. "AI의 미래, 너와 함께 시작해요!"
+  5. "AI 꿈꾸는 당신, 이제 시작입니다!"
+</code></pre>
+      </div>
+      <div class="output-note">이번 기록에서는 고유 문장 수가 5입니다. 첫 줄의 수와 실제 목록에서 센 개수가 같은지 확인하세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 이번 다섯 번의 호출에서는 낮은 온도에서 한 가지(<code>1/5</code>), 높은 온도에서 다섯 가지(<code>5/5</code>) 문장이 나왔습니다. 낮은 온도는 표현 변동을 줄이는 설정이지, 매번 같은 답이나 사실인 답을 보장하지 않습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 <code>temperature=0.0</code> 5회 실행 (고유 문장 1/5)</div>
+          <div class="io-panel-body">
+            <pre><code>1. "AI의 미래, 당신의 손끝에서!"
+2. "AI의 미래, 당신의 손끝에서!"
+3. "AI의 미래, 당신의 손끝에서!"
+4. "AI의 미래, 당신의 손끝에서!"
+5. "AI의 미래, 당신의 손끝에서!"</code></pre>
+            <p style="margin-top:8px;">
+              <span class="hl-green">분류·추출·요약·구조화 출력</span>처럼 결과가 흔들리지 않고 일관되어야 할 때 적합합니다.
+            </p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 <code>temperature=0.9</code> 5회 실행 (고유 문장 5/5)</div>
+          <div class="io-panel-body">
+            <pre><code>1. "코드의 미래, 당신의 손에서!"
+2. "AI의 미래, 지금 여기서 시작해요!"
+3. "코드로 만드는 미래, 함께 시작해요!"
+4. "AI의 미래, 너와 함께 시작해요!"
+5. "AI 꿈꾸는 당신, 이제 시작입니다!"</code></pre>
+            <p style="margin-top:8px;">
+              카피라이팅, 브레인스토밍, 슬로건 후보 다량 생성처럼 <span class="hl-blue">다양한 표현</span>이 필요할 때 유리합니다.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 치명적 오해 주의: <code>temperature=0.0</code>은 "사실 정확성"을 보장하지 않습니다!</div>
+        <p>
+          <span class="hl-red"><code>temperature=0.0</code>은 "표현 변동을 줄여 일관되게 답하는 경향"을 만들 뿐, 모델이 모르는 사실을 맞게 고쳐 주거나 환각을 없애 주지 않습니다.</span>
+          사실을 확인할 때에는 답에 포함된 주장을 근거 문서와 대조하세요. 같은 답을 여러 번 받았다는 사실만으로는 정확성을 확인할 수 없습니다.
+        </p>
+      </div>
+
+      <h2>2. [필수 실습] 한 요청의 사용량 한 줄 읽기</h2>
+      <p>응답의 <code>usage</code>에는 이번 호출에 사용한 토큰 수가 들어 있습니다. 마지막 필드가 앞의 두 필드를 더한 값인지 확인하세요.</p>
+      <p>슬로건 한 번을 요청한 뒤 usage의 입력·출력·합계를 나란히 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 한 요청의 토큰 읽기 (셀 10)</span></div>
+      <pre><code># 슬로건 한 번을 생성하고, 이 요청의 실제 사용량을 읽습니다.
+resp = client.responses.create(
+    model=MODEL,
+    input="AI 개발자 부트캠프 개강을 축하하는 슬로건 한 문장을 써 줘.",
+    temperature=0.0,
+    max_output_tokens=60,
+)
+<span class="code-hl" data-tip="이번 호출의 사용량입니다. 저장된 한 줄은 입력 32, 출력 18, 합계 50토큰입니다.">u = resp.usage</span>
+print(f"input_tokens={u.input_tokens}, output_tokens={u.output_tokens}, total_tokens={u.total_tokens}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>input_tokens=32, output_tokens=18, total_tokens=50
+</code></pre>
+      </div>
+      <div class="output-note">입력 32와 출력 18을 합하면 총 50입니다. 60은 허용한 출력 상한입니다.<br>
+        <strong>출력 결과 읽기</strong> 입력 32토큰과 출력 18토큰을 더하면 합계 50토큰입니다. 여기까지가 필수 실습입니다.</div>
+
+      <h2>3. [선택 실습] 멀티턴 누적 토큰 장부 읽기</h2>
+      <p>
+        8강에서 우리는 매 턴마다 전체 대화 이력 <code>history</code>를 API에 다시 보냈습니다.
+        그렇다면 5턴짜리 짧은 대화를 나누면 실제로 과금되는 토큰 수는 어떻게 변할까요?
+        노트북에서 파이썬 자료구조 질문 5턴을 연속 실행하고, 딕셔너리 리스트를 엑셀 표처럼 행·열로 깔끔하게 정렬해 보여 주는 표 도구인 <span class="hl-blue"><code>pandas.DataFrame</code></span>으로 턴별 <span class="hl-blue">input_tokens</span>와 <span class="hl-blue">output_tokens</span>를 기록한 결과입니다.
+      </p>
+
+      <p>자료구조에 대한 다섯 질문을 정하고 이력·기록·누계를 비웁니다.</p>
+      <div class="code-block-header"><span>Python · 다섯 턴 장부 초기화 (셀 11)</span></div>
+      <pre><code># 1) 파이썬 자료구조 주제로 이어지는 5턴 연속 대화 시나리오와 기록용 변수를 준비합니다.
+turns = [
+    "파이썬 리스트와 튜플의 가장 큰 차이를 두 문장으로 알려 줘.",
+    "방금 설명한 내용을 바탕으로 딕셔너리 키로 튜플을 쓸 수 있는 이유도 두 문장으로 알려 줘.",
+    "그럼 리스트를 딕셔너리 키로 쓰려 하면 어떤 에러가 나? 한 문장으로 답해 줘.",
+    "지금까지 나온 자료구조 3가지(리스트, 튜플, 딕셔너리)의 핵심을 3줄 불릿으로 정리해 줘.",
+    "마지막으로 초보자가 헷갈리지 않게 한 문장 암기 팁을 만들어 줘.",
+]
+
+history: list[dict[str, str]] = []  # 매 턴 통째로 다시 보낼 대화 기록
+records = []                         # 턴별 토큰 기록 (나중에 표로 만들어요)
+cum_input = 0
+cum_output = 0
+print("준비된 턴 수:", len(turns))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>준비된 턴 수: 5
+</code></pre>
+      </div>
+      <div class="output-note">준비된 턴 수 5는 할 질문의 개수입니다. 기록 목록을 비운 상태에서 다음 실험을 시작하세요.</div>
+
+      <p>질문과 기존 답을 함께 보내고 새 응답의 사용량을 돌려주는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 한 턴의 이력 전송 (셀 12)</span></div>
+      <pre><code>def ask_next_turn(history: list, q: str):
+    history.append({"role": "user", "content": q})
+    resp = client.responses.create(
+        model=MODEL,
+        instructions="당신은 간결한 파이썬 강사입니다. 한국어로 요청한 분량만 정확히 지키세요.",
+        input=history,
+        temperature=0.2,
+        max_output_tokens=180,
+    )
+    history.append({"role": "assistant", "content": resp.output_text.strip()})
+    return resp.usage</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 13의 ‘다섯 턴 사용량 기록’ 단계로 이어가세요.</p>
+      <p>다섯 질문을 순서대로 보내고 매번 입력과 출력 누계를 장부에 추가합니다.</p>
+      <div class="code-block-header"><span>Python · 다섯 턴 사용량 기록 (셀 13)</span></div>
+      <pre><code># 2) 매 턴 전체 history를 재전송하면서 이번 턴 입력 토큰과 누적 입력 토큰이 불어나는 과정을 기록합니다!
+for idx, q in enumerate(turns, 1):
+    usage = ask_next_turn(history, q)
+    in_tok = usage.input_tokens
+    out_tok = usage.output_tokens
+    <span class="code-hl" data-tip="세션 전체의 총 청구 비용을 계산하려면 마지막 5턴의 `in_tok` 하나만 보는 것이 아니라 **1턴부터 5턴까지 매 호출에서 소비된 `in_tok`을 모두 누적 합산(`+=`)**해야 합니다. 많은 입문자가 마지막 턴의 `input_tokens`만 전체 세션 비용으로 착각해 예산을 과소 산정하니 주의하세요!">cum_input += in_tok</span>
+    cum_output += out_tok
+    records.append({
+        "턴": idx,
+        "전달 메시지 수": len(history) - 1,  # 호출 시점 메시지 수
+        "이번 턴 입력 토큰": in_tok,
+        "이번 턴 출력 토큰": out_tok,
+        "누적 입력 토큰": cum_input,
+        "누적 출력 토큰": cum_output,
+    })
+print("기록 완료:", len(records), "턴")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>기록 완료: 5 턴
+</code></pre>
+      </div>
+      <div class="output-note">‘기록 완료: 5 턴’은 행이 다섯 개 쌓였다는 뜻입니다. 각 행의 수치는 다음 셀에서 읽습니다.</div>
+
+      <p>수집한 레코드를 표로 바꾸고 현재 턴과 누적 열을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 턴별 장부 읽기 (셀 14)</span></div>
+      <pre><code># 3) DataFrame 표로 1턴 대비 5턴의 입력 토큰 배율 증가를 한눈에 확인합니다.
+token_df = pd.DataFrame(records)
+print(token_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code> 턴  전달 메시지 수  이번 턴 입력 토큰  이번 턴 출력 토큰  누적 입력 토큰  누적 출력 토큰
+ 1         1          61          51        61        51
+ 2         3         152          54       213       105
+ 3         5         242          33       455       138
+ 4         7         321          92       776       230
+ 5         9         443          35      1219       265
+</code></pre>
+      </div>
+      <div class="output-note">전달 메시지 수는 1·3·5·7·9개로 늘고 누적 입력은 마지막에 1,219입니다. 다섯 번째 요청 하나의 입력은 443입니다.</div>
+      <p>첫 행과 마지막 행에서 이번 턴 입력 토큰만 꺼내 배율을 구합니다.</p>
+      <div class="code-block-header"><span>Python · 입력 증가 배율 검산 (셀 15)</span></div>
+      <pre><code>first_in = records[0]["이번 턴 입력 토큰"]
+last_in = records[-1]["이번 턴 입력 토큰"]
+print(f"\n관찰: 1턴 입력 토큰({first_in}) → 5턴 입력 토큰({last_in})으로 {last_in / first_in:.1f}배 증가했습니다!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+관찰: 1턴 입력 토큰(61) → 5턴 입력 토큰(443)으로 7.3배 증가했습니다!
+</code></pre>
+      </div>
+      <div class="output-note">443 ÷ 61을 소수점 한 자리로 표시한 7.3배입니다. 누적 입력 1,219를 분자로 쓰지 않았는지 확인하세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 마지막 요청의 입력은 443토큰, 다섯 요청에서 사용한 입력의 합은 1,219토큰입니다.
+        <code>61 + 152 + 242 + 321 + 443 = 1,219</code>로 검산하세요. 5턴째 출력은 35토큰이며, 누적 출력은 <code>51 + 54 + 33 + 92 + 35 = 265</code>토큰입니다.
+        전체 이력을 다시 보냈기 때문에 앞선 턴의 질문과 답도 다음 요청의 입력에 포함됩니다.
+      </div>
+
+      <h2>4. [선택 실습] 출력 상한(<code>max_output_tokens</code>)과 실제 사용량 비교</h2>
+      <p>
+        API를 호출할 때 지정하는 <span class="hl-blue">max_output_tokens</span>와, 응답 객체에 돌아오는
+        <span class="hl-blue">response.usage</span>는 역할이 완전히 다릅니다.
+      </p>
+      <ul>
+        <li><code>max_output_tokens</code>: 모델이 <strong>생성할 수 있는 출력 토큰의 최대 상한선(천장)</strong>입니다. 아래 저장 출력에서 상한을 250으로 둔 요청은 <strong>105토큰</strong>을 출력했습니다.</li>
+        <li><code>response.usage.input_tokens</code> / <code>output_tokens</code>: 실제 요금 청구서에 찍히는 소비량입니다.</li>
+        <li>실습의 예시 단가는 100만 토큰당 입력 $0.15, 출력 $0.60입니다. 두 사용량에 각각의 단가를 적용합니다.</li>
+      </ul>
+
+      <p>입력과 출력에 별도 예시 단가를 곱해 합산하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 토큰 비용 함수 (셀 16)</span></div>
+      <pre><code># 1) 입력 단가($0.15/1M)와 출력 단가($0.60/1M)를 분리해 달러 예상 비용을 산출하는 정산 함수입니다.
+def estimate_cost_usd(
+    input_tokens: int,
+    output_tokens: int,
+    in_price_per_1m: float = 0.15,
+    out_price_per_1m: float = 0.60,
+) -&gt; float:
+    """gpt-4o-mini 예시 단가($0.15 / 1M input, $0.60 / 1M output) 기준 예상 비용(USD) 계산."""
+    <span class="code-hl" data-tip="`max_output_tokens=250`처럼 상한을 넉넉히 잡아도 설정 상한치(`250`)가 청구되는 것이 아니라 **실제 생성된 `r.usage.output_tokens`만큼만 정산**됩니다. 반대로 `cap=40`처럼 잘린(`incomplete`) 응답이라도 이미 생성된 40토큰의 비용은 그대로 청구되니 잘려서 재호출하는 편이 오히려 손해입니다!">return (input_tokens / 1_000_000) * in_price_per_1m + (output_tokens / 1_000_000) * out_price_per_1m</span></code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 17의 ‘두 상한의 응답 수집’ 단계로 이어가세요.</p>
+      <p>같은 질문을 40·250토큰 상한으로 각각 보내 응답을 조건별로 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 두 상한의 응답 수집 (셀 17)</span></div>
+      <pre><code># 2) max_output_tokens 상한이 40(절단)일 때와 250(완결)일 때의 status 및 실제 과금 토큰을 비교합니다.
+cap_responses = []
+for cap in [40, 250]:
+    r = client.responses.create(
+        model=MODEL,
+        input="트랜스포머의 자기어텐션 원리를 초보자가 이해할 수 있게 4문장으로 설명해 줘.",
+        temperature=0.2,
+        max_output_tokens=cap,
+    )
+    <span class="code-hl" data-tip="상한과 응답을 한 쌍으로 저장합니다. 다음 셀에서 비용을 다시 계산해도 API 요청이 늘지 않습니다.">cap_responses.append((cap, r))</span></code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 18의 ‘실제 사용량으로 비용 비교’ 단계로 이어가세요.</p>
+      <p>저장된 응답에서 완료 상태·사용량을 읽고 예상 비용을 한 표로 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 실제 사용량으로 비용 비교 (셀 18)</span></div>
+      <pre><code>compare_rows = []
+for cap, r in cap_responses:
+    reason = r.incomplete_details.reason if r.incomplete_details else "-"
+    compare_rows.append({
+        "max_output_tokens": cap,
+        "status": r.status,
+        "incomplete_reason": reason,
+        "실제 input_tokens": r.usage.input_tokens,
+        "실제 output_tokens": r.usage.output_tokens,
+        "응답 길이(글자)": len(r.output_text),
+        "예상 비용($)": f"{estimate_cost_usd(r.usage.input_tokens, r.usage.output_tokens):.6f}",
+    })
+
+print(pd.DataFrame(compare_rows).to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code> max_output_tokens     status incomplete_reason  실제 input_tokens  실제 output_tokens  응답 길이(글자) 예상 비용($)
+                40 incomplete max_output_tokens               36                40         68 0.000029
+               250  completed                 -               36               105        190 0.000068
+</code></pre>
+      </div>
+      <div class="output-note">상한 40은 40토큰에서 끊겼고 상한 250은 105토큰을 쓰고 끝났습니다. 비용 열은 상한이 아닌 실사용량으로 계산됩니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 상한 250에서 실제 입력 36토큰과 출력 105토큰을 사용했습니다.
+        예시 단가를 적용하면 <code>(36 × 0.15 + 105 × 0.60) / 1,000,000 = $0.0000684</code>입니다. 표는 달러 금액을 소수점 여섯 자리로 반올림해 <code>0.000068</code>로 표시합니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 <code>max_output_tokens=40</code> 설정 시</div>
+          <div class="io-panel-body">
+            <pre><code>status            : incomplete
+incomplete_reason : max_output_tokens
+실제 input_tokens : 36
+실제 output_tokens: 40 (상한 도달 → 문장 중간 잘림!)
+응답 글자 수      : 68자 · 예상 비용: $0.000029</code></pre>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 <code>max_output_tokens=250</code> 설정 시</div>
+          <div class="io-panel-body">
+            <pre><code>status            : completed
+incomplete_reason : -
+실제 input_tokens : 36
+실제 output_tokens: 105
+응답 글자 수      : 190자 · 예상 비용: $0.000068</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <h2>5. [선택 실습] 추론 모델(<code>gpt-5-mini</code>) <code>reasoning_tokens</code> 정산</h2>
+      <p>
+        2026년 실무 LLM 아키텍처에서는 작업 난이도와 지연 요구사항에 따라 아래 <strong>3대 모델 세대</strong>를 구분해 배치합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>모델 계열</th>
+              <th>대표 모델</th>
+              <th>핵심 특징 및 파라미터 주의점</th>
+              <th>추천 실무 용도</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>GPT-5 통합 추론 계열</strong></td>
+              <td><code>gpt-5</code>, <code>gpt-5-mini</code>, <code>gpt-5-nano</code></td>
+              <td>내부 추론 강도(<span class="hl-blue"><code>reasoning={"effort": "low"|"medium"|"high"}</code></span>) 조절, <span class="hl-red"><code>temperature</code> 미지원</span></td>
+              <td>복합 에이전트 라우팅, 수리·코드 검증, 고난도 RAG</td>
+            </tr>
+            <tr>
+              <td><strong>GPT-4.1 / 4o 비추론 고속 계열</strong></td>
+              <td><code>gpt-4.1</code>, <code>gpt-4.1-mini</code>, <code>gpt-4o-mini</code></td>
+              <td>1M 장문 컨텍스트(<code>4.1</code>), 빠른 첫 토큰 응답, <strong><code>temperature</code> 세밀 조절 지원</strong></td>
+              <td>실시간 스트리밍 상담 챗봇, 정형 추출, 대량 분류</td>
+            </tr>
+            <tr>
+              <td><strong>o-시리즈 심층 추론 계열</strong></td>
+              <td><code>o3</code>, <code>o4-mini</code></td>
+              <td>다단계 논리·수학·설계 심층 검증 특화, <span class="hl-red"><code>temperature</code> 미지원</span>, <code>reasoning_tokens</code> 비중 높음</td>
+              <td>금융 약관 모순 감사, 아키텍처 검증, 복합 수식/SQL 추론</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        추론 모델을 호출할 때 반드시 기억해야 할 두 가지 정산·호출 규칙을 실제 <code>gpt-5-mini</code> 코드로 검증해 봅시다:
+        ① <code>usage.output_tokens</code>에는 화면에 찍히는 글자뿐 아니라 <strong>모델이 내부적으로 생각한 <code>usage.output_tokens_details.reasoning_tokens</code>가 합산되어 출력 단가로 과금</strong>됩니다.
+        ② 추론 모델에 습관적으로 <code>temperature=0.0</code>을 넘기면 즉시 <code>400 BadRequestError</code>가 발생합니다!
+      </p>
+
+      <p>reasoning effort를 low로 설정한 모델에 수학 문제를 보내 식과 답을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 추론 설정과 풀이 읽기 (셀 19)</span></div>
+      <pre><code>from openai import BadRequestError
+
+REASONING_MODEL = "gpt-5-mini"
+
+# (1) 추론 모델(gpt-5-mini)은 temperature 대신 reasoning={"effort": "low"}로 내부 사고 깊이를 제어합니다!
+r_reason = client.responses.create(
+    model=REASONING_MODEL,
+    <span class="code-hl" data-tip="`gpt-5-mini` 같은 추론(Reasoning) 모델에서 **내부 사고(Chain-of-Thought) 예산을 `'low'` · `'medium'` · `'high'`로 조절하는 전용 파라미터**입니다. 단순 산술·분류 작업에 `'high'`를 쓰면 보이지 않는 추론 토큰이 수천 개씩 소비되어 지연과 비용이 급증하므로 난이도에 맞게 `'low'`부터 시작하세요.">reasoning={"effort": "low"},</span>
+    input="연속된 세 홀수의 제곱의 합이 251이고, 그중 가장 큰 수에 17을 곱한 값은 얼마인지 식과 답을 한 줄로 적어 줘.",
+    store=False,
+)
+print(f"[{REASONING_MODEL} · reasoning={{'effort': 'low'}} 실행 결과]")
+print("  최종 출력 텍스트:", r_reason.output_text.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[gpt-5-mini · reasoning={'effort': 'low'} 실행 결과]
+  최종 출력 텍스트: (x-2)^2+x^2+(x+2)^2=251 ⇒ 3x^2+8=251 ⇒ x^2=81 ⇒ x=9 ⇒ 가장 큰 수 11 ⇒ 17·11=187
+</code></pre>
+      </div>
+      <div class="output-note">가운데 홀수를 x로 놓고 양옆을 x−2, x+2로 표현한 과정을 확인하세요. 화면에 보이는 풀이는 응답 사용량의 일부입니다.</div>
+      <p>총 출력에서 내부 추론 토큰을 빼고 세 값의 관계를 점검합니다.</p>
+      <div class="code-block-header"><span>Python · 내부 추론 토큰 검산 (셀 20)</span></div>
+      <pre><code># (2) 주의: 총 출력 토큰(output_tokens) 안에는 화면에 안 보이는 내부 추론 토큰(reasoning_tokens)이 포함되어 과금됩니다!
+in_t = r_reason.usage.input_tokens
+out_t = r_reason.usage.output_tokens
+<span class="code-hl" data-tip="`output_tokens_details.reasoning_tokens`에서 모델이 정답을 내기 전 **머릿속으로 계산하느라 소비한 비가시 추론 토큰 수**를 꺼냅니다. 이 토큰들은 `output_text`에는 보이지 않지만 **`usage.output_tokens` 총합에 포함되어 출력 단가로 과금**되며 `max_output_tokens` 한도도 함께 소진합니다!">reason_t = r_reason.usage.output_tokens_details.reasoning_tokens</span>
+visible_t = out_t - reason_t
+print(f"  입력 토큰(input_tokens)          : {in_t}")
+print(f"  총 출력 토큰(output_tokens)       : {out_t}  &lt;-- 과금 기준 합계!")
+print(f"    ├─ 내부 추론(reasoning_tokens) : {reason_t}")
+print(f"    └─ 화면 표출(visible tokens)   : {visible_t}")
+passed = soft_check(reason_t &gt; 0 and out_t &gt;= reason_t, "총 출력 토큰 안에 내부 추론 토큰이 포함됨", label="reasoning")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 20 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  입력 토큰(input_tokens)          : 51
+  총 출력 토큰(output_tokens)       : 408  &lt;-- 과금 기준 합계!
+    ├─ 내부 추론(reasoning_tokens) : 320
+    └─ 화면 표출(visible tokens)   : 88
+✅ [통과] reasoning: 총 출력 토큰 안에 내부 추론 토큰이 포함됨
+</code></pre>
+      </div>
+      <div class="output-note">총 출력 408 안에 내부 추론 320과 나머지 88이 들어 있습니다. 320을 총 출력에 다시 더하면 중복입니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 추론 예제의 총 출력 408에는 추론 320이 이미 들어 있습니다. <code>320 + 88 = 408</code>로 검산하며 두 수를 또 더하지 않습니다.
+      </div>
+
+      <p>같은 추론 모델에 temperature를 보내고 요청 오류의 상태 코드를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 미지원 온도 예외 확인 (셀 21)</span></div>
+      <pre><code>from openai import BadRequestError
+
+# (3) 추론 모델에 습관적으로 temperature=0.0을 전달하면 즉시 400 BadRequestError가 터집니다!
+try:
+    client.responses.create(
+        model=REASONING_MODEL,
+        <span class="code-hl" data-tip="추론 전용 모델(`gpt-5-mini` 등)은 일반 샘플링 파라미터인 **`temperature`나 `top_p`를 지원하지 않아 전달 즉시 `400 BadRequestError`가 발생**합니다. 일반 모델과 추론 모델을 교체할 수 있는 함수를 짤 때는 모델 종류에 따라 파라미터 딕셔너리를 분리해야 안전합니다.">temperature=0.0,</span>
+        input="테스트 질문",
+        store=False,
+    )
+except BadRequestError as err:
+    print(f"\n[주의 검증] {REASONING_MODEL}에 temperature=0.0 전달 시 예외 포착:")
+    print(f"  -&gt; {type(err).__name__} (status={err.status_code}): {err.body.get('message')}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 21 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[주의 검증] gpt-5-mini에 temperature=0.0 전달 시 예외 포착:
+  -&gt; BadRequestError (status=400): Unsupported parameter: 'temperature' is not supported with this model.
+</code></pre>
+      </div>
+      <div class="output-note">저장 기록에서는 상태 400과 temperature가 지원되지 않는다는 문구가 나옵니다. 추론 설정으로 성공한 앞 요청과 비교하세요.<br>
+        <strong>출력 결과 읽기</strong> 이 실행에서 <code>gpt-5-mini</code>에 <code>temperature=0.0</code>을 전달한 요청은 400 오류를 반환했습니다.</div>
+
+      <h2>6. [선택 실습] 프롬프트 캐싱(<code>cached_tokens</code>)의 1,024토큰 기준선 이해하기</h2>
+      <p>
+        반복 호출 비용을 아껴 주는 자동 <strong>프롬프트 캐싱(Prompt Caching)</strong>은 앞부분이 똑같은 정적 지침을 서버 메모리에 잠시 기억해 두었다가 입력 단가를 할인해 주는 기능입니다.
+        초보자가 자주 묻는 질문이 <em>"왜 제 실습 코드에서는 <code>cached_tokens=0</code>으로 나오나요?"</em>인데, 이유는 <mark class="hl-yellow">공통 앞부분이 최소 <strong>1,024토큰 이상</strong>일 때부터만 캐시 대상이 되기 때문</mark>입니다!
+        (1,024토큰을 넘더라도 첫 호출 워밍업 직후 같은 서버 워커로 라우팅될 때 적중하며, 본격적인 3종 캐시 실측 비교는 <code>Unit 03-15</code>에서 자세히 다룹니다.)
+      </p>
+
+      <p>짧은 질문을 보낸 뒤 입력 토큰과 cached_tokens를 함께 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 짧은 입력의 캐시 기록 (셀 22)</span></div>
+      <pre><code># 1) 1,024토큰 미만 짧은 프롬프트: OpenAI 자동 프롬프트 캐시 최소 길이(1,024토큰) 미달로 항상 cached_tokens=0!
+short_resp = client.responses.create(
+    model=MODEL,
+    instructions="친절한 금융 상담원입니다.",
+    input="체크카드 분실 신고는 어디서 하나요? 한 문장으로 답해 줘.",
+    temperature=0.0,
+)
+<span class="code-hl" data-tip="`usage.input_tokens_details.cached_tokens`는 전체 입력 토큰 중 **서버 프롬프트 캐시에서 재사용되어 할인 단가가 적용된 토큰 수**를 나타냅니다. 입력 전체 길이가 **최소 `1,024`토큰 미만**이면 똑같은 프롬프트를 백 번 보내도 캐시가 작동하지 않아 `0`이 찍힙니다.">short_cached = short_resp.usage.input_tokens_details.cached_tokens</span>
+print(f"[짧은 프롬프트 (&lt;1,024토큰)] input_tokens={short_resp.usage.input_tokens}, cached_tokens={short_cached} (최소 1,024토큰 미달)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 22 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[짧은 프롬프트 (&lt;1,024토큰)] input_tokens=41, cached_tokens=0 (최소 1,024토큰 미달)
+</code></pre>
+      </div>
+      <div class="output-note">41토큰은 1,024토큰 기준에 못 미치고 캐시에서 재사용한 토큰은 0입니다.</div>
+      <p>고정 가이드 44개 조항을 만든 뒤 첫 질문의 캐시 기록을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 장문 접두사 첫 요청 (셀 23)</span></div>
+      <pre><code># 2) 1,024토큰 이상 고정된 정적 규정집 프리픽스 구성 (동적 질문은 맨 뒤에 배치해야 앞부분 캐시가 적중합니다!)
+<span class="code-hl" data-tip="자동 프롬프트 캐시는 프롬프트 **맨 앞부분(Prefix)이 1글자도 안 바뀌고 일치할 때만** 작동하므로 `1,024`토큰 이상의 고정 규정집을 앞쪽 `instructions`에 배치합니다. 만약 프롬프트 첫 줄에 매번 바뀌는 현재 시각(`datetime.now()`)이나 사용자 이름을 넣으면 뒤쪽 전체 캐시가 무효화되니 동적 변수는 항상 뒤쪽에 두세요!">STATIC_COMPLIANCE_GUIDE = (</span>
+    "[사내 디지털 금융 AI 상담 표준 가이드 v2026]\n"
+    + "\n".join(
+        f"제{i:02d}조: 모든 수수료·한도·금리 안내는 검증된 최신 개정 약관 조항과 출처 쪽수를 함께 안내해야 한다."
+        for i in range(1, 45)
+    )
+)
+long_q1 = client.responses.create(model=MODEL, instructions=STATIC_COMPLIANCE_GUIDE, input="제01조 핵심을 한 문장으로 요약해 줘.", temperature=0.0)
+print(f"[장문 지침 호출 1] input_tokens={long_q1.usage.input_tokens}, cached_tokens={long_q1.usage.input_tokens_details.cached_tokens}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 23 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[장문 지침 호출 1] input_tokens=1671, cached_tokens=0
+</code></pre>
+      </div>
+      <div class="output-note">입력은 1,671토큰이지만 캐시 재사용은 0입니다. 길이 조건을 넘겼다는 사실과 실제 적중을 구분하세요.</div>
+      <p>가이드 앞부분은 유지하고 뒤의 질문만 바꿔 cached_tokens를 다시 봅니다.</p>
+      <div class="code-block-header"><span>Python · 동일 접두사의 두 번째 요청 (셀 24)</span></div>
+      <pre><code>long_q2 = client.responses.create(model=MODEL, instructions=STATIC_COMPLIANCE_GUIDE, input="금리 안내 시 필수 표기 항목을 한 문장으로 답해 줘.", temperature=0.0)
+print(f"[장문 지침 호출 2] input_tokens={long_q2.usage.input_tokens}, cached_tokens={long_q2.usage.input_tokens_details.cached_tokens}")
+print("  호출 2 요약:", long_q2.output_text.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 24 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[장문 지침 호출 2] input_tokens=1675, cached_tokens=0
+  호출 2 요약: 금리 안내 시 필수 표기 항목은 검증된 최신 개정 약관 조항과 출처 쪽수를 함께 안내해야 합니다.
+</code></pre>
+      </div>
+      <div class="output-note">이 실행에서 입력 1,675토큰 중 캐시 적중은 여전히 0입니다. 접두사를 고정해도 매번 적중하는 것은 아닙니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 입력 41토큰인 짧은 요청과 장문 요청 두 번(각각 1,671·1,675토큰)에서 <code>cached_tokens=0</code>이었습니다. 이 실행에서 재사용된 캐시 토큰은 없습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🔒 실무 보안 3줄 주의 — 민감 데이터 환경의 <code>store=False</code> 옵션</div>
+        <p>
+          금융·개인정보 데이터를 다룰 때 <code>client.responses.create(..., store=False)</code>를 지정하면 서버에 사후 조회용 응답 객체가 남지 않도록 비활성화할 수 있습니다(단, 이 경우 08강의 <code>previous_response_id</code> 체이닝은 사용할 수 없으므로 수동 배열 누적을 씁니다).
+          참고로 기업 전체의 완전 무보관(Zero Data Retention, ZDR) 컴플라이언스는 API 코드의 <code>store=False</code>와 별개로 조직 단위의 엔터프라이즈 데이터 보존 설정에서 함께 관리합니다(상세 거버넌스는 <code>Unit 07</code> 참고).
+        </p>
+      </div>
+
+      <h2>7. [선택 참고] 작업 유형별 <code>temperature</code> · 토큰 설정 실무 가이드</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>작업 유형</th>
+              <th>권장 <code>temperature</code></th>
+              <th>이유 및 주의점</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>정보 추출 · JSON 구조화 출력 · 분류</td>
+              <td><code>0.0</code> ~ <code>0.1</code></td>
+              <td>출력 포맷과 선택 결과의 일관성을 최대화 (정확성 보장은 근거 문서·검증으로 해결)</td>
+            </tr>
+            <tr>
+              <td>기술 문서 요약 · RAG 근거 답변 챗봇</td>
+              <td><code>0.1</code> ~ <code>0.3</code></td>
+              <td>자연스러운 문장을 유지하면서 원문에서 벗어난 과도한 추측을 억제</td>
+            </tr>
+            <tr>
+              <td>일반 대화 · 학습 튜터 · 코드 설명</td>
+              <td><code>0.3</code> ~ <code>0.5</code></td>
+              <td>지나치게 기계적이지 않으면서 안정적인 설명 제공</td>
+            </tr>
+            <tr>
+              <td>슬로건 · 마케팅 카피 · 아이디어 브레인스토밍</td>
+              <td><code>0.7</code> ~ <code>1.0</code></td>
+              <td>다양한 후보 문장을 폭넓게 탐색 (<code>1.2</code> 이상은 문장이 깨질 수 있어 주의)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">✨ 핵심 요약</div>
+        <p>
+          같은 요청을 반복했을 때 출력 문장이 얼마나 달라지는지는 <mark class="hl-yellow">온도별 표본</mark>으로 확인합니다. 요청 한 번의 사용량은 <code>usage.input_tokens</code>, <code>usage.output_tokens</code>, <code>usage.total_tokens</code>를 함께 읽습니다.
+        </p>
+      </div>
+
+      <p>온도·상한을 정한 뒤 각 응답의 상태와 사용량을 누적합니다.</p>
+      <div class="code-block-header"><span>Python · 세 응원 메시지 표본 (셀 25)</span></div>
+      <pre><code># 🎛️ 아래 MY_TEMPERATURE(0.0~1.0)와 MY_MAX_OUTPUT_TOKENS(30, 80, 200 등)를 직접 바꿔 실행해 보세요!
+MY_TEMPERATURE = 0.7        # 0.0 ~ 1.0 사이 값으로 변경해 보세요
+MY_MAX_OUTPUT_TOKENS = 120  # 30, 80, 200 등으로 변경해 보세요
+N_SAMPLES = 3
+MY_PROMPT = "AI 엔지니어를 꿈꾸는 학생에게 건네는 응원 메시지를 2문장으로 써 줘."
+
+# 1) N_SAMPLES회 반복 호출하며 각 회차의 완결 상태(status)와 누적 토큰 비용을 집계합니다.
+total_in, total_out = 0, 0
+for idx in range(1, N_SAMPLES + 1):
+    r = client.responses.create(
+        model=MODEL,
+        input=MY_PROMPT,
+        temperature=MY_TEMPERATURE,
+        max_output_tokens=MY_MAX_OUTPUT_TOKENS,
+    )
+    total_in += r.usage.input_tokens
+    total_out += r.usage.output_tokens
+    print(f"[{idx}회차 | status={r.status} | in={r.usage.input_tokens}, out={r.usage.output_tokens}]")
+    print(" ", r.output_text.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 25 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1회차 | status=completed | in=35, out=35]
+  당신의 열정과 노력이 AI의 미래를 밝힐 것입니다. 끊임없이 도전하고 배우는 자세를 잃지 마세요!
+[2회차 | status=completed | in=35, out=34]
+  네가 가진 호기심과 열정이 AI의 미래를 밝힐 수 있어! 계속해서 도전하고 배우는 모습을 응원할게!
+[3회차 | status=completed | in=35, out=60]
+  AI 엔지니어로서의 꿈을 향해 나아가는 당신의 열정이 미래를 밝힐 것입니다. 끊임없이 배우고 도전하는 모습을 잃지 마세요; 당신의 노력은 분명히 큰 결실을 맺을 것입니다!
+</code></pre>
+      </div>
+      <div class="output-note">세 응답 모두 입력은 35토큰이고 출력은 35·34·60으로 달랐습니다. 다음 셀에서 합산할 열을 구분하세요.</div>
+      <p>수집된 입력·출력 누계로 세 번의 총 예상 비용을 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 세 요청의 총비용 (셀 26)</span></div>
+      <pre><code>print(f"\n총 합계: 입력 {total_in} 토큰 + 출력 {total_out} 토큰 (예상 비용: ${estimate_cost_usd(total_in, total_out):.6f})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 26 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+총 합계: 입력 105 토큰 + 출력 129 토큰 (예상 비용: $0.000093)
+</code></pre>
+      </div>
+      <div class="output-note">입력 105와 출력 129를 서로 다른 단가로 계산하면 예시 비용은 0.000093달러입니다.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <strong>[필수 실습]</strong> 노트북 셀 1에서 환경을 준비하고 셀 5~9에서 온도별 고유 문장 수를 직접 세어 출력과 대조하세요. 셀 10에서는 이번 호출의 입력과 출력을 더해 합계와 비교하세요.
+          <strong>[선택 실습]</strong> 셀 11~15에서 턴별 누계를 검산하거나, 셀 16~18에서 상한과 실제 사용량을 비교하고 셀 19~20에서 추론 토큰이 어느 항목에 포함되는지 찾아보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

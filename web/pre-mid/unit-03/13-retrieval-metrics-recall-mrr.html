@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>13. 검색 품질 평가 지표 (Hit@K · Recall@K · MRR@K) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/13-retrieval-metrics-recall-mrr.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 20일차</span>
+        <span class="badge badge-time">4시간 · 13강</span>
+        <span class="badge badge-nb">notebooks/unit-03/13_retrieval_metrics_recall_mrr.ipynb</span>
+      </div>
+
+<h1>13. 검색 품질 평가 지표 (Hit@K · Recall@K · MRR@K)</h1>
+      <p class="lesson-lead">
+        12강까지 기본 RAG 체인을 완성했다면, 이제 감(느낌)이 아니라 숫자로 검색기를 고도화할 차례입니다. 사람이 직접 정답 출처를 검수해 둔 프레시마켓 <strong>골든 데이터셋(<code>rag_golden_dataset.json</code>)</strong>을 기준으로 <mark class="hl-yellow"><code>Hit@K</code> · <code>Recall@K</code> · <code>MRR@K</code></mark> 세 지표를 직접 구현하고 실패 원인을 진단합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 골든 데이터셋(<code>dev</code> vs <code>holdout</code>)과 3대 검색 지표</div>
+        <ul>
+          <li><strong>골든 데이터셋(<code>rag_golden_dataset.json</code>)</strong>: 모의고사 정답지처럼 각 질문의 기대 문서·쪽수·문단 ID를 정리해 둔 표준 평가셋입니다. 평소 청킹·검색기를 튜닝할 때는 <strong><code>dev</code>(개발용 문항 <code>Q01~Q08</code>)</strong>만 보고 고치며, <strong><code>holdout</code>(최종 검증용 숨김 문항 <code>Q09~Q12</code>)</strong>은 배포 직전 실력 점검용으로 아껴 둡니다.</li>
+          <li><strong><code>Hit@K</code> (적중률)</strong>: 상위 K개 안에 정답 문단이 <strong>1개라도</strong> 들어왔으면 <code>1.0</code>, 아니면 <code>0.0</code>.</li>
+          <li><strong><code>Recall@K</code> (재현율)</strong>: 수식 <code>|A ∩ B| / |A|</code>는 파이썬 집합 교집합 <span class="hl-blue"><code>len(expected_ids &amp; retrieved_ids) / len(expected_ids)</code></span>와 정확히 같습니다 — <strong>"필요한 정답 문단들 중 몇 %를 빠짐없이 챙겨 왔는가?"</strong>를 잽니다.</li>
+          <li><strong><code>MRR@K</code> (Mean Reciprocal Rank, 평균 역순위)</strong>: 첫 정답이 1등이면 <code>1/1=1.0</code>, 2등이면 <code>1/2=0.5</code>, 3등이면 <code>1/3≈0.333</code>을 주어 <strong>"정답이 얼마나 맨 앞자리에 올라왔는가?"</strong>를 평가합니다.</li>
+        </ul>
+      </div>
+
+      <h2>1. 파이썬 <code>set</code> 교집합(<code>&amp;</code>)으로 3대 지표 구현하기</h2>
+      <p>검색 평가에 사용할 문서와 지표 도구를 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 검색 평가에 사용할 문서와 지표 도구를 불러오기 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 검색 품질 평가 전용 세밀 청크(300자 / 50자 겹침, 총 19개 청크)와 ID 사전을 구성합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import json
+import os
+import shutil
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_openai import OpenAIEmbeddings
+from langchain_lecture.rag_baseline import load_manual_pages, split_manual_pages
+from langchain_lecture.nb_helpers import load_json_data
+
+os.environ["LANGSMITH_TRACING"] = "false"</code></pre>
+      <p>다음 셀에서 청크를 만들어 문항별 기대 ID와 대조할 준비를 합니다.</p>
+      <p>평가용 청크와 ID 사전을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 평가용 청크와 ID 사전을 만들기 (셀 2)</span></div>
+      <pre><code>EVAL_CHUNK_SIZE = 300
+EVAL_CHUNK_OVERLAP = 50
+pages = load_manual_pages()
+chunks = split_manual_pages(pages, chunk_size=EVAL_CHUNK_SIZE, chunk_overlap=EVAL_CHUNK_OVERLAP)
+chunk_by_id = {c.metadata["chunk_id"]: c for c in chunks}
+print(f"평가용 청크 분할 완료: {len(chunks)}개 청크 (chunk_size={EVAL_CHUNK_SIZE}, overlap={EVAL_CHUNK_OVERLAP})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>평가용 청크 분할 완료: 19개 청크 (chunk_size=300, overlap=50)
+</code></pre>
+      </div>
+      <div class="output-note">300자에 50자를 겹치면 평가용 청크 19개가 생깁니다. 정답 ID는 이 분할 규격에 대응합니다.</div>
+      <p>각 평가 문항에 기대 쪽수와 청크 ID를 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 각 평가 문항에 기대 쪽수와 청크 ID를 연결하기 (셀 3)</span></div>
+      <pre><code># 1) 골든 데이터셋에서 dev 분할의 답변 가능 문항 6건(Q01~Q06)을 읽고, 정답 문단 ID 사전은 JSON 파일에서 불러옵니다.
+raw_dataset = load_json_data("eval/rag_golden_dataset.json")
+eval_items = [dict(item) for item in raw_dataset if item["split"] == "dev" and not item["should_abstain"]]
+EXPECTED_CHUNK_IDS_BY_Q = load_json_data("eval/unit03_expected_chunk_ids.json")["expected_chunk_ids_by_q"]
+
+# 2) 평가 전 무결성 검증: 모든 정답 chunk_id가 실제 청크에 있고 파일명·쪽수가 맞는지 확인한 뒤 문항에 붙입니다.
+for item in eval_items:
+    cids = EXPECTED_CHUNK_IDS_BY_Q[item["id"]]
+    for cid in cids:
+        assert cid in chunk_by_id, f"존재하지 않는 chunk_id: {cid}"
+        assert chunk_by_id[cid].metadata["source_file"] == item["expected_source"]
+        assert chunk_by_id[cid].metadata["page_num"] in item["expected_pages"]
+    item["expected_chunk_ids"] = cids
+    print(f"{item['id']} | 기대 쪽수={item['expected_pages']} | 정답 문단 {len(cids)}개 -&gt; {cids}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Q01 | 기대 쪽수=[1] | 정답 문단 2개 -&gt; ['freshmarket_p100_guide_v2_v2.0_p1_c009', 'freshmarket_p100_guide_v2_v2.0_p1_c010']
+Q02 | 기대 쪽수=[1] | 정답 문단 1개 -&gt; ['freshmarket_p100_guide_v1_v1.0_p1_c002']
+Q03 | 기대 쪽수=[2, 3] | 정답 문단 2개 -&gt; ['freshmarket_p100_guide_v2_v2.0_p2_c012', 'freshmarket_p100_guide_v2_v2.0_p3_c013']
+Q04 | 기대 쪽수=[1, 2] | 정답 문단 2개 -&gt; ['freshmarket_p100_guide_v2_v2.0_p1_c008', 'freshmarket_p100_guide_v2_v2.0_p2_c012']
+Q05 | 기대 쪽수=[2] | 정답 문단 1개 -&gt; ['freshmarket_p100_guide_v2_v2.0_p2_c011']
+Q06 | 기대 쪽수=[1] | 정답 문단 2개 -&gt; ['freshmarket_b200_guide_v2_v2.0_p1_c017', 'freshmarket_b200_guide_v2_v2.0_p1_c018']
+</code></pre>
+      </div>
+      <div class="output-note">Q03은 2·3쪽에 걸쳐 두 청크가 필요합니다. Q06은 같은 1쪽에서도 두 청크가 필요하다는 점을 보세요.</div>
+      <p>정답 청크 판정과 첫 정답 순위 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 정답 청크 판정과 첫 정답 순위 함수를 정의 (셀 4)</span></div>
+      <pre><code># 1) 검색 품질을 서로 다른 각도에서 비추는 4대 핵심 지표(Hit@K, Chunk-Recall@K, Page-Recall@K, MRR@K) 구현
+def is_relevant_chunk(doc: Document, item: dict) -&gt; bool:
+    """검색된 청크의 chunk_id가 평가 문항의 정답 문단 ID 집합에 속하는지 판정합니다."""
+    return doc.metadata.get("chunk_id") in set(item["expected_chunk_ids"])
+
+def first_hit_rank(docs: list[Document], item: dict) -&gt; int | None:
+    """정답 문단 ID가 처음 등장하는 1-기반 순위를 반환합니다 (없으면 None)."""
+    for rank, doc in enumerate(docs, 1):
+        if is_relevant_chunk(doc, item):
+            return rank
+    return None</code></pre>
+      <p>다음 셀에서는 같은 정답 ID 기준으로 하나라도 찾았는지와 몇 개를 찾았는지를 계산합니다.</p>
+      <p>Hit와 청크 단위 Recall을 구현합니다.</p>
+      <div class="code-block-header"><span>Python · Hit와 청크 단위 Recall을 구현 (셀 5)</span></div>
+      <pre><code>def hit_at_k(docs: list[Document], item: dict, k: int) -&gt; float:
+    """상위 k개 안에 정답 문단 ID가 하나라도 있으면 1.0, 없으면 0.0을 반환합니다."""
+    <span class="code-hl" data-tip="`Hit@K`는 상위 `k`개 안에 **정답 청크가 최소 1개라도 걸렸는지(`1.0` 또는 `0.0`)**만 보는 가장 관대한 적중 지표입니다. 단, 정답 근거가 2개(`Q03` 무상 반품 원칙+상온 해동 예외, `Q04` 보냉백+품질보증)인 복합 질문에서 1개만 찾아도 `1.0` 만점을 주므로 반드시 `Recall@K`와 함께 봐야 합니다!">return 1.0 if first_hit_rank(docs[:k], item) is not None else 0.0</span>
+
+def recall_at_k(docs: list[Document], item: dict, k: int) -&gt; float:
+    """문단 ID 단위 진짜 Recall@K: 고유 정답 문단 ID 회수 비율을 계산합니다."""
+    expected_ids = set(item["expected_chunk_ids"])
+    if not expected_ids:
+        return 0.0
+    retrieved_ids = {d.metadata.get("chunk_id") for d in docs[:k] if d.metadata.get("chunk_id")}
+    # 수식 |A ∩ B| / |A| -&gt; 파이썬 set 교집합(&amp;) 원소 개수 ÷ 전체 정답 문단 개수
+    <span class="code-hl" data-tip="`Chunk-Recall@K`는 전체 필수 정답 문단(`expected_ids`) 중 **상위 `k`개 안에 실제로 회수된 고유 정답 비율(`0.0 ~ 1.0`)**을 계산합니다. 집합(`set`) 교집합(`&amp;`)을 쓰기 때문에 똑같은 정답 청크가 중복 검색되어도 부당하게 `2`개로 부풀려 채점되지 않습니다!">return len(expected_ids &amp; retrieved_ids) / len(expected_ids)</span>
+
+print("Hit@K · Chunk-Recall@K 함수 정의 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Hit@K · Chunk-Recall@K 함수 정의 완료
+</code></pre>
+      </div>
+      <div class="output-note">준비 문구는 두 함수가 정의됐다는 표시입니다. Hit는 한 건만 맞아도 1이고 Recall의 분모는 기대한 고유 청크 수입니다.</div>
+      <p>쪽 단위 Recall과 첫 정답의 역순위를 구현합니다.</p>
+      <div class="code-block-header"><span>Python · 쪽 단위 Recall과 첫 정답의 역순위를 구현 (셀 6)</span></div>
+      <pre><code>def page_recall_at_k(docs: list[Document], item: dict, k: int) -&gt; float:
+    """쪽수 단위 보조 Recall@K: 고유 (source_file, page_num) 회수 비율을 계산합니다."""
+    expected_pages = {(item["expected_source"], int(p)) for p in item["expected_pages"]}
+    if not expected_pages:
+        return 0.0
+    retrieved_pages = {
+        (d.metadata.get("source_file"), int(d.metadata.get("page_num", -1)))
+        for d in docs[:k]
+    }
+    return len(expected_pages &amp; retrieved_pages) / len(expected_pages)
+
+def reciprocal_rank_at_k(docs: list[Document], item: dict, k: int) -&gt; float:
+    """상위 k개 내 첫 정답 순위 r의 역수(1/r)를 반환합니다."""
+    rank = first_hit_rank(docs[:k], item)
+    <span class="code-hl" data-tip="`RR@K`(여러 문항 평균 시 `MRR@K`)는 **첫 번째 정답이 몇 등(`rank`, 1부터 시작)에 놓였는지 역수(`1등=1.0`, `2등=0.5`, `3등=0.33`)로 채점**합니다. `enumerate(docs, 1)`에서 시작 번호 `1`을 빼먹고 `0`부터 세면 `1.0 / 0` `ZeroDivisionError`가 발생하니 주의하세요!">return (1.0 / rank) if rank is not None else 0.0</span>
+
+print("4개 검색 평가 지표 함수 정의 완료: hit_at_k, recall_at_k, page_recall_at_k, reciprocal_rank_at_k")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>4개 검색 평가 지표 함수 정의 완료: hit_at_k, recall_at_k, page_recall_at_k, reciprocal_rank_at_k
+</code></pre>
+      </div>
+      <div class="output-note">이제 지표 네 개가 준비됐습니다. 첫 정답이 두 번째에 있으면 역순위는 1/2입니다.</div>
+      <p>두 판본에서 뽑은 모의 정답과 방해 문서를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 두 판본에서 뽑은 모의 정답과 방해 문서를 만들기 (셀 7)</span></div>
+      <pre><code># 1) 실제 검색기를 돌리기 전에 모의 문서로 중복 회수·복합 문항 반쪽 회수·판본 불일치 등 6종 경계 반례를 먼저 단위 테스트합니다!
+def _doc(src: str, page: int, cid: str) -&gt; Document:
+    return Document(page_content="mock", metadata={"source_file": src, "page_num": page, "chunk_id": cid})
+
+q03 = next(x for x in eval_items if x["id"] == "Q03")
+q06 = next(x for x in eval_items if x["id"] == "Q06")
+
+d_p2 = _doc("freshmarket_p100_guide_v2.pdf", 2, "freshmarket_p100_guide_v2_v2.0_p2_c012")
+d_p3 = _doc("freshmarket_p100_guide_v2.pdf", 3, "freshmarket_p100_guide_v2_v2.0_p3_c013")
+d_noise = _doc("freshmarket_p100_guide_v1.pdf", 2, "freshmarket_p100_guide_v1_v1.0_p2_c004")</code></pre>
+      <p>다음 셀에서는 d_p2를 중복으로 넣거나 앞에 방해 문서를 끼워 넣어 지표가 어떻게 달라지는지 검사합니다.</p>
+      <p>부분 회수와 중복 및 순위 하락 반례를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 부분 회수와 중복 및 순위 하락 반례를 검사 (셀 8)</span></div>
+      <pre><code># ① 2쪽만 검색 -&gt; Hit=1.0이지만 두 근거 중 절반만 찾았으므로 Recall=0.5!
+assert hit_at_k([d_p2], q03, 3) == 1.0
+assert recall_at_k([d_p2], q03, 3) == 0.5
+assert reciprocal_rank_at_k([d_p2], q03, 3) == 1.0
+
+# ② 2쪽 중복 2회 검색 -&gt; set 중복 제거로 여전히 0.5 유지 확인
+assert recall_at_k([d_p2, d_p2], q03, 3) == 0.5
+
+# ③ 1등 오답, 2등 3쪽 정답 -&gt; RR = 1/2 = 0.5
+assert hit_at_k([d_noise, d_p3], q03, 3) == 1.0
+assert recall_at_k([d_noise, d_p3], q03, 3) == 0.5
+assert reciprocal_rank_at_k([d_noise, d_p3], q03, 3) == 0.5
+
+print("✅ 반례 ①~③ PASS")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ 반례 ①~③ PASS
+</code></pre>
+      </div>
+      <div class="output-note">세 검사가 통과했습니다. 같은 정답을 두 번 받아도 Recall은 0.5이고, 첫 정답이 2위이면 역순위도 0.5입니다.</div>
+      <p>판본 불일치와 같은 쪽 안의 부분 회수를 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 판본 불일치와 같은 쪽 안의 부분 회수를 검증 (셀 9)</span></div>
+      <pre><code># ④ 2쪽 + 3쪽 모두 검색 -&gt; Recall = 1.0 완결!
+assert recall_at_k([d_p2, d_p3], q03, 3) == 1.0
+
+# ⑤ 잘못된 판본(v1.0) -&gt; 모두 0.0
+assert hit_at_k([d_noise], q03, 3) == 0.0
+assert recall_at_k([d_noise], q03, 3) == 0.0
+assert reciprocal_rank_at_k([d_noise], q03, 3) == 0.0
+
+# ⑥ Q06 같은 1쪽 내 2개 근거 중 1개만 검색 -&gt; Page-Recall(1.0 착시!) vs Chunk-Recall(0.5 정확!)
+q06_half = [_doc("freshmarket_b200_guide_v2.pdf", 1, "freshmarket_b200_guide_v2_v2.0_p1_c017")]
+assert page_recall_at_k(q06_half, q06, 3) == 1.0
+assert recall_at_k(q06_half, q06, 3) == 0.5
+
+print("✅ 6종 반례 단언문 단위 테스트 모두 PASS!")
+print("  - Q03 2쪽만 회수: Hit@3=1.0 vs Chunk-Recall@3=0.5")
+print("  - Q03 1등 오답 + 2등 정답: RR@3=0.5")
+print("  - Q06 1쪽 내 c017만 회수: Page-Recall@3=1.0 vs Chunk-Recall@3=0.5")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ 6종 반례 단언문 단위 테스트 모두 PASS!
+  - Q03 2쪽만 회수: Hit@3=1.0 vs Chunk-Recall@3=0.5
+  - Q03 1등 오답 + 2등 정답: RR@3=0.5
+  - Q06 1쪽 내 c017만 회수: Page-Recall@3=1.0 vs Chunk-Recall@3=0.5
+</code></pre>
+      </div>
+      <div class="output-note">Q06에서는 필요한 페이지를 찾았으므로 Page-Recall은 1입니다. 그 쪽의 두 근거 중 하나만 찾아 Chunk-Recall은 0.5입니다.</div>
+      <p>평가 청크를 전용 Chroma 컬렉션에 색인합니다.</p>
+      <div class="code-block-header"><span>Python · 평가 청크를 전용 Chroma 컬렉션에 색인하기 (셀 10)</span></div>
+      <pre><code># 1) 19개 청크를 Chroma에 색인하고 dev 6문항 각각에 대해 상위 10개 후보를 한 번씩 검색해 둡니다.
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+chroma_dir = get_data_dir() / "chroma_u03_13"
+if chroma_dir.exists():
+    shutil.rmtree(chroma_dir)
+
+vectorstore = Chroma.from_documents(
+    documents=chunks,
+    embedding=embeddings,
+    collection_name="freshmarket_guides",
+    persist_directory=str(chroma_dir),
+)</code></pre>
+      <p>다음 셀에서 같은 색인을 대상으로 여섯 문항의 후보를 미리 구합니다.</p>
+      <p>문항별 상위 열 후보를 한 번씩 검색합니다.</p>
+      <div class="code-block-header"><span>Python · 문항별 상위 열 후보를 한 번씩 검색하기 (셀 11)</span></div>
+      <pre><code># 각 문항당 최대 10개 후보를 한 번씩 검색해 재사용
+retrieved_by_qid = {
+    item["id"]: vectorstore.similarity_search(item["question"], k=10)
+    for item in eval_items
+}
+
+print("문항별 Top-10 후보 검색 완료:", list(retrieved_by_qid))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>문항별 Top-10 후보 검색 완료: ['Q01', 'Q02', 'Q03', 'Q04', 'Q05', 'Q06']
+</code></pre>
+      </div>
+      <div class="output-note">Q01부터 Q06까지 여섯 키가 모두 있는지 보세요. 이후 K를 바꿀 때도 이 후보 목록을 잘라 평가합니다.</div>
+
+      <h2>2. 실제 Chroma 검색기 성적표와 <code>K</code>값 트레이드오프</h2>
+      <p>상위 세 후보의 문항별 성적표를 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 상위 세 후보의 문항별 성적표를 계산 (셀 12)</span></div>
+      <pre><code># 2) K=3 기준 문항별 성적표와 전체 평균을 산출합니다 (Q01·Q04에서 왜 점수가 깎이는지 주목하세요!).
+K = 3
+print(f"문항 | 첫 정답 순위(@10) | Hit@{K} | Chunk-Recall@{K} | Page-Recall@{K} | MRR@{K}")
+print("-" * 78)
+hits, recs, precs, rrs = [], [], [], []
+for item in eval_items:
+    docs = retrieved_by_qid[item["id"]]
+    r10 = first_hit_rank(docs, item)
+    <span class="code-hl" data-tip="문항별 `Hit@3`를 계산해 상위 3건 안에 정답 단서가 최소 하나라도 들어왔는지 확인합니다. 만약 `Hit@3` 자체가 `0.0`이라면 생성 프롬프트를 아무리 고쳐도 LLM에게 근거가 전달되지 않으므로 검색기·필터·리랭커부터 수리해야 합니다!">h = hit_at_k(docs, item, K)</span>
+    <span class="code-hl" data-tip="`Chunk-Recall@3`를 계산해 다중 근거 문항(`Q03`, `Q04`, `Q06`)에서 필요한 조항들이 빠짐없이 다 모였는지 점검합니다. `Hit@3`는 `1.0`인데 `Chunk-Recall@3`가 `0.5`라면 두 조건 중 한쪽만 보고 성급한 반쪽 오답을 낼 위험이 크다는 신호입니다.">rec = recall_at_k(docs, item, K)</span>
+    prec = page_recall_at_k(docs, item, K)
+    <span class="code-hl" data-tip="`MRR@3` 구성을 위한 문항별 역순위를 계산해 **정답 문단이 1등 자리에 얼마나 바짝 올라와 있는지** 측정합니다. 다음 `14`강 리랭커(`FlashRank`) 도입 효과를 가장 민감하게 보여주는 지표가 바로 이 `MRR@K`입니다.">rr = reciprocal_rank_at_k(docs, item, K)</span>
+    hits.append(h); recs.append(rec); precs.append(prec); rrs.append(rr)
+    print(f"{item['id']}  | {str(r10):^17s} | {h:^5.2f} | {rec:^14.2f} | {prec:^13.2f} | {rr:^5.2f}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>문항 | 첫 정답 순위(@10) | Hit@3 | Chunk-Recall@3 | Page-Recall@3 | MRR@3
+------------------------------------------------------------------------------
+Q01  |         4         | 0.00  |      0.00      |     0.00      | 0.00 
+Q02  |         1         | 1.00  |      1.00      |     1.00      | 1.00 
+Q03  |         2         | 1.00  |      1.00      |     1.00      | 0.50 
+Q04  |         1         | 1.00  |      0.50      |     1.00      | 1.00 
+Q05  |         1         | 1.00  |      1.00      |     1.00      | 1.00 
+Q06  |         1         | 1.00  |      1.00      |     1.00      | 1.00 
+</code></pre>
+      </div>
+      <div class="output-note">Q01은 첫 정답이 4위라 Hit@3이 0입니다. Q04는 첫 정답이 1위지만 두 정답 중 하나만 찾아 Chunk-Recall이 0.50입니다.</div>
+      <p>여섯 문항의 검색 지표를 평균냅니다.</p>
+      <div class="code-block-header"><span>Python · 여섯 문항의 검색 지표를 평균내기 (셀 13)</span></div>
+      <pre><code>n = len(eval_items)
+print("-" * 78)
+print(
+    f"평균 | {'-':^17s} | {sum(hits)/n:^5.3f} | {sum(recs)/n:^14.3f} | {sum(precs)/n:^13.3f} | {sum(rrs)/n:^5.3f}"
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>------------------------------------------------------------------------------
+평균 |         -         | 0.833 |     0.750      |     0.833     | 0.750
+</code></pre>
+      </div>
+      <div class="output-note">Hit 0.833과 Chunk-Recall 0.750의 차이를 보세요. 정답 하나를 찾은 문항에서도 다른 근거가 빠질 수 있습니다.</div>
+      <p>검색 개수 K에 따른 지표 변화를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 검색 개수 K에 따른 지표 변화를 비교 (셀 14)</span></div>
+      <pre><code># 1) 검색 개수 K를 1 -&gt; 3 -&gt; 5 -&gt; 10으로 늘릴 때 Recall 상승과 노이즈·토큰 증가의 트레이드오프를 관찰합니다.
+print("  K  |  Hit@K  | Chunk-Recall@K | Page-Recall@K |  MRR@K")
+print("-" * 60)
+<span class="code-hl" data-tip="`K`를 키우면 `Recall@K`는 단조 증가하지만, 동시에 **구약관·타 등급 오답 청크까지 프롬프트에 함께 딸려 들어가 입력 토큰 비용과 LLM 혼동 위험(Lost-in-the-Middle)이 커집니다**. 그래서 무작정 `K=10`을 프롬프트에 다 넣는 대신 `1차 fetch_k=10 → 필터/리랭킹 → 최종 top_n=3` 2단계 구조를 씁니다!">for k_val in [1, 3, 5, 10]:</span>
+    avg_hit = sum(hit_at_k(retrieved_by_qid[it["id"]], it, k_val) for it in eval_items) / len(eval_items)
+    avg_rec = sum(recall_at_k(retrieved_by_qid[it["id"]], it, k_val) for it in eval_items) / len(eval_items)
+    avg_prec = sum(page_recall_at_k(retrieved_by_qid[it["id"]], it, k_val) for it in eval_items) / len(eval_items)
+    avg_mrr = sum(reciprocal_rank_at_k(retrieved_by_qid[it["id"]], it, k_val) for it in eval_items) / len(eval_items)
+    print(f" {k_val:&gt;2d}  |  {avg_hit:.3f}  |     {avg_rec:.3f}      |     {avg_prec:.3f}     |  {avg_mrr:.3f}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  K  |  Hit@K  | Chunk-Recall@K | Page-Recall@K |  MRR@K
+------------------------------------------------------------
+  1  |  0.667  |     0.500      |     0.583     |  0.667
+  3  |  0.833  |     0.750      |     0.833     |  0.750
+  5  |  1.000  |     0.833      |     1.000     |  0.792
+ 10  |  1.000  |     0.917      |     1.000     |  0.792
+</code></pre>
+      </div>
+      <div class="output-note">5에서 10으로 늘릴 때 Chunk-Recall은 0.833에서 0.917로 오르지만 MRR은 0.792로 같습니다. 이미 발견한 첫 정답의 순위는 그대로입니다.</div>
+      <p>직접 계산한 값과 공용 지표 값을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 직접 계산한 값과 공용 지표 값을 대조 (셀 15)</span></div>
+      <pre><code># 💡 직접 만든 지표 함수와 똑같은 계산이 공용 모듈 langchain_lecture.retrieval_metrics에 들어 있습니다.
+#    13b·13c·14강에서는 다시 정의하지 않고 이 모듈을 import해서 씁니다.
+from langchain_lecture import retrieval_metrics as rm
+
+same = True
+for item in eval_items:
+    docs = retrieved_by_qid[item["id"]]
+    if rm.hit_at_k(docs, item, 3) != hit_at_k(docs, item, 3) or rm.recall_at_k(docs, item, 3) != recall_at_k(docs, item, 3):
+        same = False
+print("직접 구현 결과 == 공용 모듈 결과:", same)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>직접 구현 결과 == 공용 모듈 결과: True
+</code></pre>
+      </div>
+      <div class="output-note">True는 이 평가셋에서 두 구현의 비교 대상 지표가 같았음을 뜻합니다.</div>
+      <p>Q01의 정답이 상위 세 후보에서 빠진 이유를 추적합니다.</p>
+      <div class="code-block-header"><span>Python · Q01의 정답이 상위 세 후보에서 빠진 이유를 추적 (셀 16)</span></div>
+      <pre><code># 1) 점수가 깎였던 Q01(순위 밀림)과 Q04(복합 질문 2쪽 누락)의 상위 6개 후보를 열어 어떤 청크가 앞순위를 차지했는지 진단합니다!
+def inspect_candidates(qid):
+    item = next(x for x in eval_items if x["id"] == qid)
+    docs = retrieved_by_qid[qid]
+    print(f"=== [{qid}] {item['question']} ===")
+    print("  정답 문단 ID:", item["expected_chunk_ids"])
+    print(f"  Hit@3={hit_at_k(docs, item, 3):.2f} | Chunk-Recall@3={recall_at_k(docs, item, 3):.2f} | 전체@10 첫 정답 순위={first_hit_rank(docs, item)}")
+    for rank, d in enumerate(docs[:6], 1):
+        tag = "⭐정답" if is_relevant_chunk(d, item) else "   "
+        print(f"    #{rank} {tag} | {d.metadata['chunk_id']} ({d.metadata['source_file']} p{d.metadata['page_num']})")
+    print()
+inspect_candidates("Q01")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [Q01] 2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요? ===
+  정답 문단 ID: ['freshmarket_p100_guide_v2_v2.0_p1_c009', 'freshmarket_p100_guide_v2_v2.0_p1_c010']
+  Hit@3=0.00 | Chunk-Recall@3=0.00 | 전체@10 첫 정답 순위=4
+    #1     | freshmarket_p100_guide_v2_v2.0_p2_c012 (freshmarket_p100_guide_v2.pdf p2)
+    #2     | freshmarket_p100_guide_v1_v1.0_p2_c004 (freshmarket_p100_guide_v1.pdf p2)
+    #3     | freshmarket_p100_guide_v1_v1.0_p1_c002 (freshmarket_p100_guide_v1.pdf p1)
+    #4 ⭐정답 | freshmarket_p100_guide_v2_v2.0_p1_c009 (freshmarket_p100_guide_v2.pdf p1)
+    #5     | freshmarket_b200_guide_v2_v2.0_p1_c018 (freshmarket_b200_guide_v2.pdf p1)
+    #6     | freshmarket_p100_guide_v2_v2.0_p3_c013 (freshmarket_p100_guide_v2.pdf p3)
+
+</code></pre>
+      </div>
+      <div class="output-note">별표가 붙은 첫 문단은 4위입니다. 정답을 열 개 안에서는 찾았지만 K=3에서는 Hit와 Chunk-Recall이 모두 0입니다.</div>
+      <p>Q04에서 하나의 정답만 회수된 원인을 찾습니다.</p>
+      <div class="code-block-header"><span>Python · Q04에서 하나의 정답만 회수된 원인을 찾기 (셀 17)</span></div>
+      <pre><code>inspect_candidates("Q04")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [Q04] P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요? 일반 생활용품 무상 품질보증 기간은 얼마인가요? ===
+  정답 문단 ID: ['freshmarket_p100_guide_v2_v2.0_p1_c008', 'freshmarket_p100_guide_v2_v2.0_p2_c012']
+  Hit@3=1.00 | Chunk-Recall@3=0.50 | 전체@10 첫 정답 순위=1
+    #1 ⭐정답 | freshmarket_p100_guide_v2_v2.0_p1_c008 (freshmarket_p100_guide_v2.pdf p1)
+    #2     | freshmarket_p100_guide_v2_v2.0_p2_c011 (freshmarket_p100_guide_v2.pdf p2)
+    #3     | freshmarket_b200_guide_v2_v2.0_p1_c018 (freshmarket_b200_guide_v2.pdf p1)
+    #4     | freshmarket_p100_guide_v1_v1.0_p1_c001 (freshmarket_p100_guide_v1.pdf p1)
+    #5     | freshmarket_b200_guide_v2_v2.0_p1_c016 (freshmarket_b200_guide_v2.pdf p1)
+    #6     | freshmarket_p100_guide_v1_v1.0_p2_c003 (freshmarket_p100_guide_v1.pdf p2)
+
+</code></pre>
+      </div>
+      <div class="output-note">첫 정답이 1위여서 Hit@3은 1이지만 두 번째 기대 ID는 상위 세 후보에 없습니다. 따라서 Chunk-Recall@3은 0.50입니다.</div>
+
+      <h2>3. 지표 숫자를 개선 행동으로 연결하기</h2>
+      <ul>
+        <li><strong><code>Recall@10</code> 자체가 낮다면</strong>: 1차 후보 풀에도 정답이 없는 상태이므로 <strong>13b강 하이브리드 검색(BM25+Vector)</strong>이나 <strong>13c강 Contextual Retrieval</strong>로 후보 회수력을 높여야 합니다.</li>
+        <li><strong><code>Recall@10</code>은 높은데 <code>Recall@3</code> · <code>MRR@3</code>가 낮다면</strong>: 정답이 4~10등에 밀려 있는 상태이므로 <strong>메타데이터 필터</strong>나 <strong>14강 리랭킹(FlashRank)</strong>으로 순위를 끌어올릴 차례입니다!</li>
+      </ul>
+      <p>등급과 판본을 아는 조건에서 점수를 다시 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 등급과 판본을 아는 조건에서 점수를 다시 계산 (셀 18)</span></div>
+      <pre><code># 🎛️ TARGET_K와 FILTER_BY_MODEL_AND_VER(True/False)를 바꿔 메타데이터 필터가 성적표를 얼마나 끌어올리는지 확인하세요!
+TARGET_K = 3
+FILTER_BY_MODEL_AND_VER = True   # False로 바꾸면 필터 없는 전체 검색
+
+lab_hits, lab_recs, lab_rrs = [], [], []
+for item in eval_items:
+    <span class="code-hl" data-tip="평가 문항의 target_model과 target_version을 그대로 필터로 사용합니다. 이 점수는 그 두 값을 알고 있을 때의 검색 성적입니다.">flt = {"$and": [{"product_model": item["target_model"]}, {"version": item["target_version"]}]} if FILTER_BY_MODEL_AND_VER else None</span>
+    docs = vectorstore.similarity_search(item["question"], k=TARGET_K, filter=flt)
+    lab_hits.append(hit_at_k(docs, item, TARGET_K))
+    lab_recs.append(recall_at_k(docs, item, TARGET_K))
+    lab_rrs.append(reciprocal_rank_at_k(docs, item, TARGET_K))
+
+n = len(eval_items)
+print("평가 조건:", "대상 등급·판본을 이미 아는 조건" if FILTER_BY_MODEL_AND_VER else "필터 없는 기준선")
+print(f"설정: TARGET_K={TARGET_K}, FILTER_BY_MODEL_AND_VER={FILTER_BY_MODEL_AND_VER}")
+print(f"-&gt; Hit@{TARGET_K}={sum(lab_hits)/n:.3f} | Chunk-Recall@{TARGET_K}={sum(lab_recs)/n:.3f} | MRR@{TARGET_K}={sum(lab_rrs)/n:.3f}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_retrieval_metrics_recall_mrr.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code>평가 조건: 대상 등급·판본을 이미 아는 조건
+설정: TARGET_K=3, FILTER_BY_MODEL_AND_VER=True
+-&gt; Hit@3=1.000 | Chunk-Recall@3=0.917 | MRR@3=0.917
+</code></pre>
+      </div>
+      <div class="output-note">같은 dev 6문항에서 필터를 끈 기준선은 Hit@3 0.833, Chunk-Recall@3 0.750입니다. 필터를 켜면 평가 문항에 기록된 대상 등급과 판본을 미리 받아 각각 1.000, 0.917을 얻습니다. 질문만 보고 등급·판본을 알아내는 정확도는 별도로 평가해야 합니다.</div>
+
+      
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 보류 문항 분모 포함과 중복 카운트 주의</div>
+        <p>
+          정답 문단이 애초에 없는 보류 문항(<code>Q07</code>, <code>Q08</code>)은 검색 <code>Recall@K</code> 평균 분모에서 제외하고 별도 보류 정확도로 채점하세요. 또한 반드시 <code>set</code> 교집합(<code>&amp;</code>)을 써야 중복 청크로 점수가 부풀려지지 않습니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/13_retrieval_metrics_recall_mrr.ipynb</code>의 셀 18에서 <code>FILTER_BY_MODEL_AND_VER</code>를 <code>False</code>와 <code>True</code>로 바꿔 지표 변화를 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

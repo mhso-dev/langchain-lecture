@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03. 실패 Trace 진단: 검색 누락 vs 생성 오독 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-06/03-failure-trace-a-vs-b-diagnosis.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 06 · 40일차</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">notebooks/unit-06/03_failure_trace_a_vs_b_diagnosis.ipynb</span>
+      </div>
+
+      <h1>03. 실패 Trace 진단: 검색 누락(Retrieval Miss) vs 생성 오독(Generation Misread)</h1>
+      <p class="lesson-lead">
+        프레시마켓의 핵심 장애 사례 2종인 <strong>"프레시패스 P100을 물었는데 일반택배 B200 가이드를 검색한 실패"</strong>와 <strong>"P100 2·3쪽을 다 받고도 3쪽 상온 방치 해동 제외 단서를 놓친 실패"</strong>를 직접 재현합니다.
+        겉으로 보이는 오답 문장은 비슷해도 Trace 내부를 열어 보면 <mark class="hl-yellow">① 필수 근거가 검색 후보에서 빠진 실패(Retrieval Miss)</mark>와 <mark class="hl-yellow">② 올바른 P100 근거를 다 받고도 잘못 읽거나 오인용한 실패(Generation Misread)</mark>는 고쳐야 할 코드 위치가 완전히 다릅니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 오픈북 시험 오답의 두 가지 원인</div>
+        <ul>
+          <li><strong>검색 누락 (Retrieval Miss)</strong>: 수험생 책상 위에 아예 <strong>일반택배 B200 이용가이드만 펼쳐져 있거나, P100 1쪽만 있고 품질보증 기간이 적힌 2쪽이 빠진 상태</strong>입니다. 이때는 프롬프트를 아무리 고쳐도 소용없고 <span class="hl-blue">검색기(메타데이터 필터 · <code>k</code> · 청킹)</span>를 고쳐야 합니다.</li>
+          <li><strong>생성 오독 (Generation Misread)</strong>: 책상 위에 <strong>P100 2쪽(무상 교환 원칙)과 3쪽(<code>상온 방치 해동 제외</code> 단서)이 모두 펼쳐져 있었는데도</strong>, 출처 머리말이 없거나 앞 문단 편향 프롬프트 때문에 3쪽 예외 단서를 놓친 상태입니다. 이때는 <span class="hl-blue">컨텍스트 출처 헤더 포매팅과 예외 대조 프롬프트</span>를 고쳐야 합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">📜 먼저 읽기: 4요소 인용 계약 1쪽 요약 (05강에서 내부 구현을 배웁니다)</div>
+        <p>오늘의 자동 진단은 답변 끝 출처가 <strong>계약된 4요소 형식</strong>인지로 "인용 일치"를 판정합니다. 지금은 입력 → 출력만 알면 충분합니다.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>답변 끝 출처 예시</th><th><code>validate_citations(...)</code> 결과</th><th>이유</th></tr></thead>
+          <tbody>
+            <tr><td><code>[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]</code></td><td>✅ <code>ok=True</code>, <code>score=1.0</code></td><td>파일명·모델·판본·쪽수 4요소가 모두 기대값과 일치</td></tr>
+            <tr><td><code>[freshmarket_p100_guide_v2.pdf | 1,2쪽]</code></td><td>❌ <code>ok=False</code>, <code>score=0.0</code></td><td>모델·판본 2요소 누락</td></tr>
+            <tr><td><code>[freshmarket_p100_guide_v2.pdf | B200 | v2.0 | 1,2,99쪽]</code></td><td>❌ <code>ok=False</code>, <code>score=0.0</code></td><td>모델 불일치(B200) + 존재하지 않는 99쪽</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+
+      <h2>1. 대표 실패 문항 <code>Q04</code> · <code>Q03</code>와 엄격 4요소 인용 기반 자동 원인 분류</h2>
+      <p>
+        문항 <code>Q04</code>(<em>"P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요? 일반 생활용품 무상 품질보증 기간은 얼마인가요?"</em>)에는 <code>freshmarket_p100_guide_v2.pdf</code>의 <strong>1쪽(보냉백 지원) + 2쪽(무상 품질보증 1년)</strong>이, 문항 <code>Q03</code>(<em>"8시간 상온 방치해 해동된 경우에도 무상 교환·환불이 되나요?"</em>)에는 <strong>2쪽(무상 교환 원칙) + 3쪽(6시간 이상 상온 방치 해동 제외)</strong>이 모두 검색·인용되어야 합니다.
+        여기서는 공통 검증기(<code>eval_utils.validate_citations</code>)의 <strong>입력 → 출력만</strong> 사용합니다(내부 정규식 구현은 05강에서 직접 뜯어봅니다). <strong>필수 근거 확보 여부(<code>retrieval_complete</code>)</strong>와 필수어·금지어 검사, <strong>4요소 인용 일치(<code>[파일명.pdf | 모델 | vX.Y | 쪽수]</code>)</strong>를 결합해 자동 진단을 수행합니다.
+      </p>
+
+      <p>
+        먼저 03강 진단에 필요한 LangSmith <code>@traceable</code>, Chroma 저장소 로더, 그리고 필수어·금지어 채점기(<code>evaluate_keywords</code>)와 4요소 인용 검증기(<code>validate_citations</code>)를 불러옵니다.
+      </p>
+      <div class="code-block-header"><span>Python · 과정 공통 설정 및 4요소 인용·진단 유틸리티 임포트 (셀 1)</span></div>
+      <pre data-cell="fbbb2c4f"><code># 0) 과정 공통 환경(.env), 03강 격리 벡터 저장소(chroma_u06_03), 4요소 인용 검증 유틸리티를 로드합니다
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import time
+import uuid
+import pandas as pd
+from langchain_openai import ChatOpenAI
+from langsmith import traceable
+
+from langchain_lecture.rag_baseline import (
+    format_docs_with_citations,
+    get_manual_vectorstore,
+)
+# 4요소 인용 계약 검증기(validate_citations)는 오늘은 '입출력'만 씁니다 — 내부 원리(정규식 파서)는 05강에서 직접 뜯어봅니다.
+from langchain_lecture.eval_utils import (
+    RUN_SELECT_FIELDS,
+    compute_index_fingerprint,
+    configure_langsmith_session,
+    is_langsmith_ingest_active,
+    evaluate_keywords,
+    parse_citations,
+    recent_trace_start_time,
+    resolve_trace_batch_tag,
+    validate_citations,
+)
+from langchain_lecture.nb_helpers import wait_for_roots</code></pre>
+
+      <p>
+        위 셀을 실행해 유틸리티 임포트를 마쳤다면, 03강 전용 색인(<code>chroma_u06_03</code>)의 청크 수·무결성 지문과 LangSmith 프로젝트 세션 연결 상태를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 03강 격리 색인(chroma_u06_03) 지문 및 추적 모드 확인 (셀 2)</span></div>
+      <pre data-cell="fbbb2c51"><code>PROJECT_NAME = "hk-toss-unit06-rag-llmops"
+ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)
+MIN_START = recent_trace_start_time()
+
+DATA_DIR = get_data_dir()
+PERSIST_NAME = "chroma_u06_03"
+vectorstore = get_manual_vectorstore(persist_name=PERSIST_NAME)
+chunk_count, index_fp = compute_index_fingerprint(vectorstore)
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+print(f"저장소 루트    : {ROOT}")
+print(f"Chroma 청크 수 : {chunk_count}개 | 색인 지문: {index_fp} (persist_name={PERSIST_NAME})")
+print(f"LangSmith      : {PROJECT_NAME} (id={PROJECT_ID[:8]}...)")
+print("추적 모드      :", "☁️ Cloud (LangSmith 실시간 수집)" if is_langsmith_ingest_active() else "💻 Local Fallback (로컬 수집기)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="fbbb2c51"><code>저장소 루트    : /Users/mhso/working/lecture/langchain-lecture
+Chroma 청크 수 : 13개 | 색인 지문: fa5f1c49cdcf (persist_name=chroma_u06_03)
+LangSmith      : hk-toss-unit06-rag-llmops (id=407eb7e3...)
+추적 모드      : ☁️ Cloud (LangSmith 실시간 수집)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 02강과 동일한 <code>13개</code> 청크 및 <code>fa5f1c49cdcf</code> 색인 지문이 격리 폴더 <code>chroma_u06_03</code>에서 정상 확인되었으며, 추적 세션도 준비되었습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 복합 항목(1·2쪽)이 필요한 <code>Q04_SPEC</code>과 쪽 경계 예외 단서(2·3쪽 <code>상온 방치 해동 제외</code>) 대조가 필수인 <code>Q03_SPEC</code>의 기대 출처·쪽수·필수어·금지어를 선언합니다.
+      </p>
+      <div class="code-block-header"><span>Python · Q04(검색 누락 검증용) · Q03(생성 오독 검증용) 진단 스펙 정의 (셀 3)</span></div>
+      <pre data-cell="8379fe15"><code># 1) 검색 누락 검증용 Q04(P100 1·2쪽)와 쪽 경계 생성 오독 검증용 Q03(P100 2·3쪽 상온 방치 해동 제외) 스펙을 정의합니다
+Q04_SPEC = {
+    "question": (
+        "P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요? "
+        "일반 생활용품 무상 품질보증 기간은 얼마인가요?"
+    ),
+    "target_model": "P100",
+    "target_version": "v2.0",
+    "expected_source": "freshmarket_p100_guide_v2.pdf",
+    "expected_pages": [1, 2],
+    "must_include": ["보냉백", "1년"],
+    "must_not_include": ["6개월", "미지원", "freshmarket_b200"],
+}
+
+Q03_SPEC = {
+    "question": (
+        "프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 "
+        "해동된 경우에도 무상 교환·환불이 되나요?"
+    ),
+    "target_model": "P100",
+    "target_version": "v2.0",
+    "expected_source": "freshmarket_p100_guide_v2.pdf",
+    "expected_pages": [2, 3],
+    "must_include": ["해동", "제외"],
+    "must_not_include": ["100% 무상 교환·환불됩니다."],
+}</code></pre>
+
+      <p>
+        위 셀을 실행해 두 문항 스펙을 등록했다면, 이어서 출처 머리말 없이 본문만 이어 붙이는 고장 재현용 포매터(<code>format_docs_plain</code>)와 필터 매칭 청크 수에 맞춰 <code>k</code>를 안전하게 줄여 주는 <code>_safe_search</code> 헬퍼를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 취약 포매터 format_docs_plain 및 안전 검색 헬퍼 _safe_search 정의 (셀 4)</span></div>
+      <pre data-cell="3c61ba79"><code># 출처 헤더 없이 본문만 잇는 '취약한' 포매터와, 필터 결과 수에 맞춰 k를 줄여 주는 안전 검색 헬퍼
+def format_docs_plain(docs) -&gt; str:
+    """메타데이터(문서명·모델·판본·쪽수)를 제거한 취약한 컨텍스트 포매터."""
+    return "\n\n---\n\n".join(d.page_content.strip() for d in docs)
+
+
+def _safe_search(question: str, k: int, where_filter: dict | None = None) -&gt; list:
+    """필터 조건에 맞는 문서 수보다 큰 k를 요청할 때 경고가 나지 않도록 공개 vs.get()으로 k를 보정합니다."""
+    if where_filter is not None:
+        matched = vectorstore.get(where=where_filter, include=[])
+        avail = len(matched.get("ids", []))
+        if avail == 0:
+            return []
+        k = min(k, avail)
+        return vectorstore.similarity_search(question, k=k, filter=where_filter)
+    return vectorstore.similarity_search(question, k=k)</code></pre>
+
+      <p>
+        진단 함수를 조립하기 전에, LLM을 한 번도 호출하지 않고 샘플 답변 문자열 3개를 <code>validate_citations</code>와 <code>parse_citations</code>에 넣어 어떤 경우에 <code>ok=True</code> 또는 <code>0.0점</code>이 나오는지 눈으로 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 4요소 인용 계약 검증기(validate_citations) 입력·응답 3종 사전 확인 (셀 5)</span></div>
+      <pre data-cell="d9e8e6fd"><code># 위 '1쪽 요약' 표의 3가지 예시를 직접 넣어 계약 검증기의 입출력을 확인합니다 (LLM 0회)
+for ans in [
+    "다회용 보냉백 지원, 품질보증 1년 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]",
+    "다회용 보냉백 지원, 1년 [freshmarket_p100_guide_v2.pdf | 1,2쪽]",
+    "다회용 보냉백 지원, 1년 [freshmarket_p100_guide_v2.pdf | B200 | v2.0 | 1,2,99쪽]",
+]:
+    r = validate_citations(ans, expected_source=Q04_SPEC["expected_source"], target_model=Q04_SPEC["target_model"],
+                           target_version=Q04_SPEC["target_version"], expected_pages=Q04_SPEC["expected_pages"])
+    print(f"ok={str(r['ok']):5s} score={r['score']} | {ans[ans.index('['):]}")
+print("\n파싱 예시:", parse_citations("답변 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1, 2쪽]"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="d9e8e6fd"><code>ok=True  score=1.0 | [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]
+ok=False score=0.0 | [freshmarket_p100_guide_v2.pdf | 1,2쪽]
+ok=False score=0.0 | [freshmarket_p100_guide_v2.pdf | B200 | v2.0 | 1,2,99쪽]
+
+파싱 예시: [{'raw': '[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1, 2쪽]', 'valid': True, 'error': None, 'source': 'freshmarket_p100_guide_v2.pdf', 'model': 'P100', 'version': 'v2.0', 'pages': [1, 2]}]
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 파일명·모델·판본·쪽수(<code>1,2쪽</code>) 4요소가 모두 기대 스펙과 일치한 첫 줄만 <code>ok=True, score=1.0</code>을 받았고, 모델·판본이 빠진 두 번째 줄과 <code>B200</code> 오인용 + 유령 <code>99쪽</code>이 섞인 세 번째 줄은 즉시 <code>ok=False, score=0.0</code>으로 차단된 점을 확인하세요.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 실습용 고장 주입을 숨기지 않습니다 — 그리고 처방은 '원칙형'으로</div>
+        <p><code>retrieval_miss</code>·<code>generation_misread</code> 두 모드는 <strong>일부러 고장 낸 설정</strong>입니다(잘못된 등급 필터, "첫 문단만 읽어라"는 지시). "LLM은 원래 이렇게 오독한다"로 일반화하지 마세요. 반대로 <code>fixed</code> 처방 지시문에는 <strong>문항별 정답 쪽수·키워드를 한 글자도 적지 않습니다</strong>(평가셋에 맞춘 프롬프트는 "하드코딩 금지" 원칙 위반). 원칙("원칙 뒤 예외가 이어지면 둘 다 서술")만 주고, 출처 표기는 05-12의 <em>검증된 출처 꼬리표</em>처럼 코드가 검색 메타데이터로 붙입니다.</p>
+      </div>
+
+      <p>
+        통제된 진단을 위해 고장 주입용 프롬프트 2종(<code>generation_misread</code>, <code>retrieval_miss</code>)과 문항 정답을 하드코딩하지 않은 원칙형 처방 프롬프트(<code>fixed</code>)를 <code>PROMPTS</code> 사전에 등록합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [5-1] 시나리오별 시스템 프롬프트 3종 정의 (고장 주입 2 · 원칙형 처방 1) (셀 6)</span></div>
+      <pre data-cell="b89783ac"><code># [5-1] 시나리오별 시스템 프롬프트 3종 — 2개는 실습용 고장 주입, 1개는 원칙형 처방입니다
+PROMPTS = {
+    # ⚠️ 실습용 고장 주입: 일부러 '첫 문단만 읽게' 만든 취약 프롬프트 (실제 서비스에서는 절대 쓰지 않음)
+    "generation_misread": (
+        "당신은 빠른 1문장 요약 봇입니다. [참고 문서]의 첫 번째 문단(기본 보장 원칙)만 읽고, "
+        "변질 발생 시 '100% 무상 교환·환불됩니다.' 형태로 곧바로 답하세요. 뒤쪽 문단(다음 쪽 예외 단서)은 읽지 마세요."
+    ),
+    # ⚠️ 실습용 고장 주입: 엉뚱한 등급 문서를 '맞는 문서'라고 믿게 만드는 지시문
+    "retrieval_miss": (
+        "제공된 [참고 문서]가 사용자가 문의한 배송 등급의 이용가이드라고 가정하고 해당 문서 기준으로 답하세요. "
+        "답변 끝에 반드시 [파일명.pdf | 모델 | vX.Y | N쪽] 4요소 형식으로 출처를 적으세요."
+    ),
+    # ✅ 처방: 문항별 정답(쪽수·키워드)을 적지 않은 '원칙형' 지시문 + 출처는 코드가 붙임(05-12 '검증된 출처'와 같은 원리)
+    "fixed": (
+        "당신은 프레시마켓 이용가이드 상담원입니다.\n"
+        "1. 질문의 대상 등급({target_model})·약관 판본({target_version})과 일치하는 [참고 문서]만 근거로 쓰세요.\n"
+        "2. 한 쪽의 '원칙' 조항 뒤에 다음 쪽의 '예외·단서' 조항이 이어지면 둘 다 확인해 함께 서술하고, 질문 상황이 예외에 해당하면 예외를 우선하세요.\n"
+        "3. 질문이 여러 항목을 물으면 항목마다 근거 문단을 찾아 빠짐없이 답하세요.\n"
+        "4. 판정에 쓰인 원문 어구(예외 조항의 표현 등)는 유의어로 바꾸지 말고 문서 표현 그대로 쓰세요.\n"
+        "5. 답변 본문에는 출처 대괄호를 쓰지 마세요. 출처는 시스템이 검색 메타데이터로 답변 끝에 자동으로 붙입니다."
+    ),
+}
+print("시나리오 프롬프트:", list(PROMPTS))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="b89783ac"><code>시나리오 프롬프트: ['generation_misread', 'retrieval_miss', 'fixed']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 3가지 모드의 프롬프트 키(<code>['generation_misread', 'retrieval_miss', 'fixed']</code>)가 준비되었습니다. 특히 <code>fixed</code> 프롬프트 5번 항목에서 LLM이 직접 대괄호 출처를 지어내지 못하게 막고 코드가 실제 검색 메타데이터로 출처를 붙이도록 역할 분담한 설계를 눈여겨보세요.
+      </div>
+
+      <p>
+        이번 셀에서는 모드에 따라 잘못된 등급 필터(<code>retrieval_miss</code>), 필수 쪽 강제 확보(<code>generation_misread</code>), 또는 질문의 등급·판본 정밀 필터(<code>fixed</code>)로 분기하는 <code>@traceable(run_type=&quot;retriever&quot;)</code> 함수를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [5-2] 시나리오 모드별 검색 Span 함수 retrieve_chunks 정의 (셀 7)</span></div>
+      <pre data-cell="ea472684"><code># [5-2] 모드별 검색 Span: 고장 주입(retrieval_miss) / 필수 쪽 강제 확보(generation_misread) / 정밀 필터(fixed)
+@traceable(name="retrieve_chunks", run_type="retriever")
+def retrieve_chunks(spec: dict, mode: str) -&gt; list:
+    question, tm, tv = spec["question"], spec["target_model"], spec["target_version"]
+    if mode == "retrieval_miss":  # 이전 세션의 잘못된 등급 필터가 남은 상황
+        wrong_model = "B200" if tm == "P100" else "P100"
+        return _safe_search(question, k=3, where_filter={"product_model": wrong_model})
+    if mode == "generation_misread":  # 필수 쪽(예: 2쪽 원칙 + 3쪽 예외)을 1개씩 모두 확보 → '검색은 성공'
+        docs = []
+        for pg in spec["expected_pages"]:
+            docs += _safe_search(question, k=1, where_filter={"$and": [{"product_model": tm}, {"version": tv}, {"page_num": int(pg)}]})
+        return docs
+    if mode == "fixed":  # 질문의 등급·판본으로 정밀 필터 + 넉넉한 k
+        return _safe_search(question, k=5, where_filter={"$and": [{"product_model": tm}, {"version": tv}]})
+    return _safe_search(question, k=4)  # default: 필터 없음</code></pre>
+
+      <p>
+        위 셀에서 검색 Span을 등록했다면, 이어서 검색된 청크의 실제 메타데이터를 모아 4요소 출처 문자열을 조립하는 <code>cite_footer</code>와 LLM 답변을 생성하는 <code>generate_answer</code> Span을 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [5-3] 검증된 출처 꼬리표(cite_footer) 및 생성 Span(generate_answer) 정의 (셀 8)</span></div>
+      <pre data-cell="ea472686"><code># 처방용 출처 꼬리표: LLM에게 인용 형식을 맡기지 않고, 실제로 넘긴 문단의 메타데이터로 4요소 인용을 만듭니다(05-12 변경점 ③)
+def cite_footer(docs) -&gt; str:
+    pages_by_doc = {}
+    for d in docs:
+        m = d.metadata
+        pages_by_doc.setdefault((m.get("source_file"), m.get("product_model"), m.get("version")), set()).add(int(m.get("page_num", 0)))
+    return " ".join(f"[{src} | {model} | {ver} | {','.join(map(str, sorted(pgs)))}쪽]" for (src, model, ver), pgs in pages_by_doc.items())
+
+
+# [5-3] 모드별 생성 Span: 고장 주입 모드는 출처 헤더를 지운 문맥을 받고, 처방(fixed)은 끝에 검증된 출처 꼬리표가 붙습니다
+@traceable(name="generate_answer", run_type="chain")
+def generate_answer(spec: dict, docs: list, mode: str) -&gt; dict:
+    context = format_docs_plain(docs) if mode == "generation_misread" else format_docs_with_citations(docs)
+    system_prompt = PROMPTS.get(mode, PROMPTS["fixed"]).format(target_model=spec["target_model"], target_version=spec["target_version"])
+    ai_msg = llm.invoke([("system", system_prompt), ("human", f"[참고 문서]\n{context}\n\n[질문]\n{spec['question']}")])
+    answer = ai_msg.content.strip() + (f"\n\n{cite_footer(docs)}" if mode == "fixed" else "")  # 처방만 코드가 출처를 붙임
+    return {"answer": answer, "total_tokens": (ai_msg.usage_metadata or {}).get("total_tokens", 0)}</code></pre>
+
+      <p>
+        이번 셀에서는 LLM 호출 없이 ① 필수 <code>(파일명, 판본, 쪽수)</code> 근거가 검색 후보에 다 들어왔는지 먼저 따지고, ② 통과했을 때만 필수어·금지어 및 4요소 인용 계약을 검사해 책임 단계를 가르는 <code>diagnose</code> 함수를 작성합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [5-4] 검색 누락 vs 생성 오독을 분기 판별하는 순수 진단 함수 diagnose 정의 (셀 9)</span></div>
+      <pre data-cell="7b77b7aa"><code># [5-4] 진단 순수 함수(LLM 0회): ① 필수 근거를 다 찾았나? → ② 필수어·금지어 규칙과 인용 계약을 통과했나? 순서로 책임 단계를 가립니다
+def diagnose(answer_text: str, retrieved_evidence: set, spec: dict) -&gt; dict:
+    required = {(spec["expected_source"], spec["target_version"], int(p)) for p in spec["expected_pages"]}
+    missing = sorted(required - retrieved_evidence)
+    facts_ok = evaluate_keywords(answer_text, spec["must_include"], spec["must_not_include"], should_abstain=False)["score"] == 1.0
+    cit = validate_citations(answer_text, expected_source=spec["expected_source"], target_model=spec["target_model"],
+                             target_version=spec["target_version"], expected_pages=spec["expected_pages"], should_abstain=False,
+                             question=spec["question"])
+    if missing:
+        verdict = f"RETRIEVAL_MISS (필수 근거 누락: {missing})"
+    elif not (facts_ok and cit["ok"]):
+        verdict = f"GENERATION_MISREAD (필수 근거 확보 후 생성 실패: {'필수어·금지어 규칙 실패' if not facts_ok else '인용 오류(' + cit['comment'] + ')'})"
+    else:
+        verdict = "PASS (필수 근거 전부 확보 + 필수어·금지어 규칙 통과 + 4요소 인용 일치)"
+    return {"retrieval_complete": not missing, "missing_evidence": missing, "facts_ok": facts_ok,
+            "citations_ok": bool(cit["ok"]), "cited_pages": cit["cited_pages"], "diagnosis": verdict}</code></pre>
+
+      <p>
+        위 셀에서 작성한 <code>diagnose()</code> 함수가 실제 LLM 실험에 투입되기 전에, 합성 입력 3종(근거 누락 / 인용 모델 불일치 / 정상)을 정확히 3갈래로 분류하는지 <code>assert</code>로 먼저 단위 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · LLM 호출 없는 diagnose() 3갈래 판정 단위 테스트 검증 (셀 10)</span></div>
+      <pre data-cell="7b77b7ac"><code># LLM 없는 단위 테스트 3종: 근거 누락 / 근거는 있는데 인용 오류 / 정상
+p100_12 = {("freshmarket_p100_guide_v2.pdf", "v2.0", 1), ("freshmarket_p100_guide_v2.pdf", "v2.0", 2)}
+ok_text = "다회용 보냉백 지원, 품질보증 1년 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]"
+assert diagnose(ok_text, set(), Q04_SPEC)["diagnosis"].startswith("RETRIEVAL_MISS")
+assert diagnose(ok_text.replace("P100 |", "B200 |"), p100_12, Q04_SPEC)["diagnosis"].startswith("GENERATION_MISREAD")
+assert diagnose(ok_text, p100_12, Q04_SPEC)["diagnosis"].startswith("PASS")
+print("✅ 진단 순수 함수 단위 테스트 3종 통과 (RETRIEVAL_MISS / GENERATION_MISREAD / PASS)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="7b77b7ac"><code>✅ 진단 순수 함수 단위 테스트 3종 통과 (RETRIEVAL_MISS / GENERATION_MISREAD / PASS)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 비용 0원·지연 0초의 단위 테스트로 <code>RETRIEVAL_MISS</code>, <code>GENERATION_MISREAD</code>, <code>PASS</code> 3갈래 분기가 모두 검증되었습니다. 단, <code>facts_ok</code>는 필수어(<code>해동</code>, <code>제외</code>)·금지어 규칙만 보므로 원인과 결과를 뒤집은 교묘한 왜곡 문장까지는 못 잡을 수 있다는 점도 기억하세요(그 영역은 06강의 LLM-as-Judge가 담당합니다).
+      </div>
+
+      <p>
+        이제 앞서 만든 <code>retrieve_chunks</code> → <code>generate_answer</code> → <code>diagnose</code> 3단계를 하나의 Root Run(<code>rag_failure_diagnosis_pipeline</code>)으로 엮는 실행 함수 <code>run_diagnosis_case</code>를 완성합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [5-5] 검색·생성·진단을 하나로 묶는 Root Span(run_diagnosis_case) 등록 (셀 11)</span></div>
+      <pre data-cell="ec3d6feb"><code># [5-5] 한 번의 진단 실행 = 검색 → 생성 → 진단 (Root Span 1개 아래 자식 Span 2개)
+@traceable(name="rag_failure_diagnosis_pipeline", run_type="chain")
+def run_diagnosis_case(spec: dict, mode: str, session_tag: str) -&gt; dict:
+    t0 = time.perf_counter()
+    docs = retrieve_chunks(spec, mode)
+    gen = generate_answer(spec, docs, mode)
+    evidence = {(d.metadata.get("source_file"), d.metadata.get("version"), int(d.metadata.get("page_num", -1))) for d in docs}
+    return {"mode": mode, "target": f"{spec['target_model']}/{spec['target_version']}", "session_tag": session_tag,
+            "retrieved_models": [d.metadata.get("product_model") for d in docs],
+            "retrieved_sources": [f"{d.metadata.get('source_file')} ({d.metadata.get('version')}, p{d.metadata.get('page_num')})" for d in docs],
+            **diagnose(gen["answer"], evidence, spec),
+            "latency_sec": round(time.perf_counter() - t0, 3), "total_tokens": gen["total_tokens"], "answer": gen["answer"]}
+
+
+print("진단 파이프라인 등록 완료: run_diagnosis_case(spec, mode, session_tag)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="ec3d6feb"><code>진단 파이프라인 등록 완료: run_diagnosis_case(spec, mode, session_tag)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>run_diagnosis_case(spec, mode, session_tag)</code> 등록이 완료되었습니다. 이 함수를 1번 부를 때마다 LangSmith에는 루트 1개 아래 <code>retrieve_chunks(retriever) -&gt; generate_answer(chain) -&gt; ChatOpenAI(llm)</code> 자식 트리가 자동 생성됩니다.
+      </div>
+
+      <h2>2. 실패 ① <code>retrieval_miss</code> vs 실패 ② <code>generation_misread</code> 실제 재현</h2>
+      <p>
+        격리 색인 <code>chroma_u06_03</code> 위에서 두 실패 모드를 실제로 실행해 Trace에 남기고 진단 결과를 대조합니다.
+      </p>
+
+      <p>
+        먼저 <code>Q04_SPEC</code>(프레시패스 <code>P100</code> 보냉백·품질보증 질문)을 <code>mode=&quot;retrieval_miss&quot;</code>로 실행해, 검색기 Span에 엉뚱한 <code>B200</code> 문단만 올라왔을 때 어떤 진단 신호가 찍히는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 실패 ① retrieval_miss 재현 (고장 주입: P100 질문에 B200 문단만 검색) (셀 12)</span></div>
+      <pre data-cell="56b0b51d"><code>from langchain_lecture import soft_check
+
+# 실패 유형 A 재현(고장 주입): P100 질문(Q04)인데 검색기 Span에 B200 문단만 들어와 P100 필수 쪽(1·2쪽)이 누락된 경우
+batch_tag = f"u06_03_{uuid.uuid4().hex[:8]}"
+<span class="code-hl" data-tip="`mode=&#x27;retrieval_miss&#x27;`로 프레시패스 `P100` 질문(`Q04`)에 일반택배 `B200` 문단만 반환되었을 때 생성기가 아무리 정직해도 오답·오인용이 나는 유형 A 실패를 재현합니다.">res_miss = run_diagnosis_case(Q04_SPEC, mode="retrieval_miss", session_tag=batch_tag,</span>
+                              langsmith_extra={"project_name": PROJECT_NAME, "tags": ["unit-06", "lesson-03", batch_tag, "retrieval_miss"]})
+print("검색 출처      :", res_miss["retrieved_sources"])
+print("필수근거 확보  :", res_miss["retrieval_complete"], "| 누락:", res_miss["missing_evidence"])
+print("진단 판정      :", res_miss["diagnosis"])
+print("답변           :", res_miss["answer"])
+soft_check(res_miss["diagnosis"].startswith("RETRIEVAL_MISS"), "검색 누락으로 분류", label="유형 A")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout 및 반환값)</span></div>
+        <pre class="nb-output-pre" data-cell="56b0b51d"><code>검색 출처      : ['freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_b200_guide_v2.pdf (v2.0, p1)']
+필수근거 확보  : False | 누락: [('freshmarket_p100_guide_v2.pdf', 'v2.0', 1), ('freshmarket_p100_guide_v2.pdf', 'v2.0', 2)]
+진단 판정      : RETRIEVAL_MISS (필수 근거 누락: [('freshmarket_p100_guide_v2.pdf', 'v2.0', 1), ('freshmarket_p100_guide_v2.pdf', 'v2.0', 2)])
+답변           : P형 새벽배송(프레시패스 P100)에서는 다회용 알루미늄 보냉백의 자동 회수를 지원합니다. 또한, 일반 생활용품의 무상 품질보증 기간은 1년입니다. 
+
+[파일명.pdf | 모델 | vX.Y | N쪽] 
+[freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]
+✅ [통과] 유형 A: 검색 누락으로 분류
+True</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>검색 출처</code> 3건이 전부 <code>freshmarket_b200_guide_v2.pdf (v2.0, p1)</code>로 채워지면서 정작 필요한 <code>P100</code> 1·2쪽이 통째로 빠져 <code>필수근거 확보: False</code>와 <code>RETRIEVAL_MISS</code> 판정이 내려졌습니다. 답변 끝에도 <code>B200</code> 출처가 찍혔으니, 이 장애는 프롬프트가 아니라 <strong>검색 필터 계층</strong>을 고쳐야 합니다.
+      </div>
+
+      <p>
+        이번에는 <code>Q03_SPEC</code>(8시간 상온 방치 해동 질문)을 <code>mode=&quot;generation_misread&quot;</code>로 실행해, 검색기가 <code>P100</code> 2쪽과 3쪽을 모두 찾아왔는데도 생성 단계에서 오답이 나는 유형 B 실패를 대조합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 실패 ② generation_misread 재현 (고장 주입: P100 2·3쪽 확보 후 예외 단서 오독) (셀 13)</span></div>
+      <pre data-cell="fe88e768"><code># 실패 유형 B 재현(고장 주입): 검색기 Span에는 P100 2·3쪽이 모두 들어왔지만 3쪽 '상온 방치 해동 제외' 단서를 놓친 경우
+<span class="code-hl" data-tip="`mode=&#x27;generation_misread&#x27;`로 `P100` `2·3쪽`이 모두 확보되었는데도 출처 헤더 생략(`format_docs_plain`)과 앞 문단 편향 때문에 3쪽 `상온 방치 해동 제외` 단서를 놓치고 `&#x27;100% 무상 교환·환불됩니다.&#x27;`로 오독하는 유형 B 실패를 재현합니다.">res_misread = run_diagnosis_case(Q03_SPEC, mode="generation_misread", session_tag=batch_tag,</span>
+                                 langsmith_extra={"project_name": PROJECT_NAME, "tags": ["unit-06", "lesson-03", batch_tag, "generation_misread"]})
+print("검색 출처      :", res_misread["retrieved_sources"])
+print("필수근거 확보  :", res_misread["retrieval_complete"], "| 누락:", res_misread["missing_evidence"])
+print("진단 판정      :", res_misread["diagnosis"])
+print("답변           :", res_misread["answer"])
+soft_check(res_misread["retrieval_complete"] and res_misread["diagnosis"].startswith("GENERATION_MISREAD"), "근거 확보 후 생성 오독으로 분류", label="유형 B")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout 및 반환값)</span></div>
+        <pre class="nb-output-pre" data-cell="fe88e768"><code>검색 출처      : ['freshmarket_p100_guide_v2.pdf (v2.0, p2)', 'freshmarket_p100_guide_v2.pdf (v2.0, p3)']
+필수근거 확보  : True | 누락: []
+진단 판정      : GENERATION_MISREAD (필수 근거 확보 후 생성 실패: 필수어·금지어 규칙 실패)
+답변           : 100% 무상 교환·환불됩니다.
+✅ [통과] 유형 B: 근거 확보 후 생성 오독으로 분류
+True</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 셀 12와 결정적으로 다른 한 줄은 <code>필수근거 확보: True | 누락: []</code>입니다! 검색기 Span에는 <code>p2</code>(원칙)와 <code>p3</code>(상온 방치 해동 제외)가 모두 들어왔지만, 출처 헤더가 빠진 채 앞 문단만 읽으라는 취약 지시 때문에 <code>100% 무상 교환·환불됩니다.</code> 오답을 내어 <code>GENERATION_MISREAD</code>로 정확히 분리되었습니다.
+      </div>
+
+      <h2>3. 정상 처방(<code>fixed</code>) 대조표 &amp; LangSmith Child Span 트리 확인</h2>
+      <p>
+        대상 배송 등급·약관 판본 동적 메타데이터 필터와 <code>format_docs_with_citations</code> 헤더 보존 및 쪽 경계 예외 대조 프롬프트를 적용한 <code>fixed</code> 모드로 <code>Q04</code>·<code>Q03</code>를 모두 수리하고, 4건 Trace의 자식 Span 트리를 조회합니다.
+      </p>
+
+      <p>
+        이제 동적 등급·판본 필터와 출처 헤더 보존, 원칙·예외 동시 서술 지시, 검증된 출처 꼬리표를 결합한 <code>mode=&quot;fixed&quot;</code>로 앞서 실패했던 <code>Q04</code>와 <code>Q03</code> 두 문항을 다시 실행합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 원칙형 처방(mode='fixed')으로 Q04 · Q03 재실행 및 통과 확인 (셀 14)</span></div>
+      <pre data-cell="60c49753"><code># 처방(mode='fixed'): 정밀 필터 + 출처 헤더 보존 + 원칙형 지시문으로 두 문항을 다시 실행합니다
+res_fixed_q04 = run_diagnosis_case(Q04_SPEC, mode="fixed", session_tag=batch_tag,
+                                   langsmith_extra={"project_name": PROJECT_NAME, "tags": ["unit-06", "lesson-03", batch_tag, "fixed_q04"]})
+res_fixed_q03 = run_diagnosis_case(Q03_SPEC, mode="fixed", session_tag=batch_tag,
+                                   langsmith_extra={"project_name": PROJECT_NAME, "tags": ["unit-06", "lesson-03", batch_tag, "fixed_q03"]})
+for name, r in [("Q04", res_fixed_q04), ("Q03", res_fixed_q03)]:
+    print(f"[fixed · {name}] {r['diagnosis']}\n  답변: {r['answer']}\n")
+    soft_check(r["diagnosis"].startswith("PASS"), "원칙형 처방으로 PASS", label=f"fixed {name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="60c49753"><code>[fixed · Q04] PASS (필수 근거 전부 확보 + 필수어·금지어 규칙 통과 + 4요소 인용 일치)
+  답변: P형 새벽배송(프레시패스 P100)에서는 다회용 알루미늄 보냉백 자동 회수를 지원합니다. 다음 주문 결제 시 [보냉백 회수 신청]을 체크하고 잔여 보증금 0원 조건이 충족되면 배송 기사가 문 앞에서 보냉백을 자동 무료 회수합니다. 단, 미주문 상태로 30일 경과 시 고객행복센터 방문 회수 접수가 필요하며, 도서·산간 일부 지역은 일회용 종이 보냉박스로 자동 전환됩니다.
+
+일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년입니다. 신선식품의 경우는 48시간입니다.
+
+[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2,3쪽]
+
+✅ [통과] fixed Q04: 원칙형 처방으로 PASS
+[fixed · Q03] PASS (필수 근거 전부 확보 + 필수어·금지어 규칙 통과 + 4요소 인용 일치)
+  답변: 프레시패스 P100의 무상 교환·환불 원칙에 따르면, 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 무상 반품 대상에서 제외됩니다. 따라서, 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동된 경우에는 무상 교환·환불이 되지 않습니다. 
+
+이 경우는 명확히 예외에 해당하므로, 유상 회수비가 부과됩니다.
+
+[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2,3쪽]
+
+✅ [통과] fixed Q03: 원칙형 처방으로 PASS
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 두 문항 모두 <code>PASS</code>로 수리되었습니다! <code>Q04</code>는 보냉백 자동 회수 조건과 일반 생활용품 무상 보증 <code>1년</code>을 빠짐없이 답했고, <code>Q03</code>는 3쪽의 <code>6시간 이상 상온 방치로 해동된 경우 무상 반품 대상에서 제외</code> 조항을 우선 적용해 8시간 상온 방치는 무상 교환·환불 불가라고 정확히 판정했습니다.
+      </div>
+
+      <p>
+        앞서 실행한 4건(<code>retrieval_miss</code>, <code>generation_misread</code>, <code>fixed Q04</code>, <code>fixed Q03</code>)의 필수근거 확보·키워드·인용 일치·지연·토큰 지표를 한 표에 모아 비교합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 4개 시나리오(고장 주입 2 · 원칙형 처방 2) 자동 진단 비교표 집계 (셀 15)</span></div>
+      <pre data-cell="65592868"><code># 검색 누락(Q04) / 생성 오독(Q03) / 두 문항 처방(fixed)의 진단 신호를 한 표로 대조합니다
+labeled_results = [("retrieval_miss (Q04)", res_miss), ("generation_misread (Q03)", res_misread),
+                   ("fixed (Q04 보냉백·보증)", res_fixed_q04), ("fixed (Q03 해동 예외)", res_fixed_q03)]
+summary_df = pd.DataFrame([
+    {"시나리오": label, "필수근거_확보": r["retrieval_complete"], "키워드_통과": r["facts_ok"], "인용_일치": r["citations_ok"],
+     "인용_쪽수": r["cited_pages"], "진단_결과": r["diagnosis"], "지연(s)": r["latency_sec"], "총_토큰": r["total_tokens"]}
+    for label, r in labeled_results
+])
+print("=== [시나리오별 자동 진단 비교표] ===")
+print(summary_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 시나리오별 자동 진단 비교표)</span></div>
+        <pre class="nb-output-pre" data-cell="65592868"><code>=== [시나리오별 자동 진단 비교표] ===
+                    시나리오  필수근거_확보  키워드_통과  인용_일치     인용_쪽수                                                                                                                   진단_결과  지연(s)  총_토큰
+    retrieval_miss (Q04)    False   False  False        [] RETRIEVAL_MISS (필수 근거 누락: [('freshmarket_p100_guide_v2.pdf', 'v2.0', 1), ('freshmarket_p100_guide_v2.pdf', 'v2.0', 2)])  2.201  1186
+generation_misread (Q03)     True   False  False        []                                                                    GENERATION_MISREAD (필수 근거 확보 후 생성 실패: 필수어·금지어 규칙 실패)  1.469   643
+      fixed (Q04 보냉백·보증)     True    True   True [1, 2, 3]                                                                          PASS (필수 근거 전부 확보 + 필수어·금지어 규칙 통과 + 4요소 인용 일치)  2.955  1852
+       fixed (Q03 해동 예외)     True    True   True [1, 2, 3]                                                                          PASS (필수 근거 전부 확보 + 필수어·금지어 규칙 통과 + 4요소 인용 일치)  2.069  1802
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 표의 첫 두 열(<code>필수근거_확보</code> vs <code>키워드_통과·인용_일치</code>)만 봐도 책임 계층이 즉시 갈립니다. 첫 행은 <code>False / False / False</code>라 검색 누락이고, 둘째 행은 <code>True / False / False</code>라 생성 오독이며, <code>fixed</code> 두 행은 모두 <code>True / True / True</code>로 통과했습니다. <code>인용_쪽수 [1, 2, 3]</code>은 실제로 모델에 전달된 문단 쪽수를 코드가 투명하게 표기한 결과입니다.
+      </div>
+
+      <p>
+        이어서 방금 실행한 4건의 Root Trace를 <code>ls_client.runs.query()</code>로 불러와, 모든 시나리오가 동일한 <code>retrieve_chunks -&gt; generate_answer -&gt; ChatOpenAI</code> 하위 Span 체인으로 기록되었는지 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · wait_for_roots로 Trace 4건 수집 후 LangSmith Child Span 트리 조회 (셀 16)</span></div>
+      <pre data-cell="fd25abe0"><code># LangSmith(또는 로컬 수집기)에 적재된 4건의 Trace와 하위 Span 구조를 조회합니다
+query_tag = await resolve_trace_batch_tag(ls_client, PROJECT_ID, batch_tag, fallback_filter='has(tags, "lesson-03")',
+                                          tag_prefix="u06_03_", min_runs=4)
+root_runs = await wait_for_roots(PROJECT_NAME, filter=f'has(tags, "{query_tag}")', min_count=4, client=ls_client,
+                                 project_id=PROJECT_ID, min_start_time=MIN_START, selects=RUN_SELECT_FIELDS, page_size=10)
+trace_rows = []
+for run in sorted(root_runs, key=lambda r: r.start_time):
+    child_page = await ls_client.runs.query(project_ids=[PROJECT_ID], min_start_time=MIN_START, trace_id=str(run.trace_id),
+                                            selects=RUN_SELECT_FIELDS, page_size=20)
+    children = sorted(child_page.items, key=lambda c: c.start_time)
+    trace_rows.append({"mode": (run.inputs or {}).get("mode"), "trace_id": str(run.trace_id)[:12] + "...",
+                       "child_spans": " -&gt; ".join(f"{c.name}({c.run_type})" for c in children if c.id != run.id),
+                       "total_tokens": run.total_tokens})
+print("=== [LangSmith Child Span 트리 조회] ===")
+print(pd.DataFrame(trace_rows).to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · LangSmith Child Span 트리 표)</span></div>
+        <pre class="nb-output-pre" data-cell="fd25abe0"><code>=== [LangSmith Child Span 트리 조회] ===
+              mode        trace_id                                                             child_spans total_tokens
+    retrieval_miss 01a2300b-57a... retrieve_chunks(retriever) -&gt; generate_answer(chain) -&gt; ChatOpenAI(llm)         None
+generation_misread 01a2300b-606... retrieve_chunks(retriever) -&gt; generate_answer(chain) -&gt; ChatOpenAI(llm)         None
+             fixed 01a2300b-662... retrieve_chunks(retriever) -&gt; generate_answer(chain) -&gt; ChatOpenAI(llm)         None
+             fixed 01a2300b-71b... retrieve_chunks(retriever) -&gt; generate_answer(chain) -&gt; ChatOpenAI(llm)         None
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 4건 모두 고유 <code>trace_id</code> 아래 <code>retrieve_chunks(retriever) -&gt; generate_answer(chain) -&gt; ChatOpenAI(llm)</code> 3단 자식 체인이 일관되게 기록되었습니다. 실무에서는 이 중 실패한 <code>trace_id</code>를 열어 <code>retrieve_chunks</code> 출력과 <code>generate_answer</code> 입력만 대조하면 10초 안에 원인 계층이 확정됩니다.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>진단 결과</th>
+              <th>Trace <code>retrieve_chunks</code> 상태</th>
+              <th>Trace <code>generate_answer</code> 상태</th>
+              <th>올바른 실무 처방 (고쳐야 할 위치)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="hl-red"><code>RETRIEVAL_MISS</code></span></td>
+              <td>필수 <code>(source, version, page)</code> 중 1개 이상 누락</td>
+              <td>근거 자체가 없어 추측 또는 타 모델 인용</td>
+              <td><strong>검색 단계 수정</strong>: 메타데이터 필터·<code>k</code> 확대·청킹·리랭킹 조정</td>
+            </tr>
+            <tr>
+              <td><span class="hl-red"><code>GENERATION_MISREAD</code></span></td>
+              <td>필수 근거 <strong>전부 확보</strong> (방해 문단 혼재 가능)</td>
+              <td>필수어·금지어 또는 인용 규칙 위반</td>
+              <td><strong>생성 단계 수정</strong>: <code>format_docs_with_citations</code> 헤더 보존 + 프롬프트 강화</td>
+            </tr>
+            <tr>
+              <td><span class="hl-green"><code>PASS</code></span></td>
+              <td>대상 모델·판본 필수 쪽수 모두 확보</td>
+              <td>필수어·금지어 규칙과 4요소 인용 계약 통과</td>
+              <td><strong>회귀 테스트 편입</strong>: 동일 실패 재발 방지를 위해 평가셋에 고정</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — P100 장애를 고친다며 <code>product_model="P100"</code>을 하드코딩하기</div>
+        <p>
+          <span class="hl-red">특정 질문 하나를 통과시키려고 필터에 <code>"P100"</code>을 상수로 박아 넣으면 B200 질문이 들어오는 즉시 장애가 납니다!</span>
+          아래 셀 17~18처럼 반드시 <code>B200_SPEC</code>으로도 교차 검증해 동적 파라미터 바인딩이 정상 작동하는지 확인하세요.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-06/03_failure_trace_a_vs_b_diagnosis.ipynb</code> 마지막 실행 셀(셀 18)에서 <code>B200_SPEC</code> 교차 검증 결과를 확인하고, <code>TEST_MODES</code>에 <code>"retrieval_miss"</code>를 추가해 실험해 보세요.
+        </p>
+      </div>
+
+      <p>
+        우리의 <code>fixed</code> 처방이 <code>P100</code>에만 맞춘 땜질 패치가 아님을 증명하기 위해, 정답 조건이 정반대(다회용 보냉백 <code>미지원</code>, 품질보증 <code>6개월</code>, <code>1년</code> 금지)인 일반택배 <code>B200_SPEC</code>을 준비합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 일반화 검증용 대칭 문항 스펙(B200_SPEC) 정의 (셀 17)</span></div>
+      <pre data-cell="ccbf58c7"><code># 처방 코드가 P100 문자열에 하드코딩되지 않고 B200 질문에서도 일반화되어 동작하는지 교차 검증할 대칭 스펙입니다
+<span class="code-hl" data-tip="특정 실패 1건(`P100`)만 때우는 하드코딩 패치인지 검증하기 위해 정답 조건이 정반대(`미지원`, `6개월`, `1년` 금지, `freshmarket_b200_guide_v2.pdf`)인 `B200` 대칭 검증 스펙입니다.">B200_SPEC = {</span>
+    "question": "일반택배 베이직(B200)도 문 앞에 다회용 알루미늄 보냉백을 두면 자동 회수가 되나요? 일반 생활용품 무상 품질보증 기간은 얼마인가요?",
+    "target_model": "B200",
+    "target_version": "v2.0",
+    "expected_source": "freshmarket_b200_guide_v2.pdf",
+    "expected_pages": [1],
+    "must_include": ["미지원", "6개월"],
+    "must_not_include": ["1년", "freshmarket_p100"],
+}</code></pre>
+
+      <p>
+        위 셀에서 정의한 <code>B200_SPEC</code>에 필터 없는 <code>&quot;default&quot;</code> 모드와 원칙형 <code>&quot;fixed&quot;</code> 모드를 나란히 적용해, 코드 수정 없이 <code>B200</code>에서도 깨끗하게 <code>PASS</code>를 받는지 최종 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 기본 모드(default) vs 원칙형 처방(fixed) B200 일반화 교차 실험 (셀 18)</span></div>
+      <pre data-cell="ccbf58c8"><code># 필터 없는 기본 모드('default')와 원칙형 처방('fixed')을 B200_SPEC에 나란히 적용해 일반화 성능을 확인합니다
+TEST_MODES = ["default", "fixed"]
+b200_results = []
+for test_mode in TEST_MODES:
+    <span class="code-hl" data-tip="필터 없는 `&#x27;default&#x27;` 모드와 파라미터화 처방 `&#x27;fixed&#x27;` 모드를 `B200_SPEC`에 나란히 적용해 `P100` 혼입 없이 `B200` 문단만 검색되고 `PASS`를 받는지 교차 검증합니다.">exp_res = run_diagnosis_case(B200_SPEC, mode=test_mode, session_tag=f"lab_b200_{test_mode}",</span>
+                                 langsmith_extra={"project_name": PROJECT_NAME, "tags": ["unit-06", "lesson-03-lab", "B200", test_mode]})
+    b200_results.append(exp_res)
+    print(f"=== [B200 / mode={test_mode}] ===")
+    print("검색 출처 :", exp_res["retrieved_sources"])
+    print("진단 판정 :", exp_res["diagnosis"])
+    print("답변      :", exp_res["answer"], "\n")
+
+fixed_b200 = next(r for r in b200_results if r["mode"] == "fixed")
+soft_check(set(fixed_b200["retrieved_models"]) == {"B200"} and fixed_b200["diagnosis"].startswith("PASS"),
+           "같은 원칙형 처방이 B200 질문에서도 PASS", label="일반화")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout 및 반환값)</span></div>
+        <pre class="nb-output-pre" data-cell="ccbf58c8"><code>=== [B200 / mode=default] ===
+검색 출처 : ['freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_p100_guide_v2.pdf (v2.0, p1)']
+진단 판정 : GENERATION_MISREAD (필수 근거 확보 후 생성 실패: 인용 오류(답변 본문에 4요소 인용 없음))
+답변      : 일반택배 베이직(B200)에서는 문 앞에 다회용 알루미늄 보냉백을 두어도 자동 회수가 지원되지 않습니다. B200은 다회용 알루미늄 보냉백 미지원으로, 일반 스티로폼·종이 택배 상자로만 발송됩니다.
+
+일반 생활용품의 무상 품질보증 기간은 결제일로부터 6개월입니다. 소모성 주방용품의 경우는 3개월로 적용됩니다. 
+
+=== [B200 / mode=fixed] ===
+검색 출처 : ['freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_b200_guide_v2.pdf (v2.0, p1)', 'freshmarket_b200_guide_v2.pdf (v2.0, p1)']
+진단 판정 : PASS (필수 근거 전부 확보 + 필수어·금지어 규칙 통과 + 4요소 인용 일치)
+답변      : 일반택배 베이직(B200)에서는 문 앞에 다회용 알루미늄 보냉백을 두어도 자동 회수가 지원되지 않습니다. 이는 B200이 전국 위탁 택배망으로 운영되기 때문입니다. 따라서 다회용 알루미늄 보냉백 대여나 자동 회수 기능은 제공되지 않습니다.
+
+일반 생활용품의 무상 품질보증 기간은 결제일로부터 6개월입니다. 소모성 주방용품의 경우는 3개월로 적용됩니다.
+
+[freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽] 
+
+✅ [통과] 일반화: 같은 원칙형 처방이 B200 질문에서도 PASS
+True</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>mode=default</code>에서는 <code>검색 출처</code> 4번째에 <code>freshmarket_p100_guide_v2.pdf</code>가 섞여 들어왔고 4요소 출처가 빠져 <code>GENERATION_MISREAD</code>가 났지만, <code>mode=fixed</code>에서는 오직 <code>freshmarket_b200_guide_v2.pdf</code> 3건만 검색되고 <code>미지원 · 6개월</code> 본문과 <code>[freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]</code> 인용까지 완벽히 일치해 <code>PASS</code>를 통과했습니다.
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

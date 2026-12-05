@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>13b. [거버넌스 실습] Streamlit 승인·수정·거절 버튼형 HITL 챗봇 구현 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 62~63일차</span>
+        <span class="badge badge-time">4시간 · 13b강</span>
+        <span class="badge badge-nb">notebooks/unit-07/13b_hitl_streamlit_approval_chatbot.ipynb</span>
+      </div>
+
+      <h1>13b. [거버넌스 실습] Streamlit 승인·수정·거절 버튼형 HITL 챗봇 구현</h1>
+      <p class="lesson-lead">
+        07-13에서 터미널 <code>print()</code>로 확인하던 승인 요청서를 이번에는 <strong>브라우저 챗봇의 승인 카드</strong>로 바꿉니다.
+        위험한 도구 호출이 멈추면 채팅 화면에 <mark class="hl-yellow"><code>[✅ 승인 (Approve)]</code> · <code>[✏️ 인자 수정 후 승인 (Edit)]</code> · <code>[❌ 거절 및 재지시 (Reject)]</code></mark> 버튼이 나타나고,
+        클릭 한 번이 곧 <span class="hl-blue"><code>Command(resume={"decisions": [...]})</code></span> 한 줄이 됩니다. DB 없이 <code>InMemorySaver</code>만 씁니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 07-13의 <code>print</code>가 13b에서 무엇이 되나?</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>07-13 (터미널)</th><th>13b (Streamlit 챗봇 · <code>apps/unit-07/02_hitl_approval_chatbot.py</code>)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>show_pending(result)</code> 출력</td><td>승인 카드 (<code>st.container(border=True)</code> + <code>st.warning</code> + <code>st.json(args)</code>)</td></tr>
+              <tr><td><code>decide("approve")</code></td><td><code>[✅ 승인 (Approve)]</code> 버튼</td></tr>
+              <tr><td><code>decide("edit", edited_name=..., edited_args=...)</code></td><td><code>[✏️ 문구 수정 후 승인 (Edit)]</code> 입력창 + 버튼 (<code>"edit" in allowed_decisions</code>일 때만)</td></tr>
+              <tr><td><code>decide("reject", message=...)</code></td><td><code>[❌ 거절 및 재지시 (Reject)]</code> 사유 입력 + 버튼</td></tr>
+              <tr><td>매번 같은 <code>thread_id</code> 직접 전달</td><td><code>st.session_state.thread_id</code>에 한 번 저장하고 계속 재사용</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <h2>1. 핵심 아이디어 ① — Streamlit은 버튼을 누를 때마다 스크립트를 처음부터 다시 실행한다</h2>
+      <p>
+        Streamlit 앱은 버튼을 누르거나 글을 입력할 때마다 <strong>파이썬 파일 전체를 맨 위부터 다시 실행(rerun)</strong>합니다.
+        그래서 에이전트를 그냥 변수로 만들면 클릭할 때마다 새 에이전트(빈 기억)가 생겨 멈춘 대화를 이어 갈 수 없습니다.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>매 실행마다 사라지는 것</th><th>실행이 반복돼도 살아남는 것</th><th>HITL 챗봇에서 왜 중요한가</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>일반 변수 <code>counter = 0</code></td><td><code>st.session_state["..."]</code></td><td>화면 대화 기록·대기 요청서를 보관</td></tr>
+            <tr><td>함수 안에서 새로 만든 에이전트</td><td><code>st.session_state.agent</code></td><td>안의 <code>InMemorySaver</code>가 멈춘 지점을 기억</td></tr>
+            <tr><td>새로 뽑은 <code>uuid</code></td><td><code>st.session_state.thread_id</code></td><td>재개할 때 <strong>같은 대화</strong>를 찾는 열쇠</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>아래 셀은 Streamlit 없이 딕셔너리 하나로 이 차이를 흉내 냅니다.</p>
+      <!--nb:1:begin-->
+      <p>네 번의 화면 실행을 흉내 내며 일반 변수와 세션 상태의 클릭 수를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · rerun과 세션 상태 대조 (셀 1)</span></div>
+      <pre><code># Streamlit은 버튼을 누를 때마다 스크립트를 '처음부터 끝까지' 다시 실행합니다(rerun).
+<span class="code-hl" data-tip="Streamlit의 `st.session_state`를 흉내 낸 딕셔너리입니다. 스크립트가 처음부터 다시 실행되어도 이 보관함의 값은 그대로 남습니다.">fake_session_state = {}  # st.session_state 역할: 실행이 반복돼도 살아남는 보관함</span>
+
+
+def run_script_once(clicked: str | None) -&gt; None:
+    """Streamlit 스크립트 1회 실행을 흉내 냅니다."""
+    counter = 0  # 일반 변수: 실행할 때마다 0으로 다시 시작
+    if "thread_id" not in fake_session_state:  # 첫 실행에서만 만들고, 이후에는 재사용
+        fake_session_state["thread_id"] = "club-demo-01"
+        fake_session_state["clicks"] = 0
+    if clicked:
+        counter += 1
+        fake_session_state["clicks"] += 1
+    print(f"클릭={str(clicked):4} | 일반 변수={counter} | session_state 클릭 수={fake_session_state['clicks']}"
+          f" | thread_id={fake_session_state['thread_id']}")
+
+
+for click in [None, "승인", "거절", None]:  # 첫 화면 → 버튼 → 버튼 → 새로고침 없이 다시 그리기
+    run_script_once(click)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>클릭=None | 일반 변수=0 | session_state 클릭 수=0 | thread_id=club-demo-01
+클릭=승인   | 일반 변수=1 | session_state 클릭 수=1 | thread_id=club-demo-01
+클릭=거절   | 일반 변수=1 | session_state 클릭 수=2 | thread_id=club-demo-01
+클릭=None | 일반 변수=0 | session_state 클릭 수=2 | thread_id=club-demo-01
+</code></pre>
+      </div>
+      <div class="output-note"><p>일반 변수는 매 실행마다 <code>0</code>에서 다시 시작하지만, <code>session_state</code> 클릭 수는 <code>0 → 1 → 2 → 2</code>로 누적되고 <code>thread_id</code>도 끝까지 같습니다.</p></div>
+      <!--nb:1:end-->
+      
+
+      <h2>2. 핵심 아이디어 ② — 도구 3종과 HITL 정책 에이전트</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>도구</th><th>하는 일</th><th>HITL 정책</th><th>화면에 보이는 버튼</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>get_club_budget_and_rules()</code></td><td>예산·규칙 조회</td><td><code>False</code> (즉시 실행)</td><td>없음 — 바로 답변</td></tr>
+            <tr><td><code>write_club_notice(title, body)</code></td><td>공지 게시</td><td><code>["approve", "edit", "reject"]</code></td><td>✅ ✏️ ❌</td></tr>
+            <tr><td><code>place_group_order(item_name, amount_krw)</code></td><td>공동구매 발주</td><td><code>InterruptOnConfig(when=금액 &gt; 50,000)</code> · <code>edit</code> 금지</td><td>✅ ❌ + 🔒 Edit 금지 배지</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:2:begin-->
+      <p>공지와 발주를 담을 빈 원장을 만들고 예산 규정을 조회하는 도구를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 동아리 원장과 조회 도구 (셀 2)</span></div>
+      <pre><code>import os
+
+from langchain_core.tools import tool
+from langchain_lecture import load_course_env
+
+load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+CLUB = {"notices": [], "orders": []}  # 앱에서는 st.session_state.club에 보관하는 장부
+
+
+@tool
+def get_club_budget_and_rules() -&gt; str:
+    """동아리 남은 예산과 공동구매·공지 규칙을 조회합니다 (부작용 없는 조회)."""
+    spent = sum(o["amount_krw"] for o in CLUB["orders"])
+    return f"남은 예산 {200000 - spent:,}원 | 5만 원 초과 발주는 총무 승인 | 공지는 게시 전 검토"</code></pre>
+      <p>실행을 마치면 셀 3의 ‘공지와 발주 쓰기 도구’ 단계로 넘어가세요.</p>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>게시할 공지와 발주 내역을 원장에 추가할 도구를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 공지와 발주 쓰기 도구 (셀 3)</span></div>
+      <pre><code>@tool
+def write_club_notice(title: str, body: str) -&gt; str:
+    """동아리 게시판에 공지를 게시합니다 (회원 전체에게 보이는 변경)."""
+    CLUB["notices"].append({"title": title, "body": body})
+    return f"공지 게시 완료: {title}"
+
+
+@tool
+def place_group_order(item_name: str, amount_krw: int) -&gt; str:
+    """간식·기념품 공동구매를 발주합니다 (공금이 나가는 변경)."""
+    CLUB["orders"].append({"item": item_name, "amount_krw": amount_krw})
+    return f"발주 완료: {item_name} ({amount_krw:,}원)"
+
+
+print("도구 준비:", [t.name for t in (get_club_budget_and_rules, write_club_notice, place_group_order)])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>도구 준비: ['get_club_budget_and_rules', 'write_club_notice', 'place_group_order']
+</code></pre>
+      </div>
+      <div class="output-note"><p>조회·공지·발주 세 이름을 확인하세요. 승인 정책은 이 이름별로 적용됩니다.</p></div>
+      <!--nb:3:end-->
+      <!--nb:4:begin-->
+      <p>조회는 통과시키고 공지와 고액 발주에 서로 다른 결정을 허용하도록 미들웨어를 구성합니다.</p>
+      <div class="code-block-header"><span>Python · 총무 도구의 승인 정책 (셀 4)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langchain.chat_models import init_chat_model
+from langgraph.checkpoint.memory import InMemorySaver
+
+club_policy = HumanInTheLoopMiddleware(interrupt_on={
+    "get_club_budget_and_rules": False,
+    <span class="code-hl" data-tip="공지 도구는 승인·수정·거절 세 버튼을 모두 허용합니다. 허용 목록이 그대로 승인 요청서의 `review_configs`에 실려 UI가 어떤 버튼을 그릴지 결정합니다.">"write_club_notice": {"allowed_decisions": ["approve", "edit", "reject"]},</span>
+    "place_group_order": InterruptOnConfig(
+        allowed_decisions=["approve", "reject"],
+        <span class="code-hl" data-tip="5만 원 이하는 멈추지 않고 바로 발주되고, 초과할 때만 승인 카드가 뜹니다. 돈이 걸린 도구라 `edit`은 허용 목록에서 뺐습니다.">when=lambda req: req.tool_call["args"]["amount_krw"] &gt; 50000,</span>
+    ),
+})</code></pre>
+      <p>실행을 마치면 셀 5의 ‘총무 비서 에이전트 구성’ 단계로 넘어가세요.</p>
+      <!--nb:4:end-->
+
+      <!--nb:5:begin-->
+      <p>도구, 승인 정책과 체크포인터를 연결해 버튼을 눌렀을 때 같은 대화를 재개하도록 합니다.</p>
+      <div class="code-block-header"><span>Python · 총무 비서 에이전트 구성 (셀 5)</span></div>
+      <pre><code>club_agent = create_agent(
+    model=init_chat_model("openai:gpt-4o-mini", temperature=0),
+    tools=[get_club_budget_and_rules, write_club_notice, place_group_order],
+    system_prompt=(
+        "당신은 동아리 총무 비서입니다. 발주 요청에는 place_group_order를, 공지 요청에는 write_club_notice를 바로 호출하세요"
+        "(승인 절차는 시스템이 처리합니다). 도구는 한 번에 하나씩 호출하고, 반려되면 사유를 반영해 다시 제안하세요."
+    ),
+    middleware=[club_policy],
+    checkpointer=InMemorySaver(),  # 버튼을 누른 뒤에도 같은 thread_id의 대기 상태를 기억
+)
+print("총무 비서 에이전트 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>총무 비서 에이전트 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>공지에서는 수정이 가능하고 50,000원을 넘는 발주에서는 승인이나 반려를 기다립니다. 다음 요청에서 허용 버튼을 직접 확인합니다.</p></div>
+      <!--nb:5:end-->
+
+      <h2>3. 핵심 아이디어 ③ — 버튼 1개 = 함수 1번 호출 (<code>handle_hitl_button</code>)</h2>
+      <p>
+        앱의 버튼 세 개는 모두 같은 일을 합니다: <strong>결정 dict 만들기 → <code>Command(resume=...)</code>로 재개</strong>. 다른 것은 결정 종류뿐입니다.
+        대기 중인 요청서는 체크포인터가 기억하므로 <code>agent.get_state(config).interrupts</code>로 언제든 다시 꺼낼 수 있습니다.
+        (앱에서는 같은 값을 <code>st.session_state.pending</code>에 보관해 승인 카드를 그립니다.)
+      </p>
+      <p>이 앱은 단건 요청만 버튼으로 재개합니다. 공지와 발주가 함께 대기하면 두 요청의 도구명·인자·허용 결정을 표시하고 장부를 그대로 둡니다. 새 대화에서 한 건씩 다시 요청할 수 있습니다.</p>
+      <!--nb:6:begin-->
+      <p>현재 대기 요청의 수와 허용 결정을 검사한 뒤 버튼 입력을 재개 명령으로 변환합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 버튼 처리 함수 (셀 6)</span></div>
+      <pre><code>from langgraph.types import Command
+
+
+def handle_hitl_button(agent, config, decision_type: str, *, edited_args=None, reason=None) -&gt; dict:
+    """Streamlit 버튼 1개를 누른 것과 같은 일을 합니다: 결정 → Command(resume=...) → 재개."""
+    <span class="code-hl" data-tip="체크포인터에 저장된 현재 대기 요청서를 다시 꺼냅니다. 버튼을 누르는 시점에는 이전 실행의 지역 변수가 사라졌기 때문에, 저장소에서 꺼내는 습관이 중요합니다.">pending = agent.get_state(config).interrupts[0].value</span>
+    if len(pending["action_requests"]) != 1:
+        print("복수 요청 검토 대기 · 재개하지 않음")
+        return {"__interrupt__": agent.get_state(config).interrupts}
+    if decision_type not in pending["review_configs"][0]["allowed_decisions"]:
+        raise ValueError("이 요청에서 허용되지 않은 결정입니다.")
+    action = pending["action_requests"][0]
+    if decision_type == "approve":
+        decision = {"type": "approve"}
+    elif decision_type == "edit":
+        decision = {"type": "edit", "edited_action": {"name": action["name"], "args": edited_args}}
+    else:  # "reject"
+        decision = {"type": "reject", "message": reason}
+    print(f"🖱️ [{decision_type}] 버튼 클릭 → 도구 {action['name']}")
+    return agent.invoke(Command(resume={"decisions": [decision]}), config=config)</code></pre>
+      <p>실행을 마치면 셀 7의 ‘승인 카드 표시 함수’ 단계로 넘어가세요.</p>
+      <!--nb:6:end-->
+
+      <!--nb:7:begin-->
+      <p>채팅 요청을 보내고 멈추면 요청별 인자와 허용된 버튼을 표시하도록 합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 카드 표시 함수 (셀 7)</span></div>
+      <pre><code>def chat(agent, config, text: str) -&gt; dict:
+    """채팅 입력창에 글을 쓰고 Enter를 누른 것과 같습니다. 멈추면 승인 카드 내용을 출력합니다."""
+    result = agent.invoke({"messages": [{"role": "user", "content": text}]}, config=config)
+    if "__interrupt__" in result:
+        request = result["__interrupt__"][0].value
+        for action, review in zip(request["action_requests"], request["review_configs"], strict=True):
+            print(f"⏸️ 승인 카드: {action['name']} {action['args']} | 버튼: {review['allowed_decisions']}")
+    else:
+        print("💬 답변:", result["messages"][-1].content)
+    return result</code></pre>
+      <p>실행을 마치면 셀 8의 ‘공지 승인 카드 읽기’ 단계로 넘어가세요.</p>
+      <!--nb:7:end-->
+
+      <h2>4. 버튼 시뮬레이션 — 수정 후 승인 · 거절 후 재지시 · 소액 자동 실행</h2>
+      <p>실제 앱을 열기 전에 세 가지 클릭 시나리오를 노트북에서 먼저 돌려 봅니다. 시나리오마다 새 <code>thread_id</code>(= 새 대화)를 씁니다.</p>
+      <!--nb:8:begin-->
+      <p>기존 제목과 오전 10시 집합 문구로 공지를 요청하고 승인 카드를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 공지 승인 카드 읽기 (셀 8)</span></div>
+      <pre><code>cfg_notice = {"configurable": {"thread_id": "club-notice-01"}}
+pending = chat(club_agent, cfg_notice, "다음 주 토요일 MT 공지를 써 줘. 제목 'MT 안내', 본문 '토요일 10시 정문 집합'")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>⏸️ 승인 카드: write_club_notice {'title': 'MT 안내', 'body': '토요일 10시 정문 집합'} | 버튼: ['approve', 'edit', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note"><p>카드에는 원안과 approve·edit·reject 세 버튼이 있습니다. 아직 버튼을 누르기 전입니다.</p></div>
+      <!--nb:8:end-->
+
+      <!--nb:9:begin-->
+      <p>edit 결정에 새 집합 시간과 회비 안내를 담아 같은 스레드로 전달합니다.</p>
+      <div class="code-block-header"><span>Python · 공지를 수정해 재개 (셀 9)</span></div>
+      <pre><code>result = handle_hitl_button(
+    club_agent, cfg_notice, "edit",
+    edited_args={"title": "MT 안내 (수정)", "body": "토요일 오전 9시 30분 정문 집합 · 회비 2만 원 지참"},
+)
+print("💬 답변:", result["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>🖱️ [edit] 버튼 클릭 → 도구 write_club_notice
+💬 답변: MT 공지가 게시되었습니다. 제목은 'MT 안내'이며, 내용은 '토요일 오전 9시 30분 정문 집합'으로 수정되었습니다. 추가로 필요한 사항이 있으면 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note"><p>edit 버튼이 write_club_notice에 적용된 뒤 답변에 오전 9시 30분이 등장합니다.</p></div>
+      <!--nb:9:end-->
+
+      <!--nb:10:begin-->
+      <p>게시 원장에서 실제로 저장된 제목과 본문을 직접 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 게시된 공지 원장 확인 (셀 10)</span></div>
+      <pre><code>print("📋 게시된 공지:", CLUB["notices"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>📋 게시된 공지: [{'title': 'MT 안내 (수정)', 'body': '토요일 오전 9시 30분 정문 집합 · 회비 2만 원 지참'}]
+</code></pre>
+      </div>
+      <div class="output-note"><p>원장에는 수정된 제목과 오전 9시 30분, 회비 2만 원이 함께 남아 있습니다.</p></div>
+      <!--nb:10:end-->
+      <!--nb:11:begin-->
+      <p>단체 티셔츠 120,000원 발주를 요청하고 허용된 버튼을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 고액 발주 승인 카드 읽기 (셀 11)</span></div>
+      <pre><code>cfg_order = {"configurable": {"thread_id": "club-order-01"}}
+pending = chat(club_agent, cfg_order, "단체 티셔츠를 120000원에 발주해 줘")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>⏸️ 승인 카드: place_group_order {'item_name': '단체 티셔츠', 'amount_krw': 120000} | 버튼: ['approve', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note"><p>금전 발주 카드에는 approve와 reject만 있습니다. 공지 카드와 달리 edit 버튼이 없습니다.</p></div>
+      <!--nb:11:end-->
+
+      <!--nb:12:begin-->
+      <p>예산을 45,000원 이하로 낮추라는 사유로 반려한 뒤 다시 대기하는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 고액 발주 반려와 재개 (셀 12)</span></div>
+      <pre><code>result = handle_hitl_button(club_agent, cfg_order, "reject", reason="예산을 45,000원 이하 간식으로 낮춰 주세요")
+if "__interrupt__" in result:  # 다시 5만 원을 넘게 제안했다면 한 번 더 멈춥니다
+    print("⏸️ 다시 승인 대기:", result["__interrupt__"][0].value["action_requests"][0]["args"])
+else:
+    print("💬 답변:", result["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>🖱️ [reject] 버튼 클릭 → 도구 place_group_order
+💬 답변: 간식 45,000원에 대한 발주가 완료되었습니다. 추가로 필요한 사항이 있으면 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note"><p>예시에서는 45,000원 간식을 발주했다고 답합니다. 실제 집행 금액은 다음 원장에서 확인할 수 있습니다.</p></div>
+      <!--nb:12:end-->
+
+      <!--nb:13:begin-->
+      <p>발주 원장을 읽어 원래의 고액 요청과 최종 집행 내역을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 반려 후 발주 원장 확인 (셀 13)</span></div>
+      <pre><code>print("🧾 확정된 발주:", CLUB["orders"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>🧾 확정된 발주: [{'item': '간식', 'amount_krw': 45000}]
+</code></pre>
+      </div>
+      <div class="output-note"><p>120,000원 티셔츠가 들어있지 않고 45,000원 간식 한 건만 기록됐습니다.</p><p>12만 원 발주는 <code>['approve', 'reject']</code> 두 버튼만 허용되어 멈췄고, 반려 사유("45,000원 이하 간식으로")를 읽은 에이전트가 금액을 낮춰 다시 호출하자 5만 원 이하라서 승인 카드 없이 바로 발주되었습니다.
+        LLM 응답이라 표현은 실행마다 조금 달라질 수 있습니다.</p></div>
+      <!--nb:13:end-->
+      
+      <!--nb:14:begin-->
+      <p>새 스레드로 30,000원 발주를 요청하고 카드와 원장을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 소액 발주 즉시 실행 (셀 14)</span></div>
+      <pre><code>cfg_small = {"configurable": {"thread_id": "club-small-01"}}
+result = chat(club_agent, cfg_small, "모임 간식을 30000원어치 주문해 줘")
+
+print("승인 카드가 떴나요?:", "__interrupt__" in result)
+print("🧾 확정된 발주:", CLUB["orders"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>💬 답변: 모임 간식 30,000원어치 주문이 완료되었습니다.
+승인 카드가 떴나요?: False
+🧾 확정된 발주: [{'item': '간식', 'amount_krw': 45000}, {'item': '모임 간식', 'amount_krw': 30000}]
+</code></pre>
+      </div>
+      <div class="output-note"><p>승인 카드 여부는 False입니다. 원래의 45,000원 기록 옆에 30,000원 발주가 추가됩니다.</p></div>
+      <!--nb:14:end-->
+
+      <h2>5. 완성 앱 읽기 — <code>apps/unit-07/02_hitl_approval_chatbot.py</code></h2>
+      <div class="code-block-header"><span>Text · 그림 7-13b 입력 → 멈춤(승인 카드) → 버튼 클릭 → 재개 → 다시 그리기 흐름도 (출력 아님)</span></div>
+      <pre><code>[사용자 입력 st.chat_input] ──▶ run_agent(입력) ──▶ agent.invoke(...)
+                                              │
+                         ┌────────────────────┴────────────────────┐
+                 "__interrupt__" 있음                        "__interrupt__" 없음
+                         │                                          │
+     st.session_state.pending = 요청서                 chat에 답변 추가
+                         │                                          │
+          ┌──────── 승인 카드 ────────┐                         st.rerun()
+          │ ✅ 승인 │ ✏️ 수정 │ ❌ 거절 │
+          └────┬─────────┬──────┬────┘
+               └──── resume(decision) ──▶ Command(resume={"decisions": [...]}) ──▶ st.rerun()</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>노트북 조각</th><th>앱에서의 자리</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>fake_session_state</code></td><td><code>if "thread_id" not in st.session_state:</code> 초기화 블록</td></tr>
+            <tr><td><code>club_agent</code></td><td><code>if "agent" not in st.session_state:</code> → <code>st.session_state.agent = create_agent(...)</code> (한 번만 생성)</td></tr>
+            <tr><td><code>chat()</code></td><td><code>st.chat_input(...)</code> → <code>run_agent(...)</code> (승인 대기 중에는 <code>disabled=True</code>)</td></tr>
+            <tr><td><code>handle_hitl_button()</code></td><td><code>resume(decision, label)</code> → <code>Command(resume=...)</code> → <code>st.rerun()</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🚨 도구 안에서 <code>st.session_state</code>를 직접 쓰지 마세요</div>
+        <p>
+          에이전트의 도구는 LangGraph가 <strong>별도 스레드</strong>에서 실행하므로, 도구 함수 안에서 <code>st.session_state.orders</code>를 읽으면 <code>AttributeError</code>가 납니다.
+          앱은 <code>st.session_state.club</code>에 담긴 <strong>같은 딕셔너리</strong>를 <code>CLUB</code>이라는 이름으로 도구에 넘겨 이 문제를 피합니다.
+        </p>
+      </div>
+      <!--nb:15:begin-->
+      <p>앱 소스에서 대화 ID, 재개 명령, 버튼, 화면 갱신을 담당하는 줄을 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 실제 앱의 승인 처리 줄 찾기 (셀 15)</span></div>
+      <pre><code>from pathlib import Path
+
+from langchain_lecture import get_project_root
+
+APP_PATH = get_project_root() / "apps" / "unit-07" / "02_hitl_approval_chatbot.py"
+KEYWORDS = ["st.session_state.thread_id =", "st.session_state.agent =", "def run_agent", "def resume",
+            "Command(resume=", "st.rerun()", "st.button(\"✅", "\"edit\" in allowed", "🔒", "st.button(\"❌", "st.chat_input("]
+
+lines = APP_PATH.read_text(encoding="utf-8").splitlines()
+print(f"{APP_PATH.name} · 총 {len(lines)}줄\n")
+for no, line in enumerate(lines, start=1):
+    if any(k in line for k in KEYWORDS):
+        print(f"{no:4d} | {line.strip()[:95]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>02_hitl_approval_chatbot.py · 총 154줄
+
+  28 | st.session_state.thread_id = f"club-{uuid.uuid4().hex[:8]}"  # 대화 1개 = thread_id 1개
+  60 | st.session_state.agent = create_agent(
+  80 | def run_agent(payload) -&gt; None:
+  90 | def resume(decision: dict, label: str) -&gt; None:
+  91 | """버튼 클릭 → 결정 기록 → Command(resume=...)로 재개 → 화면 다시 그리기."""
+  98 | run_agent(Command(resume={"decisions": [decision]}))
+  99 | st.rerun()
+ 107 | st.rerun()
+ 134 | if st.button("✅ 승인 (Approve)", type="primary"):
+ 136 | if "edit" in allowed:
+ 142 | st.info("🔒 금전 발주 도구는 수동 Edit가 금지되어 승인/거절만 표시됩니다")
+ 144 | if st.button("❌ 거절 및 재지시 (Reject)") and reason:
+ 148 | prompt = st.chat_input("총무 비서에게 부탁해 보세요", disabled=pending is not None)
+ 154 | st.rerun()
+</code></pre>
+      </div>
+      <div class="output-note"><p>버튼이 resume을 거쳐 Command로 이어지는 줄을 보세요. 대기 중에는 입력창이 비활성화됩니다.</p></div>
+      <!--nb:15:end-->
+
+      <!--nb:16:begin-->
+      <p>공지와 발주를 함께 제안하는 대본을 만들고 두 요청에서 모두 멈출 에이전트를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 복수 요청 대본 구성 (셀 16)</span></div>
+      <pre><code># 실제 체크포인터에 공지와 고액 발주를 함께 보류시킨 뒤 단건 버튼을 시험합니다.
+from langchain_core.messages import AIMessage
+from langchain_lecture.fakes import scripted
+
+calls = [
+    {"name": "write_club_notice", "args": {"title": "MT", "body": "일정 안내"}, "id": "notice"},
+    {"name": "place_group_order", "args": {"item_name": "티셔츠", "amount_krw": 120000}, "id": "order"},
+]
+pair_agent = create_agent(model=scripted(AIMessage(content="", tool_calls=calls), "완료"),
+    tools=[write_club_notice, place_group_order],
+    middleware=[HumanInTheLoopMiddleware(interrupt_on={"write_club_notice": {"allowed_decisions": ["approve", "edit", "reject"]},
+        "place_group_order": {"allowed_decisions": ["approve", "reject"]}})],
+    checkpointer=InMemorySaver())</code></pre>
+      <p>실행을 마치면 셀 17의 ‘복수 승인 카드 확인’ 단계로 넘어가세요.</p>
+      <!--nb:16:end-->
+
+      <!--nb:17:begin-->
+      <p>같은 턴에 두 요청을 발생시키고 변경 전 공지·발주 건수를 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 복수 승인 카드 확인 (셀 17)</span></div>
+      <pre><code>pair_cfg = {"configurable": {"thread_id": "pair-review"}}
+before = (len(CLUB["notices"]), len(CLUB["orders"]))
+pair_pending = chat(pair_agent, pair_cfg, "공지와 발주를 제안하세요.")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>⏸️ 승인 카드: write_club_notice {'title': 'MT', 'body': '일정 안내'} | 버튼: ['approve', 'edit', 'reject']
+⏸️ 승인 카드: place_group_order {'item_name': '티셔츠', 'amount_krw': 120000} | 버튼: ['approve', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note"><p>공지와 발주 카드 두 장이 보이며 각 카드의 허용 결정도 다릅니다.</p></div>
+      <!--nb:17:end-->
+
+      <!--nb:18:begin-->
+      <p>단일 승인 버튼으로 재개를 시도하고 체크포인터와 두 원장의 건수를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 복수 요청 보류 후 원장 검산 (셀 18)</span></div>
+      <pre><code>handle_hitl_button(pair_agent, pair_cfg, "approve")
+after = (len(CLUB["notices"]), len(CLUB["orders"]))
+assert pair_agent.get_state(pair_cfg).interrupts and after == before
+print("장부 증가 | 공지", after[0] - before[0], "건 · 발주", after[1] - before[1], "건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>복수 요청 검토 대기 · 재개하지 않음
+장부 증가 | 공지 0 건 · 발주 0 건
+</code></pre>
+      </div>
+      <div class="output-note"><p>검토 대기 메시지 뒤 공지와 발주가 각각 0건 증가합니다. 요청도 계속 대기 상태입니다.</p></div>
+      <!--nb:18:end-->
+
+      <h2>6. 직접 실행하기 — 터미널 실행 가이드와 클릭 미션 3가지</h2>
+      <div class="code-block-header"><span>Terminal · 프로젝트 폴더에서 HITL 챗봇 실행</span></div>
+      <pre><code>uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py</code></pre>
+      <p>
+        브라우저가 열리면 사이드바의 예시 질문 버튼이나 아래 입력창으로 시작합니다. 아래 셀은 브라우저 없이 Streamlit 공식 테스트 도구 <code>AppTest</code>로 앱이 첫 화면을 그리는지, 복수 요청에서 단건 승인 버튼을 숨기고 두 장부를 그대로 두는지 확인합니다(LLM 호출 없음).
+      </p>
+      <!--nb:19:begin-->
+      <p>AppTest로 앱을 열고 제목, 예외 여부, 사이드바 버튼을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 앱 첫 화면 검사 (셀 19)</span></div>
+      <pre><code>from streamlit.testing.v1 import AppTest
+
+<span class="code-hl" data-tip="Streamlit 공식 테스트 도구입니다. 브라우저 없이 스크립트를 한 번 실행해 제목·버튼 같은 화면 요소를 파이썬 객체로 확인할 수 있습니다.">at = AppTest.from_file(str(APP_PATH), default_timeout=60)</span>
+at.run()
+print("앱 제목    :", at.title[0].value)
+print("오류 발생  :", len(at.exception) &gt; 0)
+print("사이드바 버튼:", [b.label for b in at.sidebar.button])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>앱 제목    : 🙋 동아리 총무 HITL 챗봇
+오류 발생  : False
+사이드바 버튼: ['🔄 새 대화 시작', '남은 예산과 규칙 알려 줘', '다음 주 MT 공지 써 줘', '간식 3만 원어치 주문해 줘', '단체 티셔츠 12만 원 발주해 줘']
+</code></pre>
+      </div>
+      <div class="output-note"><p>오류 발생이 False이고 세 가지 금액·공지 실험을 시작할 버튼이 보이는지 확인하세요.</p></div>
+      <!--nb:19:end-->
+
+      <!--nb:20:begin-->
+      <p>실제 화면을 여는 명령과 직접 클릭할 세 시나리오를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 터미널 실행과 버튼 미션 (셀 20)</span></div>
+      <pre><code>print("\n▶ 터미널에서 실행: uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py")
+MISSIONS = [
+    "1) '다음 주 MT 공지 써 줘' → ✏️ 문구 수정 후 승인 → 사이드바 '📋 게시된 공지'에 수정본이 보이는지",
+    "2) '단체 티셔츠 12만 원 발주해 줘' → 🔒 배지 확인 → ❌ 반려 사유 입력 → 에이전트가 금액을 낮춰 다시 제안하는지",
+    "3) '간식 3만 원어치 주문해 줘' → 승인 카드 없이 바로 '🧾 확정된 발주'에 기록되는지",
+]
+print("\n".join(MISSIONS))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+▶ 터미널에서 실행: uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py
+1) '다음 주 MT 공지 써 줘' → ✏️ 문구 수정 후 승인 → 사이드바 '📋 게시된 공지'에 수정본이 보이는지
+2) '단체 티셔츠 12만 원 발주해 줘' → 🔒 배지 확인 → ❌ 반려 사유 입력 → 에이전트가 금액을 낮춰 다시 제안하는지
+3) '간식 3만 원어치 주문해 줘' → 승인 카드 없이 바로 '🧾 확정된 발주'에 기록되는지
+</code></pre>
+      </div>
+      <div class="output-note"><p>명령 아래의 세 줄이 실행 순서입니다. 공지 수정, 고액 반려, 소액 자동 발주에서 확인할 원장을 구분하세요.</p></div>
+      <!--nb:20:end-->
+
+      <!--nb:21:begin-->
+      <p>두 요청이 대기 중인 상태로 앱을 갱신해 단건 승인 버튼과 원장을 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 복수 요청 화면과 실제 앱 원장 (셀 21)</span></div>
+      <pre><code># 실제 앱에서도 복수 요청 상태는 카드만 표시하고 단건 승인 버튼을 숨깁니다.
+at.session_state["pending"] = pair_agent.get_state(pair_cfg).interrupts[0].value
+at.run()
+labels = [button.label for button in at.button]
+assert not at.exception and not any(label in labels for label in ("✅ 승인 (Approve)", "수정한 내용으로 승인", "❌ 거절 및 재지시 (Reject)"))
+assert at.session_state["club"] == {"notices": [], "orders": []}
+print("복수 요청 화면:", at.warning[0].value)
+print("실제 앱 장부:", at.session_state["club"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>복수 요청 화면: 복수 요청은 검토 대기 중입니다. 새 대화에서 한 건씩 요청하세요.
+실제 앱 장부: {'notices': [], 'orders': []}
+</code></pre>
+      </div>
+      <div class="output-note"><p>검토 대기 안내가 표시되고 notices와 orders가 모두 빈 목록입니다.</p></div>
+      <!--nb:21:end-->
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 클릭 미션 3가지</div>
+        <ol>
+          <li><strong>수정 후 승인</strong>: "다음 주 MT 공지 써 줘" → <code>✏️ 문구 수정 후 승인</code>에서 본문을 고쳐 승인 → 사이드바 <code>📋 게시된 공지</code>에 수정본이 보이는지 확인</li>
+          <li><strong>거절 및 재지시</strong>: "단체 티셔츠 12만 원 발주해 줘" → <code>🔒 금전 발주 도구는 수동 Edit가 금지되어 승인/거절만 표시됩니다</code> 배지 확인 → 반려 사유 "예산을 45,000원 이하 간식으로 낮춰 주세요" 입력 후 <code>❌</code> → 에이전트가 스스로 금액을 낮춰 다시 호출하는지 확인</li>
+          <li><strong>자동 실행</strong>: "간식 3만 원어치 주문해 줘" → 승인 카드 없이 바로 <code>🧾 확정된 발주</code>에 기록되는지 확인. 이어서 <code>🔄 새 대화 시작</code>을 눌러 <code>thread_id</code>가 바뀌는 것도 확인해 보세요.</li>
+        </ol>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔗 이어지는 강의</div>
+        <p>
+          ↩️ 결정 4종의 문법과 <code>when</code> 정책은 <a href="13-read-write-separation-and-hitl-interrupt.html">07-13</a>에서 배웠습니다.
+          다음 <a href="14-indirect-prompt-injection-and-pii-guardrails.html">07-14</a>에서는 사람이 막기 전에 <strong>미들웨어가 먼저</strong> 간접 프롬프트 인젝션과 개인정보를 차단하는 방법을 배우고,
+          Unit 09에서는 오늘의 승인 카드를 FastAPI + 웹 UI(<code>POST /resume</code>)로 옮겨 여러 사용자가 동시에 쓰는 서비스로 키웁니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

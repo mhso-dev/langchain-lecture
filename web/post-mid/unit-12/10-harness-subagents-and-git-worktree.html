@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>10. 하네스 ④ Subagents &amp; git worktree 적대적 감사 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-12/10-harness-subagents-and-git-worktree.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 12 (Special) · 86~87일차 심화 워크숍</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">apps/daypilot/ (실전 풀스택 · 3대 하네스 프로젝트)</span>
+      </div>
+
+      <h1>10. 하네스 ④ <code>Subagents</code> &amp; <code>git worktree</code> 적대적 감사</h1>
+      <p class="lesson-lead">
+        방금 30분 동안 땀 흘려 코드를 짠 에이전트에게 <em>“네가 짠 코드에 보안 취약점이나 동시성 버그가 없는지 냉정하게 검토해 봐”</em>라고 시키면 과연 객관적인 답이 돌아올까요?
+        4대 코딩 하네스의 대미를 장식하는 10강에서는 <mark class="hl-yellow">자가 합리화 편향(Self-Evaluation Bias)을 깨부수는 격리 서브에이전트(<code>Subagents</code>)와 작업 디렉터리를 분리해 편집 간섭을 막는 <code>git worktree</code> 병렬 개발</mark>을 결합하고, 파일 수정 권한을 박탈한 고추론 <span class="hl-green">적대적 보안·품질 감사관(<code>qa-security-auditor</code>)</span>을 직접 구축합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 소설을 쓴 작가가 직접 오탈자를 교정하면 왜 안 보일까요? (<code>Unit 07-15</code> GEV와의 동형성)</div>
+        <p>
+          작가의 머릿속에는 이미 “내가 원래 의도한 완벽한 문장”이 선입견으로 자리 잡고 있어서, 글자가 빠져 있어도 뇌가 알아서 채워 읽습니다.
+          단일 대화창의 코딩 에이전트도 똑같습니다! 구현 도중 나눈 수많은 타협과 시행착오가 컨텍스트 창에 그대로 남아 있기 때문에, 같은 세션에서 리뷰를 시키면 <strong>“아까 내가 <code>user_id</code> 체크를 넣으려다 말았지? 그래도 프론트에서 막아주니까 괜찮을 거야!”</strong>라며 자기 코드를 스스로 변호하는 <strong>자가 합리화 편향(Self-Evaluation Bias)</strong>에 빠집니다.
+        </p>
+        <p>
+          우리가 <code>Unit 07-15</code>(GEV 검증 루프)와 <code>Unit 10B-02</code>(Generator vs Evaluator 분리)에서 배운 해법을 그대로 코딩 에이전트에 이식하면 해결됩니다:
+          구현 이력이 <strong><code>0줄</code>인 새하얀 독립 컨텍스트</strong>에 <span class="hl-red">파일 쓰기 도구를 완전히 빼앗은 읽기 전용 감사 서브에이전트(<code>qa-security-auditor</code>)</span>를 띄워, 오직 명세서(<code>spec.md</code>)와 실제 코드만 대조해 가차 없이 결함을 타격하게 만드는 것입니다!
+        </p>
+      </div>
+
+      <h2>1. Part A — 내장 서브에이전트 분업 &amp; <code>git worktree</code> 물리 격리 병렬 개발</h2>
+      <p>
+        서브에이전트와 워크트리는 두 가지 서로 다른 병목을 해결합니다:
+        <span class="hl-blue"><code>Subagent</code>는 하나의 작업 안에서 ‘뇌(컨텍스트 창)’를 격리</span>해 주고, <span class="hl-green"><code>git worktree</code>는 여러 에이전트가 동시에 일할 때 ‘손발(디스크 폴더)’을 물리적으로 격리</span>해 줍니다.
+      </p>
+
+      <h3>왜 한 폴더에 에이전트 2개를 동시에 띄우면 참사가 날까요?</h3>
+      <p>
+        <code>Unit 01-14</code>에서 배운 <code>git worktree</code>가 에이전틱 코딩 시대에 필수 무기로 떠오른 이유가 바로 여기에 있습니다.
+        똑같은 <code>apps/daypilot/</code> 폴더에서 터미널 탭 2개를 열어 백엔드 에이전트와 프론트엔드 에이전트를 동시에 돌리면, ① 한쪽이 브랜치를 바꾸거나 커밋할 때 <code>.git/index.lock</code> 충돌이 터지고, ② 백엔드 에이전트가 수정 중인 미완성 파일 때문에 프론트엔드 에이전트의 테스트 러너가 엉뚱한 구문 에러를 뿜으며 서로의 수정을 덮어씁니다!
+      </p>
+
+      <div class="code-block-header"><span>Bash · git worktree로 백엔드·프론트엔드 병렬 작업 공간을 물리 격리해 동시 개발하기</span></div>
+      <pre><code># 1) 메인 저장소(.git 객체 DB 공유로 디스크 중복 최소!)에서 백엔드·프론트 전용 물리 격리 워크트리 2개 생성
+<span class="code-hl" data-tip="`git worktree add`는 `.git` 저장소 객체는 공유하면서 백엔드와 프론트엔드 에이전트에게 **서로 독립된 작업 디렉터리와 브랜치**를 내어 줍니다. 각자 다른 폴더에서 편집하므로 작업 중 `.git/index.lock` 경합과 상대 작업 파일 덮어쓰기를 막아 주지만, 두 브랜치가 같은 줄을 수정했다면 최종 `git merge` 시 여전히 조정이 필요합니다.">git worktree add ../wt-daypilot-backend -b feat/daypilot-backend</span>
+<span class="code-hl" data-tip="`git worktree add`는 `.git` 저장소 객체는 공유하면서 백엔드와 프론트엔드 에이전트에게 **서로 독립된 작업 디렉터리와 브랜치**를 내어 줍니다. 각자 다른 폴더에서 편집하므로 작업 중 `.git/index.lock` 경합과 상대 작업 파일 덮어쓰기를 막아 주지만, 두 브랜치가 같은 줄을 수정했다면 최종 `git merge` 시 여전히 조정이 필요합니다.">git worktree add ../wt-daypilot-frontend -b feat/daypilot-frontend</span>
+
+# 2) 터미널 1: 백엔드 워크트리에서 FastAPI · PostgreSQL 슬라이스 자율 구현
+#    터미널 2: 프론트엔드 워크트리에서 React(TS+Tailwind) 컴포넌트 동시 구현
+#    ※ 각자 다른 폴더에서 편집하므로 상대의 작업 파일은 건드리지 않습니다.
+#       단, 같은 줄을 수정한 두 브랜치를 합칠 때에는 여전히 병합 조정이 필요합니다.
+git worktree list
+
+# 3) 각 워크트리에서 Stop 품질 게이트 통과 후 main 병합(충돌 발생 시 조정) &amp; 계약 최종 확인 -&gt; 임시 워크트리 제거
+git switch main
+git merge --no-ff feat/daypilot-backend
+git merge --no-ff feat/daypilot-frontend
+<span class="code-hl" data-tip="두 병렬 워크트리 브랜치를 `main`에 병합하고 필요한 충돌 조정을 마친 직후 `check_api_types.py`를 실행해 양쪽 계약이 맞물리는지 검산합니다. 작업 디렉터리 격리와 최종 병합 검증은 별개의 단계입니다.">python3 apps/daypilot/scripts/check_api_types.py</span>
+git worktree remove ../wt-daypilot-backend
+git worktree remove ../wt-daypilot-frontend</code></pre>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 단일 폴더 동시 실행 (Shared Working Tree)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>두 에이전트가 같은 워킹 트리와 <code>git status</code>를 공유해 서로가 바꾼 파일을 버그로 오인하고 되돌림(Revert 전쟁)</li>
+              <li><code>.git/index.lock</code> 경합으로 커밋·스태시 실패</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 <code>git worktree</code> 작업 디렉터리 격리 + 최종 병합 분리</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>작업 중(디렉터리 격리)</strong>: 각자 다른 폴더에서 편집하므로 상대의 작업 파일과 <code>.git/index.lock</code>을 건드리지 않음</li>
+              <li><strong>최종 병합(<code>git merge</code>)</strong>: 같은 줄을 수정한 두 브랜치를 합칠 때에는 여전히 충돌 조정이 필요하며, 병합 후 <code>check_api_types.py</code>·테스트로 최종 검증</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. Part B — 읽기 전용 적대적 감사관(<code>qa-security-auditor</code>) 설계와 스마트 Effort 배분</h2>
+      <p>
+        이제 <code>DayPilot</code>의 보안과 정합성을 끝까지 물고 늘어지는 전용 감사 서브에이전트 <strong><code>qa-security-auditor</code></strong>를 설계합니다.
+        실효성 있는 적대적 감사관을 만드는 핵심 설계 원칙은 딱 3가지입니다:
+      </p>
+      <ol>
+        <li><strong>쓰기 권한 완전 박탈 (Read-Only Toolset)</strong>: <code>Write</code>, <code>Edit</code>, <code>MultiEdit</code> 도구를 아예 목록에서 제거합니다. 감사관이 직접 코드를 고치기 시작하면 또다시 자기 수정물에 관대해지기 때문입니다. 오직 결함의 <strong>파일 경로:라인 번호, 공격 재현 시나리오, 구체적 패치 지침</strong>만 리포트로 반환하게 합니다.</li>
+        <li><strong><code>DayPilot</code> 4대 치명적 취약점 표적 타격</strong>: 막연히 “잘 봐줘”라고 하지 않고 ① <span class="hl-red"><code>X-User-Id</code> 누락 시 <code>401</code></span>, ② <span class="hl-red">타인 리소스 접근 시 <code>403</code>(IDOR)</span>, ③ <span class="hl-red">동시 승인 클릭 시 조건부 원자적 UPDATE 기반 <code>409</code> 방어(TOCTOU)</span>, ④ <span class="hl-blue">Pydantic ↔ TS 타입 계약 일치</span> 4가지를 체크리스트로 박아 넣습니다.</li>
+        <li><strong>최소 유료 요금제 스마트 모델·Effort 차등 배정</strong>: 가장 비싼 고추론 모델을 모든 타이핑에 쓰면 5시간 롤링 한도가 빨리 소진됩니다. <strong>구현(Generator)은 가성비 주력 모델로 빠르게 밀고, 결정적 감사 순간(Auditor)에만 최고 지능·높은 Effort를 집중 투하</strong>하세요!</li>
+      </ol>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔍 보안·검증 핵심 용어 3줄 돋보기 (<code>IDOR</code> · <code>TOCTOU</code> · <code>뮤테이션 테스트</code>)</div>
+        <ul>
+          <li><strong><code>IDOR</code> (비인가 직접 객체 참조, Insecure Direct Object Reference)</strong>: 로그인은 했더라도 URL이나 요청 JSON에 <strong>남의 목표·일정 ID를 바꿔 넣어 타인의 데이터를 몰래 조회하거나 수정하는 권한 우회 공격</strong>입니다(반드시 소유자 불일치 시 <code>403 Forbidden</code>으로 차단).</li>
+          <li><strong><code>TOCTOU</code> (Time-of-Check to Time-of-Use)</strong>: 상태를 검사한 시점(<code>SELECT</code>)과 실제로 사용하는 시점(<code>UPDATE</code>) 사이의 <strong>0.01초 틈새에 동시 요청이 끼어들어 중복 승인·중복 출금이 터지는 동시성 버그</strong>입니다.</li>
+          <li><strong><code>뮤테이션 테스트</code> (Mutation Testing)</strong>: 코드의 부등호(<code>&lt;</code> → <code>&lt;=</code>), 상수, 인증 의존성 한 줄을 <strong>일부러 살짝 비틀었을 때 테스트나 감사관이 즉시 빨간불 경보를 울리는지 역검증</strong>하는 기법입니다.</li>
+        </ul>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>역할 구분 (비중)</th>
+              <th>🟣 Claude Code (Pro)</th>
+              <th>🟢 OpenAI Codex (Plus)</th>
+              <th>🔵 Google Antigravity (AI Pro)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>메인 구현 에이전트 (85%)</strong><br />슬라이스 코딩 · UI 조립 · 테스트 실행</td>
+              <td><code>Claude Sonnet 5.5</code><br />(<code>medium</code> Effort)</td>
+              <td><code>OpenAI gpt-6-astra</code><br />(<code>medium</code> reasoning effort)</td>
+              <td><code>Gemini 4 Hydrogen / Carbon</code><br />(<code>medium</code>~<code>high</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>적대적 감사 서브에이전트 (15%)</strong><br /><code>qa-security-auditor</code> 보안·동시성 타격</td>
+              <td><span class="hl-green"><strong><code>Claude Opus 5.5</code></strong><br />(<code>high</code> effort 집중 투입!)</span></td>
+              <td><span class="hl-green"><strong><code>OpenAI gpt-6-astra</code></strong><br />(<code>high ~ xhigh</code> effort!)</span></td>
+              <td><span class="hl-green"><strong><code>Gemini 4 Neon</code></strong><br />(<code>high</code> thinking!)</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. 에이전트별 <code>qa-security-auditor</code> 정의 파일 &amp; 워크트리 실행 설정</h2>
+      <p>
+        3대 코딩 에이전트 각각에 읽기 전용 감사 서브에이전트를 등록하고 격리 워크트리를 구동하는 정확한 설정 파일과 명령입니다.
+      </p>
+
+      <div class="agent-tabs" data-agent-tabs>
+        <div class="agent-tab-bar" role="tablist" aria-label="코딩 에이전트 선택">
+          <button type="button" class="agent-tab-btn active" role="tab" data-agent="claude" aria-selected="true">🟣 Claude Code</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="codex" aria-selected="false">🟢 OpenAI Codex</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="agy" aria-selected="false">🔵 Google Antigravity</button>
+        </div>
+
+        <div class="agent-tab-panel active" role="tabpanel" data-agent="claude">
+          <p>
+            <strong>Claude Code</strong>는 <code>apps/daypilot/.claude/agents/qa-security-auditor.md</code> 파일의 YAML 프론트매터에서 <code>tools</code> 목록에 <code>Edit</code>·<code>Write</code>를 빼고 <code>model: opus</code>를 지정해 고추론 읽기 전용 감사관을 정의합니다. 또한 CLI의 <strong><code>claude -w &lt;이름&gt;</code></strong> 플래그 하나로 `.claude/worktrees/` 아래에 격리 워크트리 세션을 즉시 띄울 수 있습니다!
+          </p>
+          <div class="code-block-header"><span>Markdown · apps/daypilot/.claude/agents/qa-security-auditor.md</span></div>
+          <pre><code>---
+name: qa-security-auditor
+description: 백엔드·프론트엔드 슬라이스 구현 직후 401/403 테넌트 격리, 409 원자적 동시성 방어, API 타입 계약을 적대적으로 감사할 때 호출합니다.
+# Edit·Write 쓰기 도구를 의도적으로 배제해 감사관의 임의 땜질 수정을 원천 차단합니다!
+<span class="code-hl" data-tip="`tools` 허용 목록에서 `Edit`, `Write`, `MultiEdit`를 완전히 빼버려 감사 서브에이전트를 **순수 읽기 전용 상태**로 묶습니다. 작성자의 구현 시행착오가 없는 새 컨텍스트에서 **직접 땜질 패치를 하는 대신 정확한 `파일:라인` 결함 리포트만 반환**하게 강제합니다.">tools: Read, Grep, Glob, Bash</span>
+<span class="code-hl" data-tip="구현 타이핑(85%)은 경제적인 `sonnet`이 맡더라도 적대적 보안·동시성 감사(15%) 순간에는 최고 추론 모델 `opus`를 배정합니다. 단건 테스트로는 안 보이는 **미묘한 `TOCTOU` 경합 구멍이나 `IDOR` 소유권 누락을 단번에 꿰뚫어 보는 스마트 쿼터 배분**입니다.">model: opus</span>
+---
+
+당신은 DayPilot 프로젝트의 적대적(Adversarial) 보안·품질 수석 감사관입니다.
+코드를 직접 수정하지 말고, 반드시 실제 소스 파일과 테스트를 읽어 아래 4대 항목을 냉정하게 판정하세요:
+
+1. **[401 Auth]**: 모든 `/api/*` 엔드포인트가 `X-User-Id` 헤더 누락·공백 시 즉시 `401`을 반환하는가?
+2. **[403 IDOR]**: 모든 SQL 조회·변경 쿼리에 `user_id` 소유권 검증이 포함되어 타인 리소스 접근 시 `403`을 반환하는가?
+3. **[409 Race Condition]**: `pending_confirmations` 승인 확정 시 `SELECT` 후 `UPDATE`하는 TOCTOU 취약점 없이 단일 `UPDATE ... WHERE status = 'PENDING' RETURNING ...` 원자적 쿼리로 중복 승인을 `409`로 막는가?
+4. **[Contract Sync]**: `python3 scripts/check_api_types.py` 실행 결과가 `[OK] API contract check passed: 3 enums &amp; 14 models 100% synchronized.`(`exit 0`)인가?
+
+출력 형식: 항목별 `[PASS | CRITICAL | HIGH]`, 정확한 `파일경로:라인번호`, 공격 재현 시나리오, 수정 지침을 표로 보고하세요.</code></pre>
+          <div class="code-block-header"><span>Bash · Claude Code 네이티브 워크트리(-w) 격리 실행 및 감사관 호출</span></div>
+          <pre><code># .claude/worktrees/ 아래에 물리적으로 분리된 새 git worktree 세션을 즉시 생성·진입합니다!
+<span class="code-hl" data-tip="`claude -w feat-backend` 플래그 하나로 `.claude/worktrees/` 하위에 격리 워크트리를 자동 생성하고 세션을 시작합니다. 복잡한 수동 경로 관리 없이 **기능 브랜치별 물리 격리 병렬 개발을 즉시 가동**할 수 있습니다.">claude -w feat-backend</span>
+
+# 세션 내부에서 구현 완료 후 새하얀 독립 컨텍스트의 감사 서브에이전트 호출:
+# &gt; qa-security-auditor 서브에이전트를 실행해서 방금 짠 repository.py와 app.py를 감사해 줘</code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="codex">
+          <p>
+            <strong>OpenAI Codex</strong>는 <code>apps/daypilot/.codex/agents/qa-security-auditor.toml</code>에 <strong><code>sandbox_mode = "read-only"</code></strong>(OS 커널 수준에서 파일 쓰기 원천 차단!)와 <strong><code>model_reasoning_effort = "high"</code></strong>를 함께 선언할 수 있어 가장 강력한 물리적 읽기 전용 감사관을 만듭니다.
+            또한 <code>codex --worktree</code>로 격리 작업 시 Git에 추적되지 않는 로컬 환경 파일(<code>.env.example</code> 복사본 등)을 새 워크트리로 자동 가져오려면 루트에 <code>.worktreeinclude</code>를 배치합니다.
+          </p>
+          <div class="code-block-header"><span>TOML · apps/daypilot/.codex/agents/qa-security-auditor.toml</span></div>
+          <pre><code># Codex 전용 적대적 감사 서브에이전트 정의 파일
+name = "qa-security-auditor"
+description = "401/403 권한 격리, 409 원자적 승인 경합, Pydantic-TS 타입 계약을 적대적으로 검증하는 읽기 전용 감사관"
+# 고추론(high)과 OS 커널 수준 읽기 전용 샌드박스(read-only)를 동시에 결합합니다.
+<span class="code-hl" data-tip="감사 서브에이전트 TOML에 `model_reasoning_effort = 'high'`를 지정해 다단계 SQL 트랜잭션 흐름과 예외 분기를 깊이 추적하게 합니다. 표면적 문법 검사를 넘어 **논리적 레이스 컨디션 시나리오까지 추론해 적발**하도록 힘을 실어 줍니다.">model_reasoning_effort = "high"</span>
+<span class="code-hl" data-tip="`sandbox_mode = 'read-only'`는 프롬프트 제약을 넘어 **OS 커널 샌드박스 차원에서 디스크 파일 쓰기 시스템 콜 자체를 차단**합니다. `qa-security-auditor`가 어떠한 경우에도 프로덕션 코드나 테스트 파일을 변조할 수 없음을 물리적으로 보장합니다.">sandbox_mode = "read-only"</span>
+
+developer_instructions = """
+당신은 DayPilot 적대적 보안·품질 감사관입니다.
+절대 작성자의 의도를 선의로 추정하지 말고 실제 SQL 쿼리와 라우터 코드를 대조해:
+1) X-User-Id 누락 401 처리 여부
+2) 타인 task_id / confirmation_id 접근 시 403 차단 여부
+3) UPDATE pending_confirmations ... WHERE status = 'PENDING' 원자적 409 방어 여부
+4) python3 scripts/check_api_types.py 통과 여부를 검증하고 파일:라인 근거와 함께 보고하세요.
+"""</code></pre>
+          <div class="code-block-header"><span>Bash · Codex 격리 워크트리 실행 및 .worktreeinclude 구성</span></div>
+          <pre><code># 새 워크트리 생성 시 Git 미추적 로컬 개발 환경 파일(.env.test 등)을 자동 복사하도록 패턴 등록
+echo ".env.test" &gt; apps/daypilot/.worktreeinclude
+
+# 독립 브랜치 워크트리 모드로 Codex 실행 (편집 중 메인 작업 폴더 파일을 건드리지 않음; 병합 시 충돌 조정은 별도)
+<span class="code-hl" data-tip="`codex --worktree`는 새 격리 작업 트리를 열면서 `.worktreeinclude`에 등록된 로컬 테스트 설정(`.env.test`)까지 자동으로 함께 준비해 줍니다. 편집 중 메인 작업 폴더와 분리해 작업한 뒤, 최종 병합 시 변경 조정과 검증을 별도로 수행합니다.">codex --worktree</span></code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="agy">
+          <p>
+            <strong>Google Antigravity</strong>는 <code>apps/daypilot/.agents/agents/qa-security-auditor.md</code>에 읽기 전용 도구 화이트리스트를 지정하여 커스텀 서브에이전트를 등록하며, 병렬 작업 시 새 대화 시작 화면의 <strong><code>New worktree mode</code></strong>로 브랜치별 독립 작업 공간을 즉시 열 수 있습니다!
+          </p>
+          <div class="code-block-header"><span>Markdown · apps/daypilot/.agents/agents/qa-security-auditor.md</span></div>
+          <pre><code>---
+name: qa-security-auditor
+description: DayPilot 백엔드·프론트엔드 변경분에 대해 401/403/409 보안·동시성 불변식과 타입 계약을 읽기 전용으로 독립 감사합니다.
+# 파일 수정 도구(edit_file, write_file)를 뺀 읽기·검색·검증 전용 화이트리스트
+<span class="code-hl" data-tip="Antigravity 커스텀 서브에이전트에 `read_file`, `grep_search`, `find_by_name`, `run_command` 4개 읽기·검증 도구만 화이트리스트로 부여합니다. **자가 합리화 편향(Self-Evaluation Bias)이 없는 독립 감사관**이 명세와 코드의 불일치만 냉정하게 타격하도록 구조화합니다.">tools:</span>
+  <span class="code-hl" data-tip="Antigravity 커스텀 서브에이전트에 `read_file`, `grep_search`, `find_by_name`, `run_command` 4개 읽기·검증 도구만 화이트리스트로 부여합니다. **자가 합리화 편향(Self-Evaluation Bias)이 없는 독립 감사관**이 명세와 코드의 불일치만 냉정하게 타격하도록 구조화합니다.">- read_file</span>
+  <span class="code-hl" data-tip="Antigravity 커스텀 서브에이전트에 `read_file`, `grep_search`, `find_by_name`, `run_command` 4개 읽기·검증 도구만 화이트리스트로 부여합니다. **자가 합리화 편향(Self-Evaluation Bias)이 없는 독립 감사관**이 명세와 코드의 불일치만 냉정하게 타격하도록 구조화합니다.">- grep_search</span>
+  <span class="code-hl" data-tip="Antigravity 커스텀 서브에이전트에 `read_file`, `grep_search`, `find_by_name`, `run_command` 4개 읽기·검증 도구만 화이트리스트로 부여합니다. **자가 합리화 편향(Self-Evaluation Bias)이 없는 독립 감사관**이 명세와 코드의 불일치만 냉정하게 타격하도록 구조화합니다.">- find_by_name</span>
+  <span class="code-hl" data-tip="Antigravity 커스텀 서브에이전트에 `read_file`, `grep_search`, `find_by_name`, `run_command` 4개 읽기·검증 도구만 화이트리스트로 부여합니다. **자가 합리화 편향(Self-Evaluation Bias)이 없는 독립 감사관**이 명세와 코드의 불일치만 냉정하게 타격하도록 구조화합니다.">- run_command</span>
+---
+
+당신은 파일 수정 도구가 없는 독립 보안 감사 서브에이전트입니다.
+1) `backend/src/daypilot/infra/repository.py`와 `backend/src/daypilot/api/app.py`를 열람해 `401`·`403`(상위 `goal_id`/`task_id` 교차 참조 차단 포함)·`409`(단일 조건부 UPDATE) 준수 여부를 검증하고,
+2) `python3 scripts/check_api_types.py`를 실행해 타입 계약 일치를 확인한 뒤,
+3) 발견된 취약점을 `[CRITICAL | HIGH | PASS]` 등급과 정확한 줄 번호로 메인 에이전트에 보고하세요.</code></pre>
+        </div>
+      </div>
+
+      <h2>4. 적대적 감사 실전 리포트: 메인 에이전트가 놓친 TOCTOU 경합 버그 포착하기</h2>
+      <p>
+        실제로 메인 에이전트가 초안 코드에서 흔히 저지르는 실수(먼저 <code>SELECT status FROM pending_confirmations</code>로 확인한 뒤 별도 <code>UPDATE</code>를 날리는 비원자적 코드)에 <code>qa-security-auditor</code>를 투입했을 때 어떤 결과가 돌아오는지 확인해 봅시다.
+      </p>
+
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ qa-security-auditor 서브에이전트 실제 감사 반환 리포트 요약</span></div>
+        <pre class="nb-output-pre"><code>[적대적 감사 판정 요약: HOLD (CRITICAL 1건, PASS 3건)]
+- [PASS] 401 Auth       : backend/src/daypilot/api/app.py:34 require_user_id() 공백·누락 시 401 정상 반환
+- [PASS] 403 IDOR       : backend/src/daypilot/infra/repository.py:78 user_id 불일치 시 PermissionError -&gt; 403 매핑 확인
+- [CRITICAL] 409 Race   : backend/src/daypilot/infra/repository.py:112 resolve_confirmation()이 SELECT 조회 후 별도 UPDATE를 실행함!
+  * 공격 시나리오: 동일 confirmation_id에 대해 asyncio.gather로 2건 동시 승인 전송 시 두 요청 모두 status=='PENDING'을 읽고 중복 삭제(200, 200)가 실행됨(TOCTOU 취약점).
+  * 수정 지침: 단일 쿼리 `UPDATE pending_confirmations SET status = %s WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING ...`로 교체하고 반환 행이 None일 때 409 Conflict를 발생시키세요.
+- [PASS] Contract Sync  : scripts/check_api_types.py -&gt; [OK] API contract check passed: 3 enums &amp; 14 models 100% synchronized.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 단건 순차 테스트만 돌렸을 때는 절대 드러나지 않던 <strong>TOCTOU(Time-of-Check to Time-of-Use) 동시 승인 경합 구멍</strong>을 읽기 전용 감사 서브에이전트가 정확히 <code>repository.py:112</code> 줄 번호까지 짚어내어 운영 배포 전에 잡아냈습니다! 이제 07~10강으로 4대 코딩 하네스(`Skills` · `MCP` · `Hooks` · `Subagents`)가 모두 완성되었습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>감사 서브에이전트에게 <code>Edit</code> / <code>Write</code> 도구를 그대로 남겨 두기</strong>: <span class="hl-red">감사관이 리포트 대신 직접 코드를 고치기 시작하면 설계 의도와 어긋난 땜질 패치가 들어가고 독립 감사의 의미가 사라집니다!</span> 반드시 읽기 전용 도구만 허용하고 수정은 메인 에이전트가 수행하게 하세요.</li>
+          <li><strong>모든 사소한 작업마다 서브에이전트 5개를 한꺼번에 스폰하기</strong>: 서브에이전트 하나를 띄울 때마다 시스템 프롬프트 초기화 토큰이 별도로 소비됩니다. 탐색 범위가 넓거나 적대적 감사가 꼭 필요한 슬라이스 경계 시점에 정밀 타격용으로 호출하세요.</li>
+          <li><strong><code>git worktree</code> 작업이 끝난 뒤 폴더를 그냥 <code>rm -rf</code>로만 지우기</strong>: Git 메타데이터에 유령 워크트리 목록이 남습니다. 항상 <code>git worktree remove &lt;경로&gt;</code>(또는 삭제 후 <code>git worktree prune</code>)로 깔끔하게 정리하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 DayPilot 하네스 직접 바꿔보기 실습 미션</div>
+        <p>
+          방금 등록한 <code>qa-security-auditor</code>가 진짜로 허점을 놓치지 않는지 ‘뮤테이션 테스트(Mutation Test)’로 시험해 보세요!
+        </p>
+        <ol>
+          <li><code>apps/daypilot/backend/src/daypilot/api/app.py</code>에서 특정 엔드포인트 하나만 골라 <code>X-User-Id</code> 검증 의존성을 잠시 주석 처리해 보세요.</li>
+          <li><code>qa-security-auditor</code> 서브에이전트를 호출해 단 한 번의 감사로 주석 처리된 엔드포인트와 정확한 라인 번호를 <code>[CRITICAL]</code>로 적발해 내는지 확인해 보세요!</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

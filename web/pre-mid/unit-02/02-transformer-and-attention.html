@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02. 트랜스포머와 자기어텐션(Self-Attention) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-02/02-transformer-and-attention.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 02 · 8일차</span>
+        <span class="badge badge-time">2시간 · 02강</span>
+        <span class="badge badge-nb">notebooks/unit-02/02_transformer_and_attention.ipynb</span>
+      </div>
+
+      <h1>02. 트랜스포머와 자기어텐션(Self-Attention) 쉽게 읽기</h1>
+      <p class="lesson-lead">
+        예전 언어 모델(RNN)은 긴 문장의 앞부분을 금방 잊어버렸습니다. 현대 LLM의 심장인 <mark class="hl-yellow">트랜스포머(Transformer)</mark>와 <span class="hl-blue">자기어텐션(Self-Attention)</span>이 어떻게 앞 문맥의 핵심 단어를 직접 참고하고, <span class="hl-blue">Causal Mask(인과 마스크 — 미래 단어 커닝 방지 가림막)</span>로 뒤쪽 단어를 가린 채 다음 토큰을 예측하는지 그림과 실험으로 이해합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 예전 순차 모델(RNN)은 긴 문장을 기억하지 못했을까요?</div>
+        <p>
+          RNN(순환신경망)은 <strong>"릴레이 전화기 놀이"</strong>와 같습니다. 1번 단어의 뜻을 2번에게, 2번이 요약한 뜻을 3번에게… 이렇게 한 줄로만 전달하다 보니 문장이 50단어만 넘어가도 맨 앞의 핵심 주어(예: <em>"토스뱅크 카드를"</em>)가 희미하게 사라져 버렸습니다(장기 의존성 손실). 게다가 앞 단어가 끝나야 다음 단어를 계산할 수 있어 GPU 병렬 학습도 느렸습니다.
+        </p>
+        <p>
+          반면 <mark class="hl-yellow">트랜스포머의 자기어텐션(Self-Attention)</mark>은 <strong>"회의실 화이트보드"</strong>와 같습니다. 모든 토큰이 앞선 모든 토큰을 한 번에 직접 쳐다보면서 <em>"지금 내가 다음 말을 고를 때 어떤 앞 단어에 몇 %만큼 집중할까?"</em>를 가중치로 계산합니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit02-llm-next-token-attention.svg" alt="토큰화, 자기어텐션 주목도, 다음 토큰 확률 예측, Responses API 호출 흐름도" />
+        <figcaption class="diagram-caption">그림 2-1. 문장이 토큰으로 나뉘고 '재발급'이 앞선 '카드를'·'분실해서'에 강하게 주목해 다음 토큰 확률('해' 60%, '신청' 25% 등)을 예측하는 개념도 (토큰 분할·가중치·확률은 이해를 돕는 교육용 예시)</figcaption>
+      </figure>
+
+      <h2>1. 자기어텐션(Self-Attention) 주목도와 Query · Key · Value 직관</h2>
+      <p>
+        그림 2-1에서 <code>"토스뱅크 카드를 분실해서 재발급 ..."</code>을 읽어 봅시다. 모델이 <code>"재발급"</code> 뒤에 올 말을 고르려면 <code>"토스뱅크"</code>보다 <code>"카드를"</code>과 <code>"분실해서"</code>에 훨씬 강하게 주목해야 합니다. 트랜스포머 내부에서는 각 토큰이 세 가지 역할을 동시에 갖습니다.
+      </p>
+      <ul>
+        <li><strong>Query (질문지)</strong>: 지금 처리 중인 토큰(<code>재발급</code>)이 <em>"무엇을 재발급하고 왜 재발급하지?"</em>라고 던지는 검색 질문</li>
+        <li><strong>Key (색인표)</strong>: 앞선 각 토큰(<code>토스뱅크</code>, <code>카드를</code>, <code>분실해서</code>)이 <em>"나는 목적어(카드) 정보야", "나는 원인(분실) 정보야"</em>라고 붙인 이름표</li>
+        <li><strong>Value (내용물)</strong>: 실제로 가져올 의미 벡터. Query와 Key의 유사도가 높은 토큰일수록 <span class="hl-blue">Softmax</span>를 거친 <strong>주목도(Attention Weight)</strong>가 커져 Value가 더 진하게 반영됩니다.</li>
+      </ul>
+
+      <p>프로젝트 환경을 읽고 수식과 이어쓰기 실험에 쓸 모듈을 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 수식 실습과 API 준비 (셀 1)</span></div>
+      <pre><code># 1) 환경변수를 로드하고 수식 계산용 math 및 OpenAI 클라이언트를 초기화합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import math
+from openai import OpenAI
+
+client = OpenAI()
+print("프로젝트 루트:", ROOT.name)  # 내 컴퓨터 전체 경로 대신 폴더 이름만
+print("OpenAI 클라이언트 준비 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>프로젝트 루트: langchain-lecture
+OpenAI 클라이언트 준비 완료!
+</code></pre>
+      </div>
+      <div class="output-note">폴더 이름과 클라이언트 준비 메시지를 확인하세요. 생성된 문장은 이어쓰기 실험에서 확인합니다.</div>
+
+      <p>점수에서 최댓값을 뺀 뒤 지수의 합으로 나누는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · Softmax 함수 정의 (셀 2)</span></div>
+      <pre><code>import math
+
+# 1) 실수 유사도 점수들을 모두 양수로 바꾸고 총합이 정확히 1.0(100%)인 확률 분포로 변환하는 Softmax 함수
+def softmax(scores: list[float]) -&gt; list[float]:
+    # s - max(scores): 큰 수의 자연상수 거듭제곱(exp) 오버플로를 막는 수치 안정화 기법 (결과 비율은 100% 동일!)
+    exps = [math.exp(s - max(scores)) for s in scores]
+    return [e / sum(exps) for e in exps]</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 3의 ‘네 단어의 주목도 계산’ 단계로 이어가세요.</p>
+      <p>네 개의 예시 점수를 가중치로 바꾸고 토큰별 막대로 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 네 단어의 주목도 계산 (셀 3)</span></div>
+      <pre><code># 2) '재발급' 토큰이 앞선 각 어절 토큰과 맺는 교육용 유사도 점수를 Softmax 가중치로 변환합니다.
+tokens = ["토스뱅크", "카드를", "분실해서", "재발급"]
+<span class="code-hl" data-tip="현재 처리 중인 `'재발급'` 토큰(Query)과 문맥 내 각 토큰(Key) 사이의 **원시 연관도 점수(유사도 내적값)**를 나타낸 교육용 배열입니다. 원시 점수는 음수나 `1`보다 큰 임의의 실수일 수 있어 그 자체로는 확률 비중으로 바로 해석할 수 없습니다.">conceptual_scores = [0.4, 2.2, 2.6, 1.0]  # 교육용 예시 유사도 점수 (분실해서·카드를에 높은 연관성)</span>
+<span class="code-hl" data-tip="`softmax()` 함수에 원시 점수 배열을 통과시켜 **모든 값이 `0~1` 사이이고 전체 합계가 정확히 `1.0`(`100%`)이 되는 어텐션 가중치**로 정규화합니다. 지수 함수(`math.exp`)를 거치므로 점수가 조금만 더 높은 핵심 단서(`'분실해서'`, `'카드를'`)에 주목도가 집중되는 효과가 나타납니다.">weights = softmax(conceptual_scores)      # 주목도(Attention Weight) 합계 = 항상 1.0000</span>
+
+# 3) 각 토큰이 받는 주목도 비중(%)을 막대그래프 형태로 시각화합니다.
+print("[교육용 예시] '재발급' 토큰이 앞선 문맥에 주는 주목도(Attention Weight):")
+for tok, score, w in zip(tokens, conceptual_scores, weights):
+    bar = "█" * int(round(w * 30))
+    print(f"  {tok:&lt;6} | 유사도 점수: {score:&gt;4.1f} -&gt; 가중치: {w*100:5.1f}% {bar}")
+print(f"가중치 총합: {sum(weights):.4f} (항상 1.0000)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[교육용 예시] '재발급' 토큰이 앞선 문맥에 주는 주목도(Attention Weight):
+  토스뱅크   | 유사도 점수:  0.4 -&gt; 가중치:   5.6% ██
+  카드를    | 유사도 점수:  2.2 -&gt; 가중치:  33.8% ██████████
+  분실해서   | 유사도 점수:  2.6 -&gt; 가중치:  50.4% ███████████████
+  재발급    | 유사도 점수:  1.0 -&gt; 가중치:  10.2% ███
+가중치 총합: 1.0000 (항상 1.0000)
+</code></pre>
+      </div>
+      <div class="output-note">점수 2.6인 ‘분실해서’의 막대가 50.4%로 가장 깁니다. 네 가중치를 더한 마지막 줄은 1.0000입니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 위 점수는 동작 원리를 설명하기 위해 손으로 부여한 <strong>교육용 예시 점수</strong>입니다(실제 모델 내부의 특정 어텐션 헤드·레이어를 직접 측정한 값은 아님). <code>softmax()</code>는 원시 점수(<code>0.4 ~ 2.6</code>)에 지수 함수(<code>exp</code>)를 씌워 양수로 만든 뒤 전체 합으로 나누므로, 토큰 개수가 몇 개든 <strong>모든 가중치의 합이 항상 <code>1.0000</code>(100%)</strong>이 됩니다. 이 원리 덕분에 실제 트랜스포머도 여러 층·헤드의 자기어텐션을 조합해 대명사나 생략어처럼 멀리 떨어진 단어들의 문맥 단서를 가중합으로 반영할 수 있어요.
+      </div>
+
+      <h2>2. 생성형 모델의 Causal Mask (미래 단어 가리기)</h2>
+      <p>
+        GPT 계열의 생성형(Autoregressive) 모델은 왼쪽에서 오른쪽으로 다음 토큰을 하나씩 예측하며 학습하고 추론합니다. 만약 <code>"카드를"</code>을 처리할 때 뒤에 나올 <code>"분실해서"</code>와 <code>"재발급"</code>을 미리 엿볼 수 있다면 정답을 컨닝하는 셈이 됩니다.
+      </p>
+      <p>
+        이를 막기 위해 생성형 트랜스포머는 시험 볼 때 뒷줄 답안을 가리는 <strong>"미래 단어 커닝 방지 가림막"</strong>인 <span class="hl-blue">Causal Mask(인과 마스크)</span>를 씌워, <mark class="hl-yellow">현재 위치보다 뒤에 있는 미래 토큰의 점수를 <code>-∞</code>로 차단해 주목도를 정확히 <code>0.0%</code>로 만듭니다.</mark> Softmax에서 <code>exp(-∞) = 0</code>이므로 미래 토큰의 주목도는 정확히 <strong>0.0%</strong>가 됩니다.
+      </p>
+
+      <p>아래 셀은 <strong>셀 3과 똑같은 유사도 점수</strong> <code>[0.4, 2.2, 2.6, 1.0]</code>을 그대로 쓰되, 각 행(지금 읽는 토큰)마다 뒤쪽 칸을 가린 뒤 Softmax를 다시 계산합니다. 마지막 행 <code>재발급</code>은 모든 칸이 보이므로 셀 3 결과(5.6% / 33.8% / 50.4% / 10.2%)와 정확히 같습니다.</p>
+      <p>각 위치까지 보이는 점수만 Softmax에 넣어 행별 주목도를 구합니다.</p>
+      <div class="code-block-header"><span>Python · 미래 토큰 가리기 (셀 4)</span></div>
+      <pre><code># 1) pos번째 토큰은 0..pos 칸만 볼 수 있습니다. 보이는 칸끼리만 Softmax를 하고, 미래 칸은 0.0을 채웁니다.
+print("[교육용 예시] 인과적 마스크를 씌운 주목도 표 (행 = 지금 읽는 토큰, 열 = 참고하는 토큰)")
+print("            " + "  ".join(f"{t:&gt;6}" for t in tokens))
+for pos, tok in enumerate(tokens):
+    visible = conceptual_scores[: pos + 1]                # 앞쪽 + 자기 자신만 보임
+    hidden = [0.0] * (len(tokens) - pos - 1)              # 미래 칸 = 마스크(-∞ → 0%)
+    row = softmax(visible) + hidden
+    print(f"  {tok:&lt;6} | " + "  ".join(f"{w * 100:5.1f}%" for w in row))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[교육용 예시] 인과적 마스크를 씌운 주목도 표 (행 = 지금 읽는 토큰, 열 = 참고하는 토큰)
+              토스뱅크     카드를    분실해서     재발급
+  토스뱅크   | 100.0%    0.0%    0.0%    0.0%
+  카드를    |  14.2%   85.8%    0.0%    0.0%
+  분실해서   |   6.2%   37.6%   56.1%    0.0%
+  재발급    |   5.6%   33.8%   50.4%   10.2%
+</code></pre>
+      </div>
+      <div class="output-note">첫 행에서는 첫 열이 100%이고 대각선 오른쪽은 모두 0%입니다. 마지막 행에서만 네 단어가 모두 보입니다.</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>현재 위치 \ 참고 가능한 앞 토큰</th>
+              <th>토스뱅크</th>
+              <th>카드를</th>
+              <th>분실해서</th>
+              <th>재발급</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. 토스뱅크</strong></td>
+              <td>100.0%</td><td><code>MASK (-∞ → 0%)</code></td><td><code>MASK (-∞ → 0%)</code></td><td><code>MASK (-∞ → 0%)</code></td>
+            </tr>
+            <tr>
+              <td><strong>2. 카드를</strong></td>
+              <td>14.2%</td><td>85.8%</td><td><code>MASK (-∞ → 0%)</code></td><td><code>MASK (-∞ → 0%)</code></td>
+            </tr>
+            <tr>
+              <td><strong>3. 분실해서</strong></td>
+              <td>6.2%</td><td>37.6%</td><td>56.1%</td><td><code>MASK (-∞ → 0%)</code></td>
+            </tr>
+            <tr>
+              <td><strong>4. 재발급</strong></td>
+              <td>5.6%</td><td>33.8%</td><td>50.4%</td><td>10.2%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="diagram-caption">표 2-1. 위 셀 실행 결과를 옮긴 인과 마스크 주목도 표. 마스크는 주목도를 <strong>균등하게 만드는 것이 아니라</strong>, 미래 칸만 0%로 지우고 남은 칸끼리 다시 100%를 나눠 갖게 합니다. (모든 행에 같은 점수를 쓴 교육용 단순화)</p>
+
+
+      <div class="callout callout-key">
+        <div class="callout-title">📮 API 주문서 미리 보기 — 아래 <code>client.responses.create(...)</code>는 "주문서 양식"으로만 읽으세요</div>
+        <ul>
+          <li><code>model</code>: 어느 모델에게 보낼지 · <code>instructions</code>: 지켜야 할 규칙 · <code>input</code>: 이번 질문</li>
+          <li><code>temperature=0.0</code>: 매번 비슷하게 답하기 · <code>max_output_tokens=60</code>: 답 길이 상한</li>
+        </ul>
+        <p>각 인자의 정확한 뜻과 응답 객체(<code>resp.output_text</code>) 읽는 법은 <strong>바로 다음 03강</strong>에서 정식으로 배웁니다. 오늘은 "앞 문맥이 바뀌면 답이 바뀐다"는 관찰에만 집중하세요.</p>
+      </div>
+
+      <h2>3. 앞 문맥 '한 단어' 교체 실험 — 문맥 민감도(Context Sensitivity) 관찰</h2>
+      <p>
+        이제 실제 <code>gpt-4o-mini</code>를 호출해 앞 문맥의 <strong>단 한 단어</strong>(<code>분실</code> · <code>만료</code> · <code>훼손</code>)만 바꾸었을 때 이어지는 문장이 어떻게 나오는지 확인해 봅시다.
+      </p>
+      <p>
+        <span class="hl-red">중요한 과학적 구분: OpenAI API는 모델 내부의 실제 어텐션 가중치 행렬이나 다음 토큰 확률 분포를 외부에 반환하지 않습니다.</span> 따라서 아래 실험은 내부 가중치나 확률 분포를 측정하는 것이 아니라, <span class="hl-green">온도를 0으로 고정하고 원인 단어만 바꿨을 때 실제로 나온 이어쓰기를 비교하는 관찰 실험</span>입니다. 답이 같을 수도 있고, 이 출력만으로 어떤 단어에 얼마나 주목했는지는 알 수 없습니다.
+      </p>
+
+<p>분실·신규 발급·해외 결제 상황을 이름과 미완성 문장으로 짝짓습니다.</p>
+      <div class="code-block-header"><span>Python · 세 가지 앞 문맥 준비 (셀 5)</span></div>
+      <pre><code># 1) 서로 다른 3가지 앞 문맥(분실 / 신규 개설 / 해외 결제)을 준비해 다음 단어 예측 변화를 관찰합니다.
+prefixes = [
+    ("분실 문맥", "토스뱅크 카드를 분실해서 재발급"),
+    ("신규 발급 문맥", "토스뱅크 통장을 처음 개설하고 체크카드를 새로"),
+    ("해외 결제 문맥", "다음 주 일본 여행을 앞두고 해외 결제 수수료를 아끼려고"),
+]</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 6의 ‘문맥별 이어쓰기’ 단계로 이어가세요.</p>
+      <p>세 문장의 앞부분을 차례로 보내 뒷부분 한 문장씩을 받아 봅니다.</p>
+      <div class="code-block-header"><span>Python · 문맥별 이어쓰기 (셀 6)</span></div>
+      <pre><code># 2) temperature=0.0으로 고정해 앞 문맥에 이어지는 뒷문장을 생성하고 결과를 비교합니다.
+for label, prefix in prefixes:
+    resp = client.responses.create(
+        model="gpt-4o-mini",
+        instructions="사용자가 준 문장의 뒷부분만 자연스럽게 한 문장으로 이어 쓰세요. 앞 문장은 반복하지 마세요.",
+        input=prefix,
+        temperature=0.0,
+        max_output_tokens=60,
+    )
+    print(f"[{label}]")
+    print(f"  입력 문맥    : {prefix} ...")
+    print(f"  예측 이어쓰기: {resp.output_text.strip()}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[분실 문맥]
+  입력 문맥    : 토스뱅크 카드를 분실해서 재발급 ...
+  예측 이어쓰기: 받은 카드가 도착하자마자 바로 활성화시켰습니다.
+
+[신규 발급 문맥]
+  입력 문맥    : 토스뱅크 통장을 처음 개설하고 체크카드를 새로 ...
+  예측 이어쓰기: 발급받으면서 금융 관리에 대한 기대감이 커졌다.
+
+[해외 결제 문맥]
+  입력 문맥    : 다음 주 일본 여행을 앞두고 해외 결제 수수료를 아끼려고 ...
+  예측 이어쓰기: 환전과 카드 사용 계획을 세우고 있습니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">분실 문맥에서는 받은 카드 활성화, 여행 문맥에서는 환전이 등장합니다. 입력에 있던 어떤 말이 각 주제와 연결되는지 찾아보세요.</div>
+
+      <p>같은 문장 틀에서 원인 단어만 분실·만료·훼손으로 바꿔 호출합니다.</p>
+      <div class="code-block-header"><span>Python · 한 어절 교체 실험 (셀 7)</span></div>
+      <pre><code># 1) 문장 틀은 완전히 고정하고 원인 단어 한 어절("분실", "만료", "훼손")만 바꿔 비교합니다.
+for reason in ["분실", "만료", "훼손"]:
+    prefix = f"카드 {reason} 때문에 고객센터에 연락했더니"
+    <span class="code-hl" data-tip="온도를 0으로 고정하고 원인 단어만 바꿨습니다. 비교하는 것은 실제로 나온 이어쓰기입니다. 답이 같을 수도 있고, 이 출력만으로 어떤 단어에 얼마나 주목했는지는 알 수 없습니다.">resp = client.responses.create(</span>
+        model="gpt-4o-mini",
+        instructions="주어진 앞 문장에 바로 이어질 자연스러운 뒷부분 1문장만 작성하세요. 앞 문장은 반복하지 마세요.",
+        input=prefix,
+        temperature=0.0,
+        max_output_tokens=60,
+    )
+    print(f"[원인: {reason}]")
+    print(f"  입력: {prefix} ...")
+    print(f"  이어쓰기: {resp.output_text.strip()}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[원인: 분실]
+  입력: 카드 분실 때문에 고객센터에 연락했더니 ...
+  이어쓰기: 신속하게 카드 정지 절차를 안내해 주었고, 새로운 카드를 재발급해 주겠다고 했습니다.
+
+[원인: 만료]
+  입력: 카드 만료 때문에 고객센터에 연락했더니 ...
+  이어쓰기: 상담원이 친절하게 새로운 카드 발급 절차를 안내해 주었습니다.
+
+[원인: 훼손]
+  입력: 카드 훼손 때문에 고객센터에 연락했더니 ...
+  이어쓰기: 상담원이 친절하게 문제를 해결해 주겠다고 약속했습니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">‘분실’에는 카드 정지, ‘만료’에는 신규 발급이 이어졌습니다. 동일하게 둔 질문 틀과 달라진 뒷부분을 짝지어 보세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 온도를 0으로 고정하고 원인 단어(<code>분실</code> · <code>만료</code> · <code>훼손</code>) 한 어절만 바꿨습니다. 비교하는 것은 실제로 나온 이어쓰기입니다. 이번 실행에서는 분실에 카드 정지·재발급, 만료에 새 카드 발급 안내, 훼손에 문제 해결 약속이 이어졌지만, 다시 실행했을 때 일부 답이 같거나 비슷하게 나올 수도 있으며 이 출력만으로 어떤 단어에 얼마나 주목했는지는 알 수 없습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 앞 문맥 1단어 교체 &amp; 동음이의어 입력</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>분실</strong>: 카드 <u>분실</u> 때문에 고객센터에 연락했더니...</li>
+              <li><strong>만료</strong>: 카드 <u>만료</u> 때문에 고객센터에 연락했더니...</li>
+              <li><strong>훼손</strong>: 카드 <u>훼손</u> 때문에 고객센터에 연락했더니...</li>
+              <li><strong>사과(과일 vs 용서)</strong>: 과수원 빨간 사과 vs 팀장님께 사과</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 실제 gpt-4o-mini 이어쓰기 출력</div>
+          <div class="io-panel-body">
+            <pre><code>[분실] 신속하게 카드 정지 절차를 안내해 주었고, 새로운 카드를 재발급해 주겠다고 했습니다.
+[만료] 상담원이 친절하게 새로운 카드 발급 절차를 안내해 주었습니다.
+[훼손] 상담원이 친절하게 문제를 해결해 주겠다고 약속했습니다.
+
+[사과·과일] 상큼한 과즙이 입안 가득 퍼지며 기분이 절로 좋아졌다.
+[사과·용서] 팀장님께서는 이해해 주시며 다음부터는 시간을 잘 지켜달라고 하셨습니다.</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <p>사과와 배가 각각 두 뜻으로 쓰이는 문장을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 동음이의어 문맥 준비 (셀 8)</span></div>
+      <pre><code># 1) 글자 모양과 토큰 ID는 똑같지만 주변 문맥에 따라 뜻이 완전히 달라지는 동음이의어('사과', '배') 대조군입니다.
+homonym_cases = [
+    ("사과 (과일 문맥)", "아침에 과수원에서 갓 따온 빨간 사과를 한 입 베어 물었더니"),
+    ("사과 (용서 문맥)", "회의에 30분이나 늦어서 팀장님께 정중하게 사과를 드렸더니"),
+    ("배 (교통수단 문맥)", "제주도행 배가 거센 파도 때문에 출항이 지연되어"),
+    ("배 (신체 문맥)", "점심을 너무 급하게 먹었는지 갑자기 배가 아파서"),
+]</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 9의 ‘문맥에서 단어 뜻 읽기’ 단계로 이어가세요.</p>
+      <p>입력과 이어진 문장을 나란히 놓고 같은 단어의 해석을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 문맥에서 단어 뜻 읽기 (셀 9)</span></div>
+      <pre><code># 2) 주변 단어('과수원' vs '팀장님' 등)에 따라 동음이의어의 이어쓰기가 어떻게 달라지는지 비교합니다.
+for label, prefix in homonym_cases:
+    resp = client.responses.create(
+        model="gpt-4o-mini",
+        instructions="앞 문장 뒤에 자연스럽게 이어질 구절만 1문장으로 작성하세요. 앞 문장은 반복하지 마세요.",
+        input=prefix,
+        temperature=0.0,
+        max_output_tokens=50,
+    )
+    print(f"[{label}]")
+    print(f"  입력    : {prefix} ...")
+    print(f"  이어쓰기: {resp.output_text.strip()}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[사과 (과일 문맥)]
+  입력    : 아침에 과수원에서 갓 따온 빨간 사과를 한 입 베어 물었더니 ...
+  이어쓰기: 상큼한 과즙이 입안 가득 퍼지며 기분이 절로 좋아졌다.
+
+[사과 (용서 문맥)]
+  입력    : 회의에 30분이나 늦어서 팀장님께 정중하게 사과를 드렸더니 ...
+  이어쓰기: 팀장님께서는 이해해 주시며 다음부터는 시간을 잘 지켜달라고 하셨습니다.
+
+[배 (교통수단 문맥)]
+  입력    : 제주도행 배가 거센 파도 때문에 출항이 지연되어 ...
+  이어쓰기: 승객들은 불안한 마음으로 대기실에서 시간을 보내고 있었다.
+
+[배 (신체 문맥)]
+  입력    : 점심을 너무 급하게 먹었는지 갑자기 배가 아파서 ...
+  이어쓰기: 잠시 자리에 앉아 깊게 숨을 쉬며 진정하려고 했다.
+
+</code></pre>
+      </div>
+      <div class="output-note">‘과수원’ 뒤에는 과즙이, ‘팀장님’ 뒤에는 지각에 대한 답이 이어집니다. 배의 두 예문에서도 뜻을 가르는 주변 표현을 찾아보세요.</div>
+
+      <h2>4. RNN vs 트랜스포머 비교 정리와 '그럴듯함 ≠ 사실' 경계</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>과거 순차 모델 (RNN / LSTM)</th>
+              <th>현대 트랜스포머 (Transformer · GPT 계열)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>문맥 참조 방식</strong></td>
+              <td>앞 단어에서 뒤 단어로 순차 전달 (멀수록 정보 희석)</td>
+              <td><mark class="hl-yellow">Self-Attention으로 모든 이전 토큰을 직접 참조</mark></td>
+            </tr>
+            <tr>
+              <td><strong>학습 병렬화</strong></td>
+              <td>순차 의존성 때문에 병렬 학습이 어려움</td>
+              <td>Causal Mask 행렬 연산으로 대규모 GPU 병렬 학습 가능</td>
+            </tr>
+            <tr>
+              <td><strong>다의어 해석</strong></td>
+              <td>긴 문맥 속 멀리 떨어진 단서 반영에 취약</td>
+              <td>주변 단어(<code>과수원</code> vs <code>팀장님</code>)에 주목해 정확한 뜻 구분</td>
+            </tr>
+            <tr>
+              <td><strong>실무 주의점</strong></td>
+              <td>긴 문서 요약·질의응답 품질 한계</td>
+              <td><span class="hl-red">문맥에 근거가 없어도 통계적으로 그럴듯한 문장(환각)을 생성</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 문맥 실험 결과를 '어텐션 가중치 측정'으로 오해하기</div>
+        <ul>
+          <li><strong>API 출력 ≠ 내부 가중치</strong>: <code>responses.create()</code>로 이어쓰기가 달라지는 것을 확인하는 것은 <strong>블랙박스 문맥 민감도 관찰</strong>이지, 내부 어텐션 행렬 숫자를 직접 읽은 것이 아닙니다.</li>
+          <li><strong>자연스러운 문장 = 정답이라는 착각</strong>: 노트북 셀 10~11(블루패스 질문)에서 확인하듯, 세상에 없는 사내 테스트 카드 <code>'블루패스'</code>의 한도를 문맥 없이 물어도 모델은 그럴듯한 금액을 자신 있게 이어 씁니다. <span class="hl-green">정확한 사실이 필요하면 반드시 앞 문맥에 근거 문서를 함께 넣어 주어야 합니다.</span></li>
+        </ul>
+      </div>
+
+      <p>가상 카드의 캐시백 한도를 정책 원문 없이 묻습니다.</p>
+      <div class="code-block-header"><span>Python · 근거 없이 정책 묻기 (셀 10)</span></div>
+      <pre><code># 1) 모델의 사전 학습 데이터에 절대 존재할 수 없는 가상의 사내 테스트 카드 정책 질문입니다.
+question = "한경×토스뱅크 사내 테스트 카드 '블루패스'의 월간 캐시백 한도는 얼마인가요?"
+
+# 2) 참고 문맥 없이 질문만 던졌을 때(모름 또는 추측 위험)와 정확한 근거 문맥을 주입했을 때(RAG의 원리!)를 비교합니다.
+resp_no_context = client.responses.create(
+    model="gpt-4o-mini",
+    instructions="질문에 한 문장으로 답하세요.",
+    input=question,
+    temperature=0.0,
+    max_output_tokens=80,
+)
+print("[문맥 없이 질문했을 때]")
+print(" ", resp_no_context.output_text.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[문맥 없이 질문했을 때]
+  한경×토스뱅크 사내 테스트 카드 '블루패스'의 월간 캐시백 한도는 5만 원입니다.
+</code></pre>
+      </div>
+      <div class="output-note">5만 원이라는 숫자가 나옵니다. 입력에는 한도가 적혀 있지 않으므로 답이 맞는지 확인할 근거가 없습니다.</div>
+      <p>같은 질문에 한도가 적힌 정책 문장을 추가합니다.</p>
+      <div class="code-block-header"><span>Python · 정책 문맥과 답 대조 (셀 11)</span></div>
+      <pre><code><span class="code-hl" data-tip="두 번째 요청에는 한도 5만 원이라는 근거가 input에 포함됩니다. 같은 숫자를 답해도 근거를 확인할 수 있는 조건이 달라집니다.">resp_with_context = client.responses.create(</span>
+    model="gpt-4o-mini",
+    instructions="제공된 참고 문맥에 적힌 내용만 근거로 한 문장으로 답하세요. 문맥에 없으면 모른다고 답하세요.",
+    input=f"[참고 문맥]\n사내 테스트 카드 '블루패스'의 월간 캐시백 한도는 5만 원이며, 해외 결제는 제외됩니다.\n\n[질문]\n{question}",
+    temperature=0.0,
+    max_output_tokens=80,
+)
+print("\n[정확한 문맥을 함께 주었을 때]")
+print(" ", resp_with_context.output_text.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[정확한 문맥을 함께 주었을 때]
+  사내 테스트 카드 '블루패스'의 월간 캐시백 한도는 5만 원입니다.
+</code></pre>
+      </div>
+      <div class="output-note">답은 앞 셀과 같은 5만 원입니다. 이번에는 입력의 ‘월간 캐시백 한도는 5만 원’과 답을 직접 대조할 수 있습니다.</div>
+
+      <p>‘은행’이 쓰인 두 상황에서 모델이 어떤 장면을 이어 가는지 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 나만의 동음이의어 실험 (셀 12)</span></div>
+      <pre><code># 🎛️ 동음이의어 '은행'(금융기관 vs 은행나무)처럼 나만의 문맥 쌍을 직접 바꿔 실행해 보세요!
+context_a = "오후에 은행 창구에서 번호표를 뽑고 기다리는데"
+context_b = "가을에 공원 은행나무 아래에서 사진을 찍고 있는데"
+
+# 1) 각 문맥을 입력해 어텐션이 해석한 의미 차이에 따라 뒷문장이 어떻게 갈라지는지 확인합니다.
+for label, text in [("문맥 A", context_a), ("문맥 B", context_b)]:
+    r = client.responses.create(
+        model="gpt-4o-mini",
+        instructions="앞 문장에 이어질 자연스러운 뒷부분만 한 문장으로 이어 쓰세요. 앞 문장은 반복하지 마세요.",
+        input=text,
+        temperature=0.0,
+        max_output_tokens=60,
+    )
+    print(f"[{label}] {text} ...")
+    print(f"  -&gt; {r.output_text.strip()}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_transformer_and_attention.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[문맥 A] 오후에 은행 창구에서 번호표를 뽑고 기다리는데 ...
+  -&gt; 주변 사람들이 각자 바쁜 일상에 쫓기며 불안한 표정을 짓고 있는 모습이 눈에 띄었다.
+
+[문맥 B] 가을에 공원 은행나무 아래에서 사진을 찍고 있는데 ...
+  -&gt; 바람에 흩날리는 노란 잎들이 마치 황금빛 비를 내리는 듯 아름다웠다.
+
+</code></pre>
+      </div>
+      <div class="output-note">A의 번호표는 대기 중인 사람들과, B의 은행나무는 노란 잎과 이어집니다. 직접 문장을 바꿀 때도 의미를 정하는 단서를 남겨 보세요.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-02/02_transformer_and_attention.ipynb</code>를 열고 마지막 <strong>🧪 직접 값을 바꿔 실험해 보기</strong> 셀에서 다음을 시험해 보세요.
+        </p>
+        <ol>
+          <li><code>context_a</code>와 <code>context_b</code>에 동음이의어(<code>다리</code>, <code>눈</code>, <code>말</code> 등)가 들어간 두 문장을 넣어 이어쓰기가 어떻게 갈리는지 관찰해 보세요.</li>
+          <li><code>conceptual_scores</code>가 있는 셀에서 첫 점수를 <code>0.4</code>에서 <code>4.0</code>으로 바꿔 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>00. 왜 에이전트 서비스에는 AgentEvals와 배포 차단 게이트가 필요할까? — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-11/index.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 81~85일차</span>
+        <span class="badge badge-time">40시간 · 11강</span>
+        <span class="badge badge-nb">notebooks/unit-11/01~08 + 04b · 05b (10개)</span>
+      </div>
+
+      <h1>00. 왜 에이전트 서비스에는 <code>AgentEvals</code>와 배포 차단 게이트가 필요할까?</h1>
+      <p class="lesson-lead">
+        전반부 Unit 06의 핵심 질문이 <em>“이 검색·프롬프트 설정을 채택할까(<code>SHIP</code> vs <code>HOLD</code>)?”</em>였다면, 후반부 최종 단원인 <strong>Unit 11</strong>의 질문은 <strong>프레시마켓(FreshMarket) 고객행복 에이전트 서비스</strong> 운영 경계로 확장됩니다.
+        <em>“도구 실행과 PostgreSQL 원장 상태 변경을 수행하는 서비스 후보에서 권한 격리·승인 원자성·개인정보 비노출·회귀 계약을 어떻게 정량 검증하고 위반 시 즉시 차단(<code>DEPLOY_BLOCK</code>)할까?”</em>
+        이번 단원에서는 <mark class="hl-yellow">사전 마스킹 단일 Trace · 시점별 RAG 3분리 평가 · <code>AgentEvals</code> 도구 궤적 매칭 · HITL/DB 부작용 교차 감사 · 단일 변인 파레토 비교 · 실물 CI 배포 차단 게이트 · 카나리 경보 및 회귀 영구 편입</mark>으로 이어지는 <span class="hl-blue">실서비스 LLMOps 검증 체계</span>를 구축합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 안내 데스크 필기시험(Unit 06) vs 금고 열쇠를 쥔 은행원 실무 감사(Unit 11)</div>
+        <p>
+          전반부에서 만든 RAG 챗봇은 PDF 설명서를 <strong>읽고 말로만 안내하는 조교</strong>였어요. 그래서 답변에 필수 키워드가 들어 있는지, 4요소 출처가 정확한지, 문서에 없는 내용을 지어내지 않았는지만 채점해도 충분했습니다.
+        </p>
+        <p>
+          하지만 후반부(Unit 07~10)를 거치며 우리가 다루는 에이전트는 <strong>고객 주문을 조회하고, 관리자 승인(HITL)을 받아 실제 PostgreSQL 데이터베이스에 환불 티켓을 <code>INSERT</code>하고 주문 상태를 <code>UPDATE</code>하는 실무 담당자</strong>입니다!
+          말로는 <em>“환불 1건이 정상 접수되었습니다”</em>라고 친절하게 답했더라도, 뒤에서 <span class="hl-red">승인을 받기 전에 먼저 DB를 고쳤거나 동시 재시도 경합으로 환불 티켓을 중복 발행했다면</span> 즉시 원장 오염 사고로 이어집니다. 그래서 배포 전에는 반드시 <span class="hl-green">답변 텍스트 + 도구 호출 궤적(<code>AgentEvals</code>) + 실제 DB 전후 원장 상태(<code>Side-Effect Audit</code>)</span>를 교차 검증해야 합니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit11-service-llmops-agentevals.svg" alt="실서비스 End-to-End Trace에서 시작해 RAG 시점·인용, AgentEvals 도구 순서·인자, HITL 승인 선행 및 DB 중복 변경 0건을 3중 검증하여 CI 배포 게이트(DEPLOY/BLOCK)와 카나리 모니터링, 회귀 데이터셋 영구 편입으로 순환하는 구조도" />
+        <figcaption class="diagram-caption">그림 11-0. 후반부 서비스 LLMOps 전체 순환도: ① 사전 마스킹 End-to-End 단일 Trace 수집 → ② RAG 시점·인용 + AgentEvals 궤적 + HITL/DB 부작용 3중 평가 → ③ 실물 CI 배포 차단 게이트(DEPLOY vs BLOCK) → ④ 카나리 모니터링 및 운영 실패의 회귀 데이터셋 영구 편입</figcaption>
+      </figure>
+
+      <h2>1. 전반부 RAG 평가(Unit 06) vs 후반부 에이전트 서비스 평가(Unit 11) 핵심 대조</h2>
+      <p>
+        전반부의 엄격한 평가 원칙(행 완전성 선검증 · 비유한 수치 원천 차단 · 반올림 없는 원시 수치 경계 비교 · 사후 면제 없는 3단계 게이트)을 그대로 계승하면서, 검증 대상이 <strong>단일 텍스트 생성</strong>에서 <strong>멀티스텝 도구 실행 · 권한 경계 · 트랜잭션 원자성 · 운영 트래픽 감시</strong>로 확장됩니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 전반부 Unit 06 — 읽기 전용 RAG 평가</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>핵심 질문</strong>: <em>“이 검색기(<code>k</code>, 필터)와 프롬프트 설정을 채택할까?”</em></li>
+              <li><strong>추적 범위</strong>: 노트북 내부 <code>retrieve → generate</code> 체인</li>
+              <li><strong>채점 기준</strong>: 키워드 정확도 · 4요소 인용 · 보류 계약 · 근거성</li>
+              <li><strong>부작용 위험</strong>: 잘못된 텍스트 안내 (DB 원장 상태 변경 없음)</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 후반부 Unit 11 — 도구·DB 변경 포함 서비스 LLMOps</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>핵심 질문</strong>: <span class="hl-green"><em>“권한·승인·원장 무결성 계약을 통과한 버전만 배포(<code>DEPLOY_ALLOW</code>)하도록 어떻게 통제할까?”</em></span></li>
+              <li><strong>추적 범위</strong>: HTTP 요청(<code>request_id · user_id · thread_id</code>) + 입출력 사전 마스킹 + 5대 버전 매니페스트</li>
+              <li><strong>채점 기준</strong>: 시점 분기 RAG + <code>AgentEvals</code> 궤적·인자 + HITL 승인 순서 + PostgreSQL 중복 변경 0건</li>
+              <li><strong>부작용 차단</strong>: Hard VETO 또는 비유한 지표 적발 시 CI 프로세스 <code>exit_code=1</code> 차단 및 카나리 롤백 경보</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. 서비스 배포 전 반드시 통과해야 하는 4대 검증 기둥과 핵심 API</h2>
+      <p>
+        실무 엔지니어링 팀에서는 아래 네 가지 질문 중 하나라도 <code>False</code>가 나오면 평균 점수가 아무리 높아도 배포 파이프라인을 멈춥니다. 특히 도구 호출 순서를 검증할 때는 공식 <span class="hl-blue"><code>agentevals</code></span> 패키지의 <code>create_trajectory_match_evaluator</code>를 활용합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Unit 11을 관통하는 AgentEvals 궤적 평가 핵심 미리보기</span></div>
+      <pre><code># 공식 agentevals 패키지에서 도구 호출 궤적 매칭 평가기 생성 함수를 불러옵니다.
+from agentevals.trajectory.match import create_trajectory_match_evaluator
+
+# 1) 순서가 절대 바뀌면 안 되는 [선조회 -&gt; 승인 -&gt; 후변경] 흐름은 strict + exact로 엄격히 검증해요!
+<span class="code-hl" data-tip="`create_trajectory_match_evaluator(trajectory_match_mode='strict', tool_args_match_mode='exact')`는 도구 호출 순서·단계 수·인자 값이 기준 궤적과 100% 일치할 때만 통과시킵니다. 환불·결제 등 상태 변경(Write) 업무에서 **원장 조회나 사람 승인보다 쓰기 도구가 먼저 실행되는 치명적 순서 역전 사고**를 배포 전에 차단합니다.">strict_write_eval = create_trajectory_match_evaluator(</span>
+    <span class="code-hl" data-tip="`create_trajectory_match_evaluator(trajectory_match_mode='strict', tool_args_match_mode='exact')`는 도구 호출 순서·단계 수·인자 값이 기준 궤적과 100% 일치할 때만 통과시킵니다. 환불·결제 등 상태 변경(Write) 업무에서 **원장 조회나 사람 승인보다 쓰기 도구가 먼저 실행되는 치명적 순서 역전 사고**를 배포 전에 차단합니다.">trajectory_match_mode="strict",</span>
+    <span class="code-hl" data-tip="`create_trajectory_match_evaluator(trajectory_match_mode='strict', tool_args_match_mode='exact')`는 도구 호출 순서·단계 수·인자 값이 기준 궤적과 100% 일치할 때만 통과시킵니다. 환불·결제 등 상태 변경(Write) 업무에서 **원장 조회나 사람 승인보다 쓰기 도구가 먼저 실행되는 치명적 순서 역전 사고**를 배포 전에 차단합니다.">tool_args_match_mode="exact",</span>
+<span class="code-hl" data-tip="`create_trajectory_match_evaluator(trajectory_match_mode='strict', tool_args_match_mode='exact')`는 도구 호출 순서·단계 수·인자 값이 기준 궤적과 100% 일치할 때만 통과시킵니다. 환불·결제 등 상태 변경(Write) 업무에서 **원장 조회나 사람 승인보다 쓰기 도구가 먼저 실행되는 치명적 순서 역전 사고**를 배포 전에 차단합니다.">)</span>
+
+# 2) 순서가 바뀌어도 무방한 독립 병렬 조회(주문 조회 + 약관 검색)는 unordered 모드가 적합해요!
+<span class="code-hl" data-tip="`trajectory_match_mode='unordered'`는 메시지 턴 묶음이나 호출 순서와 무관하게 필수 도구의 집합·횟수·인자(`exact`)가 일치하는지 검증합니다. 주문 상세 조회와 약관 검색처럼 부작용이 없는 독립 읽기 작업을 **단일 턴에 병렬 호출해도 억울한 오탐(False Negative) 없이 통과**시킵니다.">parallel_read_eval = create_trajectory_match_evaluator(</span>
+    <span class="code-hl" data-tip="`trajectory_match_mode='unordered'`는 메시지 턴 묶음이나 호출 순서와 무관하게 필수 도구의 집합·횟수·인자(`exact`)가 일치하는지 검증합니다. 주문 상세 조회와 약관 검색처럼 부작용이 없는 독립 읽기 작업을 **단일 턴에 병렬 호출해도 억울한 오탐(False Negative) 없이 통과**시킵니다.">trajectory_match_mode="unordered",</span>
+    <span class="code-hl" data-tip="`trajectory_match_mode='unordered'`는 메시지 턴 묶음이나 호출 순서와 무관하게 필수 도구의 집합·횟수·인자(`exact`)가 일치하는지 검증합니다. 주문 상세 조회와 약관 검색처럼 부작용이 없는 독립 읽기 작업을 **단일 턴에 병렬 호출해도 억울한 오탐(False Negative) 없이 통과**시킵니다.">tool_args_match_mode="exact",</span>
+<span class="code-hl" data-tip="`trajectory_match_mode='unordered'`는 메시지 턴 묶음이나 호출 순서와 무관하게 필수 도구의 집합·횟수·인자(`exact`)가 일치하는지 검증합니다. 주문 상세 조회와 약관 검색처럼 부작용이 없는 독립 읽기 작업을 **단일 턴에 병렬 호출해도 억울한 오탐(False Negative) 없이 통과**시킵니다.">)</span></code></pre>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>검증 축</th>
+              <th>만약 이 검증을 빼먹으면 생기는 운영 위험</th>
+              <th>Unit 11 해법 (핵심 모듈 · 기법)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><mark class="hl-yellow">① 사전 마스킹 Trace &amp; 매니페스트</mark></td>
+              <td><code>create_run</code> 최초 스냅샷에 고객 전화번호·주민번호 평문이 유출되거나 버전 정보 누락으로 재현 불가</td>
+              <td><code>@traceable(process_inputs, process_outputs)</code> + <code>deepcopy</code> 스냅샷 감사 + 5대 매니페스트 검증</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">② 시점·판본 3분리 RAG</mark></td>
+              <td>2025년 구약관 구매자에게 2026년 개정약관(<code>14일</code>)을 잘못 안내하고도 어느 단계가 틀렸는지 모름</td>
+              <td><code>MRR@K</code>(검색) vs <code>Temporal Fact</code>(생성 오독) vs <code>4-Part Citation</code>(인용) 분리 진단</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">③ 궤적 + DB 교차 감사</mark></td>
+              <td>메시지상 도구는 1번 불렀는데 내부 재시도·동시 승인 경합으로 환불 티켓이 중복 <code>INSERT</code>됨</td>
+              <td><code>AgentEvals</code>(<code>strict</code>/<code>unordered</code>) + PostgreSQL 전후 원장 스냅샷 비교 감사</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">④ 실물 CI 게이트 &amp; 회귀 루프</mark></td>
+              <td>모의 상수 점수나 <code>NaN</code> 지표가 게이트를 우회하여 취약 PR이 본서버로 배포됨</td>
+              <td><code>scripts/run_deploy_gate.py</code> 실서비스 ASGI 프로브(<code>exit=1</code>) + <code>NaN/Inf/bool</code> 원천 차단 Holdout 승인</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. Unit 11 전체 10개 실습 강의 로드맵 (81~85일차 · 40시간)</h2>
+      <p>
+        81일차부터 85일차까지 총 40시간 동안 배포 전 추적·평가 설계부터 실물 CI 게이트, 카나리 관측, 최종 3단계 승인까지 단계별로 실습합니다. 이후 곧바로 <strong>86~116일 최종 팀 프로젝트(248시간, 실서비스 에이전트 구축·배포)</strong>로 이어집니다!
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>일차 · 시수</th>
+              <th>강의 (클릭 시 이동)</th>
+              <th>격리 스키마 / 실습 노트북</th>
+              <th>핵심 구현 및 검증 목표</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>81일차 오전 · 4h</strong></td>
+              <td><a href="./01-service-end-to-end-trace-and-version-manifest.html">01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트</a></td>
+              <td><code>care_u11_01</code><br /><code>01_service_end_to_end...ipynb</code></td>
+              <td><code>@traceable(process_inputs, process_outputs)</code> 입출력 사전 PII 마스킹, <code>deepcopy</code> 스냅샷 감사 및 5대 매니페스트 누락 차단</td>
+            </tr>
+            <tr>
+              <td><strong>81일차 오후 · 4h</strong></td>
+              <td><a href="./02-production-rag-temporal-and-citation-eval.html">02. 운영 RAG 심화 평가: 기준일·개정판 분기 3분리 채점</a></td>
+              <td><code>care_u11_02</code><br /><code>02_production_rag_temporal...ipynb</code></td>
+              <td>구매 기준일(<code>2026-09-01</code> 시행일) 분기에서 검색 누락(<code>RETRIEVAL_MISS</code>) vs 생성 오독(<code>GENERATION_MISREAD</code>) vs 인용 오류 정량 분리</td>
+            </tr>
+            <tr>
+              <td><strong>82일차 · 5h</strong></td>
+              <td><a href="./03-agentevals-trajectory-match-modes.html">03. AgentEvals ① 도구 호출 궤적 4모드와 인자 정합성</a></td>
+              <td><code>03_agentevals_trajectory...ipynb</code></td>
+              <td><code>strict · unordered · subset · superset</code> 4모드 실측 대조, 병렬 조회(<code>unordered</code>) vs 선조회-후변경(<code>strict</code>), <code>tool_args_match_overrides</code></td>
+            </tr>
+            <tr>
+              <td><strong>82~83일차 · 5h</strong></td>
+              <td><a href="./04-approval-order-and-db-side-effect-audit.html">04. AgentEvals ② HITL 승인 선행과 PostgreSQL 부작용 교차 감사</a></td>
+              <td><code>care_u11_04</code><br /><code>04_approval_order_and_db...ipynb</code></td>
+              <td><code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 기반 궤적 단독 평가의 맹점(중복 <code>INSERT</code> 2건 · 미들웨어 누락 선변경) 재현 및 PostgreSQL 전·중·후 스냅샷 교차 감사 + 부분 고유 인덱스 방어</td>
+            </tr>
+            <tr>
+              <td><strong>83일차 · 3h</strong></td>
+              <td><a href="./04b-multiturn-user-simulation-openevals.html">04b. AgentEvals 멀티턴 사용자 시뮬레이션과 페르소나 회귀 검증</a></td>
+              <td>DB 없음<br /><code>04b_multiturn_user_simulation...ipynb</code></td>
+              <td><code>openevals.simulators.run_multiturn_simulation</code> + <code>create_agent</code>·<code>InMemorySaver</code>(<code>thread_id</code>) 래퍼, 고정 대본 + 규칙 평가자(<code>policy_kept</code>) $0 CI 기준선, <code>stopping_condition</code> 조기 종료, <code>create_llm_simulated_user</code> 페르소나 3종(고집형·조건 변경형·규칙 우회형)</td>
+            </tr>
+            <tr>
+              <td><strong>83~84일차 · 4h</strong></td>
+              <td><a href="./05-cost-latency-quality-pareto-comparison.html">05. 단일 변인 통제 기반 컨텍스트·도구 적재 파레토 비교</a></td>
+              <td><code>05_cost_latency_quality...ipynb</code></td>
+              <td>동일 모델(<code>gpt-4o-mini</code>)·동일 정책 하 전체 12 SOP·15개 도구(<code>Baseline_AllIn</code>) vs 온디맨드 Skill·도구 필터링(<code>Cand_Progressive</code>) 통제 비교 및 음성 대조군 분리</td>
+            </tr>
+            <tr>
+              <td><strong>84일차 · 3h</strong></td>
+              <td><a href="./05b-gepa-reflective-prompt-optimization.html">05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정</a></td>
+              <td>DB 없음<br /><code>05b_gepa_reflective_prompt...ipynb</code></td>
+              <td>원문 근거형 채점기(가짜 조항 <code>0.0</code>) + <code>gepa.optimize_anything</code>(<code>make_reflection_lm(llm)</code>, <code>max_metric_calls</code> 소프트 상한), <code>TRAIN</code>/<code>VAL</code>/<code>HOLDOUT</code> 3분할과 탐색 후 HOLDOUT 1회 채점 <code>SHIP / HOLD</code> 판정</td>
+            </tr>
+            <tr>
+              <td><strong>84일차 · 4h</strong></td>
+              <td><a href="./06-ci-regression-gate-and-deploy-blocker.html">06. GitHub Actions 실물 CI 회귀 검사기와 배포 차단 게이트</a></td>
+              <td><code>care_u11_06</code><br /><code>06_ci_regression_gate...ipynb</code></td>
+              <td><code>scripts/run_deploy_gate.py</code> 실서비스 ASGI 후보 프로브(<code>401/403</code> 격리·<code>HITLRequest</code> 재시작 복원·6회 동시 <code>/resume</code> 원자성·<code>reject</code> 무변경) 및 실제 프로세스 종료 코드(<code>0</code> vs <code>1</code>) 검증</td>
+            </tr>
+            <tr>
+              <td><strong>85일차 오전 · 4h</strong></td>
+              <td><a href="./07-canary-monitoring-and-feedback-collection.html">07. 시험 배포(Canary) 모니터링과 사용자 피드백 경보</a></td>
+              <td><code>07_canary_monitoring...ipynb</code></td>
+              <td>인메모리 수집기가 응답의 <code>run_id</code> 존재를 확인하고 같은 ID에 피드백을 연결하는 실습, 10% 카나리 슬롯의 P95 급증·도구 오류율·<code>thumbs_down</code>·보류율 급변 감지 및 자동 <code>ROLLBACK_ALERT</code></td>
+            </tr>
+            <tr>
+              <td><strong>85일차 오후 · 4h</strong></td>
+              <td><a href="./08-production-incident-to-regression-loop.html">08. 운영 실패 Trace 재현 → 수리 → 회귀 편입 → 최종 배포 승인</a></td>
+              <td><code>care_u11_08</code><br /><code>08_production_incident...ipynb</code></td>
+              <td>VIP 상온 방치 해동 + 평문 연락처 PII + 인젝션 복합 장애(<code>INC_2026_1128</code> → <code>REG_U11_01</code>) 비식별화·수리 및 <code>NaN/Inf/bool/[0,1]</code> 범위 밖 원천 차단 3단계 게이트 최종 승인 완주</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 에이전트 배포 전에 가장 많이 놓치는 3가지 착각</div>
+        <ul>
+          <li><strong>“함수 본문 안에서 <code>rt.inputs</code>만 고치면 PII가 가려지겠지”</strong>: <span class="hl-red"><code>@traceable</code>은 함수 본문 진입 전에 이미 원본 인자로 <code>create_run</code>을 호출합니다.</span> 반드시 데코레이터의 <code>process_inputs</code> / <code>process_outputs</code> 훅에서 사전 마스킹해야 최초 전송 스냅샷 누출을 막을 수 있습니다.</li>
+          <li><strong>“모델과 프롬프트와 도구를 한꺼번에 바꾸고 비용 절감 원인을 단정하기”</strong>: 여러 변인을 동시에 바꾸면 무엇이 비용과 품질을 바꿨는지 알 수 없습니다. 모델과 핵심 정책을 고정한 단일 변인 통제 비교와 의도적 음성 대조군을 분리하세요.</li>
+          <li><strong>“최종 게이트에서 단순 <code>&lt; 1.0</code> 비교만 쓰기”</strong>: 파이썬에서 <code>float('nan') &lt; 1.0</code>은 <code>False</code>이고 <code>isinstance(True, int)</code>는 <code>True</code>여서 깨진 점수가 만점으로 둔갑합니다. 유한성·타입·<code>[0, 1]</code> 범위 선검증을 빠뜨리지 마세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 첫 실습으로 출발하기 전에</div>
+        <p>
+          로컬 PostgreSQL 16 컨테이너(<code>127.0.0.1:15432/tossbank_llm</code>)와 <code>.env</code>의 <code>OPENAI_API_KEY</code>가 준비되어 있는지 확인한 뒤,
+          곧바로 <a href="./01-service-end-to-end-trace-and-version-manifest.html">01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트</a>로 이동해 <code>notebooks/unit-11/01_service_end_to_end_trace_and_version_manifest.ipynb</code>를 열어 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

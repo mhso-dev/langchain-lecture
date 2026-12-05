@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>09. RAG 그래프 ② 대상 등급·판본 시행일 판별 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-05/09-target-resolution-and-metadata.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · Part 2 · 36일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/09_target_resolution_and_metadata.ipynb</span>
+      </div>
+
+      <h1>09. RAG 그래프 ② 대상 등급 · 판본 시행일(<code>2026-09-01</code>) 판별 노드</h1>
+      <p class="lesson-lead">
+        단순 벡터 유사도만 믿으면 <code>P100</code> 새벽배송 질문에 <code>B200</code> 일반택배 문단이나 구약관(v1.0) 7일 반품 조항이 버젓이 섞여 들어옵니다.
+        질문에서 대상 등급과 주문 시점을 구조화 추출한 뒤, <mark class="hl-yellow">개정 시행일 <code>2026-09-01</code> 경계 규칙을 결정론적 Python 함수로 검증해 Chroma 메타데이터 필터와 연결</mark>하는 <code>analyze_target</code> 노드를 만듭니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "의미가 비슷한 책" vs "내 등급·내 주문 시점에 적용되는 약관집"</div>
+        <p>
+          벡터 임베딩은 <strong>"단어와 주제가 비슷한 문단"</strong>을 찾는 데는 뛰어나지만, <span class="hl-red"><code>P100</code>과 <code>B200</code>의 차이, <code>2026-08-31</code>과 <code>2026-09-01</code>의 하루 차이 같은 엄격한 조건(Constraint)은 스스로 걸러내지 못합니다.</span>
+          그래서 검색 전에 <span class="hl-blue"><code>analyze_target</code> 노드</span>를 먼저 세워 <strong>① LLM으로 질문 속 등급·날짜·하위 질문을 구조화 추출</strong>하고, <strong>② Python 날짜 비교 코드로 적용 판본을 100% 결정론적으로 확정</strong>합니다.
+        </p>
+      </div>
+
+      <h2>1. 왜 LLM 프롬프트가 아니라 Python 함수로 날짜 경계를 판정할까요?</h2>
+      <p>
+        프레시패스 P100 개정약관(<code>freshmarket_p100_guide_v2.pdf</code> 1쪽)에는
+        <strong>"2026년 9월 1일 이후 주문분부터 단순 변심 반품 신청 기한이 상품 수령일로부터 14일 이내로 연장"</strong>된다고 적혀 있습니다(구약관 <code>v1.0</code>은 7일).
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>입력 조건 (명시 판본 / 주문 시점)</th>
+              <th>결정된 <code>target_version</code></th>
+              <th>적용되는 Chroma 메타데이터 필터</th>
+              <th>설계 이유</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>명시 판본 <code>v1.0</code> (예: <em>"구약관 v1.0 기준"</em>)</td>
+              <td><span class="hl-blue"><code>v1.0</code> (최우선)</span></td>
+              <td><code>product_model=P100 AND version=v1.0</code></td>
+              <td>날짜가 함께 있어도 사용자가 명시한 판본이 최우선</td>
+            </tr>
+            <tr>
+              <td><code>2025</code> 또는 <code>2026-08-31</code> (시행일 전)</td>
+              <td><span class="hl-blue"><code>v1.0</code></span></td>
+              <td><code>product_model=P100 AND version=v1.0</code></td>
+              <td><code>2026-09-01</code> 미만 주문분은 구약관 7일 반품 적용</td>
+            </tr>
+            <tr>
+              <td><code>2026-09-01</code> 또는 <code>2026-10</code> (시행일 이상)</td>
+              <td><span class="hl-green"><code>v2.0</code></span></td>
+              <td><code>product_model=P100 AND version=v2.0</code></td>
+              <td><code>2026-09-01</code> 이상 주문분은 개정약관 14일 반품 적용</td>
+            </tr>
+            <tr>
+              <td>월 미상 <code>2026</code> (예: <em>"2026년에 주문"</em>)</td>
+              <td><span class="hl-red"><code>AMBIGUOUS</code></span></td>
+              <td><code>product_model=P100</code> (판본 미고정)</td>
+              <td>9월 1일 전후 판별 불가 → <code>v1.0</code>/<code>v2.0</code> 병행 확보 후 안내</td>
+            </tr>
+            <tr>
+              <td>무효 날짜·월 (예: <code>2026-02-31</code>, <code>2026-13</code>)</td>
+              <td><span class="hl-red"><code>INVALID_DATE</code></span></td>
+              <td><code>product_model=P100</code> (판본 확정 거부)</td>
+              <td>달력·월 범위 오류 → 날짜 미기재(<code>None</code>)와 구별해 주문일 재확인 요청</td>
+            </tr>
+            <tr>
+              <td>날짜·판본 모두 미명시 (<code>None</code>)</td>
+              <td><span class="hl-green"><code>v2.0</code></span></td>
+              <td><code>product_model=P100 AND version=v2.0</code></td>
+              <td>별도 언급 없으면 현행 최신 개정약관 기본 적용</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. 환경 준비와 PDF 시행일 원문 대조</h2>
+      <p>
+        먼저 09강 전용 격리 Chroma 색인(<code>chroma_u05_09</code>)과 구조화 추출에 사용할 LLM(<code>gpt-4o-mini</code>, <code>temperature=0</code>)을 준비하고 색인 청크 수를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 격리 색인(chroma_u05_09) 및 추출용 LLM 초기화 (셀 1)</span></div>
+      <pre data-cell="u05c002"><code>import os
+from langchain_lecture import load_course_env
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+from langchain_openai import ChatOpenAI
+from langchain_lecture.rag_baseline import get_manual_vectorstore
+
+# 노트북 09 전용 격리 폴더(data/chroma_u05_09)와 구조화 추출용 LLM을 초기화합니다
+vectorstore = get_manual_vectorstore(persist_name="chroma_u05_09")
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+print("색인 청크 수:", len(vectorstore.get(include=[])["ids"]))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c002"><code>색인 청크 수: 13
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 08강과 마찬가지로 총 <code>13</code>개 청크가 09강 전용 격리 폴더(<code>chroma_u05_09</code>)에 정상 로드되었습니다. 이 색인에 구약관·개정약관·B200 문서가 함께 들어 있으므로 바로 다음 셀에서 원문 시행일 문구를 직접 확인합니다.
+      </div>
+
+      <p>
+        실제 색인된 PDF 원문에서 <code>P100 v1.0</code> 1쪽과 <code>P100 v2.0</code> 1쪽의 반품 조항을 메타데이터 조건으로 직접 조회해 7일 vs 14일·시행일 문구를 눈으로 대조합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 구약관(v1.0) vs 개정약관(v2.0) 1쪽 반품·시행일 원문 대조 (셀 2)</span></div>
+      <pre data-cell="u05c004"><code># 실제 PDF 원문에서 구약관(v1.0)과 개정약관(v2.0)의 시행일 경계 조항을 직접 대조합니다
+v1_p1 = vectorstore.get(where={"$and": [{"product_model": "P100"}, {"version": "v1.0"}, {"page_num": 1}]})["documents"]
+v2_p1 = vectorstore.get(where={"$and": [{"product_model": "P100"}, {"version": "v2.0"}, {"page_num": 1}]})["documents"]
+
+print("=== [구약관 v1.0 · 1쪽 반품 조항 발췌] ===")
+print("\n".join(v1_p1)[-240:])
+print("\n=== [개정약관 v2.0 · 1쪽 반품 조항 발췌] ===")
+print("\n".join(v2_p1)[-260:])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c004"><code>=== [구약관 v1.0 · 1쪽 반품 조항 발췌] ===
+진 증빙 필수
+단순 변심 반품 기한 상품 수령일로부터 7일 이내 밀봉 개봉 시 불가
+2. 교환·반품 정책 (2025년 구약관 v1.0 기준)
+주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀봉
+주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀봉
+포장을 개봉한 경우에는 초기 불량 확인서가 있을 때에만 교환이 가능합니다.
+
+=== [개정약관 v2.0 · 1쪽 반품 조항 발췌] ===
+2026년 개정약관 v2.0 현행 기준)
+단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장
+2. 교환·반품 정책 (2026년 개정약관 v2.0 현행 기준)
+소비자 권익 강화를 위해 2026년 9월 1일 이후 주문분부터 단순 변심 반품 기한이 상품 수령일로부터 14일
+이내로 연장되었습니다. 단, 외관 훼손이나 본품 개봉이 없는 미사용 일반 상품 기준이며, 외포장 택배 박스
+개봉만 한 미사용 상태는 14일 이내 반품 접수가 가능합니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 구약관(<code>v1.0</code>)은 <strong>상품 수령일로부터 7일 이내</strong>·밀봉 개봉 불가인 반면, 개정약관(<code>v2.0</code>)은 <strong>2026년 9월 1일 이후 주문분부터 14일 이내</strong>로 명시되어 있습니다. 두 문단 모두 같은 키워드(<code>단순 변심 반품 기한</code>)를 공유하므로 주문 시점 판별 없이는 반드시 혼동이 생깁니다.
+      </div>
+
+      <h2>3. 결정론적 날짜 경계 함수와 단위 테스트</h2>
+      <p>
+        먼저 시행일 상수 <code>POLICY_EFFECTIVE_DATE = "2026-09-01"</code>과, <code>2026-02-31</code> 같은 존재하지 않는 날짜를 사전순 비교 전에 걸러 내는 달력 유효성 가드 <code>_is_valid_ymd</code>를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 시행일 상수 및 달력 유효성 가드 _is_valid_ymd 정의 (셀 3)</span></div>
+      <pre data-cell="e687af4a"><code>from datetime import date
+import re
+from typing import Optional, Tuple
+
+POLICY_EFFECTIVE_DATE = "2026-09-01"
+
+
+<span class="code-hl" data-tip="정규식 형식(`\d{4}-\d{2}-\d{2}`)만 통과한 `'2026-02-31'` 같은 존재하지 않는 날짜가 사전순 비교(`&lt; '2026-09-01'`)로 `'v1.0'`에 잘못 확정되지 않도록 **`date.fromisoformat()`으로 실제 달력 유효성을 먼저 검사하는 가드**입니다.">def _is_valid_ymd(d: str) -&gt; bool:</span>
+    try:
+        date.fromisoformat(d)
+        return True
+    except ValueError:
+        return False</code></pre>
+      <p>
+        위 셀을 실행해 상수와 달력 가드를 등록했다면, 바로 다음 셀에서 명시 판본·주문일·주문월·주문연도·무효 날짜를 모두 처리하는 결정론적 판정 함수 <code>resolve_target_version</code>을 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 2026-09-01 시행일 경계 결정론적 판정 함수 resolve_target_version 정의 (셀 4)</span></div>
+      <pre data-cell="e687af4f"><code># 날짜 비교는 달력 유효성 검증을 먼저 거친 뒤 ISO 문자열 사전순 비교(Python)로 결정론적으로 판정합니다
+def resolve_target_version(
+    explicit_version: str,
+    purchase_date: Optional[str],
+) -&gt; Tuple[str, str]:
+    """명시 판본 최우선 -&gt; 없으면 주문 시점 유효성 검증 후 2026-09-01과 비교합니다."""
+    if explicit_version in ("v1.0", "v2.0"):
+        return explicit_version, f"명시 판본({explicit_version}) 우선 적용"
+
+    if purchase_date is not None and purchase_date.strip():
+        d = purchase_date.strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+            <span class="code-hl" data-tip="실제 달력에 없는 날짜(예: `2026-02-31`)가 ISO 문자열 비교에 들어가 오판정되는 사고를 막고 **`INVALID_DATE`로 분기시켜 주문일 재확인을 유도하는 안전장치**입니다.">if not _is_valid_ymd(d):</span>
+                return "INVALID_DATE", f"유효하지 않은 주문일({d}) -&gt; 주문 시점 재확인 필요"
+            if d &lt; POLICY_EFFECTIVE_DATE:
+                return "v1.0", f"주문일({d}) &lt; 시행일({POLICY_EFFECTIVE_DATE}) -&gt; 구약관 v1.0"
+            return "v2.0", f"주문일({d}) &gt;= 시행일({POLICY_EFFECTIVE_DATE}) -&gt; 개정약관 v2.0"
+        if re.fullmatch(r"\d{4}-\d{2}", d):
+            if not (int(d[:4]) &gt;= 1 and 1 &lt;= int(d[5:7]) &lt;= 12):
+                return "INVALID_DATE", f"유효하지 않은 주문월({d}) -&gt; 주문 시점 재확인 필요"
+            if d &lt; POLICY_EFFECTIVE_DATE[:7]:
+                return "v1.0", f"주문월({d}) &lt; 시행월({POLICY_EFFECTIVE_DATE[:7]}) -&gt; 구약관 v1.0"
+            return "v2.0", f"주문월({d}) &gt;= 시행월({POLICY_EFFECTIVE_DATE[:7]}) -&gt; 개정약관 v2.0"
+        if re.fullmatch(r"\d{4}", d) and int(d) &gt;= 1:
+            if d &lt; "2026":
+                return "v1.0", f"주문연도({d}) &lt; 2026 -&gt; 구약관 v1.0"
+            if d &gt; "2026":
+                return "v2.0", f"주문연도({d}) &gt; 2026 -&gt; 개정약관 v2.0"
+            return "AMBIGUOUS", "2026년 월 미상 -&gt; 시행일(2026-09-01) 전후 판별 불가 (v1.0/v2.0 병행 확인 필요)"
+        return "INVALID_DATE", f"형식 오류 주문 시점({d}) -&gt; 주문 시점 재확인 필요"
+
+    return "v2.0", "주문일·판본 미명시 -&gt; 현행 개정약관 v2.0 기본 적용"</code></pre>
+      <div class="callout callout-key">
+        <div class="callout-title">📦 정본(canonical) 안내 — 10강부터는 import 한 줄</div>
+        <p>방금 만든 <code>resolve_target_version</code>은 10~12강, 06-07강, Streamlit 앱에서 똑같이 다시 씁니다. 그래서 10강부터는 코드를 복사하지 않고 <code>from langchain_lecture.crag_lab import resolve_target_version</code> 한 줄로 가져옵니다(판정 규칙은 이 셀과 똑같고 설명용 docstring만 더 자세합니다). 날짜 비교 같은 <strong>결정론적 로직</strong>이므로 아래 단위 테스트(셀 5)는 <code>assert</code>를 그대로 쓰고, LLM이 개입하는 자연어 테스트(셀 8)는 <code>soft_check</code>로 확인합니다.</p>
+      </div>
+
+      <p>
+        이제 LLM 호출 없이 경계일(<code>2026-08-31</code> vs <code>2026-09-01</code>), 월 미상(<code>2026</code>), 무효 날짜(<code>2026-02-31</code>, <code>2026-13</code>), 명시 판본 우선 등 9가지 케이스를 <code>assert</code>로 단위 테스트합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 경계·무효 날짜 입력 9종 결정론적 단위 테스트 (셀 5)</span></div>
+      <pre data-cell="u05c006"><code># 9가지 경계·무효 날짜 입력으로 날짜 판별 함수를 단위 테스트합니다 (LLM 호출 0회 → assert 사용 OK)
+unit_cases = [
+    ("NONE", "2025", "v1.0"),
+    ("NONE", "2026-08-31", "v1.0"),
+    ("NONE", "2026-09-01", "v2.0"),
+    ("NONE", "2026-10", "v2.0"),
+    ("NONE", "2026", "AMBIGUOUS"),
+    ("NONE", "2026-02-31", "INVALID_DATE"),
+    ("NONE", "2026-13", "INVALID_DATE"),
+    ("NONE", None, "v2.0"),
+    ("v1.0", "2026-10", "v1.0"),
+]
+
+print("=== resolve_target_version 결정론적 단위 테스트 (9종) ===")
+for exp_v, p_date, expected in unit_cases:
+    got_v, got_rule = resolve_target_version(exp_v, p_date)
+    print(f"  ({exp_v!r:6s}, {str(p_date):12s}) -&gt; {got_v:12s} | {got_rule}")
+    assert got_v == expected, f"기대={expected}, 실제={got_v}"
+print("✅ 결정론적 날짜 경계·무효 날짜 단위 테스트 9/9 통과!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c006"><code>=== resolve_target_version 결정론적 단위 테스트 (9종) ===
+  ('NONE', 2025        ) -&gt; v1.0         | 주문연도(2025) &lt; 2026 -&gt; 구약관 v1.0
+  ('NONE', 2026-08-31  ) -&gt; v1.0         | 주문일(2026-08-31) &lt; 시행일(2026-09-01) -&gt; 구약관 v1.0
+  ('NONE', 2026-09-01  ) -&gt; v2.0         | 주문일(2026-09-01) &gt;= 시행일(2026-09-01) -&gt; 개정약관 v2.0
+  ('NONE', 2026-10     ) -&gt; v2.0         | 주문월(2026-10) &gt;= 시행월(2026-09) -&gt; 개정약관 v2.0
+  ('NONE', 2026        ) -&gt; AMBIGUOUS    | 2026년 월 미상 -&gt; 시행일(2026-09-01) 전후 판별 불가 (v1.0/v2.0 병행 확인 필요)
+  ('NONE', 2026-02-31  ) -&gt; INVALID_DATE | 유효하지 않은 주문일(2026-02-31) -&gt; 주문 시점 재확인 필요
+  ('NONE', 2026-13     ) -&gt; INVALID_DATE | 유효하지 않은 주문월(2026-13) -&gt; 주문 시점 재확인 필요
+  ('NONE', None        ) -&gt; v2.0         | 주문일·판본 미명시 -&gt; 현행 개정약관 v2.0 기본 적용
+  ('v1.0', 2026-10     ) -&gt; v1.0         | 명시 판본(v1.0) 우선 적용
+✅ 결정론적 날짜 경계·무효 날짜 단위 테스트 9/9 통과!
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 정규식 패턴(<code>\d{4}-\d{2}-\d{2}</code>, <code>\d{4}-\d{2}</code>)만 통과시켜 바로 문자열을 비교하면 <code>2026-02-31</code>은 <code>v1.0</code>으로, <code>2026-13</code>은 <code>v2.0</code>으로 오확정됩니다. 달력 유효성 검증을 먼저 거치면 유효한 경계일(<code>2026-08-31</code> → <code>v1.0</code>, <code>2026-09-01</code> → <code>v2.0</code>)은 그대로 유지하면서, 잘못된 날짜만 날짜 미기재(<code>None</code> → <code>v2.0</code>)와 구별해 <code>INVALID_DATE</code>로 안전하게 차단합니다.
+      </div>
+
+      <h2>4. <code>QueryTarget</code> 구조화 출력 체인과 자연어 경계 질문 6종 검증</h2>
+      <p>
+        이제 자연어 질문에서 배송 등급·명시 판본·정규화 주문일·필수 하위 질문을 뽑아낼 Pydantic 구조화 출력 스키마 <code>QueryTarget</code>을 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 자연어 질문 해석 구조화 스키마 QueryTarget 정의 (셀 6)</span></div>
+      <pre data-cell="39df8daf"><code>from typing import List, Literal
+from pydantic import BaseModel, Field
+from langchain_core.prompts import ChatPromptTemplate
+
+
+# 자연어 질문에서 배송 등급 별칭·명시 판본·정규화 주문일·필수 하위 질문 목록을 추출하는 구조화 스키마입니다
+class QueryTarget(BaseModel):
+    target_model: Literal["P100", "B200", "ANY"] = Field(
+        description="P형/프레시패스/새벽배송/P100이면 'P100', B형/베이직/일반택배/B200이면 'B200', 불분명하면 'ANY'"
+    )
+    explicit_version: Literal["v1.0", "v2.0", "NONE"] = Field(
+        default="NONE",
+        description="구약관/구판/v1.0 명시 시 'v1.0', 개정약관/개정판/최신/현행/v2.0 명시 시 'v2.0', 그 외 'NONE'",
+    )
+    purchase_date: Optional[str] = Field(
+        default=None,
+        description="절대 주문 시점을 YYYY-MM-DD, YYYY-MM, YYYY 중 하나로 정규화. 상대 기간('반나절', '1년 이내')이나 미상은 None",
+    )
+    required_aspects: List[str] = Field(
+        default_factory=list,
+        description="답변에 반드시 근거가 필요한 모든 필수 하위 질문 목록(복합 질문은 빠짐없이 분리)",
+    )
+    rationale: str = Field(description="등급·판본·하위 질문 해석 근거 한 줄")</code></pre>
+      <p>
+        위 셀을 실행해 <code>QueryTarget</code> 스키마를 등록했다면, 바로 다음 셀에서 시스템 프롬프트와 <code>llm.with_structured_output(QueryTarget)</code>을 연결한 추출 체인 <code>target_chain</code>을 만듭니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · target_chain 구조화 추출 체인 정의 (셀 7)</span></div>
+      <pre data-cell="u05c008a"><code>from langchain_lecture import soft_check
+
+# 구조화 출력 체인: 프롬프트 | LLM.with_structured_output(QueryTarget)
+target_chain = (
+    ChatPromptTemplate.from_messages([
+        (
+            "system",
+            "사용자 질문에서 대상 배송 등급(P100/B200/ANY), 명시 판본(v1.0/v2.0/NONE), "
+            "절대 주문 시점(YYYY-MM-DD / YYYY-MM / YYYY / None), 그리고 필수 하위 질문(required_aspects)을 추출하세요.\n"
+            "- 날짜만 있고 구약관/개정약관 단어가 없으면 explicit_version='NONE'으로 두고 purchase_date에 정규화된 날짜를 넣으세요.\n"
+            "- '반나절', '8시간', '1년 이내' 같은 상대 기간은 purchase_date=None으로 두세요.\n"
+            "- required_aspects에는 사용자가 답을 요구하는 핵심 질문 항목만 넣으세요.",
+        ),
+        ("human", "{question}"),
+    ])
+    | llm.with_structured_output(QueryTarget)
+)</code></pre>
+      <p>
+        체인이 준비되었습니다. 이제 6가지 한국어 경계 질문(2025년 단독, 2026-08-31 전날, 2026-09-01 당일, 2026년 월 미상, 2026-10, 날짜 미상)을 실행해 LLM 추출과 결정론적 판본 결정이 매끄럽게 맞물리는지 <code>soft_check</code>로 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 자연어 경계 질문 6종 target_chain + resolve_target_version 검증 (셀 8)</span></div>
+      <pre data-cell="u05c008b"><code>nl_boundary_cases = [
+    ("2025 연도 단독", "2025년에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?", "v1.0"),
+    ("2026-08-31 경계 전날", "2026년 8월 31일에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?", "v1.0"),
+    ("2026-09-01 시행 당일", "2026년 9월 1일에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?", "v2.0"),
+    ("2026 월 미상", "2026년에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?", "AMBIGUOUS"),
+    ("2026-10 시행 이후", "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?", "v2.0"),
+    ("날짜 미상 현행 기본", "프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?", "v2.0"),
+]
+
+print("=== 자연어 -&gt; QueryTarget -&gt; resolve_target_version 경계 검증 ===")
+for label, q, expected_ver in nl_boundary_cases:
+    parsed: QueryTarget = target_chain.invoke({"question": q})
+    ver, rule = resolve_target_version(parsed.explicit_version, parsed.purchase_date)
+    print(f"  [{label:16s}] model={parsed.target_model} | exp={parsed.explicit_version:4s} | date={str(parsed.purchase_date):10s} -&gt; {ver:9s} ({rule})")
+    # LLM이 날짜를 정규화하는 단계는 비결정적이므로 assert 대신 soft_check로 확인합니다
+    soft_check(ver == expected_ver, f"기대={expected_ver}, 실제={ver}", label=label)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c008b"><code>=== 자연어 -&gt; QueryTarget -&gt; resolve_target_version 경계 검증 ===
+  [2025 연도 단독      ] model=P100 | exp=NONE | date=2025       -&gt; v1.0      (주문연도(2025) &lt; 2026 -&gt; 구약관 v1.0)
+✅ [통과] 2025 연도 단독: 기대=v1.0, 실제=v1.0
+  [2026-08-31 경계 전날] model=P100 | exp=NONE | date=2026-08-31 -&gt; v1.0      (주문일(2026-08-31) &lt; 시행일(2026-09-01) -&gt; 구약관 v1.0)
+✅ [통과] 2026-08-31 경계 전날: 기대=v1.0, 실제=v1.0
+  [2026-09-01 시행 당일] model=P100 | exp=NONE | date=2026-09-01 -&gt; v2.0      (주문일(2026-09-01) &gt;= 시행일(2026-09-01) -&gt; 개정약관 v2.0)
+✅ [통과] 2026-09-01 시행 당일: 기대=v2.0, 실제=v2.0
+  [2026 월 미상       ] model=P100 | exp=NONE | date=2026       -&gt; AMBIGUOUS (2026년 월 미상 -&gt; 시행일(2026-09-01) 전후 판별 불가 (v1.0/v2.0 병행 확인 필요))
+✅ [통과] 2026 월 미상: 기대=AMBIGUOUS, 실제=AMBIGUOUS
+  [2026-10 시행 이후   ] model=P100 | exp=NONE | date=2026-10    -&gt; v2.0      (주문월(2026-10) &gt;= 시행월(2026-09) -&gt; 개정약관 v2.0)
+✅ [통과] 2026-10 시행 이후: 기대=v2.0, 실제=v2.0
+  [날짜 미상 현행 기본     ] model=P100 | exp=NONE | date=None       -&gt; v2.0      (주문일·판본 미명시 -&gt; 현행 개정약관 v2.0 기본 적용)
+✅ [통과] 날짜 미상 현행 기본: 기대=v2.0, 실제=v2.0
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 6종 모두 <code>exp=NONE</code>으로 판본 추측을 자제하고, <code>date</code>만 깔끔한 ISO 문자열(<code>2025</code>, <code>2026-08-31</code>, <code>2026-09-01</code>, <code>2026</code>, <code>2026-10</code>, <code>None</code>)로 정규화한 뒤 Python 함수가 최종 판본을 오차 없이 결정했습니다. 특히 <strong>하루 차이인 <code>2026-08-31</code>(<code>v1.0</code>) vs <code>2026-09-01</code>(<code>v2.0</code>)</strong>과 <strong>월 미상 <code>2026</code>(<code>AMBIGUOUS</code>)</strong>이 정확히 갈라지는지 확인하세요.
+      </div>
+
+      <h2>5. <code>analyze_target → retrieve</code> 메타데이터 필터 연결 그래프</h2>
+      <p>
+        이제 판별 결과(<code>target_model</code>, <code>target_version</code>, <code>chroma_filter</code> 등)와 검색 결과를 함께 담을 그래프 상태 스키마 <code>TargetRAGState</code>를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · TargetRAGState 상태 스키마 정의 (셀 9)</span></div>
+      <pre data-cell="37b3bbd1"><code>import operator
+from typing import Annotated, Any, Dict
+from typing_extensions import TypedDict
+from langchain_core.documents import Document
+from langgraph.graph import StateGraph, START, END
+
+
+class TargetRAGState(TypedDict):
+    question: str
+    target_model: str
+    target_version: str
+    purchase_date: Optional[str]
+    target_rationale: str
+    required_aspects: List[str]
+    chroma_filter: Optional[Dict[str, Any]]
+    retrieved_docs: List[Document]
+    visited_nodes: Annotated[List[str], operator.add]</code></pre>
+      <p>
+        위 셀을 실행해 상태 스키마를 등록했다면, 다음 셀에서 판별된 등급·판본을 Chroma <code>where</code> 필터 딕셔너리(<code>$and</code> 규약)로 조립하는 <code>build_chroma_filter</code> 함수를 정의하고 LLM 없이 4가지 입력 조합의 결과를 표로 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · build_chroma_filter 정의 및 4분기 필터 조합 확인 (셀 10)</span></div>
+      <pre data-cell="37b3bbd9"><code># Chroma 다중 조건 필터 규약($and 연산자)에 맞춰 메타데이터 where 절을 동적 조립합니다
+def build_chroma_filter(target_model: str, target_version: str) -&gt; Optional[Dict[str, Any]]:
+    """판별된 배송 등급·판본으로 Chroma 메타데이터 필터를 동적 생성합니다."""
+    if target_model in ("P100", "B200"):
+        if target_version in ("v1.0", "v2.0"):
+            return {"$and": [{"product_model": target_model}, {"version": target_version}]}
+        # AMBIGUOUS(월 미상 2026 등)이면 등급만 고정해 v1.0/v2.0을 함께 검색합니다.
+        return {"product_model": target_model}
+    if target_version in ("v1.0", "v2.0"):
+        return {"version": target_version}
+    return None
+
+
+# LLM 없이 4가지 입력 조합의 필터 결과를 표로 확인합니다
+for model, ver in [("P100", "v2.0"), ("P100", "AMBIGUOUS"), ("ANY", "v1.0"), ("ANY", "AMBIGUOUS")]:
+    print(f"  {model:4s} + {ver:9s} -&gt; {build_chroma_filter(model, ver)}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="37b3bbd9"><code>  P100 + v2.0      -&gt; {'$and': [{'product_model': 'P100'}, {'version': 'v2.0'}]}
+  P100 + AMBIGUOUS -&gt; {'product_model': 'P100'}
+  ANY  + v1.0      -&gt; {'version': 'v1.0'}
+  ANY  + AMBIGUOUS -&gt; None
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> Chroma는 두 개 이상 조건을 결합할 때 반드시 <code>{'$and': [...]}</code> 문법을 써야 합니다. <code>P100 + v2.0</code>은 복합 <code>$and</code> 필터가 만들어지고, <code>P100 + AMBIGUOUS</code>는 판본을 열어 두어 <code>v1.0</code>과 <code>v2.0</code>을 모두 가져올 수 있도록 <code>{'product_model': 'P100'}</code>만 남기는 점을 확인하세요.
+      </div>
+
+      <p>
+        이제 첫 번째 노드 <code>analyze_target_node</code>를 정의합니다. 질문 해석(<code>target_chain</code>) → 시행일 판본 확정(<code>resolve_target_version</code>) → 필터 조립(<code>build_chroma_filter</code>)까지를 한 번에 처리해 상태에 기록합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 대상 판별 노드 analyze_target_node 정의 (셀 11)</span></div>
+      <pre data-cell="u05c010a"><code># 판별 노드(analyze_target): 질문 해석 -&gt; 판본 확정 -&gt; Chroma 필터 생성
+def analyze_target_node(state: TargetRAGState) -&gt; Dict[str, Any]:
+    parsed: QueryTarget = target_chain.invoke({"question": state["question"]})
+    target_version, ver_rule = resolve_target_version(parsed.explicit_version, parsed.purchase_date)
+    c_filter = build_chroma_filter(parsed.target_model, target_version)
+    return {
+        "target_model": parsed.target_model,
+        "target_version": target_version,
+        "purchase_date": parsed.purchase_date,
+        "target_rationale": f"{ver_rule} | {parsed.rationale}",
+        "required_aspects": parsed.required_aspects or [state["question"]],
+        "chroma_filter": c_filter,
+        "visited_nodes": ["analyze_target"],
+    }</code></pre>
+      <p>
+        위 셀을 실행해 <code>analyze_target_node</code>를 등록했다면, 바로 다음 셀에서 앞선 노드가 기록한 <code>chroma_filter</code>를 적용해 검색하는 <code>filtered_retrieve_node</code>를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 필터 검색 노드 filtered_retrieve_node 정의 (셀 12)</span></div>
+      <pre data-cell="u05c010b"><code># 필터 검색 노드(retrieve): chroma_filter가 있으면 where 필터를 적용해 상위 4개 문단을 검색합니다
+def filtered_retrieve_node(state: TargetRAGState) -&gt; Dict[str, Any]:
+    c_filter = state.get("chroma_filter")
+    if c_filter:
+        docs = vectorstore.similarity_search(state["question"], k=4, filter=c_filter)
+    else:
+        docs = vectorstore.similarity_search(state["question"], k=4)
+    return {
+        "retrieved_docs": docs,
+        "visited_nodes": ["retrieve"],
+    }</code></pre>
+      <p>
+        두 노드가 모두 등록되었습니다. 이제 <code>START → analyze_target → retrieve → END</code> 2-노드 그래프로 조립·컴파일하고 Mermaid 다이어그램으로 연결을 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · analyze_target → retrieve 그래프 조립 및 Mermaid 확인 (셀 13)</span></div>
+      <pre data-cell="u05c010c"><code>builder = StateGraph(TargetRAGState)
+builder.add_node("analyze_target", analyze_target_node)
+builder.add_node("retrieve", filtered_retrieve_node)
+builder.add_edge(START, "analyze_target")
+builder.add_edge("analyze_target", "retrieve")
+builder.add_edge("retrieve", END)
+
+target_rag_graph = builder.compile()
+print(target_rag_graph.get_graph().draw_mermaid())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c010c"><code>---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	analyze_target(analyze_target)
+	retrieve(retrieve)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; analyze_target;
+	analyze_target --&gt; retrieve;
+	retrieve --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 08강에서는 <code>START --&gt; retrieve</code>로 바로 검색했지만, 이제 검색 직전에 <code>analyze_target</code> 관문이 추가되어 <code>__start__ --&gt; analyze_target --&gt; retrieve --&gt; __end__</code> 구조가 완성되었습니다.
+      </div>
+
+      <h2>6. 필터 OFF vs 필터 ON 정면 대조 결과</h2>
+      <p>
+        동일한 질문을 <strong>필터 OFF(단순 유사도 검색)</strong>와 <strong>필터 ON(<code>target_rag_graph</code>)</strong>으로 나란히 실행해 검색 후보 순도와 <code>soft_check</code> 통과 여부를 출력하는 비교 헬퍼 <code>compare_filter_effect</code>를 먼저 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 필터 OFF vs ON 정면 대조 헬퍼 compare_filter_effect 정의 (셀 14)</span></div>
+      <pre data-cell="u05c012a"><code># 동일 질문에 대해 단순 유사도 검색(필터 OFF)과 대상 판별 그래프(필터 ON)의 후보 순도를 비교하는 헬퍼입니다
+def compare_filter_effect(label: str, q: str) -&gt; None:
+    raw_docs = vectorstore.similarity_search(q, k=4)
+    raw_tags = [(d.metadata["product_model"], d.metadata["version"], d.metadata["page_num"]) for d in raw_docs]
+
+    <span class="code-hl" data-tip="`analyze_target` → `retrieve` 2-노드 그래프를 실행해 **타 등급(`B200`) 및 타 판본 혼입이 0건으로 정화되면서 `AMBIGUOUS` 케이스에서는 `v1.0`과 `v2.0`이 모두 확보되는지 `soft_check`로 검증하는 호출**입니다.">out = target_rag_graph.invoke({</span>
+        "question": q,
+        "target_model": "",
+        "target_version": "",
+        "purchase_date": None,
+        "target_rationale": "",
+        "required_aspects": [],
+        "chroma_filter": None,
+        "retrieved_docs": [],
+        "visited_nodes": [],
+    })
+    flt_tags = [(d.metadata["product_model"], d.metadata["version"], d.metadata["page_num"]) for d in out["retrieved_docs"]]
+
+    print("=" * 88)
+    print(f"[{label}] 경로={' -&gt; '.join(out['visited_nodes'])}")
+    print(f"  판별 결과 : 등급={out['target_model']} | 판본={out['target_version']} | 필터={out['chroma_filter']}")
+    print(f"  필수 항목 : {out['required_aspects']}")
+    print(f"  [필터 OFF]: {raw_tags}")
+    print(f"  [필터 ON ]: {flt_tags}")
+
+    # 등급·판본 판별은 LLM 출력에 달려 있으므로 soft_check로 확인합니다
+    if out["target_version"] in ("v1.0", "v2.0"):
+        soft_check(all(m == out["target_model"] and v == out["target_version"] for m, v, _ in flt_tags), "등급·판본 오염 0건", label=label)
+    else:
+        versions_found = {v for _, v, _ in flt_tags}
+        soft_check(versions_found == {"v1.0", "v2.0"}, f"AMBIGUOUS 양쪽 판본 확보: {versions_found}", label=label)</code></pre>
+      <p>
+        위 셀을 실행해 대조 헬퍼를 등록했다면, 먼저 주문 시점이 명확해 판본이 하나로 확정되는 두 대표 질문(<code>Q01</code> 2026-10 개정약관, <code>Q02</code> 2025-04 구약관)에서 필터 효과를 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 확정 판본 질문 2종(Q01 · Q02) 필터 OFF vs ON 비교 (셀 15)</span></div>
+      <pre data-cell="u05c012b"><code># 1) 판본이 v2.0 / v1.0으로 확정되는 대표 질문 2종 비교
+fixed_version_cases = [
+    ("Q01 · 2026-10 P100", "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"),
+    ("Q02 · 2025-04 구약관 P100", "2025년 4월 구약관(v1.0) 기준으로 안내되던 P100의 단순 변심 반품 기한과 밀봉 포장 개봉 시 조건은 무엇이었나요?"),
+]
+for label, q in fixed_version_cases:
+    compare_filter_effect(label, q)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012b"><code>========================================================================================
+[Q01 · 2026-10 P100] 경로=analyze_target -&gt; retrieve
+  판별 결과 : 등급=P100 | 판본=v2.0 | 필터={'$and': [{'product_model': 'P100'}, {'version': 'v2.0'}]}
+  필수 항목 : ['단순 변심 반품 신청 기한']
+  [필터 OFF]: [('P100', 'v2.0', 1), ('P100', 'v1.0', 1), ('B200', 'v2.0', 1), ('P100', 'v2.0', 2)]
+  [필터 ON ]: [('P100', 'v2.0', 1), ('P100', 'v2.0', 2), ('P100', 'v2.0', 1), ('P100', 'v2.0', 3)]
+✅ [통과] Q01 · 2026-10 P100: 등급·판본 오염 0건
+========================================================================================
+[Q02 · 2025-04 구약관 P100] 경로=analyze_target -&gt; retrieve
+  판별 결과 : 등급=P100 | 판본=v1.0 | 필터={'$and': [{'product_model': 'P100'}, {'version': 'v1.0'}]}
+  필수 항목 : ['단순 변심 반품 기한', '밀봉 포장 개봉 시 조건']
+  [필터 OFF]: [('P100', 'v1.0', 1), ('P100', 'v2.0', 1), ('P100', 'v1.0', 2), ('P100', 'v1.0', 1)]
+  [필터 ON ]: [('P100', 'v1.0', 1), ('P100', 'v1.0', 2), ('P100', 'v1.0', 1), ('P100', 'v1.0', 3)]
+✅ [통과] Q02 · 2025-04 구약관 P100: 등급·판본 오염 0건
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>[필터 OFF]</code>와 <code>[필터 ON]</code> 두 줄을 위아래로 대조해 보세요. <code>Q01</code>에서 섞여 있던 <code>('P100', 'v1.0', 1)</code>과 <code>('B200', 'v2.0', 1)</code>이 필터 ON 뒤 4건 모두 <code>('P100', 'v2.0', ...)</code>으로 깨끗이 정화되었고, <code>Q02</code>에서도 개정약관 <code>v2.0</code> 혼입이 완전히 사라져 <strong>등급·판본 오염 0건</strong>을 달성했습니다.
+      </div>
+
+      <p>
+        이어서 다중 쪽 복합 질문(<code>Q04</code>)과 월 정보가 빠져 판본을 단정할 수 없는 모호한 연도 질문(<code>2026년 P100</code>) 2종을 대조해 봅니다.
+      </p>
+      <div class="code-block-header"><span>Python · 복합 질문(Q04) 및 모호한 연도(AMBIGUOUS) 필터 OFF vs ON 비교 (셀 16)</span></div>
+      <pre data-cell="u05c012c"><code># 2) 다중 쪽 복합 질문(Q04)과 모호한 연도(AMBIGUOUS) 2종 비교
+edge_compare_cases = [
+    ("Q04 · P100 복합 질문", "P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요? 일반 생활용품 무상 품질보증 기간은 얼마인가요?"),
+    ("모호한 연도 · 2026년 P100", "2026년에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?"),
+]
+for label, q in edge_compare_cases:
+    compare_filter_effect(label, q)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012c"><code>========================================================================================
+[Q04 · P100 복합 질문] 경로=analyze_target -&gt; retrieve
+  판별 결과 : 등급=P100 | 판본=v2.0 | 필터={'$and': [{'product_model': 'P100'}, {'version': 'v2.0'}]}
+  필수 항목 : ['다회용 알루미늄 보냉백 자동 회수 지원 여부', '일반 생활용품 무상 품질보증 기간']
+  [필터 OFF]: [('P100', 'v2.0', 1), ('P100', 'v2.0', 2), ('B200', 'v2.0', 1), ('P100', 'v2.0', 1)]
+  [필터 ON ]: [('P100', 'v2.0', 1), ('P100', 'v2.0', 2), ('P100', 'v2.0', 1), ('P100', 'v2.0', 3)]
+✅ [통과] Q04 · P100 복합 질문: 등급·판본 오염 0건
+========================================================================================
+[모호한 연도 · 2026년 P100] 경로=analyze_target -&gt; retrieve
+  판별 결과 : 등급=P100 | 판본=AMBIGUOUS | 필터={'product_model': 'P100'}
+  필수 항목 : ['프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?']
+  [필터 OFF]: [('P100', 'v2.0', 1), ('B200', 'v2.0', 1), ('P100', 'v2.0', 2), ('P100', 'v1.0', 1)]
+  [필터 ON ]: [('P100', 'v2.0', 1), ('P100', 'v2.0', 2), ('P100', 'v1.0', 1), ('P100', 'v1.0', 2)]
+✅ [통과] 모호한 연도 · 2026년 P100: AMBIGUOUS 양쪽 판본 확보: {'v2.0', 'v1.0'}
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>Q04</code>에서는 <code>필수 항목</code>이 2개 하위 질문으로 깔끔히 분리되었고 <code>B200</code> 오염이 제거되었습니다. 특히 마지막 <strong>모호한 연도(<code>2026년</code>)</strong> 결과를 눈여겨보세요: 필터가 <code>{'product_model': 'P100'}</code>만 걸려 <code>B200</code>은 차단하면서도 <code>v2.0</code>과 <code>v1.0</code> 문단을 모두 확보해 12강에서 두 판본을 병기 안내할 수 있는 기반을 마련했습니다!
+      </div>
+
+      <h2>7. 직접 값을 바꿔 실험해 보기</h2>
+      <p>
+        마지막으로 질문에 <code>구약관</code>이라는 단어가 전혀 없는 <strong>"2026년 4월 주문"</strong> 질문을 넣어 시행일(<code>2026-09-01</code>) 이전 날짜만으로 자동으로 구약관(<code>v1.0</code>) 필터가 적용되는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 2026년 4월 주문 질문의 자동 구약관(v1.0) 필터 적용 실험 (셀 17)</span></div>
+      <pre data-cell="u05c014"><code># 시행일(2026-09-01) 이전인 2026년 4월 주문 질문이 자동으로 구약관(v1.0) 전용 필터로 연결되는지 확인합니다
+<span class="code-hl" data-tip="질문 본문에 `&#x27;구약관&#x27;`이나 `&#x27;v1.0&#x27;`이라는 단어가 전혀 없어도 **`&#x27;2026년 4월&#x27;` 주문 시점만으로 `target_version=&#x27;v1.0&#x27;`과 `freshmarket_p100_guide_v1.pdf` 전용 필터가 생성되는지 확인하는 테스트 입력**입니다. 단순 벡터 검색에서는 개정약관(`14일`) 청크가 섞여 오답을 유발하던 대표적 시간 경계 사례입니다.">MY_QUESTION = "2026년 4월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한은 며칠인가요?"</span>
+
+exp = target_rag_graph.invoke({
+    "question": MY_QUESTION,
+    "target_model": "",
+    "target_version": "",
+    "purchase_date": None,
+    "target_rationale": "",
+    "required_aspects": [],
+    "chroma_filter": None,
+    "retrieved_docs": [],
+    "visited_nodes": [],
+})
+print("인식 등급/판본:", exp["target_model"], "/", exp["target_version"])
+print("해석 근거     :", exp["target_rationale"])
+print("생성 필터     :", exp["chroma_filter"])
+print("검색된 문단   :", [(d.metadata["source_file"], f"{d.metadata['page_num']}쪽") for d in exp["retrieved_docs"]])
+soft_check(exp["target_model"] == "P100" and exp["target_version"] == "v1.0", "2026년 4월 주문 → P100 · v1.0", label="직접 실험")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c014"><code>인식 등급/판본: P100 / v1.0
+해석 근거     : 주문월(2026-04) &lt; 시행월(2026-09) -&gt; 구약관 v1.0 | 사용자가 2026년 4월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 기한에 대한 정보를 요청함.
+생성 필터     : {'$and': [{'product_model': 'P100'}, {'version': 'v1.0'}]}
+검색된 문단   : [('freshmarket_p100_guide_v1.pdf', '1쪽'), ('freshmarket_p100_guide_v1.pdf', '2쪽'), ('freshmarket_p100_guide_v1.pdf', '3쪽'), ('freshmarket_p100_guide_v1.pdf', '1쪽')]
+✅ [통과] 직접 실험: 2026년 4월 주문 → P100 · v1.0
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 질문에 <code>구약관</code> 표현이 전혀 없는데도 <code>주문월(2026-04) &lt; 시행월(2026-09)</code> 규칙이 작동해 <code>P100 / v1.0</code>으로 확정되었고, 검색된 4개 문단이 전부 <code>freshmarket_p100_guide_v1.pdf</code>에서만 올라온 점을 확인하세요.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — "반나절" 같은 상대 기간을 절대 날짜로 착각하거나, 월 미상 <code>2026</code>을 무조건 <code>v2.0</code>으로 단정하기</div>
+        <p>
+          <span class="hl-red"><em>"2026년에 주문한 P100 반품 기한"</em>처럼 월 정보가 빠져 있을 때 무조건 <code>v2.0</code>(14일)으로 단정하면 2026년 1~8월 주문 고객에게 잘못된 정책을 안내하게 됩니다.</span>
+          반드시 <code>AMBIGUOUS</code> 상태를 별도로 정의해 양쪽 판본을 병행 확인하도록 설계하세요.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/09_target_resolution_and_metadata.ipynb</code>의 마지막 실험 셀(셀 17)에서 <code>"2026년 8월 31일에 주문한 P100 반품 기한"</code>과 <code>"2026년 9월 1일에 주문한 P100 반품 기한"</code>을 번갈아 실행해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

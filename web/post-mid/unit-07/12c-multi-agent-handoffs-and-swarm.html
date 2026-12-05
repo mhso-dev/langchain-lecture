@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>12c. [조합 워크플로] 멀티에이전트 핸드오프와 Swarm 제어권 이양 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/12c-multi-agent-handoffs-and-swarm.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 61일차</span>
+        <span class="badge badge-time">3시간 · 12c강</span>
+        <span class="badge badge-nb">notebooks/unit-07/12c_multi_agent_handoffs_and_swarm.ipynb</span>
+      </div>
+
+      <h1>12c. [조합 워크플로] 멀티에이전트 핸드오프와 Swarm 제어권 이양</h1>
+      <p class="lesson-lead">
+        <a href="12b-parallel-and-orchestrator-workflows.html">07-12b</a>의 오케스트레이터는 워커를 골라 부르지만, 고객은 언제나 오케스트레이터(메인)와만 대화합니다.
+        콜센터는 다릅니다. "환불 전문 상담원께 연결해 드릴게요" 한마디 뒤에는 <mark class="hl-yellow">대화 상대 자체가 바뀌고, 다음 질문에도 바뀐 상담원이 직접 답하는</mark> <strong>핸드오프(Handoffs)</strong>가 일어납니다.
+        이번 강의는 추가 라이브러리 없이 <span class="hl-blue"><code>active_agent</code> 상태 + <code>Command</code> + <code>@wrap_model_call</code></span> 세 부품으로 핸드오프를 직접 만들고, <code>langgraph-swarm</code> 단축형과 서브에이전트 대비 정량 비교까지 마칩니다. 별도 DB 없이 실습합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 서브에이전트는 "뒤에서 물어보기", 핸드오프는 "전화 돌려 주기"</div>
+        <p>
+          은행 콜센터를 떠올려 보세요. <strong>서브에이전트</strong> 방식은 상담원이 "잠시만요" 하고 뒤에서 대출 담당에게 물어본 뒤, 들은 내용을 <em>자기가</em> 다시 전해 주는 구조입니다. 고객은 처음 상담원과만 이야기합니다.
+          <strong>핸드오프</strong> 방식은 "대출 담당자에게 연결해 드릴게요" 하고 <em>전화를 돌려 주는</em> 구조입니다. 그 뒤로는 대출 담당자가 직접 묻고 답하고, 다음 질문을 해도 계속 대출 담당자가 받습니다.
+        </p>
+        <p>
+          코드로 옮기면 핵심은 딱 하나입니다. <span class="hl-green">"지금 누가 고객을 맡고 있는가"를 대화 상태의 한 칸(<code>active_agent</code>)에 적어 두고, 체크포인터가 그 값을 턴이 끝나도 기억하게 하는 것</span>입니다.
+          그래서 LangChain 공식 문서가 정리한 멀티에이전트 4대 패턴(Skills · Router · Subagents · Handoffs) 중 교재에 마지막으로 남아 있던 퍼즐이 이번 강의로 채워집니다.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>패턴</th><th>교재 위치</th><th>고객이 대화하는 상대</th><th>한 줄 요약</th></tr></thead>
+          <tbody>
+            <tr><td>① Skills</td><td><a href="04-skill-progressive-disclosure-basics.html">07-04</a>~<a href="05-skill-routing-and-token-budget.html">05</a></td><td>에이전트 1명</td><td>필요한 SOP만 그때그때 읽어 온다</td></tr>
+            <tr><td>② Router</td><td>04-03 · <a href="03b-agentic-workflows-5stages-with-create-agent.html">07-03b</a> · <a href="15c-typesafe-jev-langgraph-and-agent-middleware.html">07-15c</a></td><td>분류 후 정해진 1명</td><td>질문을 보고 갈래를 한 번 고른다</td></tr>
+            <tr><td>③ Subagents</td><td><a href="11-subagent-delegation-and-context-isolation.html">07-11</a>~<a href="12b-parallel-and-orchestrator-workflows.html">12b</a></td><td><strong>항상 메인 에이전트</strong></td><td>메인이 전문가에게 일을 시키고 결과만 받아 전달</td></tr>
+            <tr><td>④ <strong>Handoffs</strong></td><td><strong>07-12c (이번 강의)</strong></td><td><strong>지금 담당자(<code>active_agent</code>)</strong></td><td>대화 주도권이 넘어가고, 다음 턴에도 바뀐 담당자가 응대</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        시나리오는 DB 없는 <strong>프레시마켓 × TossPay 고객센터</strong>입니다. 🛒 <strong>일반 주문 데스크</strong>(<code>order_desk</code>)는 주문·배송을, 💳 <strong>환불·결제 전문 데스크</strong>(<code>refund_desk</code>)는 파손 환불 심사와 TossPay 환불 일정을 맡습니다.
+        고객은 3턴 동안 ① 배송 문의 → ② 파손 환불 요청(<strong>핸드오프</strong>) → ③ 환불금 입금일 문의(<strong>환불 데스크가 계속 응대</strong>)를 이어 갑니다.
+      </p>
+
+      <h2>1. 실습 준비 — 주문 원장 2건과 데스크별 도구 3개</h2>
+      <!--nb:1:begin-->
+      <p>두 데스크에서 사용할 기본 모델을 초기화합니다.</p>
+      <div class="code-block-header"><span>Python · 공통 모델 준비 (셀 1)</span></div>
+      <pre><code>import os
+
+from langchain_lecture import load_course_env
+from langchain_openai import ChatOpenAI
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+print("기본 모델:", llm.model_name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>기본 모델: gpt-4o-mini
+</code></pre>
+      </div>
+      <div class="output-note"><p>모델 이름이 gpt-4o-mini인지 확인하세요.</p></div>
+      <!--nb:1:end-->
+      <!--nb:2:begin-->
+      <p>실습 주문 두 건을 준비하고 주문 상태를 읽는 도구를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 원장과 배송 조회 (셀 2)</span></div>
+      <pre><code>from langchain.tools import tool
+
+<span class="code-hl" data-tip="외부 DB 없이 주문 2건만 인메모리로 둡니다. 핸드오프의 제어 흐름에만 집중하기 위해서입니다.">ORDERS = {</span>
+    "ORD-2026-1001": {"item": "콜드브루 커피세트", "status": "배송완료", "paid_by": "TossPay 카드", "amount_krw": 32000},
+    "ORD-2026-1002": {"item": "유기농 샐러드 박스", "status": "배송중(내일 오전 7시 전 도착)", "paid_by": "TossPay 계좌", "amount_krw": 18900},
+}
+
+
+@tool
+def get_order_status(order_id: str) -&gt; str:
+    """주문번호로 상품명·배송 상태를 조회합니다. (🛒 주문 데스크 전용)"""
+    row = ORDERS.get(order_id)
+    return f"{order_id} · {row['item']} · {row['status']}" if row else f"{order_id}: 없는 주문번호입니다."</code></pre>
+      <p>실행을 마치면 셀 3의 ‘환불 자격·일정 조회’ 단계로 넘어가세요.</p>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>환불 자격과 처리 일정을 읽는 두 도구를 추가해 전체 도구 이름을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 자격·일정 조회 (셀 3)</span></div>
+      <pre><code>@tool
+def check_refund_eligibility(order_id: str, reason: str) -&gt; str:
+    """파손·변질 등 사유로 환불 가능 여부와 금액을 확인합니다. (💳 환불 데스크 전용)"""
+    amount = ORDERS.get(order_id, {}).get("amount_krw", 0)
+    return f"{order_id} 환불 가능: 수령 7일 이내 파손 사진 접수 시 전액 {amount:,}원 환불 (사유: {reason})"
+
+
+@tool
+def get_refund_eta(order_id: str) -&gt; str:
+    """결제수단별 환불 입금 예정일을 알려 줍니다. (💳 환불 데스크 전용)"""
+    paid_by = ORDERS.get(order_id, {}).get("paid_by", "알 수 없음")
+    return f"{order_id} 결제수단 {paid_by}: 카드는 영업일 3~5일, 계좌는 접수 즉시 환불됩니다."
+
+
+print("데스크 도구:", [t.name for t in (get_order_status, check_refund_eligibility, get_refund_eta)])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>데스크 도구: ['get_order_status', 'check_refund_eligibility', 'get_refund_eta']
+</code></pre>
+      </div>
+      <div class="output-note"><p>주문 상태 조회 하나와 환불 관련 조회 두 개가 있습니다. 어떤 데스크에 필요한지 구분해 보세요.</p></div>
+      <!--nb:3:end-->
+      <p>
+        도구에는 담당 데스크를 적어 두었습니다. 핸드오프의 핵심 효과 중 하나가 <span class="hl-green">"데스크마다 보이는 도구 서랍이 다르다"</span>는 것이기 때문입니다. 환불 데스크로 넘어간 뒤에는 <code>get_order_status</code>가 모델에게 아예 보이지 않습니다.
+      </p>
+
+      <h2>2. 핸드오프 코어 패턴 — 상태 한 칸(<code>active_agent</code>)이 담당자를 바꾼다</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>부품</th><th>하는 일</th><th>복습</th></tr></thead>
+          <tbody>
+            <tr><td><code>HandoffState(AgentState)</code> + <code>active_agent</code></td><td>"지금 담당 데스크"를 대화 상태에 한 칸 저장</td><td><code>AgentState</code> 확장</td></tr>
+            <tr><td>넘기기 도구 → <code>Command(update={...})</code></td><td>도구가 답 대신 <strong>상태를 바꾸라는 명령</strong>을 돌려줌</td><td><a href="13-read-write-separation-and-hitl-interrupt.html">07-13</a> <code>Command(resume=...)</code>와 같은 클래스</td></tr>
+            <tr><td><code>@wrap_model_call</code> 라우터</td><td>매 모델 호출 직전 <code>active_agent</code>를 읽어 프롬프트·도구를 갈아 끼움</td><td><a href="03b-agentic-workflows-5stages-with-create-agent.html">07-03b</a> 🗺️ 훅 지도 ③</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        담당자가 바뀌어도 에이전트 그래프는 <strong>1개</strong>입니다. 바뀌는 것은 "지금 어떤 명찰(시스템 프롬프트)과 어떤 도구 서랍을 쓰는가"뿐입니다. 먼저 상태 칸과 넘기기 도구부터 만듭니다.
+      </p>
+      <!--nb:4:begin-->
+      <p>데스크 이름과 표시명을 정하고 상태에 현재 담당자를 저장할 필드를 추가합니다.</p>
+      <div class="code-block-header"><span>Python · 현재 담당자 상태 정의 (셀 4)</span></div>
+      <pre><code>from typing import NotRequired
+
+from langchain.agents import AgentState
+from langchain.messages import ToolMessage
+from langchain.tools import ToolRuntime
+from langgraph.types import Command
+
+DESK_LABELS = {"order_desk": "🛒 일반 주문 데스크", "refund_desk": "💳 환불·결제 전문 데스크"}
+
+
+class HandoffState(AgentState):
+    <span class="code-hl" data-tip="기본 `AgentState`(messages 등)에 &#x27;지금 담당 데스크&#x27; 한 칸을 추가합니다. `NotRequired`라서 첫 턴처럼 값이 없어도 오류가 나지 않습니다.">active_agent: NotRequired[str]  # 지금 담당 데스크 (값이 없으면 order_desk)</span></code></pre>
+      <p>실행을 마치면 셀 5의 ‘데스크 인계 도구 공장’ 단계로 넘어가세요.</p>
+      <!--nb:4:end-->
+
+      <!--nb:5:begin-->
+      <p>담당자 변경과 도구 응답 메시지를 함께 기록하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 데스크 인계 도구 공장 (셀 5)</span></div>
+      <pre><code>def make_transfer_tool(target: str, description: str):
+    """target 데스크로 대화 주도권을 넘기는 도구를 만듭니다."""
+
+    @tool(f"transfer_to_{target}", description=description)
+    <span class="code-hl" data-tip="`runtime: ToolRuntime` 인자는 LangChain이 실행 시점에 몰래 채워 주는 주입 인자입니다. 모델에게 보이는 인자는 `reason` 하나뿐입니다.">def transfer(reason: str, runtime: ToolRuntime) -&gt; Command:</span>
+        note = f"[핸드오프] 지금부터 {DESK_LABELS[target]}가 고객을 직접 응대합니다. 사유: {reason}"
+        <span class="code-hl" data-tip="모델의 도구 호출(`AIMessage.tool_calls`)에는 반드시 같은 `tool_call_id`의 `ToolMessage` 짝이 있어야 합니다. 짝이 없으면 다음 모델 호출에서 OpenAI가 400 오류를 냅니다.">reply = ToolMessage(content=note, tool_call_id=runtime.tool_call_id, name=f"transfer_to_{target}")</span>
+        <span class="code-hl" data-tip="도구가 문자열 대신 `Command`를 돌려주면 그래프 상태를 직접 고칩니다. 담당 데스크 교체와 짝 메시지 추가가 한 번에 일어납니다.">return Command(update={"active_agent": target, "messages": [reply]})</span>
+
+    return transfer</code></pre>
+      <p>실행을 마치면 셀 6의 ‘양방향 인계 도구 생성’ 단계로 넘어가세요.</p>
+      <!--nb:5:end-->
+
+      <!--nb:6:begin-->
+      <p>목적지를 바꾸어 인계 도구 두 개를 만들고 모델이 채워야 할 인자를 조사합니다.</p>
+      <div class="code-block-header"><span>Python · 양방향 인계 도구 생성 (셀 6)</span></div>
+      <pre><code>to_refund_desk = make_transfer_tool("refund_desk", "환불·결제·파손 요청을 환불·결제 전문 데스크로 넘깁니다.")
+to_order_desk = make_transfer_tool("order_desk", "환불과 무관한 주문·배송 문의를 일반 주문 데스크로 되돌립니다.")
+print("넘기기 도구:", to_refund_desk.name, "/", to_order_desk.name)
+print("모델에게 보이는 인자:", list(to_refund_desk.args))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>넘기기 도구: transfer_to_refund_desk / transfer_to_order_desk
+모델에게 보이는 인자: ['reason']
+</code></pre>
+      </div>
+      <div class="output-note"><p>이름에는 목적지가 들어 있고 모델이 채우는 인자는 reason 하나입니다. 실행 정보는 ToolRuntime이 공급합니다.</p><p>도구 함수에는 <code>reason</code>과 <code>runtime</code> 두 인자가 있지만, 모델에게 보이는 인자는 <code>['reason']</code> 하나입니다. <span class="hl-blue"><code>runtime: ToolRuntime</code>은 LangChain이 실행 순간에 채워 주는 주입 인자</span>라서, 모델은 "넘기는 이유"만 쓰면 되고 <code>tool_call_id</code>는 런타임에서 꺼내 씁니다.</p></div>
+      <!--nb:6:end-->
+      
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>Command</code>만 돌려주고 <code>ToolMessage</code> 짝을 빠뜨리기</div>
+        <p>
+          도구가 문자열을 돌려주면 <code>ToolNode</code>가 알아서 <code>ToolMessage</code>를 만들어 주지만, <code>Command</code>를 돌려주면 <span class="hl-red">짝 메시지를 우리가 직접 <code>messages</code>에 넣어야 합니다.</span>
+          빠뜨리면 다음 모델 호출에서 "<code>tool_calls</code>에 대응하는 tool 메시지가 없다"는 400 오류가 납니다. <code>tool_call_id=runtime.tool_call_id</code>로 id를 맞추고, 사후 감사를 위해 <code>name=</code>까지 적어 두세요.
+        </p>
+      </div>
+
+      <p>
+        이제 데스크별 설정표와 라우터를 만듭니다. <a href="03b-agentic-workflows-5stages-with-create-agent.html">07-03b</a>에서 질문 키워드로 모델·프롬프트를 바꿨던 <code>request.override(...)</code>를 그대로 쓰되, 이번에는 기준이 <strong>상태의 <code>active_agent</code> 값</strong>입니다.
+      </p>
+      <!--nb:7:begin-->
+      <p>주문과 환불 데스크가 사용할 도구와 역할 설명을 각각 등록합니다.</p>
+      <div class="code-block-header"><span>Python · 데스크별 도구·지시문 (셀 7)</span></div>
+      <pre><code>from langchain.agents.middleware import wrap_model_call
+
+DESKS = {
+    "order_desk": {
+        "prompt": "너는 프레시마켓 일반 주문 데스크 상담원이다. 주문·배송 조회만 직접 답한다. "
+        "환불·결제·파손 요청은 직접 답하지 말고 반드시 transfer_to_refund_desk로 넘긴다.",
+        "tools": [get_order_status, to_refund_desk],
+    },
+    "refund_desk": {
+        "prompt": "너는 프레시마켓 환불·결제 전문 데스크 상담원이다. 대화 끝이 [핸드오프] 결과라면 연결 안내로 끝내지 말고, "
+        "직전 고객 요청을 check_refund_eligibility 또는 get_refund_eta로 바로 확인해 2문장 이내로 답한다. "
+        "환불과 무관한 주문·배송 문의는 transfer_to_order_desk로 되돌린다.",
+        "tools": [check_refund_eligibility, get_refund_eta, to_order_desk],
+    },
+}</code></pre>
+      <p>실행을 마치면 셀 8의 ‘담당자별 모델 호출 구성’ 단계로 넘어가세요.</p>
+      <!--nb:7:end-->
+
+      <!--nb:8:begin-->
+      <p>현재 담당자를 읽어 해당 데스크의 도구와 지시문만 모델에 전달하도록 합니다.</p>
+      <div class="code-block-header"><span>Python · 담당자별 모델 호출 구성 (셀 8)</span></div>
+      <pre><code><span class="code-hl" data-tip="`state_schema=`로 미들웨어가 쓰는 상태 칸(`active_agent`)을 에이전트 상태에 등록합니다. `create_agent(state_schema=...)`를 따로 줄 필요가 없습니다.">@wrap_model_call(state_schema=HandoffState)  # 🗺️ 훅 지도 ③ + 상태 칸 등록</span>
+def desk_router(request, handler):
+    """매 모델 호출 직전: active_agent를 읽어 그 데스크의 명찰(프롬프트)과 도구 서랍으로 바꿉니다."""
+    <span class="code-hl" data-tip="매 모델 호출 직전에 상태에서 현재 담당 데스크를 읽습니다. 핸드오프 도구가 값을 바꾸면 바로 다음 모델 호출부터 적용됩니다.">desk = request.state.get("active_agent", "order_desk")</span>
+    cfg = DESKS[desk]
+    <span class="code-hl" data-tip="원래 요청서는 그대로 두고 프롬프트와 도구만 바꾼 새 요청서로 모델을 부릅니다. 환불 데스크일 때는 `get_order_status`가 아예 보이지 않습니다.">return handler(request.override(system_prompt=cfg["prompt"], tools=cfg["tools"]))</span>
+
+
+for name, cfg in DESKS.items():
+    print(f"{DESK_LABELS[name]} 도구 서랍:", [t.name for t in cfg["tools"]])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>🛒 일반 주문 데스크 도구 서랍: ['get_order_status', 'transfer_to_refund_desk']
+💳 환불·결제 전문 데스크 도구 서랍: ['check_refund_eligibility', 'get_refund_eta', 'transfer_to_order_desk']
+</code></pre>
+      </div>
+      <div class="output-note"><p>주문 데스크에는 배송 조회와 인계 도구, 환불 데스크에는 환불 조회 두 개와 복귀 도구가 보입니다.</p></div>
+      <!--nb:8:end-->
+      <!--nb:9:begin-->
+      <p>두 데스크의 도구를 하나의 에이전트에 등록하고 라우터와 대화 저장소를 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 체크포인터를 갖춘 상담 그래프 (셀 9)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
+
+<span class="code-hl" data-tip="에이전트에는 도구 5개를 모두 등록합니다(실행 가능 목록). 모델에게 &#x27;보여 줄&#x27; 도구는 라우터가 데스크마다 골라 줍니다.">ALL_TOOLS = [get_order_status, check_refund_eligibility, get_refund_eta, to_refund_desk, to_order_desk]</span>
+<span class="code-hl" data-tip="체크포인터가 있어야 `active_agent` 값이 턴이 끝나도 저장됩니다. 없으면 매 턴 주문 데스크로 돌아갑니다.">desk_agent = create_agent(llm, tools=ALL_TOOLS, middleware=[desk_router], checkpointer=InMemorySaver())</span></code></pre>
+      <p>실행을 마치면 셀 10의 ‘한 턴 실행 도우미’ 단계로 넘어가세요.</p>
+      <!--nb:9:end-->
+
+      <!--nb:10:begin-->
+      <p>질문 전후의 담당자, 호출 도구, 응답을 기록하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 한 턴 실행 도우미 (셀 10)</span></div>
+      <pre><code>def run_turn(agent, text: str, thread_id: str) -&gt; dict:
+    """한 턴을 실행하고 [담당 전 → 담당 후] · 호출한 도구 · 최종 답변을 출력합니다."""
+    cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 12}
+    saved = agent.get_state(cfg).values
+    before, n_old = saved.get("active_agent", "order_desk"), len(saved.get("messages", []))
+    result = agent.invoke({"messages": [{"role": "user", "content": text}]}, cfg)
+    after = result.get("active_agent", "order_desk")
+    tools_called = [c["name"] for m in result["messages"][n_old:] if m.type == "ai" for c in m.tool_calls]
+    print(f"👤 {text}")
+    print(f"   담당: {DESK_LABELS[before]} → {DESK_LABELS[after]} | 호출 도구: {tools_called}")
+    print(f"   💬 {result['messages'][-1].content}\n")
+    return {"before": before, "after": after, "tools": tools_called}
+
+
+print("핸드오프 에이전트 준비 완료 (그래프 1개 · 데스크 2개 · 체크포인터 1개)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>핸드오프 에이전트 준비 완료 (그래프 1개 · 데스크 2개 · 체크포인터 1개)
+</code></pre>
+      </div>
+      <div class="output-note"><p>그래프와 체크포인터는 한 개씩입니다. 이후 같은 대화에서 두 데스크 사이의 담당자 변경을 기록합니다.</p></div>
+      <!--nb:10:end-->
+      <p>
+        준비가 끝났습니다. 같은 <code>thread_id="cust-001"</code>로 3턴을 실행하고, 턴마다 <strong>담당 전 → 담당 후</strong>와 호출한 도구를 출력합니다.
+      </p>
+      <!--nb:11:begin-->
+      <p>세 질문을 준비하고 첫 배송 문의를 주문 데스크에 전달합니다.</p>
+      <div class="code-block-header"><span>Python · 첫 턴 배송 조회 (셀 11)</span></div>
+      <pre><code>from langchain_lecture import soft_check
+
+TURNS = [
+    "주문 ORD-2026-1002 지금 어디쯤 오고 있나요?",
+    "어제 받은 ORD-2026-1001 커피세트가 깨져서 왔어요. 환불받고 싶어요.",
+    "TossPay 카드로 결제했는데 환불금은 언제 들어와요?",
+]
+<span class="code-hl" data-tip="세 턴 모두 같은 `thread_id`를 씁니다. 그래서 턴 3은 턴 2에서 바뀐 담당 데스크(체크포인터에 저장된 값)에서 시작합니다.">log = [run_turn(desk_agent, TURNS[0], thread_id="cust-001")]</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>👤 주문 ORD-2026-1002 지금 어디쯤 오고 있나요?
+   담당: 🛒 일반 주문 데스크 → 🛒 일반 주문 데스크 | 호출 도구: ['get_order_status']
+   💬 주문 번호 ORD-2026-1002의 상품은 유기농 샐러드 박스이며, 현재 배송 중입니다. 내일 오전 7시 전까지 도착할 예정입니다.
+
+</code></pre>
+      </div>
+      <div class="output-note"><p>담당자가 일반 주문 데스크로 유지되며 호출한 도구는 get_order_status입니다.</p></div>
+      <!--nb:11:end-->
+
+      <!--nb:12:begin-->
+      <p>같은 대화에서 파손과 환불을 문의하고 호출 기록을 추가합니다.</p>
+      <div class="code-block-header"><span>Python · 두 번째 턴 환불 인계 (셀 12)</span></div>
+      <pre><code>log.append(run_turn(desk_agent, TURNS[1], thread_id="cust-001"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>👤 어제 받은 ORD-2026-1001 커피세트가 깨져서 왔어요. 환불받고 싶어요.
+   담당: 🛒 일반 주문 데스크 → 💳 환불·결제 전문 데스크 | 호출 도구: ['transfer_to_refund_desk', 'check_refund_eligibility']
+   💬 주문 번호 ORD-2026-1001은 파손으로 인해 환불이 가능합니다. 수령 후 7일 이내에 파손 사진을 접수하시면 전액 32,000원이 환불됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note"><p>transfer_to_refund_desk 다음에 check_refund_eligibility가 보이고 환불 데스크가 답합니다.</p></div>
+      <!--nb:12:end-->
+
+      <!--nb:13:begin-->
+      <p>같은 대화에서 결제수단에 따른 환불 일정을 질문합니다.</p>
+      <div class="code-block-header"><span>Python · 세 번째 턴 담당자 유지 (셀 13)</span></div>
+      <pre><code>log.append(run_turn(desk_agent, TURNS[2], thread_id="cust-001"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>👤 TossPay 카드로 결제했는데 환불금은 언제 들어와요?
+   담당: 💳 환불·결제 전문 데스크 → 💳 환불·결제 전문 데스크 | 호출 도구: ['get_refund_eta']
+   💬 TossPay 카드로 결제하신 환불금은 영업일 기준으로 3~5일 이내에 카드로 입금됩니다. 계좌 환불은 접수 즉시 진행됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note"><p>이 턴은 이미 환불 데스크에서 시작합니다. 다시 인계하지 않고 get_refund_eta를 호출합니다.</p></div>
+      <!--nb:13:end-->
+
+      <!--nb:14:begin-->
+      <p>저장한 세 턴의 담당자와 호출 기록을 기대한 흐름에 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 턴별 인계 조건 검산 (셀 14)</span></div>
+      <pre><code>checks = [
+    soft_check(log[0]["after"] == "order_desk", "턴 1은 주문 데스크가 직접 처리", label="턴 1"),
+    soft_check("transfer_to_refund_desk" in log[1]["tools"] and log[1]["after"] == "refund_desk", "턴 2에 환불 데스크로 핸드오프", label="턴 2"),
+    soft_check(
+        log[2]["before"] == "refund_desk" and not any(t.startswith("transfer_to_") for t in log[2]["tools"]),
+        "턴 3은 넘기기 없이 환불 데스크가 바로 응대",
+        label="턴 3",
+    ),
+]
+print(f"3턴 시나리오 점검: {sum(checks)}/{len(checks)} 통과")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 턴 1: 턴 1은 주문 데스크가 직접 처리
+✅ [통과] 턴 2: 턴 2에 환불 데스크로 핸드오프
+✅ [통과] 턴 3: 턴 3은 넘기기 없이 환불 데스크가 바로 응대
+3턴 시나리오 점검: 3/3 통과
+</code></pre>
+      </div>
+      <div class="output-note"><p>3/3은 직접 처리, 환불 인계, 인계 없는 후속 응대가 모두 관찰됐다는 뜻입니다.</p><p>턴 1은 주문 데스크가 <code>get_order_status</code>로 직접 답했습니다. 턴 2에서 주문 데스크가 <code>transfer_to_refund_desk</code>를 부르자 <span class="hl-yellow">같은 턴 안에서 바로 환불 데스크의 프롬프트·도구로 바뀌어 <code>check_refund_eligibility</code>까지 이어졌습니다.</span>
+        가장 중요한 것은 턴 3입니다. 담당이 <strong>💳 환불·결제 전문 데스크에서 시작</strong>했고, 넘기기 없이 <code>get_refund_eta</code>로 바로 답했습니다. 체크포인터가 <code>active_agent</code>를 기억했다는 증거입니다.</p></div>
+      <!--nb:14:end-->
+      
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 입력 (같은 thread_id의 3턴)</div>
+          <div class="io-panel-body">
+            <ol>
+              <li>"주문 ORD-2026-1002 지금 어디쯤 오고 있나요?"</li>
+              <li>"어제 받은 ORD-2026-1001 커피세트가 깨져서 왔어요. 환불받고 싶어요."</li>
+              <li>"TossPay 카드로 결제했는데 환불금은 언제 들어와요?"</li>
+            </ol>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 출력 (담당 데스크 흐름)</div>
+          <div class="io-panel-body">
+            <ol>
+              <li>🛒 주문 데스크 → 🛒 주문 데스크 (<code>get_order_status</code>)</li>
+              <li>🛒 주문 데스크 → 💳 환불 데스크 (<code>transfer_to_refund_desk</code> → <code>check_refund_eligibility</code>)</li>
+              <li>💳 환불 데스크 → 💳 환불 데스크 (<code>get_refund_eta</code>, 넘기기 0회)</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <h3>컴파일 성공 ≠ 핸드오프 성공 — 증거 3가지</h3>
+      <p>
+        그래프가 오류 없이 돌았다고 핸드오프가 제대로 된 것은 아닙니다. <span class="hl-green">대화 기록과 체크포인터 상태에서 ① 짝 맞춤 ② 기억 ③ 도구 서랍 격리를 직접 확인</span>합니다. <code>get_state</code>는 모델을 다시 부르지 않으므로 비용 0원입니다.
+      </p>
+      <!--nb:15:begin-->
+      <p>저장된 인계 호출 ID를 ToolMessage의 호출 ID 집합에서 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 호출과 도구 응답 짝 확인 (셀 15)</span></div>
+      <pre><code><span class="code-hl" data-tip="`get_state`는 모델을 다시 부르지 않고 체크포인터에 저장된 마지막 상태만 읽습니다. 비용 0원으로 사후 감사를 할 수 있습니다.">saved = desk_agent.get_state({"configurable": {"thread_id": "cust-001"}}).values</span>
+msgs = saved["messages"]
+
+# ① 넘기기 호출(AIMessage.tool_calls)마다 같은 id의 ToolMessage가 있는가
+transfer_ids = [c["id"] for m in msgs if m.type == "ai" for c in m.tool_calls if c["name"].startswith("transfer_to_")]
+paired_ids = {m.tool_call_id for m in msgs if m.type == "tool"}
+print("① 넘기기 호출 id:", transfer_ids, "→ 모두 짝 있음:", all(i in paired_ids for i in transfer_ids))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>① 넘기기 호출 id: ['call_0CZ8WrwF7j7Y6xBxgst1gqcJ'] → 모두 짝 있음: True
+</code></pre>
+      </div>
+      <div class="output-note"><p>ID 문자열은 실행마다 달라집니다. 모두 짝 있음이 True인지 보세요.</p></div>
+      <!--nb:15:end-->
+
+      <!--nb:16:begin-->
+      <p>대화 체크포인트에 남아 있는 현재 담당자 값을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 저장된 담당자 확인 (셀 16)</span></div>
+      <pre><code># ② 체크포인터에 저장된 현재 담당 데스크
+print("② 저장된 active_agent:", saved.get("active_agent"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>② 저장된 active_agent: refund_desk
+</code></pre>
+      </div>
+      <div class="output-note"><p>refund_desk가 다음 요청을 이어받을 데스크입니다.</p></div>
+      <!--nb:16:end-->
+
+      <!--nb:17:begin-->
+      <p>인계 이후의 호출 이름과 환불 데스크가 가진 도구 목록의 차이를 구합니다.</p>
+      <div class="code-block-header"><span>Python · 인계 뒤 도구 범위 검사 (셀 17)</span></div>
+      <pre><code># ③ 첫 핸드오프 이후 호출한 도구가 모두 환불 데스크 서랍 안에 있는가
+first = next((i for i, m in enumerate(msgs) if m.type == "tool" and m.name == "transfer_to_refund_desk"), len(msgs))
+after_tools = [c["name"] for m in msgs[first:] if m.type == "ai" for c in m.tool_calls]
+refund_drawer = {t.name for t in DESKS["refund_desk"]["tools"]}
+print("③ 핸드오프 이후 도구:", after_tools, "→ 서랍 밖 호출:", [t for t in after_tools if t not in refund_drawer])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>③ 핸드오프 이후 도구: ['check_refund_eligibility', 'get_refund_eta'] → 서랍 밖 호출: []
+</code></pre>
+      </div>
+      <div class="output-note"><p>서랍 밖 호출이 빈 목록이므로 인계 뒤에는 환불 데스크의 도구만 호출됐습니다.</p></div>
+      <!--nb:17:end-->
+
+      <!--nb:18:begin-->
+      <p>호출 ID, 저장된 담당자, 도구 범위에 관한 조건을 각각 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 세 인계 증거 검산 (셀 18)</span></div>
+      <pre><code>evidence = [
+    soft_check(bool(transfer_ids) and all(i in paired_ids for i in transfer_ids), "넘기기 호출과 ToolMessage가 짝을 이룸", label="증거 ①"),
+    soft_check(saved.get("active_agent") == "refund_desk", "체크포인터가 환불 데스크를 기억", label="증거 ②"),
+    soft_check(bool(after_tools) and all(t in refund_drawer for t in after_tools), "핸드오프 뒤 주문 데스크 도구 호출 0건", label="증거 ③"),
+]
+print(f"핸드오프 증거: {sum(evidence)}/{len(evidence)}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 증거 ①: 넘기기 호출과 ToolMessage가 짝을 이룸
+✅ [통과] 증거 ②: 체크포인터가 환불 데스크를 기억
+✅ [통과] 증거 ③: 핸드오프 뒤 주문 데스크 도구 호출 0건
+핸드오프 증거: 3/3
+</code></pre>
+      </div>
+      <div class="output-note"><p>3/3 중 어느 검사가 실패하는지 보면 인계 기록과 실제 권한 중 점검할 곳을 좁힐 수 있습니다.</p><p>넘기기 호출 id와 같은 id의 <code>ToolMessage</code>가 있고(①), 체크포인터에는 <code>refund_desk</code>가 저장되어 있으며(②), 핸드오프 이후 호출된 도구는 모두 환불 데스크 서랍 안에 있습니다(③).
+        ③은 "환불 담당은 배송 조회 도구를 만질 수 없다" 같은 <strong>권한 분리</strong>를 증명하는 데도 그대로 쓰입니다.</p></div>
+      <!--nb:18:end-->
+      
+
+      <h2>3. <code>langgraph-swarm</code> 단축형 — 같은 3턴을 20줄로</h2>
+      <p>
+        원리를 이해했다면 같은 구조를 미리 포장한 유틸리티를 쓸 수 있습니다. <span class="hl-blue"><code>create_handoff_tool(agent_name=...)</code></span>은 <code>transfer_to_&lt;이름&gt;</code> 도구를 만들고, <span class="hl-blue"><code>create_swarm([...], default_active_agent=...)</code></span>은 에이전트들을 묶어 <code>active_agent</code>로 담당자를 고르는 그래프 <strong>빌더</strong>를 돌려줍니다.
+      </p>
+      <!--nb:19:begin-->
+      <p>인계 도구를 생성하고 주문·환불 에이전트를 하나의 Swarm으로 묶습니다.</p>
+      <div class="code-block-header"><span>Python · Swarm에 두 담당자 등록 (셀 19)</span></div>
+      <pre><code>from langgraph_swarm import create_handoff_tool, create_swarm
+
+to_refund_agent = create_handoff_tool(agent_name="refund_agent", description="환불·결제·파손 요청이면 환불 데스크로 넘긴다")
+to_order_agent = create_handoff_tool(agent_name="order_agent", description="주문·배송 문의면 주문 데스크로 되돌린다")
+
+order_agent = create_agent(
+    llm,
+    name="order_agent",  # ⚠️ swarm은 이 이름으로 담당자를 찾습니다
+    tools=[get_order_status, to_refund_agent],
+    system_prompt="너는 프레시마켓 일반 주문 데스크다. 주문·배송만 답하고 환불·결제·파손은 반드시 환불 데스크로 넘겨라.",
+)
+refund_agent = create_agent(
+    llm,
+    name="refund_agent",
+    tools=[check_refund_eligibility, get_refund_eta, to_order_agent],
+    system_prompt="너는 프레시마켓 환불·결제 전문 데스크다. 도구로 확인한 사실만 2문장 이내로 답하라.",
+)
+<span class="code-hl" data-tip="`create_swarm`은 컴파일 전 빌더(`StateGraph`)를 돌려줍니다. 담당자를 기억하려면 `.compile(checkpointer=...)`에 체크포인터를 꼭 넣어야 합니다.">swarm_app = create_swarm([order_agent, refund_agent], default_active_agent="order_agent").compile(</span>
+    checkpointer=InMemorySaver()
+)
+print("자동 생성된 넘기기 도구:", to_refund_agent.name, "/", to_order_agent.name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>자동 생성된 넘기기 도구: transfer_to_refund_agent / transfer_to_order_agent
+</code></pre>
+      </div>
+      <div class="output-note"><p>transfer_to_refund_agent와 transfer_to_order_agent의 목적지가 각각 상대 에이전트 이름과 일치합니다.</p></div>
+      <!--nb:19:end-->
+      <!--nb:20:begin-->
+      <p>같은 세 질문을 Swarm에 보내고 매 턴이 끝날 때 담당자 값을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · Swarm에서 대화 재현 (셀 20)</span></div>
+      <pre><code>swarm_cfg = {"configurable": {"thread_id": "swarm-001"}, "recursion_limit": 12}
+for text in TURNS:
+    out = swarm_app.invoke({"messages": [{"role": "user", "content": text}]}, swarm_cfg)
+    <span class="code-hl" data-tip="swarm은 핸드오프가 한 번도 없으면 `active_agent`를 비워 둡니다(`None` = 기본 담당자가 응대). 첫 핸드오프 뒤부터 값이 채워집니다.">print(f"[active_agent={out.get('active_agent')}] 👤 {text}")</span>
+    print(f"   💬 {out['messages'][-1].content}\n")
+
+kept = soft_check(out.get("active_agent") == "refund_agent", "3턴째에도 담당이 refund_agent로 유지", label="swarm")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[active_agent=None] 👤 주문 ORD-2026-1002 지금 어디쯤 오고 있나요?
+   💬 주문 번호 ORD-2026-1002의 상품은 유기농 샐러드 박스이며, 현재 배송 중입니다. 내일 오전 7시 전까지 도착할 예정입니다.
+
+[active_agent=refund_agent] 👤 어제 받은 ORD-2026-1001 커피세트가 깨져서 왔어요. 환불받고 싶어요.
+   💬 주문 번호 ORD-2026-1001은 파손으로 인해 환불이 가능합니다. 수령 후 7일 이내에 파손 사진을 접수하시면 전액 32,000원이 환불됩니다.
+
+[active_agent=refund_agent] 👤 TossPay 카드로 결제했는데 환불금은 언제 들어와요?
+   💬 TossPay 카드로 결제하신 환불금은 영업일 기준으로 3~5일 이내에 카드로 입금됩니다. 계좌 환불은 접수 즉시 진행됩니다.
+
+✅ [통과] swarm: 3턴째에도 담당이 refund_agent로 유지
+</code></pre>
+      </div>
+      <div class="output-note"><p>턴 1은 <code>active_agent=None</code>입니다. swarm은 핸드오프가 한 번도 없으면 값을 비워 두고 기본 담당자(<code>order_agent</code>)가 응대합니다. 턴 2에서 <code>refund_agent</code>로 바뀐 뒤 턴 3까지 유지되었습니다. 1장 코어 패턴과 같은 결과를 훨씬 짧은 코드로 얻었습니다.</p></div>
+      <!--nb:20:end-->
+      
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>name=</code> 누락 · <code>compile()</code> 깜빡 · 체크포인터 없이 실행</div>
+        <p>
+          <span class="hl-red">swarm에 넣는 에이전트는 모두 <code>create_agent(..., name="order_agent")</code>처럼 이름이 있어야 합니다.</span> 핸드오프 도구의 <code>agent_name</code>과 이 이름이 정확히 같아야 담당자를 찾습니다.
+          또 <code>create_swarm</code>은 컴파일 전 빌더를 돌려주므로 <code>.compile(checkpointer=InMemorySaver())</code>를 직접 불러야 하고, 체크포인터를 빼면 매 턴 기본 담당자로 돌아갑니다.
+          참고로 <code>langgraph-swarm</code>은 0.1.0(2025-12)에서 업데이트가 멈춘 얇은 유틸리티입니다. 그래서 교재는 원리를 1장 코어 패턴으로 가르치고 swarm은 단축형으로만 다룹니다.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>비교</th><th>1장 코어 패턴</th><th>2장 <code>create_swarm</code></th></tr></thead>
+          <tbody>
+            <tr><td>에이전트 구성</td><td>그래프 1개 + 데스크 설정표</td><td>에이전트 그래프 여러 개를 묶음</td></tr>
+            <tr><td>담당 교체 방식</td><td><code>@wrap_model_call</code>이 프롬프트·도구 교체</td><td>swarm 라우터가 <code>active_agent</code> 서브그래프로 이동</td></tr>
+            <tr><td>장점</td><td>동작이 전부 눈에 보임 · 추가 패키지 0</td><td>코드가 짧음</td></tr>
+            <tr><td>주의</td><td>직접 짤 코드가 조금 많음</td><td>업데이트가 멈춘 유틸리티 · <code>name=</code> 누락 시 실패</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>4. Subagent vs Handoff 정량 비교와 무한 핑퐁 방어</h2>
+      <p>
+        같은 3턴을 <a href="11-subagent-delegation-and-context-isolation.html">07-11</a>처럼 메인 상담원이 환불 전문가를 <code>@tool</code>로 부르는 <strong>서브에이전트 구조</strong>로도 실행해, <span class="hl-green">턴마다 누가 고객에게 답했는지 · 모델 호출 횟수 · 입력 토큰</span>을 나란히 셉니다.
+        서브에이전트 내부 호출은 메인의 메시지 목록에 보이지 않으므로, <code>config["callbacks"]</code>로 넣은 콜백 측정기가 숨은 호출까지 셉니다.
+      </p>
+      <!--nb:21:begin-->
+      <p>전문 에이전트와 그에게 질문을 보내는 위임 도구를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 전문가를 도구로 감싸기 (셀 21)</span></div>
+      <pre><code>refund_specialist = create_agent(
+    llm,
+    tools=[check_refund_eligibility, get_refund_eta],
+    system_prompt="너는 환불·결제 전문가다. 도구로 확인한 사실만 2문장 이내로 보고하라.",
+)
+
+
+@tool
+<span class="code-hl" data-tip="서브에이전트는 메인이 넘겨준 질문 한 줄만 받습니다(컨텍스트 격리). 결과는 다시 메인이 받아 고객에게 &#x27;중계&#x27;합니다.">def ask_refund_specialist(question: str) -&gt; str:</span>
+    """환불·결제·파손 질문을 환불 전문 서브에이전트에게 맡기고 보고를 받아 옵니다. 주문번호를 꼭 포함하세요."""
+    out = refund_specialist.invoke({"messages": [{"role": "user", "content": question}]})
+    return out["messages"][-1].content</code></pre>
+      <p>실행을 마치면 셀 22의 ‘메인이 답변하는 비교군’ 단계로 넘어가세요.</p>
+      <!--nb:21:end-->
+
+      <!--nb:22:begin-->
+      <p>환불 위임 도구를 메인 상담원에 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 메인이 답변하는 비교군 (셀 22)</span></div>
+      <pre><code>main_agent = create_agent(
+    llm,
+    tools=[get_order_status, ask_refund_specialist],
+    system_prompt="너는 프레시마켓 고객센터 메인 상담원이다. 주문·배송은 직접 조회하고, "
+    "환불·결제 질문은 ask_refund_specialist에 맡긴 뒤 그 결과를 고객에게 전달하라.",
+    checkpointer=InMemorySaver(),
+)
+print("서브에이전트 구조: 고객 ↔ 메인 상담원 ↔ (뒤에서) 환불 전문가")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 22 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>서브에이전트 구조: 고객 ↔ 메인 상담원 ↔ (뒤에서) 환불 전문가
+</code></pre>
+      </div>
+      <div class="output-note"><p>이 구조에서는 환불 전문가가 결과를 돌려주고 고객과 직접 대화하는 주체는 메인 상담원입니다.</p></div>
+      <!--nb:22:end-->
+      <!--nb:23:begin-->
+      <p>모델 호출 때마다 횟수와 입력 사용량을 집계하는 콜백을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 호출 수·입력 토큰 계측기 (셀 23)</span></div>
+      <pre><code>from langchain_core.callbacks import BaseCallbackHandler
+
+
+class CallMeter(BaseCallbackHandler):
+    """모델 호출 횟수와 입력 토큰을 셉니다 (도구 안에서 부른 서브에이전트 호출까지 포함)."""
+
+    def __init__(self):
+        self.calls, self.input_tokens = 0, 0
+
+    def on_llm_end(self, response, **kwargs):
+        self.calls += 1
+        usage = response.generations[0][0].message.usage_metadata or {}
+        self.input_tokens += usage.get("input_tokens", 0)</code></pre>
+      <p>실행을 마치면 셀 24의 ‘턴별 측정 도우미’ 단계로 넘어가세요.</p>
+      <!--nb:23:end-->
+
+      <!--nb:24:begin-->
+      <p>각 질문에서 관측한 응답 주체, 호출 수, 입력 토큰을 행 단위로 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 턴별 측정 도우미 (셀 24)</span></div>
+      <pre><code>def measure(agent, thread_id: str, speaker) -&gt; list[dict]:
+    """TURNS 3턴을 실행하며 턴별 응답 주체 · 모델 호출 수 · 입력 토큰을 기록합니다."""
+    rows = []
+    for n, text in enumerate(TURNS, 1):
+        meter = CallMeter()
+        <span class="code-hl" data-tip="`config`에 넣은 콜백은 도구 안에서 실행된 서브에이전트 호출에도 전파됩니다. 그래서 숨은 중계 비용까지 한 번에 셀 수 있습니다.">cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 12, "callbacks": [meter]}</span>
+        out = agent.invoke({"messages": [{"role": "user", "content": text}]}, cfg)
+        rows.append({"turn": n, "speaker": speaker(out), "calls": meter.calls, "tokens": meter.input_tokens})
+    return rows
+
+
+print("측정 도구 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 24 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>측정 도구 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>준비된 측정기를 다음 두 구조에 똑같이 적용하면 턴별 비용을 비교할 수 있습니다.</p></div>
+      <!--nb:24:end-->
+      <!--nb:25:begin-->
+      <p>두 상담 구조에 같은 세 질문을 보내고 턴별 담당자와 모델 사용량을 표로 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 한 턴씩 비교 (셀 25)</span></div>
+      <pre><code>sub_rows = measure(main_agent, "sub-001", speaker=lambda out: "메인 상담원(중계)")
+<span class="code-hl" data-tip="1장의 핸드오프 에이전트를 새 `thread_id`로 다시 실행해, 서브에이전트 구조와 같은 출발선에서 비교합니다.">hand_rows = measure(desk_agent, "hand-001", speaker=lambda out: DESK_LABELS[out.get("active_agent", "order_desk")])</span>
+
+print("턴 | Subagent: 응답 주체 · 호출 · 입력토큰      | Handoff: 응답 주체 · 호출 · 입력토큰")
+for s, h in zip(sub_rows, hand_rows):
+    print(f" {s['turn']} | {s['speaker']} · {s['calls']}회 · {s['tokens']:,} | {h['speaker']} · {h['calls']}회 · {h['tokens']:,}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 25 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>턴 | Subagent: 응답 주체 · 호출 · 입력토큰      | Handoff: 응답 주체 · 호출 · 입력토큰
+ 1 | 메인 상담원(중계) · 2회 · 424 | 🛒 일반 주문 데스크 · 2회 · 408
+ 2 | 메인 상담원(중계) · 5회 · 1,536 | 💳 환불·결제 전문 데스크 · 3회 · 1,417
+ 3 | 메인 상담원(중계) · 1회 · 556 | 💳 환불·결제 전문 데스크 · 2회 · 1,412
+</code></pre>
+      </div>
+      <div class="output-note"><p>2턴 호출 횟수는 위임형 5회와 인계형 3회입니다. 3턴에는 인계형의 입력이 1,412토큰으로 더 큽니다.</p></div>
+      <!--nb:25:end-->
+
+      <!--nb:26:begin-->
+      <p>각 열을 합산해 모델 호출 횟수와 입력 토큰을 별도로 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 세 턴 사용량 합계 (셀 26)</span></div>
+      <pre><code>def total(rows, key):
+    return sum(r[key] for r in rows)
+
+
+print(f"\n합계 | Subagent {total(sub_rows, 'calls')}회 · {total(sub_rows, 'tokens'):,} 토큰"
+      f" | Handoff {total(hand_rows, 'calls')}회 · {total(hand_rows, 'tokens'):,} 토큰")
+fewer = soft_check(total(hand_rows, "calls") &lt; total(sub_rows, "calls"), "핸드오프는 메인의 중계 호출이 없어 모델 호출이 더 적음", label="비교")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 26 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+합계 | Subagent 8회 · 2,516 토큰 | Handoff 7회 · 3,237 토큰
+✅ [통과] 비교: 핸드오프는 메인의 중계 호출이 없어 모델 호출이 더 적음
+</code></pre>
+      </div>
+      <div class="output-note"><p>인계형은 7회로 위임형 8회보다 호출이 적지만, 총 입력은 3,237토큰으로 위임형 2,516토큰보다 많습니다.</p><p>이번 실행에서 서브에이전트 구조는 <strong>8회</strong>, 핸드오프는 <strong>7회</strong> 모델을 불렀습니다. 턴 2에서 서브에이전트 구조는 <code>메인 → 전문가 → 메인(중계)</code> 왕복 때문에 5회가 들었고, 응답 주체는 세 턴 모두 <strong>메인 상담원</strong>이었습니다.
+        반면 <span class="hl-yellow">입력 토큰은 핸드오프 쪽이 더 많았습니다(3,237 vs 2,516).</span> 환불 데스크가 앞선 대화 전체를 함께 보기 때문입니다(컨텍스트 공유). 호출 수가 줄어도 토큰이 항상 줄지는 않는다는 점이 핵심 교훈입니다.
+        실행할 때마다 숫자는 조금씩 달라지지만, 구조적 차이는 같습니다. <strong>중간 토큰을 격리해야 하는 긴 원문 탐색은 서브에이전트, 상담원이 바뀌어도 대화가 이어져야 하는 상담은 핸드오프</strong>가 맞습니다.</p></div>
+      <!--nb:26:end-->
+      
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 Subagent (07-11 방식)</div>
+          <div class="io-panel-body">
+            <p>고객 ↔ <strong>메인</strong> ↔ (뒤에서) 환불 전문가</p>
+            <ul>
+              <li>전문가는 메인이 건넨 질문 한 줄만 봄 → <strong>컨텍스트 격리</strong></li>
+              <li>환불 질문마다 메인의 <strong>중계 호출</strong>이 추가됨</li>
+              <li>다음 턴도 다시 메인이 받음</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 Handoff (07-12c 방식)</div>
+          <div class="io-panel-body">
+            <p>고객 ↔ <strong>지금 담당 데스크</strong>(<code>active_agent</code>)</p>
+            <ul>
+              <li>담당 데스크가 대화 전체를 봄 → <strong>컨텍스트 공유</strong>(토큰 증가)</li>
+              <li>중계 호출 없음 → 호출 수 감소</li>
+              <li>다음 턴도 바뀐 담당자가 직접 받음</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h3>무한 핑퐁 방어 — 두 데스크가 서로 "제 담당이 아니에요"를 반복한다면?</h3>
+      <p>
+        프롬프트가 애매하면 두 담당자가 서로에게 끝없이 넘길 수 있습니다. <span class="hl-red">핑퐁이 생기면 모델 호출 비용이 멈추지 않고 새어 나갑니다.</span> 마지막 안전장치는 <code>recursion_limit</code>입니다.
+        아래는 일부러 핑퐁만 하는 <strong>대본형 가짜 모델</strong>(<code>scripted</code>, API 비용 $0)로 재현합니다.
+      </p>
+      <!--nb:27:begin-->
+      <p>두 데스크가 인계를 반복하도록 대본을 주고 실행 단계 상한을 설정합니다.</p>
+      <div class="code-block-header"><span>Python · 반복 인계의 중단 관찰 (셀 27)</span></div>
+      <pre><code>from langgraph.errors import GraphRecursionError
+
+from langchain_lecture.fakes import scripted
+
+# 두 데스크가 끝없이 서로에게 넘기는 '나쁜 모델'을 대본으로 재현합니다 ($0 · 결정론적)
+bounce = [("transfer_to_refund_desk" if i % 2 == 0 else "transfer_to_order_desk", {"reason": "제 담당이 아닌 것 같아요"}) for i in range(30)]
+pingpong_agent = create_agent(scripted(*bounce), tools=ALL_TOOLS, middleware=[desk_router], checkpointer=InMemorySaver())
+
+<span class="code-hl" data-tip="`recursion_limit`은 그래프가 한 번 실행될 때 거칠 수 있는 최대 단계 수입니다. 모델 호출과 도구 실행이 각각 한 단계라서 10이면 핸드오프 약 5번에서 멈춥니다.">cfg = {"configurable": {"thread_id": "pingpong"}, "recursion_limit": 10}</span>
+try:
+    pingpong_agent.invoke({"messages": [{"role": "user", "content": "환불이요… 아니 배송이요…"}]}, cfg)
+except GraphRecursionError as err:
+    print("🛑 GraphRecursionError:", str(err).splitlines()[0][:70])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 27 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>🛑 GraphRecursionError: Recursion limit of 10 reached without hitting a stop condition. You ca
+</code></pre>
+      </div>
+      <div class="output-note"><p>GraphRecursionError와 제한값 10을 찾으세요. 이 값은 그래프 실행 단계 상한입니다.</p></div>
+      <!--nb:27:end-->
+
+      <!--nb:28:begin-->
+      <p>중단된 스레드에서 인계 메시지를 찾아 횟수와 방향을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 중단 전 인계 횟수 (셀 28)</span></div>
+      <pre><code>hops = [m.name.replace("transfer_to_", "") for m in pingpong_agent.get_state(cfg).values["messages"] if m.type == "tool"]
+print(f"멈추기 전 핸드오프 {len(hops)}회:", " → ".join(hops))
+print("→ 사람 상담원 연결로 폴백해야 할 시점입니다.")
+assert 0 &lt; len(hops) &lt;= 5, "recursion_limit이 핑퐁을 상한 안에서 끊어야 합니다"</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 28 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>멈추기 전 핸드오프 5회: refund_desk → order_desk → refund_desk → order_desk → refund_desk
+→ 사람 상담원 연결로 폴백해야 할 시점입니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>실제 인계는 다섯 번입니다. 두 목적지가 번갈아 나오는 순서를 확인하세요.</p><p>모델 호출과 도구 실행이 각각 한 단계이므로 <code>recursion_limit=10</code>이면 핸드오프 5회에서 <code>GraphRecursionError</code>로 멈춥니다. 운영에서는 이 예외를 잡아 <strong>사람 상담원 연결</strong>(<a href="13-read-write-separation-and-hitl-interrupt.html">07-13 HITL</a>)로 넘기세요.
+        가짜 모델 셀이라 결과가 매번 같으므로 여기서는 <code>assert</code>를 써도 됩니다.</p></div>
+      <!--nb:28:end-->
+      
+
+      <h2>5. 실습 앱 — Streamlit 핸드오프 상담 데스크</h2>
+      <div class="code-block-header"><span>Terminal · 앱 실행</span></div>
+      <pre><code>uv run streamlit run apps/unit-07/04_handoff_desk_chatbot.py</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>화면 요소</th><th>연결된 코드</th></tr></thead>
+          <tbody>
+            <tr><td>사이드바 <strong>현재 담당 배지</strong> (<code>🛒 일반 주문 데스크</code> ↔ <code>💳 환불·결제 전문 데스크</code>)</td><td><code>agent.get_state(cfg).values["active_agent"]</code></td></tr>
+            <tr><td><strong>핸드오프 기록</strong> 타임라인 + <code>st.toast</code> 알림</td><td>턴 전후 <code>active_agent</code>가 달라졌을 때만 추가</td></tr>
+            <tr><td><code>[턴 1~3 프리셋 ($0)]</code> 버튼</td><td>규칙형 가짜 모델 <code>RuleChatModel</code> — 시스템 프롬프트로 현재 데스크를 알고 항상 같은 결과</td></tr>
+            <tr><td>채팅 입력창</td><td><code>OPENAI_API_KEY</code>가 있으면 실제 <code>gpt-4o-mini</code>, 없으면 같은 가짜 모델로 대체</td></tr>
+            <tr><td><code>[🔄 대화 초기화]</code></td><td>새 <code>thread_id</code> 발급 → 담당이 주문 데스크로 돌아감</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        두 모델이 <span class="hl-blue">같은 체크포인터와 <code>thread_id</code></span>를 쓰므로, 프리셋으로 핸드오프한 뒤 채팅창에 직접 입력해도 환불 데스크가 계속 응대합니다. 아래 셀은 브라우저 없이 <code>AppTest</code>로 버튼을 눌러 봅니다(<a href="13b-hitl-streamlit-approval-chatbot.html">07-13b</a>와 같은 검증 방식).
+      </p>
+      <!--nb:29:begin-->
+      <p>AppTest로 앱을 열고 사이드바에서 현재 담당자를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 첫 화면 담당자 (셀 29)</span></div>
+      <pre><code>import logging
+
+from streamlit.testing.v1 import AppTest
+
+# 브라우저 없이 실행할 때 나오는 'missing ScriptRunContext' 안내 경고를 숨깁니다
+logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").setLevel(logging.ERROR)
+APP = ROOT / "apps" / "unit-07" / "04_handoff_desk_chatbot.py"
+at = AppTest.from_file(str(APP), default_timeout=60).run()
+
+
+def badge() -&gt; str:
+    return at.sidebar.markdown[0].value
+
+
+print("시작     ·", badge())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 29 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>시작     · ### 현재 담당: 🛒 일반 주문 데스크
+</code></pre>
+      </div>
+      <div class="output-note"><p>첫 화면의 배지는 일반 주문 데스크입니다. 다음 버튼 클릭 전의 기준입니다.</p></div>
+      <!--nb:29:end-->
+
+      <!--nb:30:begin-->
+      <p>세 버튼을 차례로 클릭해 배지와 인계 기록, 마지막 답변을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 프리셋 버튼으로 담당자 추적 (셀 30)</span></div>
+      <pre><code>for preset_no in range(3):  # 사이드바 프리셋 버튼 3개 = 3턴 ($0 규칙형 모델)
+    <span class="code-hl" data-tip="`AppTest`는 브라우저 없이 Streamlit 스크립트를 실행하고, 버튼 클릭 → 재실행(rerun)을 코드로 흉내 냅니다. 13b HITL 챗봇 검증과 같은 방식입니다.">at.sidebar.button(key=f"preset_{preset_no}").click().run()</span>
+    print(f"턴 {preset_no + 1} 후  ·", badge())
+
+print("\n" + at.sidebar.markdown[1].value)
+print("\n마지막 답변:", at.chat_message[-1].markdown[0].value)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 30 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>턴 1 후  · ### 현재 담당: 🛒 일반 주문 데스크
+턴 2 후  · ### 현재 담당: 💳 환불·결제 전문 데스크
+턴 3 후  · ### 현재 담당: 💳 환불·결제 전문 데스크
+
+**핸드오프 기록**
+
+1. 🛒 일반 주문 데스크 → 💳 환불·결제 전문 데스크
+
+마지막 답변: **💳 환불·결제 전문 데스크** · 확인 결과를 안내드려요. ORD-2026-1001 결제수단 TossPay 카드: 카드는 영업일 3~5일, 계좌는 접수 즉시 환불됩니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>2턴에 환불 데스크로 바뀐 뒤 3턴에도 유지됩니다. 마지막 답변의 담당자와 배지를 맞춰 보세요.</p></div>
+      <!--nb:30:end-->
+
+      <!--nb:31:begin-->
+      <p>초기화 버튼을 눌러 배지와 화면의 메시지 수를 다시 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 대화 초기화 확인 (셀 31)</span></div>
+      <pre><code>at.sidebar.button(key="reset").click().run()
+print("\n초기화 후 ·", badge(), "| 화면의 대화 수:", len(at.chat_message))
+assert "환불·결제" not in badge() and not at.exception</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 31 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+초기화 후 · ### 현재 담당: 🛒 일반 주문 데스크 | 화면의 대화 수: 0
+</code></pre>
+      </div>
+      <div class="output-note"><p>일반 주문 데스크로 돌아가고 화면의 대화 수가 0이 되어야 합니다.</p><p>프리셋 턴 2 직후 배지가 💳 환불·결제 전문 데스크로 바뀌고 턴 3에도 유지됩니다. 핸드오프 기록은 1건만 쌓였고, <code>[🔄 대화 초기화]</code> 뒤에는 새 스레드라 배지가 🛒 주문 데스크로 돌아오고 화면의 대화도 0건이 됩니다.</p></div>
+      <!--nb:31:end-->
+      
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 체크포인터 없이 핸드오프를 만들고 "왜 다음 턴에 원래 상담원이 받지?" 하기</div>
+        <p>
+          <code>active_agent</code>는 상태의 한 칸일 뿐이라, <span class="hl-red">체크포인터가 없으면 턴이 끝나는 순간 사라지고 다음 턴은 다시 기본 데스크에서 시작합니다.</span>
+          <code>create_agent(..., checkpointer=InMemorySaver())</code>와 매 턴 같은 <code>thread_id</code>, 이 두 가지가 "전화를 돌려받은 상담원이 계속 받는" 조건입니다. 운영 서버라면 Unit 09-02의 <code>AsyncPostgresSaver</code>로 바꿉니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <ol>
+          <li><code>셀 32</code>에서 환불 데스크로 넘어간 뒤 배송을 물으면 <code>transfer_to_order_desk</code>로 되돌려 보내는지, 그다음 턴은 누가 받는지 확인해 보세요.</li>
+          <li><code>셀 5</code>의 <code>make_transfer_tool</code>로 세 번째 데스크(예: <code>"vip_desk"</code>)를 추가하고, <code>DESKS</code>에 프롬프트·도구 서랍을 등록해 3자 핸드오프를 만들어 보세요.</li>
+          <li><code>셀 27</code>의 <code>recursion_limit</code>을 6·14로 바꾸면 멈추기 전 핸드오프 횟수가 어떻게 달라지는지 기록해 보세요.</li>
+        </ol>
+      </div>
+      <!--nb:32:begin-->
+      <p>환불 문의 뒤에 다른 주문의 배송을 질문해 역방향 인계를 관찰합니다.</p>
+      <div class="code-block-header"><span>Python · 환불에서 주문으로 복귀 (셀 32)</span></div>
+      <pre><code># [직접 실험] 문장을 바꾸거나 턴을 추가해 보세요!
+EXP_TURNS = [
+    "ORD-2026-1001 커피세트가 파손됐는데 환불 가능한가요?",
+    "그런데 ORD-2026-1002 샐러드는 언제 도착해요?",
+]
+for text in EXP_TURNS:
+    run_turn(desk_agent, text, thread_id="exp-001")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 32 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>👤 ORD-2026-1001 커피세트가 파손됐는데 환불 가능한가요?
+   담당: 🛒 일반 주문 데스크 → 💳 환불·결제 전문 데스크 | 호출 도구: ['transfer_to_refund_desk', 'check_refund_eligibility']
+   💬 ORD-2026-1001 주문은 환불이 가능하며, 수령 후 7일 이내에 파손 사진을 접수하시면 전액 32,000원이 환불됩니다. 추가로 도움이 필요하시면 말씀해 주세요!
+
+👤 그런데 ORD-2026-1002 샐러드는 언제 도착해요?
+   담당: 💳 환불·결제 전문 데스크 → 🛒 일반 주문 데스크 | 호출 도구: ['transfer_to_order_desk', 'get_order_status']
+   💬 ORD-2026-1002 유기농 샐러드는 현재 배송 중이며, 내일 오전 7시 전까지 도착할 예정입니다. 추가로 궁금한 점이 있으시면 말씀해 주세요!
+
+</code></pre>
+      </div>
+      <div class="output-note"><p>두 번째 질문에서 transfer_to_order_desk 다음에 get_order_status가 실행되는지 보세요.</p></div>
+      <!--nb:32:end-->
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

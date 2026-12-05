@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>06. 대화 메시지 상태와 add_messages 리듀서 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-05/06-messages-state-and-reducer.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · 06강</span>
+        <span class="badge badge-time">메시지 상태 &amp; add_messages · 2시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/06_messages_state_and_reducer.ipynb</span>
+      </div>
+
+      <h1>06. 대화 메시지 상태와 <code>add_messages</code> 리듀서</h1>
+      <p class="lesson-lead">
+        주말 요리·장보기 비서 챗봇에서 상태 필드를 그냥 <code>messages: list</code>로 선언하면, AI가 재료를 추천하는 순간 <strong>방금 사용자가 던진 요리 질문이 통째로 날아갑니다!</strong> <mark class="hl-yellow">대화 전용 리듀서 <code>add_messages</code>의 누적·형식 변환·동일 <code>id</code> 제자리 교체(Update)</mark> 원리와 <code>MessagesState</code> 상속법을 실습합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "단순 이어붙이기(<code>operator.add</code>)" vs "메신저 편집·삭제까지 갖춘 <code>add_messages</code>"</div>
+        <p>
+          주말 요리·장보기 비서 챗봇이 1차 초안으로 <em>"파스타 물 1L에 소금을 5큰술 넣으세요"</em>라고 짠 레시피를 냈을 때, 계량 검수 노드가 이를 <em>"1큰술(약 10g)만 넣으세요"</em>로 고치고 싶다면 어떻게 할까요?
+        </p>
+        <p>
+          <span class="hl-blue"><code>add_messages</code></span>는 모든 메시지에 고유 <span class="hl-blue"><code>id</code></span>를 부여해 관리합니다. <strong>새로운 <code>id</code>의 메시지</strong>는 리스트 뒤에 차곡차곡 <strong>누적(Append)</strong>하고, <span class="hl-green">기존 메시지와 같은 <code>id</code>를 가진 메시지</span>가 들어오면 중복 추가 대신 <strong>해당 위치의 메시지를 제자리에서 교체(Update)</strong>합니다! <code>RemoveMessage(id=...)</code>로 특정 임시 메시지만 삭제할 수도 있습니다.
+        </p>
+      </div>
+
+      <h2>1. 실패 재현: 일반 <code>messages: list</code> 덮어쓰기 vs <code>add_messages</code> 누적</h2>
+      <p>
+        먼저 과정 공통 유틸리티로 <code>.env</code> 환경 변수와 프로젝트·데이터 폴더 경로를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 과정 공통 환경 로드 및 데이터 경로 확인 (셀 1)</span></div>
+      <pre data-cell="a2dc1084"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="a2dc1084"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 프로젝트 루트와 데이터 폴더 경로가 정상 확인되었습니다. 이제 리듀서가 없는 대화 상태에서 일어나는 질문 증발 문제를 먼저 재현해 보겠습니다.
+      </div>
+
+      <p>
+        먼저 리듀서 없이 일반 <code>list[AnyMessage]</code>로 <code>messages</code>를 선언한 <code>OverwriteChatState</code>와 단일 응답 그래프 <code>app_over</code>를 컴파일합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [A-1] 리듀서 없는 일반 list 대화 그래프(app_over) 정의 (셀 2)</span></div>
+      <pre data-cell="abd80d16"><code>from typing import Annotated
+from typing_extensions import TypedDict
+from langchain_core.messages import AnyMessage, HumanMessage, AIMessage
+from langgraph.graph import StateGraph, START, END
+from langgraph.graph.message import add_messages
+
+
+# [A] ❌ 리듀서 없는 일반 리스트 (덮어쓰기 -&gt; 사용자의 첫 요리 질문이 증발함!)
+class OverwriteChatState(TypedDict):
+    <span class="code-hl" data-tip="`messages` 필드에 리듀서를 빠뜨려 **노드가 `[AIMessage(...)]`를 반환하는 순간 직전 사용자의 파스타 재료 질문(`HumanMessage`)이 통째로 덮어써져 사라지는 대표적 멀티턴 버그**입니다.">messages: list[AnyMessage]</span>
+
+
+def reply_overwrite(state: OverwriteChatState) -&gt; dict:
+    return {"messages": [AIMessage(content="안녕하세요! 바질 토마토 파스타 2인분에는 파스타면 180g, 방울토마토 15알, 생바질 한 줌이 필요합니다.")]}
+
+
+g_over = StateGraph(OverwriteChatState)
+g_over.add_node("reply", reply_overwrite)
+g_over.add_edge(START, "reply")
+g_over.add_edge("reply", END)
+app_over = g_over.compile()</code></pre>
+      <p>
+        일반 <code>list</code> 그래프를 컴파일했다면, 바로 다음 셀에서 사용자의 파스타 장보기 질문(<code>init_msg</code>)을 넣어 실행하고 첫 질문이 사라지는 현상을 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · [A-2] 리듀서 없는 그래프 실행 — 사용자 질문 덮어쓰기 증발 확인 (셀 3)</span></div>
+      <pre data-cell="abd80d17"><code>init_msg = {"messages": [HumanMessage(content="주말 브런치로 바질 토마토 파스타 2인분 만들려는데 핵심 장보기 재료 알려 주세요.")]}
+res_over = app_over.invoke(init_msg)
+
+print(f"=== [A] 일반 list (덮어쓰기) -&gt; 최종 메시지 개수: {len(res_over['messages'])}개 ===")
+for m in res_over["messages"]:
+    print(f"  - ({m.type}) {m.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="abd80d17"><code>=== [A] 일반 list (덮어쓰기) -&gt; 최종 메시지 개수: 1개 ===
+  - (ai) 안녕하세요! 바질 토마토 파스타 2인분에는 파스타면 180g, 방울토마토 15알, 생바질 한 줌이 필요합니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 최종 메시지 개수가 <strong><code>1개</code></strong>뿐이며 <code>(ai)</code> 답변만 남았습니다. 방금 입력한 사용자의 <code>(human)</code> 질문이 덮어쓰기로 통째로 날아갔다는 점을 눈으로 확인하세요.
+      </div>
+
+      <p>
+        이제 같은 구조에 <code>Annotated[list[AnyMessage], add_messages]</code> 전용 리듀서를 붙인 <code>app_acc</code>를 조립하고 동일한 <code>init_msg</code>로 실행해 비교합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [B] add_messages 리듀서 적용 및 누적·자동 UUID 확인 (셀 4)</span></div>
+      <pre data-cell="abd80d18"><code># [B] ✅ add_messages 전용 리듀서 적용 (대화 누적 + 자동 UUID 부여 + 동일 id 교체)
+class AccumulateChatState(TypedDict):
+    <span class="code-hl" data-tip="대화 전용 표준 리듀서 `add_messages`를 결합해 **신규 메시지 누적, 튜플·딕셔너리 입력의 `BaseMessage` 자동 정규화, 고유 `id` 자동 발급, 동일 `id` 제자리 수정·삭제까지 한 번에 활성화하는 핵심 선언**입니다.">messages: Annotated[list[AnyMessage], add_messages]</span>
+
+
+def reply_accumulate(state: AccumulateChatState) -&gt; dict:
+    return {"messages": [AIMessage(content="안녕하세요! 바질 토마토 파스타 2인분에는 파스타면 180g, 방울토마토 15알, 생바질 한 줌이 필요합니다.")]}
+
+
+g_acc = StateGraph(AccumulateChatState)
+g_acc.add_node("reply", reply_accumulate)
+g_acc.add_edge(START, "reply")
+g_acc.add_edge("reply", END)
+app_acc = g_acc.compile()
+
+res_acc = app_acc.invoke(init_msg)
+print(f"=== [B] add_messages (누적) -&gt; 최종 메시지 개수: {len(res_acc['messages'])}개 ===")
+for m in res_acc["messages"]:
+    print(f"  - ({m.type}, id={m.id[:8]}...) {m.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="abd80d18"><code>=== [B] add_messages (누적) -&gt; 최종 메시지 개수: 2개 ===
+  - (human, id=747faecb...) 주말 브런치로 바질 토마토 파스타 2인분 만들려는데 핵심 장보기 재료 알려 주세요.
+  - (ai, id=07d3bf8d...) 안녕하세요! 바질 토마토 파스타 2인분에는 파스타면 180g, 방울토마토 15알, 생바질 한 줌이 필요합니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 셀 3(<code>1개</code>)과 달리 <code>(human)</code> 질문과 <code>(ai)</code> 답변 <strong><code>2개</code></strong>가 순서대로 모두 보존되었고, 우리가 <code>id</code>를 따로 적지 않았는데도 각 메시지에 고유 <code>UUID</code>(예: <code>747faecb...</code>, <code>07d3bf8d...</code>)가 자동 발급되었습니다.
+      </div>
+
+      <p>
+        또한 <code>add_messages</code>는 <code>("human", "...")</code> 튜플이나 OpenAI 스타일 딕셔너리 <code>{"role": "assistant", ...}</code>를 넘겨도 자동으로 표준 <code>HumanMessage</code>·<code>AIMessage</code> 객체로 정규화해 줍니다. 직접 호출해 클래스 이름과 UUID를 확인해 봅니다.
+      </p>
+      <div class="code-block-header"><span>Python · 튜플 · 딕셔너리 입력의 표준 메시지 객체 자동 정규화 확인 (셀 5)</span></div>
+      <pre data-cell="9dd64970"><code># 튜플('human', '...')과 OpenAI 스타일 딕셔너리({'role': 'assistant', ...})를 자동으로 표준 메시지 객체로 정규화합니다
+mixed_existing = [("human", "요리하고 남은 생바질은 어떻게 보관하면 시들지 않나요?")]
+mixed_new = [{"role": "assistant", "content": "젖은 키친타월로 감싸 지퍼백에 넣은 뒤 냉장고 문쪽 칸에 두면 5일간 신선합니다."}]
+
+normalized = add_messages(mixed_existing, mixed_new)
+print(f"변환된 메시지 개수: {len(normalized)}개")
+for i, msg in enumerate(normalized, 1):
+    print(f"  {i}. 클래스={type(msg).__name__:13s} | id={msg.id[:8]}... | 내용={msg.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="9dd64970"><code>변환된 메시지 개수: 2개
+  1. 클래스=HumanMessage  | id=e0348bd1... | 내용=요리하고 남은 생바질은 어떻게 보관하면 시들지 않나요?
+  2. 클래스=AIMessage     | id=f3db9fe3... | 내용=젖은 키친타월로 감싸 지퍼백에 넣은 뒤 냉장고 문쪽 칸에 두면 5일간 신선합니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 튜플과 딕셔너리를 섞어 넣었는데도 <code>add_messages</code>가 1번을 <code>HumanMessage</code>, 2번을 <code>AIMessage</code>로 통일하고 각각 고유 <code>id</code>를 붙여 주었습니다. 덕분에 노드에서 <code>msg.type</code>·<code>msg.content</code> 속성을 일관되게 읽을 수 있습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 [A] 일반 <code>list</code> 결과 (메시지 1개 — 질문 증발!)</div>
+          <div class="io-panel-body">
+            <pre>최종 메시지 개수: 1개
+  - (ai) 바질 토마토 파스타 2인분에는 파스타면 180g, 방울토마토 15알, 생바질 한 줌이 필요합니다.</pre>
+            <p style="margin-top:8px;"><span class="hl-red">직전의 <code>HumanMessage</code>가 덮어쓰기로 사라졌습니다!</span></p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 [B] <code>add_messages</code> 결과 (메시지 2개 — 정상 누적!)</div>
+          <div class="io-panel-body">
+            <pre>최종 메시지 개수: 2개
+  - (human) 주말 브런치로 바질 토마토 파스타 2인분 만들려는데...
+  - (ai)    바질 토마토 파스타 2인분에는 파스타면 180g...</pre>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. 핵심 동작: 동일한 메시지 <code>id</code>를 반환하면 추가가 아니라 <strong>교체(Update)</strong>!</h2>
+      <p>
+        이제 <code>operator.add</code>와 가장 크게 다른 기능인 <strong>동일 <code>id</code> 제자리 교체</strong>를 실험합니다. 먼저 잘못된 계량(소금 5큰술)을 <code>id="reply-01"</code>로 발행하는 1번 노드와, 같은 <code>id="reply-01"</code>로 정정본(소금 1큰술)을 반환하는 2번 노드를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 동일 id='reply-01' 초안·정정 노드 2개 정의 (셀 6)</span></div>
+      <pre data-cell="0a49c301"><code>class ReviewChatState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]
+
+
+# 1번 노드: 검수 전 임시 레시피 초안 메시지에 명시적 id='reply-01'을 붙여 발행합니다
+def draft_reply_node(state: ReviewChatState) -&gt; dict:
+    # 일부러 잘못된 계량(소금 5큰술)을 담은 초안에 고정 id 부여
+    return {
+        "messages": [
+            <span class="code-hl" data-tip="검수 대상 임시 레시피 초안에 **고정 식별자 `id=&#x27;reply-01&#x27;`을 명시적으로 부여해 추후 정정 노드가 정확히 이 메시지 슬롯을 겨냥할 수 있게 만드는 구문**입니다. `id`를 생략하면 랜덤 UUID가 생성되어 다음 노드가 별개 메시지로 뒤에 덧붙이게 됩니다.">AIMessage(content="[초안] 파스타 면 삶는 물 1L에 소금을 5큰술 듬뿍 넣으세요.", id="reply-01")</span>
+        ]
+    }
+
+
+# 2번 노드: 동일한 id='reply-01'로 정정본을 반환해 잘못된 계량 초안을 대화 기록에서 깔끔히 덮어씁니다
+def correct_reply_node(state: ReviewChatState) -&gt; dict:
+    # 똑같은 id="reply-01"로 정정된 메시지를 반환 -&gt; 새 항목 추가가 아니라 제자리 교체!
+    return {
+        "messages": [
+            <span class="code-hl" data-tip="앞선 초안과 **완전히 같은 `id=&#x27;reply-01&#x27;`을 달아 잘못된 `&#x27;소금 5큰술&#x27;` 초안을 `&#x27;1큰술(약 10g)&#x27;` 정정본으로 원자적으로 교체(Upsert)하는 반환값**입니다. 틀린 계량 초안이 대화 이력에 남지 않아 후속 요리 질문에서 컨텍스트 오염을 막아 줍니다.">AIMessage(content="[정정 완료] 파스타 면수 물 1L 기준 소금은 1큰술(약 10g)만 넣어야 간이 딱 맞습니다.", id="reply-01")</span>
+        ]
+    }</code></pre>
+      <p>
+        두 노드를 등록했다면, 바로 다음 셀에서 <code>fix_app</code>을 컴파일하고 <code>stream_mode="values"</code>로 Step 0 → Step 1 → Step 2마다 메시지 개수와 <code>reply-01</code> 내용이 어떻게 바뀌는지 관찰합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · stream(values)로 동일 id='reply-01' 제자리 교체 스텝별 추적 (셀 7)</span></div>
+      <pre data-cell="0a49c302"><code>g_fix = StateGraph(ReviewChatState)
+g_fix.add_node("draft_reply", draft_reply_node)
+g_fix.add_node("correct_reply", correct_reply_node)
+g_fix.add_edge(START, "draft_reply")
+g_fix.add_edge("draft_reply", "correct_reply")
+g_fix.add_edge("correct_reply", END)
+
+fix_app = g_fix.compile()
+
+print("=== [스텝별 메시지 목록 변화 (stream_mode='values')] ===")
+for step_idx, snap in enumerate(
+    fix_app.stream({"messages": [HumanMessage(content="파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?", id="user-01")]}, stream_mode="values")
+):
+    print(f"Step {step_idx} (총 {len(snap['messages'])}개):")
+    for m in snap["messages"]:
+        print(f"   - ({m.type:5s}, id={m.id}) {m.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="0a49c302"><code>=== [스텝별 메시지 목록 변화 (stream_mode='values')] ===
+Step 0 (총 1개):
+   - (human, id=user-01) 파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?
+Step 1 (총 2개):
+   - (human, id=user-01) 파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?
+   - (ai   , id=reply-01) [초안] 파스타 면 삶는 물 1L에 소금을 5큰술 듬뿍 넣으세요.
+Step 2 (총 2개):
+   - (human, id=user-01) 파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?
+   - (ai   , id=reply-01) [정정 완료] 파스타 면수 물 1L 기준 소금은 1큰술(약 10g)만 넣어야 간이 딱 맞습니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>Step 1 (총 2개)</code>에서 <code>Step 2 (총 2개)</code>로 넘어갈 때 개수가 3개로 늘어나지 않고 <strong>2개를 그대로 유지한 채</strong> <code>id=reply-01</code>의 내용만 <code>소금 5큰술</code> 초안에서 <code>1큰술(약 10g)</code> 정정본으로 덮어써진 점을 확인하세요.
+      </div>
+
+      <p>
+        이어서 <code>fix_app.invoke()</code> 최종 결과에 대해 메시지 개수 2개 유지와 정정 문구 포함 여부를 <code>assert</code>로 확정 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 제자리 교체 결과(개수 2개 유지 · 정정 문구 반영) assert 검증 (셀 8)</span></div>
+      <pre data-cell="0a49c303"><code>final_fix = fix_app.invoke({"messages": [HumanMessage(content="파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?", id="user-01")]})
+assert len(final_fix["messages"]) == 2
+assert "1큰술" in final_fix["messages"][1].content
+print("✅ 검증 통과: 메시지 개수가 3개로 늘지 않고 2개를 유지한 채 reply-01이 제자리 교체되었습니다!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="0a49c303"><code>✅ 검증 통과: 메시지 개수가 3개로 늘지 않고 2개를 유지한 채 reply-01이 제자리 교체되었습니다!
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 두 건의 <code>assert</code>가 모두 통과해 오답 초안이 대화 기록에 남지 않고 <code>reply-01</code> 슬롯이 원자적으로 교체되었음이 검증되었습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 Step 1 (계량 오류 초안 · 총 2개)</div>
+          <div class="io-panel-body">
+            <pre>- (human, id=user-01) 파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?
+- (ai,    id=reply-01) [초안] 파스타 면 삶는 물 1L에 소금을 5큰술 듬뿍 넣으세요.</pre>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 Step 2 (동일 <code>id="reply-01"</code> 정정 후 · <strong>여전히 총 2개!</strong>)</div>
+          <div class="io-panel-body">
+            <pre>- (human, id=user-01) 파스타 면 삶을 때 물 1L당 소금을 얼마나 넣나요?
+- (ai,    id=reply-01) [정정 완료] 파스타 면수 물 1L 기준 소금은 1큰술(약 10g)만 넣어야 간이 딱 맞습니다.</pre>
+          </div>
+        </div>
+      </div>
+
+      <h2>3. <code>RemoveMessage</code> 선택 삭제 + 내장 <code>MessagesState</code> 상속하기</h2>
+      <p>
+        대화 중 필요 없어진 임시 로딩 메시지(<code>id="m2"</code>)만 골라 지울 때는 <code>RemoveMessage(id="m2")</code>를 <code>add_messages</code>에 넘깁니다. 삭제 전 3개에서 삭제 후 2개로 정리되는 결과를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · RemoveMessage(id='m2')로 임시 안내 메시지만 선택 삭제 (셀 9)</span></div>
+      <pre data-cell="8bd0dcf5"><code>from langchain_core.messages import RemoveMessage
+
+conversation = [
+    HumanMessage(content="주말 캠핑 장보기 체크리스트 도와주세요!", id="m1"),
+    AIMessage(content="[임시 안내] 제철 식재료 가격표를 불러오는 중입니다...", id="m2"),
+    AIMessage(content="주말 요리·장보기 비서입니다. 몇 인분 식사를 준비하시나요?", id="m3"),
+]
+
+# 불필요해진 임시 안내 메시지(id='m2')만 골라 대화 이력에서 안전하게 제거합니다
+<span class="code-hl" data-tip="`RemoveMessage(id=&#x27;m2&#x27;)` 명령 객체를 `add_messages`에 전달해 **특정 `id`의 임시 안내 메시지만 선택적으로 삭제하는 공식 메모리 정리 기법**입니다. 후반부 단기 메모리 압축(Unit 07-06)에서 오래된 대화를 요약문 1개로 치환하고 원본 메시지들을 지울 때 그대로 쓰입니다.">cleaned_conv = add_messages(conversation, [RemoveMessage(id="m2")])</span>
+print(f"삭제 전: {len(conversation)}개 -&gt; 삭제 후: {len(cleaned_conv)}개")
+for m in cleaned_conv:
+    print(f"  - ({m.type:5s}, id={m.id}) {m.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="8bd0dcf5"><code>삭제 전: 3개 -&gt; 삭제 후: 2개
+  - (human, id=m1) 주말 캠핑 장보기 체크리스트 도와주세요!
+  - (ai   , id=m3) 주말 요리·장보기 비서입니다. 몇 인분 식사를 준비하시나요?
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 3개 메시지 중 <code>id=m2</code>("[임시 안내]...")만 정확히 제거되고 앞뒤 메시지(<code>m1</code>, <code>m3</code>)는 원래 순서 그대로 유지되었습니다.
+      </div>
+
+      <p>
+        이제 매번 <code>Annotated[list[AnyMessage], add_messages]</code>를 직접 쓰지 않고, 공식 내장 <code>MessagesState</code>를 상속받아 식단 선호(<code>dietary_pref</code>)와 턴 수(<code>turn_count</code>)를 결합한 <code>CookingMessagesState</code>와 <code>grocery_bot_node</code>를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 내장 MessagesState 상속 스키마 및 장보기 비서 노드 정의 (셀 10)</span></div>
+      <pre data-cell="30a53adc"><code>from langchain_openai import ChatOpenAI
+from langchain_core.messages import SystemMessage
+from langgraph.graph import MessagesState
+
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+
+# 공식 내장 MessagesState를 상속받아 messages 채널 위에 요리·장보기 전용 상태 필드를 덧붙입니다
+<span class="code-hl" data-tip="LangGraph가 기본 제공하는 `MessagesState`를 상속해 **`messages: Annotated[list[AnyMessage], add_messages]` 선언을 재사용하면서 `dietary_pref`, `turn_count` 같은 요리 비서 전용 필드를 확장하는 표준 패턴**입니다. 하위 클래스에서 실수로 `messages: list`를 다시 재선언하면 상속받은 `add_messages` 리듀서가 지워지니 덮어쓰지 마세요.">class CookingMessagesState(MessagesState):</span>
+    # messages: Annotated[list[AnyMessage], add_messages] 는 자동 상속!
+    dietary_pref: str
+    turn_count: int
+
+
+def grocery_bot_node(state: CookingMessagesState) -&gt; dict:
+    # SystemMessage는 영구 저장하지 않고 호출 시점에만 맨 앞에 동적으로 붙여 최신 식단 선호를 반영합니다
+    sys_msg = SystemMessage(
+        content=(
+            f"당신은 친절한 주말 요리·장보기 비서입니다. 현재 사용자의 식단 선호는 '{state['dietary_pref']}'입니다. "
+            "식단 선호에 맞춰 대체 재료나 장보기 품목을 한국어 1~2문장으로 간결하게 추천하세요."
+        )
+    )
+    ai_msg = llm.invoke([sys_msg] + state["messages"])
+    return {
+        "messages": [ai_msg],
+        "turn_count": state["turn_count"] + 1,
+    }</code></pre>
+      <p>
+        스키마와 노드를 등록했다면, 바로 다음 셀에서 <code>grocery_chat</code> 그래프를 컴파일하고 <code>유당불내증</code> 식단 선호와 함께 크림 리조또 재료 추천을 요청해 봅니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · MessagesState 상속 장보기 비서 그래프 조립 및 실행 (셀 11)</span></div>
+      <pre data-cell="30a53add"><code>sb = StateGraph(CookingMessagesState)
+sb.add_node("grocery_bot", grocery_bot_node)
+sb.add_edge(START, "grocery_bot")
+sb.add_edge("grocery_bot", END)
+grocery_chat = sb.compile()
+
+out1 = grocery_chat.invoke({
+    "messages": [HumanMessage(content="주말 아침에 먹을 크림 리조또 장보기 재료를 추천해 주세요.")],
+    "dietary_pref": "유당불내증 (우유·생크림 제외, 두유·오트밀크 선호)",
+    "turn_count": 0,
+})
+print(f"턴 수: {out1['turn_count']} | 누적 메시지 수: {len(out1['messages'])}개")
+for m in out1["messages"]:
+    print(f"  [{m.type}] {m.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="30a53add"><code>턴 수: 1 | 누적 메시지 수: 2개
+  [human] 주말 아침에 먹을 크림 리조또 장보기 재료를 추천해 주세요.
+  [ai] 유당불내증에 맞춰 크림 리조또를 만들기 위해 두유나 오트밀크를 사용해 보세요. 또한, 쌀, 양파, 마늘, 버섯, 채소 육수, 올리브유, 소금, 후추를 준비하면 좋습니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>MessagesState</code>를 상속받은 덕분에 <code>messages</code>에 <code>[human]</code>과 <code>[ai]</code> 2개가 자동 누적되었고, <code>dietary_pref</code>가 동적 <code>SystemMessage</code>로 주입되어 우유·생크림 대신 <code>두유·오트밀크</code> 대체 재료가 추천되었습니다. <code>SystemMessage</code>는 상태에 영구 저장되지 않아 메시지 개수가 2개로 깔끔히 유지됩니다.
+      </div>
+
+      <p>
+        마지막으로 <code>REUSE_SAME_ID</code> 플래그를 <code>True</code>(같은 <code>id="msg-a1"</code> 재사용 → 2개 유지 교체)와 <code>False</code>(새 <code>id="msg-a2"</code> 발급 → 3개 누적)로 번갈아 실행하며 <code>add_messages</code>의 동작 차이를 직접 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [직접 실험] REUSE_SAME_ID(True 교체 vs False 누적) 비교 (셀 12)</span></div>
+      <pre data-cell="679ffc6f"><code># [직접 실험] REUSE_SAME_ID를 True(동일 id 제자리 교체 -&gt; 2개) vs False(새 id 누적 -&gt; 3개)로 바꿔 비교해 보세요!
+REUSE_SAME_ID = True
+
+base_history = [
+    HumanMessage(content="2인 가구 주말 브런치용 달걀은 몇 구짜리로 사면 적당할까요?", id="msg-u1"),
+    AIMessage(content="(초안) 대용량 30구 한 판을 구매하세요.", id="msg-a1"),
+]
+
+new_id = "msg-a1" if REUSE_SAME_ID else "msg-a2"
+merged = add_messages(
+    base_history,
+    [AIMessage(content="(정정) 2인 주말 브런치용으로는 신선하게 소비할 수 있는 10구 팩이 적당합니다.", id=new_id)],
+)
+
+print(f"REUSE_SAME_ID={REUSE_SAME_ID} -&gt; 최종 메시지 개수: {len(merged)}개")
+for m in merged:
+    print(f"  - ({m.type:5s}, id={m.id}) {m.content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="679ffc6f"><code>REUSE_SAME_ID=True -&gt; 최종 메시지 개수: 2개
+  - (human, id=msg-u1) 2인 가구 주말 브런치용 달걀은 몇 구짜리로 사면 적당할까요?
+  - (ai   , id=msg-a1) (정정) 2인 주말 브런치용으로는 신선하게 소비할 수 있는 10구 팩이 적당합니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>REUSE_SAME_ID=True</code>일 때는 기존 <code>msg-a1</code>("(초안) 대용량 30구...")이 "(정정) 10구 팩..."으로 제자리 교체되어 최종 개수가 <strong>2개</strong>로 유지됩니다. <code>False</code>로 바꾸면 <code>msg-a2</code>가 뒤에 추가되어 3개가 되는 것도 바로 확인해 보세요.
+      </div>
+
+      <h2>4. 리스트 상태 관리 3가지 방식 한눈에 비교하기</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>선언 방식</th>
+              <th>누적 여부</th>
+              <th>동일 <code>id</code> 교체</th>
+              <th>튜플/<code>dict</code> 자동 변환</th>
+              <th>권장 용도</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>messages: list[AnyMessage]</code></td>
+              <td><span class="hl-red">❌ 덮어쓰기</span></td>
+              <td>❌</td>
+              <td>❌</td>
+              <td>대화 이력에는 절대 사용 금지!</td>
+            </tr>
+            <tr>
+              <td><code>Annotated[list[str], operator.add]</code></td>
+              <td>✅ 누적</td>
+              <td>❌</td>
+              <td>❌</td>
+              <td><code>visited_nodes</code>, <code>coach_logs</code> 같은 일반 문자열 로그</td>
+            </tr>
+            <tr>
+              <td><code>Annotated[list[AnyMessage], add_messages]</code><br />또는 <code>MessagesState</code> 상속</td>
+              <td><span class="hl-green">✅ 누적</span></td>
+              <td><span class="hl-green">✅ 제자리 교체</span></td>
+              <td><span class="hl-green">✅ 자동 정규화 + <code>RemoveMessage</code> 삭제</span></td>
+              <td><strong>모든 챗봇·멀티턴 대화 메시지 상태 표준</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 3가지</div>
+        <ul>
+          <li><span class="hl-red"><code>add_messages</code>를 썼으니 이제 2턴 대화도 자동으로 기억하겠지라고 착각하기</span>: <code>add_messages</code>는 <strong>한 번의 <code>invoke()</code> 실행 내부</strong>에서 병합하는 규칙일 뿐입니다! 다음 턴까지 기억을 이어 가려면 <strong>07강 체크포인터(<code>InMemorySaver</code>)</strong>가 반드시 필요합니다.</li>
+          <li><span class="hl-red">노드에서 <code>return {"messages": state["messages"] + [ai_msg]}</code>처럼 전체 리스트를 다시 반환하기</span>: 새로 추가하거나 교체할 <code>[ai_msg]</code>만 반환하세요.</li>
+          <li><span class="hl-red">의도치 않게 <code>id</code>를 중복 고정해 이전 답변을 덮어써 버리기</span>: 정정 목적이 아니라면 <code>id</code>를 비워 두어 새 UUID가 발급되게 하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/06_messages_state_and_reducer.ipynb</code>의 마지막 실험 셀(셀 12, 주말 브런치용 달걀 구매 수량 정정)에서 <code>REUSE_SAME_ID</code>를 <code>True</code>와 <code>False</code>로 바꿔 최종 메시지 개수가 <code>2개</code>(교체) vs <code>3개</code>(누적)로 달라지는 것을 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

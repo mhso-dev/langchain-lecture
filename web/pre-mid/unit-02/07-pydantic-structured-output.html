@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. Pydantic 입문과 구조화 출력(responses.parse) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-02/07-pydantic-structured-output.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 02 · 10일차</span>
+        <span class="badge badge-time">4시간 · 07강</span>
+        <span class="badge badge-nb">notebooks/unit-02/07_pydantic_structured_output.ipynb</span>
+      </div>
+
+      <h1>07. Pydantic 입문과 구조화 출력(<code>responses.parse</code>)</h1>
+      <p class="lesson-lead">
+        Few-shot으로 텍스트 모양을 맞춰도 일반 문자열은 Python 코드에서 안전하게 필드를 꺼내 쓰기 어렵습니다.
+        먼저 <mark class="hl-yellow">Pydantic(<code>BaseModel</code> 상속, <code>Literal</code>, <code>Field</code>)과 7줄 순수 스키마 + <code>client.responses.parse()</code> 첫 파싱 예제</mark>로 타입 검증과 내용 정확성의 차이를 짚고, 실무 경계 사례를 점검하는 <span class="hl-blue"><code>@field_validator</code> · <code>@model_validator</code></span>와 프롬프트 보강까지 차근차근 확장합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 빈 백지 대신 '표준 신청서 양식(Pydantic)'을 건네주기</div>
+        <p>
+          은행 창구에서 빈 백지를 주면 손님마다 적는 순서와 단위가 제각각이지만, 정해진 칸이 인쇄된 <strong>표준 신청서 양식</strong>을 주면 필요한 정보를 빠짐없이 받을 수 있습니다.
+        </p>
+        <p>
+          파이썬에서 이 표준 양식 역할을 하는 도구가 <strong>Pydantic</strong>입니다. OpenAI의 <span class="hl-blue"><code>client.responses.parse(..., text_format=스키마클래스)</code></span>에 우리가 만든 Pydantic 클래스를 넘기면, SDK가 이를 자동으로 <strong>JSON Schema(표준 데이터 규격표)</strong>로 변환해 모델에 전달하고 응답을 곧바로 <strong>파이썬 객체(<code>output_parsed</code>)</strong>로 돌려줍니다!
+        </p>
+      </div>
+
+      <h2>1. 로컬 Python으로 익히는 Pydantic 핵심 문법 4가지</h2>
+      <p>
+        API를 호출하기 전에 먼저 순수 파이썬에서 네 가지 표기법의 의미만 확실히 짚고 갑시다(11강 미니 브리지에서 본 클래스 상속 문법이 바로 여기에 쓰입니다!):
+      </p>
+      <ul>
+        <li><span class="hl-blue"><code>class 이름(BaseModel):</code></span>: 괄호 안에 <code>BaseModel</code>을 적어 부모 설계도의 <strong>자동 타입 검증과 JSON 변환(<code>.model_dump_json()</code>) 능력</strong>을 그대로 물려받습니다.</li>
+        <li><span class="hl-blue"><code>Literal["높음", "보통", "낮음"]</code></span>: 아무 문자열이나 허용하지 않고 <strong>지정한 선택지 중 하나만</strong> 들어오도록 못 박습니다.</li>
+        <li><span class="hl-blue"><code>Field(description="...")</code></span>: 각 칸의 의미를 적는 설명서입니다. LLM이 이 설명을 읽고 알맞은 값을 채웁니다!</li>
+        <li><span class="hl-blue"><code>Optional[str] = None</code> (또는 <code>str | None = None</code>)</span>: 원문에 정보가 없을 때 억지로 지어내지 않고 <code>None</code>(비어 있음)으로 비워 둘 수 있게 허용합니다.</li>
+      </ul>
+
+      <p>Pydantic 필드·검증 도구와 구조화 응답을 요청할 클라이언트를 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 스키마 실습 준비 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 구조화 스키마 검증에 사용할 Pydantic 핵심 도구와 OpenAI 클라이언트를 준비합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+from typing import Literal, Optional
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from openai import OpenAI
+from langchain_lecture.nb_helpers import soft_check  # LLM 출력은 매번 조금씩 달라서 assert 대신 사용
+
+client = OpenAI()
+print("OpenAI 클라이언트 &amp; Pydantic 준비 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>OpenAI 클라이언트 &amp; Pydantic 준비 완료!
+</code></pre>
+      </div>
+      <div class="output-note">준비 메시지가 나오면 로컬 스키마를 선언할 수 있습니다. 첫 객체 검증에는 모델 호출이 필요하지 않습니다.</div>
+
+      <p>문의 필드의 타입을 정하고 허용한 값으로 객체를 만들어 직렬화합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 문의 객체 (셀 2)</span></div>
+      <pre><code># 1) Pydantic BaseModel을 상속해 필드별 자료형과 허용 선택지(Literal)를 런타임에 강제하는 스키마를 선언합니다.
+<span class="code-hl" data-tip="`pydantic.BaseModel`을 상속하면 단순 설계 메모에 그치던 파이썬 타입 힌트가 **실행 시점에 입력 데이터를 강제 검증·직렬화하는 스키마 엔진**으로 승격됩니다. Pydantic v2에서는 직렬화 시 구형 `.json()` 대신 `.model_dump()`와 `.model_dump_json()`을 사용합니다.">class SimpleCardInquiry(BaseModel):  # BaseModel을 상속해 자동 검증 능력을 물려받습니다!</span>
+    customer_name: str = Field(description="고객 이름")
+    <span class="code-hl" data-tip="`Literal['높음', '보통', '낮음']`은 자유 문자열 대신 **지정된 3개 값 외에는 단 한 글자도 허용하지 않는 열거형 제약**을 겁니다. `Field(description=...)`에 적은 한국어 설명은 JSON Schema로 변환되어 LLM이 각 필드의 의미를 정확히 파악하는 가이드가 됩니다!">urgency: Literal["높음", "보통", "낮음"] = Field(description="허용된 3가지 선택지 중 하나")</span>
+    card_count: int = Field(description="보유 카드 수 (정수)")
+    memo: Optional[str] = Field(default=None, description="추가 메모 (없으면 None)")
+
+# 2) 규격에 맞는 데이터를 넣으면 검증된 파이썬 객체 생성과 JSON 직렬화(.model_dump_json)가 한 번에 수행됩니다.
+ok_obj = SimpleCardInquiry(customer_name="김민수", urgency="높음", card_count=2)
+print("1) 정상 객체:", ok_obj)
+print("   JSON 직렬화:", ok_obj.model_dump_json())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>1) 정상 객체: customer_name='김민수' urgency='높음' card_count=2 memo=None
+   JSON 직렬화: {"customer_name":"김민수","urgency":"높음","card_count":2,"memo":null}
+</code></pre>
+      </div>
+      <div class="output-note">정수 2가 그대로 남고 생략한 memo는 객체에서 None, JSON에서 null로 보입니다.</div>
+      <p>긴급도와 카드 수에 허용되지 않는 값을 넣고 ValidationError의 필드 위치를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 잘못된 선택지와 타입 (셀 3)</span></div>
+      <pre><code># 3) 허용되지 않은 선택지('매우급함')와 숫자가 아닌 문자열('두개')을 넣으면 즉시 ValidationError로 차단합니다!
+try:
+    <span class="code-hl" data-tip="`urgency` 허용 목록에 없는 `'매우급함'`과 정수로 바꿀 수 없는 `'두개'`를 한꺼번에 잡아내 **`ValidationError`를 발생**시킵니다. `e.errors()`를 순회하면 어느 필드(`loc`)가 어떤 이유(`msg`)로 실패했는지 구조화된 목록으로 전부 확인할 수 있습니다.">SimpleCardInquiry(customer_name="이영희", urgency="매우급함", card_count="두개")</span>
+except ValidationError as e:
+    print("2) 잘못된 선택지·타입 즉시 차단(ValidationError):")
+    for err in e.errors():
+        print(f"   - 필드 {err['loc']}: {err['msg']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>2) 잘못된 선택지·타입 즉시 차단(ValidationError):
+   - 필드 ('urgency',): Input should be '높음', '보통' or '낮음'
+   - 필드 ('card_count',): Input should be a valid integer, unable to parse string as an integer
+</code></pre>
+      </div>
+      <div class="output-note">urgency와 card_count가 따로 보고됩니다. 어떤 제약이 각각의 값을 거절했는지 오류 문구를 읽으세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 허용되지 않은 선택지(<code>"매우급함"</code>)나 정수가 아닌 문자열(<code>"두개"</code>)이 들어오자 객체가 만들어지는 즉시 <code>ValidationError</code>가 정확히 어느 필드가 틀렸는지 잡아냅니다.
+      </div>
+
+      <h2>2. 첫 구조화 출력 체험 — 7줄 순수 <code>BaseModel</code> + <code>client.responses.parse()</code></h2>
+      <p>
+        가장 단순하고 깔끔한 <strong>7줄짜리 <code>QuickSchedule</code> 클래스</strong>를 만들어 실제 LLM에 자연어 문장을 넣어 봅시다.
+        <code>json.loads()</code>나 정규식을 한 줄도 쓰지 않았는데도 <code>first_parse.output_parsed</code>에서 <code>item.date</code>, <code>item.attendees</code>처럼 점(<code>.</code>)으로 바로 꺼내 쓸 수 있습니다. 단, <strong>객체 변환 성공이 곧 모든 필드 내용의 정답을 뜻하지는 않는다는 점</strong>을 아래 실제 저장 출력에서 눈여겨보세요!
+      </p>
+
+      <p>날짜·시각·장소·참석자 등 일정에서 뽑을 필드와 기본값을 선언합니다.</p>
+      <div class="code-block-header"><span>Python · 회의 일정 스키마 (셀 4)</span></div>
+      <pre><code># 1) 자연어 문장에서 뽑아낼 회의 일정 구조(제목·날짜·시각·장소·참석자 리스트)를 BaseModel로 정의합니다.
+<span class="code-hl" data-tip="`responses.parse()`에 넘길 출력 계약 스키마로, 가변 리스트 필드는 `Field(default_factory=list)`로 안전하게 초기화합니다. 단, `title: str`은 값이 문자열인지만 검사하므로 클래스명 같은 엉뚱한 문자열이 들어와도 스키마 검증 자체는 통과한다는 점에 주의하세요!">class QuickSchedule(BaseModel):</span>
+    title: str = Field(description="회의 제목")
+    date: str = Field(description="YYYY-MM-DD 형식 날짜")
+    time: str = Field(description="회의 시각")
+    location: str | None = Field(default=None, description="장소 (없으면 None)")
+    attendees: list[str] = Field(default_factory=list, description="참석자 이름 목록")</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 5의 ‘일정 파싱 요청’ 단계로 이어가세요.</p>
+      <p>QuickSchedule을 text_format으로 전달해 자연어 일정의 응답을 first_parse에 담습니다.</p>
+      <div class="code-block-header"><span>Python · 일정 파싱 요청 (셀 5)</span></div>
+      <pre><code># 2) client.responses.parse(..., text_format=QuickSchedule)로 스키마를 100% 준수하는 객체를 직접 추출합니다!
+<span class="code-hl" data-tip="일반 텍스트 생성용 `.create()` 대신 **구조화 출력 전용 메서드인 `client.responses.parse()`**를 호출해 디코딩 단계에서 JSON Schema 문법과 자료형을 강제합니다. 안전 필터 거절이나 `max_output_tokens` 절단 시 `output_parsed`가 `None`일 수 있으므로 `status == 'completed'` 확인 후 접근하세요!">first_parse = client.responses.parse(</span>
+    model="gpt-4o-mini",
+    instructions="기준일: 2026-11-27. 문장에서 회의 일정을 추출하세요. 연도가 없으면 기준일 이후 날짜로 해석하세요.",
+    input="12월 3일 오후 2시에 판교 3층 회의실 B에서 민수, 지현 님과 챗봇 기획 회의 잡아줘.",
+    <span class="code-hl" data-tip="`text_format`에 인스턴스(`QuickSchedule()`)가 아닌 **Pydantic 클래스 자체(`QuickSchedule`)**를 전달하면 SDK가 JSON Schema 변환과 역직렬화 검증까지 자동으로 수행합니다. 구형 Chat Completions의 `response_format`과 파라미터 이름이 다르니 `text_format`을 정확히 기억하세요.">text_format=QuickSchedule,</span>
+    temperature=0.0,
+)</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 6의 ‘파싱한 필드 대조’ 단계로 이어가세요.</p>
+      <p>저장된 응답의 완료 여부와 객체 타입을 확인한 뒤 모든 필드를 원문과 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 파싱한 필드 대조 (셀 6)</span></div>
+      <pre><code># 3) 문자열 파싱(json.loads) 없이 output_parsed에서 곧바로 검증 완료된 QuickSchedule 인스턴스를 꺼냅니다.
+soft_check(first_parse.status == "completed" and first_parse.output_parsed is not None, "스키마대로 파싱된 객체를 받음", label="parse")
+item = first_parse.output_parsed
+print("추출된 객체 타입:", type(item).__name__)
+print(f"제목={item.title!r} | 날짜={item.date} | 장소={item.location} | 참석자={item.attendees}")
+print(item.model_dump_json(indent=2))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] parse: 스키마대로 파싱된 객체를 받음
+추출된 객체 타입: QuickSchedule
+제목='QuickSchedule' | 날짜=2026-12-03 | 장소=판교 3층 회의실 B | 참석자=['민수', '지현']
+{
+  "title": "QuickSchedule",
+  "date": "2026-12-03",
+  "time": "14:00",
+  "location": "판교 3층 회의실 B",
+  "attendees": [
+    "민수",
+    "지현"
+  ]
+}
+</code></pre>
+      </div>
+      <div class="output-note">객체 타입은 QuickSchedule이지만 제목에 클래스 이름이 들어갔습니다. 타입 검사를 통과해도 추출한 사실은 틀릴 수 있습니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 객체 타입이 QuickSchedule인 것은 정상입니다. 하지만 title 칸에는 클래스명이 아니라 원문의 ‘챗봇 기획 회의’가 들어가야 합니다. 문자열이라는 조건만 맞으면 잘못된 제목도 검증을 통과합니다. (날짜 <code>2026-12-03</code>, 시각 <code>14:00</code>, 장소 <code>판교 3층 회의실 B</code>, 참석자 <code>['민수', '지현']</code>은 원문대로 추출되었지만, 스키마 검증은 자료형과 형식 규칙만 보장할 뿐 의미의 정답까지 보장하지는 않습니다.)
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel"><div class="io-panel-header input">원문에서 찾은 회의 제목</div><div class="io-panel-body">챗봇 기획 회의</div></div>
+        <div class="io-panel"><div class="io-panel-header output">셀 6에서 읽은 제목</div><div class="io-panel-body"><code>title='QuickSchedule'</code>도 문자열 검사를 통과했습니다.</div></div>
+      </div>
+
+      <h2>3. 한 걸음 더: <code>@field_validator</code>와 <code>@model_validator</code>로 업무 규칙 지키기</h2>
+      <p>
+        기본 스키마 추출에 성공했다면, 이제 실무에서 자주 만나는 경계 사례(장소 누락, 날짜 후보 2개 충돌, 공백 문자열 <code>"   "</code> 입력)를 방어해 봅시다.
+      </p>
+      <ul>
+        <li><strong><code>@field_validator(..., mode="before")</code></strong>: 개별 필드에 값이 들어올 때 앞뒤 공백을 제거하고 빈 문자열(<code>""</code>)을 깔끔하게 <code>None</code>으로 통일합니다.</li>
+        <li><strong><code>@model_validator(mode="after")</code></strong>: 모든 필드가 채워진 직후 필드끼리의 관계(예: <em>"장소가 비어 있으면 반드시 <code>needs_clarification=True</code>와 되묻는 질문이 함께 있어야 한다"</em>)를 검사합니다.</li>
+      </ul>
+
+      <h3>🧭 검증 파이프라인 한 장 요약 — <code>before</code> 검증기 → 타입 검사 → <code>after</code> 검증기</h3>
+      <div class="code-block-header"><span>Terminal</span></div>
+      <pre><code>원시 입력(LLM이 준 값) → [① @field_validator(mode="before")] → 타입 변환·검사 → [② @model_validator(mode="after")] → 완성 객체</code></pre>
+      <ul>
+        <li><strong>①</strong> 한 필드씩, 타입 검사 <strong>전에</strong> 값을 다듬습니다 (예: <code>" "</code> → <code>None</code>).</li>
+        <li><strong>②</strong> 객체가 다 만들어진 <strong>뒤에</strong> 필드끼리 모순이 없는지 봅니다.</li>
+        <li><code>@classmethod</code>가 아래에 붙는 이유: ①은 <strong>객체가 만들어지기 전</strong>에 불리므로 <code>self</code> 대신 <code>cls</code>를 받아요 (01-11b 브리지 ②·③).</li>
+        <li><code>x.strip() or None</code>: 공백을 지운 결과가 빈 문자열(Falsy)이면 <code>None</code>으로 바꾸는 관용구입니다 (01-06강 Truthy/Falsy).</li>
+      </ul>
+      <p>아래 세 셀에서 ① 단독 → ② 단독 → ①+② 결합 순서로 하나씩 확인합니다.</p>
+      <p>필드 검사기를 선언한 뒤 날짜와 두 개의 빈 문자열을 넣어 봅니다.</p>
+      <div class="code-block-header"><span>Python · 공백 필드 정제 (셀 7)</span></div>
+      <pre><code># 1) ① @field_validator 단독: 타입 검사 '전에' 공백 문자열을 None으로 바꿔 줍니다.
+class BlankDemo(BaseModel):
+    date: str | None = None
+    time: str | None = None
+    location: str | None = None
+
+    @field_validator("date", "time", "location", mode="before")  # 바깥: Pydantic 검증기로 등록
+    @classmethod                                                    # 안쪽: cls를 받는 클래스 메서드
+    def blank_to_none(cls, v: object) -&gt; object:
+        return (v.strip() or None) if isinstance(v, str) else v
+
+print(BlankDemo(date="2026-12-03", time=" ", location=""))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>date='2026-12-03' time=None location=None
+</code></pre>
+      </div>
+      <div class="output-note">날짜는 유지되고 공백 한 칸과 빈 문자열은 모두 None이 됩니다. 입력이 타입 검사를 받기 전에 정제된 결과입니다.</div>
+
+      <p>객체 검사기를 정의하고 날짜 누락과 재질문 필요가 함께 표시된 입력을 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 날짜 미정의 정상 조합 (셀 8)</span></div>
+      <pre><code># 2) ② @model_validator 단독: 객체가 다 만들어진 '뒤에' 필드끼리 모순이 있으면 차단합니다.
+class RuleDemo(BaseModel):
+    date: str | None = None
+    needs_clarification: bool
+
+    <span class="code-hl" data-tip="`@model_validator(mode='after')`는 모든 개별 필드 검증이 끝난 완성 인스턴스(`self`) 전체를 보고 **여러 필드 사이의 업무 규칙 모순(`location=None`인데 `needs_clarification=False` 등)을 교차 검증**합니다. 검증 통과 시 마지막 줄에서 반드시 `return self`를 반환해야 객체가 정상 유지됩니다!">@model_validator(mode="after")</span>
+    def check_rule(self) -&gt; "RuleDemo":  # 따옴표 = 아직 정의 중인 자기 클래스 이름
+        if self.date is None and not self.needs_clarification:
+            raise ValueError("날짜가 없으면 needs_clarification=True여야 합니다.")
+        return self
+
+print("정상:", RuleDemo(date=None, needs_clarification=True))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>정상: date=None needs_clarification=True
+</code></pre>
+      </div>
+      <div class="output-note">date=None, needs_clarification=True가 그대로 나옵니다. 날짜가 없어도 되물어야 한다고 표시하면 규칙을 만족합니다.</div>
+      <p>날짜는 비워 둔 채 재질문 값만 False로 바꿉니다.</p>
+      <div class="code-block-header"><span>Python · 날짜 미정의 모순 조합 (셀 9)</span></div>
+      <pre><code>try:
+    RuleDemo(date=None, needs_clarification=False)
+except ValidationError as e:
+    print("모순 차단:", e.errors()[0]["msg"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>모순 차단: Value error, 날짜가 없으면 needs_clarification=True여야 합니다.
+</code></pre>
+      </div>
+      <div class="output-note">Value error에 두 필드가 함께 언급됩니다. 각 필드의 타입은 맞지만 조합이 모순돼 차단됐습니다.</div>
+
+      <p>일정 클래스 안에 공백 정제와 필드 간 검사를 함께 선언합니다.</p>
+      <div class="code-block-header"><span>Python · 필드 정제와 업무 규칙 결합 (셀 10)</span></div>
+      <pre><code># 3) ①+② 결합: 실전 일정 스키마 — 공백은 None으로, 필수 정보 누락 시 되묻기 질문 유무를 교차 검증합니다!
+class MeetingSchedule(BaseModel):
+    title: str = Field(description="짧은 한국어 일정 제목")
+    date: str | None = Field(default=None, description="단일 확정 날짜(YYYY-MM-DD). 없거나 후보 2개 이상이면 None")
+    time: str | None = Field(default=None, description="시각. 없으면 None")
+    location: str | None = Field(default=None, description="장소/플랫폼. 없으면 None")
+    candidate_dates: list[str] = Field(default_factory=list, description="날짜 후보가 2개 이상일 때 YYYY-MM-DD 목록")
+    needs_clarification: bool = Field(description="필수값(date/time/location) 누락 또는 복수 날짜면 True")
+    follow_up_question: str | None = Field(default=None, description="추가 확인이 필요할 때 사용자에게 되물을 질문 1문장")
+
+    <span class="code-hl" data-tip="`@field_validator(..., mode='before')`는 타입 검증 **이전에** 지정한 필드들의 원시 입력값을 가로채 공백 문자열(`''`, `' '`)을 `None`으로 깔끔히 정제합니다. Pydantic v2에서 `@field_validator` 아래에는 반드시 `@classmethod`를 함께 붙여야 에러가 나지 않습니다!">@field_validator("date", "time", "location", "follow_up_question", mode="before")</span>
+    @classmethod
+    def blank_to_none(cls, v: object) -&gt; object:
+        return (v.strip() or None) if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def check_clarification_rule(self) -&gt; "MeetingSchedule":
+        missing = [k for k in ("date", "time", "location") if getattr(self, k) is None]
+        if (missing or len(self.candidate_dates) &gt;= 2) and not self.needs_clarification:
+            raise ValueError(f"필수 정보 누락({missing}) 시 needs_clarification=True여야 합니다.")
+        if self.needs_clarification and not self.follow_up_question:
+            raise ValueError("needs_clarification=True일 때는 follow_up_question이 필수입니다.")
+        return self</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 11의 ‘모순 일정 차단’ 단계로 이어가세요.</p>
+      <p>날짜와 시각에 공백을 넣고 재질문을 끈 일정을 로컬에서 생성해 봅니다.</p>
+      <div class="code-block-header"><span>Python · 모순 일정 차단 (셀 11)</span></div>
+      <pre><code># 로컬 모순 데이터 차단 확인 (API 호출 없음)
+try:
+    MeetingSchedule(title="점검", date="", time=" ", location=None, needs_clarification=False)
+except ValidationError as e:
+    print("모순 데이터 자동 차단 성공 -&gt;", e.errors()[0]["msg"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>모순 데이터 자동 차단 성공 -&gt; Value error, 필수 정보 누락(['date', 'time', 'location']) 시 needs_clarification=True여야 합니다.
+</code></pre>
+      </div>
+      <div class="output-note">누락 목록에 date, time, location이 모두 표시됩니다. 빈 문자열을 먼저 None으로 바꾼 뒤 객체 규칙을 적용한 결과입니다.</div>
+
+
+      <h2>4. 4종 실전 일정 시나리오 자동 추출과 프롬프트 보강</h2>
+      <p>
+        완성된 <code>MeetingSchedule</code> 스키마 하나로 ① 정상 확정, ② 날짜 2개 충돌, ③ 장소 누락, ④ 날짜 미기재 4가지 문장을 처리해 봅시다.
+        여기서 꼭 짚고 넘어가야 할 실무 함정이 있습니다: <span class="hl-red">단순 스키마만 두고 지침이 허술하면, ③번(<code>"12월 8일 오전 10시 30분에 프롬프트 리뷰 미팅 등록해 주세요."</code>)에서 보강 전 출력은 회의 주제인 <code>프롬프트 리뷰</code>를 <code>location</code>에 넣고 <code>needs_clarification=False</code>를 반환했습니다.</span> <strong>주제를 장소로 잘못 채우면 문자열이 있으므로 <code>None</code> 누락 검사도 그대로 통과</strong>해 엉뚱한 등록 후보가 만들어집니다!
+      </p>
+      <p>
+        이를 막기 위해 아래 <code>EXTRACT_PROMPT</code>에는 <mark class="hl-yellow">"장소나 플랫폼이 명시되지 않으면 location은 null입니다. 회의 제목을 장소로 쓰지 마세요."</mark>라는 규칙을 보강했고, 아직 실제 캘린더 API를 호출하지 않으므로 출력 문구는 <code>등록 후보</code>로 표기합니다.
+      </p>
+
+      <p>기준일, 복수 날짜, 장소 누락 규칙을 정하고 정상·누락·충돌 사례를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 일정 추출 규칙과 네 문장 (셀 12)</span></div>
+      <pre><code># 1) 상대 날짜 해석을 위한 기준일(2026-11-27)과 장소 누락·모호성 처리 규칙을 프롬프트에 명시합니다.
+#    (주제를 장소로 잘못 채우면 문자열이 있으므로 누락 검사도 통과하기 때문에, 제목을 장소로 쓰지 말라는 규칙을 보강합니다.)
+EXTRACT_PROMPT = """
+기준일: 2026-11-27. 사용자의 문장에서 일정을 추출하세요.
+1. 월·일만 있으면 기준일 이후 YYYY-MM-DD로 변환하고, 아예 없으면 null로 두세요.
+2. 날짜 후보가 2개 이상이면 date=null로 두고 candidate_dates에 모두 담으세요.
+<span class="code-hl" data-tip="단순히 `location: str | None` 타입만 선언하면 모델이 회의 제목(`&#x27;프롬프트 리뷰&#x27;`)을 `location` 칸에 적어 넣어도 비어 있지 않은 문자열이므로 `@model_validator`의 누락 검사를 통과해 버립니다. 따라서 **장소 미기재 시 `null` 처리와 제목의 장소 오용 금지**를 지시문에 명시해야 합니다!">3. 장소나 플랫폼이 명시되지 않으면 location은 null입니다. 회의 제목을 장소로 쓰지 마세요. (location이 null일 때도 반드시 needs_clarification=true와 해당 누락 정보를 묻는 follow_up_question을 채우세요.)</span>
+4. date, time, location 중 하나라도 null이거나 candidate_dates가 2개 이상이면 needs_clarification=true와 실제로 미정인 항목만 묻는 한국어 follow_up_question을 작성하세요.
+""".strip()
+
+# 2) 정상 확정 1건과 충돌·장소 누락·날짜 누락 3건 등 실전 4대 시나리오를 준비합니다.
+scenarios = [
+    ("① 정상 확정", "12월 3일 오후 2시에 판교 3층 회의실 B에서 챗봇 기획 회의 잡아줘."),
+    ("② 날짜 2개", "12월 5일이나 12월 7일 오후 4시에 Zoom으로 API 연동 미팅 할까?"),
+    ("③ 장소 누락", "12월 8일 오전 10시 30분에 프롬프트 리뷰 미팅 등록해 주세요."),
+    ("④ 날짜 누락", "강남역 카페에서 디자인 리뷰 미팅 잡자."),
+]</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 13의 ‘일정 한 건의 처리 방법’ 단계로 이어가세요.</p>
+      <p>일정 한 건을 파싱한 뒤 등록 후보와 재질문 중 어떤 경로로 보낼지 계산하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 일정 한 건의 처리 방법 (셀 13)</span></div>
+      <pre><code># 3) 추출된 불리언 필드(s.needs_clarification)로 등록 후보 vs 추가 재질문 분기를 확인합니다(실제 캘린더 API 호출 없음).
+def inspect_schedule(label: str, text: str) -&gt; MeetingSchedule | None:
+    <span class="code-hl" data-tip="4가지 구어체 입력을 `MeetingSchedule` 스키마로 파싱해 **타입 검사와 `@model_validator` 규칙을 통과한 객체 `s`**를 얻습니다. 기준일(`2026-11-27`)을 주입했기 때문에 연도가 생략된 `&#x27;12월 3일&#x27;`도 `&#x27;2026-12-03&#x27;`으로 변환됩니다.">resp = client.responses.parse(</span>
+        model="gpt-4o-mini", instructions=EXTRACT_PROMPT, input=text, text_format=MeetingSchedule, temperature=0.0
+    )
+    s = resp.output_parsed
+    if s is None:  # 드물게 파싱에 실패하면 멈추지 않고 다음 시나리오로 넘어갑니다.
+        print(f"[{label}] ⚠️ 파싱 실패 — 다시 실행해 보세요")
+        return None
+    <span class="code-hl" data-tip="`s.needs_clarification` 값으로 사용자 재질문(`되묻기`)과 캘린더 API 호출 전 단계인 **`등록 후보`**를 분기합니다. 주의할 점으로 `등록 후보`가 되었더라도 문자열 칸(`title` 등)에 원문과 다른 값이 들어갔다면 검증기는 잡아내지 못하므로 최종 등록 전 필드 검수나 사람 확인(HITL)이 필요합니다!">action = f"❓ 되묻기: {s.follow_up_question}" if s.needs_clarification else f"📅 등록 후보: {s.date} {s.time} @ {s.location}"</span>
+    print(f"[{label}] location={s.location!r}, needs_clarification={s.needs_clarification} -&gt; {action}")
+    return s</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 14의 ‘정상 일정의 등록 후보’ 단계로 이어가세요.</p>
+      <p>시간과 장소가 명시된 첫 문장에 대해 등록 후보 필드를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 정상 일정의 등록 후보 (셀 14)</span></div>
+      <pre><code>first_label, first_text = scenarios[0]
+first_schedule = inspect_schedule(first_label, first_text)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[① 정상 확정] location='판교 3층 회의실 B', needs_clarification=False -&gt; 📅 등록 후보: 2026-12-03 14:00 @ 판교 3층 회의실 B
+</code></pre>
+      </div>
+      <div class="output-note">판교 3층 회의실 B가 보존됐고 needs_clarification은 False입니다. 등록 후보라는 표시는 실제 캘린더 저장을 뜻하지 않습니다.</div>
+      <p>같은 함수에 날짜 후보가 둘이거나 장소·날짜가 빠진 나머지 문장을 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 충돌·누락 일정의 재질문 (셀 15)</span></div>
+      <pre><code>parsed_results: list[tuple[str, MeetingSchedule]] = []
+<span class="code-hl" data-tip="첫 사례 파싱이 성공했을 때만 결과 목록에 넣습니다. 이 셀을 다시 실행해도 목록은 새로 시작합니다.">if first_schedule is not None:</span>
+    parsed_results.append((first_label, first_schedule))
+
+for label, text in scenarios[1:]:
+    s = inspect_schedule(label, text)
+    if s is not None:
+        parsed_results.append((label, s))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[② 날짜 2개] location='Zoom', needs_clarification=True -&gt; ❓ 되묻기: 정확한 날짜를 정하기 위해 어떤 날짜로 진행할지 결정하셨나요?
+[③ 장소 누락] location=None, needs_clarification=True -&gt; ❓ 되묻기: 장소를 알려주실 수 있나요?
+[④ 날짜 누락] location='강남역 카페', needs_clarification=True -&gt; ❓ 되묻기: 회의 날짜와 시간을 정해주실 수 있나요?
+</code></pre>
+      </div>
+      <div class="output-note">세 건 모두 True입니다. ③의 location=None과 ④의 강남역 카페를 비교해 각각 어느 정보가 빠졌는지 확인하세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 프롬프트 보강 후 ①번은 <code>판교 3층 회의실 B</code>의 <strong><code>등록 후보</code></strong>로, 장소가 빠진 ③번은 회의 주제를 장소로 채우지 않고 <code>location=None</code>과 함께 <strong>어디에서 할지 되묻기(<code>장소를 알려주실 수 있나요?</code>)</strong>로 분기되었습니다. (만약 프롬프트 보강 전처럼 주제를 장소로 잘못 채우면 문자열이 있으므로 누락 검사도 통과해 버립니다.) <strong>잠깐!</strong> 그렇다면 <code>등록 후보</code>로 통과한 ①번 객체 안의 모든 필드(<code>title</code> 등)는 100% 원문대로 추출되었을까요? 아래 실습 미션에서 직접 열어 확인해 보세요!
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>원문</th><th>추출된 location</th><th>셀 14~15의 분기</th></tr></thead>
+          <tbody>
+            <tr><td>① 판교 3층 회의실 B에서 챗봇 기획 회의</td><td>판교 3층 회의실 B</td><td>등록 후보</td></tr>
+            <tr><td>③ 프롬프트 리뷰 미팅</td><td><code>None</code></td><td>장소를 알려주실 수 있나요?</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 기준일 누락과 <code>output_parsed</code> 무검증 접근</div>
+        <ul>
+          <li><strong>기준일(오늘 날짜) 미주입</strong>: <code>"12월 3일"</code>처럼 연도가 없는 문장에 기준일을 안 알려주면 모델이 과거 학습 연도(예: 2023년)를 채워 넣습니다. 항상 <code>instructions</code>에 기준일을 명시하세요.</li>
+          <li><strong><code>status == "completed"</code> 확인 생략</strong>: <code>max_output_tokens</code>가 너무 작아 JSON 중간이 잘리면 <code>output_parsed</code>가 <code>None</code>이 됩니다. 점(<code>.</code>)으로 필드를 읽기 전에 완료 상태를 먼저 확인하세요.</li>
+        </ul>
+      </div>
+
+      <p>추가 질문이 필요 없다고 표시된 객체를 열어 원래 문장과 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 등록 후보의 전체 필드 (셀 16)</span></div>
+      <pre><code># 1) 🔍 먼저 위 4절의 '등록 후보' 객체 전체 필드를 열어, 검증은 통과했지만 잘못 뽑힌 값 하나가 없는지 직접 찾아보세요!
+for label, sched in parsed_results:
+    if not sched.needs_clarification:
+        print(f"[{label} 등록 후보 전체 필드 점검]")
+        print(sched.model_dump_json(indent=2))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[① 정상 확정 등록 후보 전체 필드 점검]
+{
+  "title": "MeetingSchedule",
+  "date": "2026-12-03",
+  "time": "14:00",
+  "location": "판교 3층 회의실 B",
+  "candidate_dates": [],
+  "needs_clarification": false,
+  "follow_up_question": null
+}
+</code></pre>
+      </div>
+      <div class="output-note">제목이 MeetingSchedule로 채워졌습니다. 날짜와 장소가 맞아도 제목은 회의의 실제 주제와 다릅니다.</div>
+      <p>장소와 날짜는 있지만 시간이 미정인 문장을 같은 스키마로 파싱합니다.</p>
+      <div class="code-block-header"><span>Python · 시각이 빠진 새 문장 (셀 17)</span></div>
+      <pre><code># 2) 🎛️ 나만의 일정 문장을 넣어 모든 필드 값이 원문과 일치하는지 직접 실험해 보세요!
+my_schedule_text = "12월 10일에 강남역 카페에서 디자인팀과 회고 미팅할 예정인데 시간은 아직 못 정했어요."
+my_resp = client.responses.parse(
+    model="gpt-4o-mini", instructions=EXTRACT_PROMPT, input=my_schedule_text, text_format=MeetingSchedule, temperature=0.0
+)
+print("\n[나만의 문장 파싱 결과]")
+print(my_resp.output_parsed.model_dump_json(indent=2))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_pydantic_structured_output.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[나만의 문장 파싱 결과]
+{
+  "title": "MeetingSchedule",
+  "date": "2026-12-10",
+  "time": null,
+  "location": "강남역 카페",
+  "candidate_dates": [],
+  "needs_clarification": true,
+  "follow_up_question": "시간이 아직 정해지지 않았습니다. 정확한 시간을 알려주실 수 있나요?"
+}
+</code></pre>
+      </div>
+      <div class="output-note">time=null, needs_clarification=true와 시간을 되묻는 문장을 연결해 읽으세요. 제목이 원문을 반영했는지도 별도로 보세요.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션 — 값 하나를 잘못 뽑은 예약 후보 찾기</div>
+        <p><code>notebooks/unit-02/07_pydantic_structured_output.ipynb</code>를 열고 셀 16~17에서 다음 두 가지를 직접 확인해 보세요.</p>
+        <ol>
+          <li>4절에서 <code>needs_clarification=False</code>(<code>등록 후보</code>)로 통과한 ①번 객체(<code>parsed_results</code>)의 전체 JSON(<code>model_dump_json</code>)을 확인해, <strong>스키마 검증은 통과했지만 값 하나를 잘못 뽑은 칸(예: <code>title</code> 등)이 없는지</strong> 직접 찾아보세요.</li>
+          <li><code>my_schedule_text</code>에 나만의 일정 문장을 넣어 실행해 보고, 문자열 조건만 맞으면 그대로 통과하는 오추출이나 누락 사례가 나타나는지 점검해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

@@ -1,0 +1,733 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>10. RAG 그래프 ③ 근거 적합성 및 복합 질문 충분성 판정 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-05/10-evidence-grading-node.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · Part 2 · 37일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/10_evidence_grading_node.ipynb</span>
+      </div>
+
+      <h1>10. RAG 그래프 ③ 근거 적합성 및 복합 질문 충분성 판정(Grade)</h1>
+      <p class="lesson-lead">
+        후보 문단 중 1개라도 통과했다고 곧바로 답변을 생성하면, 질문이 두 가지일 때 <strong>절반만 답하거나 나머지 절반을 지어내는 반쪽 환각</strong>이 발생합니다.
+        <mark class="hl-yellow">1단계 단일 문단 필터링(<code>GradeDocument</code>) + 2단계 전체 근거 집합 충분성 판정(<code>EvidenceSufficiency</code>)</mark>으로 복합 질문의 부분 근거 누락과 <code>Q04</code> 다중 쪽 충분성까지 정밀하게 검증합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "서류 한 장의 진위 검사(1단계)"와 "제출 서류 전체 완비 체크리스트(2단계)"</div>
+        <p>
+          <span class="hl-blue">개별 문단이 하위 질문 중 하나라도 답할 수 있는지(1단계)</span>와 <span class="hl-green">필수 하위 질문 전체가 하나도 빠짐없이 모였는지(2단계)</span>는 완전히 별개의 질문입니다.
+          복합 질문에서 <code>1쪽</code>(단순 변심 14일)만 확보되고 <code>3쪽</code>(상온 방치 해동 제외)이 빠졌다면, 1단계에서는 <code>1쪽</code> 문단을 버리지 않고 <strong>채택(<code>PASS</code>)</strong>하되 2단계 집합 판정에서는 <strong><code>INSUFFICIENT</code></strong>로 판정해야 다음 단계의 재검색이 작동합니다.
+        </p>
+      </div>
+
+      <h2>1. 2단계 근거 판정기 스키마 설계 (<code>GradeDocument</code> vs <code>EvidenceSufficiency</code>)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th>1단계: 단일 문단 필터링 (<code>GradeDocument</code>)</th>
+              <th>2단계: 전체 집합 충분성 (<code>EvidenceSufficiency</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>입력 단위</strong></td>
+              <td>후보 문단 <strong>1개</strong>씩 순회 검사</td>
+              <td>1단계를 통과한 <strong><code>filtered_docs</code> 전체 집합</strong></td>
+            </tr>
+            <tr>
+              <td><strong>판정 규칙</strong></td>
+              <td>① 등급·판본 일치(Python 규칙) → ② 하위 항목 중 <strong>단 1개라도</strong> 직접 답할 근거가 있으면 <code>PASS</code></td>
+              <td><code>required_aspects</code> 각각을 대조해 <code>covered_aspects</code>와 <code>missing_aspects</code>로 분류</td>
+            </tr>
+            <tr>
+              <td><strong>출력 상태</strong></td>
+              <td><code>filtered_docs</code>, <span class="hl-blue"><code>grade_logs</code>(문단별 채택/탈락 사유)</span></td>
+              <td><span class="hl-green"><code>grade</code>(<code>sufficient</code>/<code>insufficient</code>)</span>, <code>missing_aspects</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>1-1. 준비: 09강 정본은 import, 오늘 새로 쓰는 코드는 스키마 2개 + 상태 1개</h3>
+      <p>
+        먼저 10강 전용 격리 Chroma 색인(<code>chroma_u05_10</code>)과 판정용 LLM(<code>gpt-4o-mini</code>)을 로드하고 전체 색인 청크 수를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 환경 준비: 격리 색인(chroma_u05_10)과 판정용 LLM (셀 1)</span></div>
+      <pre data-cell="u05c002"><code>import os
+from langchain_lecture import load_course_env
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+from langchain_openai import ChatOpenAI
+from langchain_lecture.rag_baseline import get_manual_vectorstore, format_docs_with_citations
+
+# 노트북 10 전용 격리 폴더(data/chroma_u05_10)와 판정용 LLM을 준비합니다
+vectorstore = get_manual_vectorstore(persist_name="chroma_u05_10")
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+print("색인 청크 수:", len(vectorstore.get(include=[])["ids"]))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c002"><code>색인 청크 수: 13
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 10강 전용 격리 색인 <code>chroma_u05_10</code>에 <code>13</code>개 청크가 정상 로드되었습니다.
+      </div>
+
+      <p>
+        09강에서 직접 만든 판본 판별 함수·필터 함수·스키마는 공용 모듈(<code>langchain_lecture.crag_lab</code>)에서 한 줄로 가져오고, 09강과 똑같은 결과가 나오는지 LLM 호출 없이 바로 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 09강 정본 import (crag_lab) + 결과 확인 (셀 2)</span></div>
+      <pre data-cell="9f4b7238"><code>import operator
+from typing import Annotated, Any, Dict, List, Optional
+from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
+from langchain_core.documents import Document
+
+# 09강에서 만든 판본 판별 함수 · 질문 해석 스키마 · 필터 함수는 공용 모듈(crag_lab)로 옮겨 두었습니다 → import 한 줄!
+from langchain_lecture.crag_lab import resolve_target_version, build_chroma_filter, QueryTarget, make_chains
+
+# 09강과 같은 결과가 나오는지 바로 확인합니다 (LLM 호출 0회)
+print(resolve_target_version("NONE", "2026-10"))
+print(build_chroma_filter("P100", "v2.0"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="9f4b7238"><code>('v2.0', '주문월(2026-10) &gt;= 시행월(2026-09) -&gt; 개정약관 v2.0')
+{'$and': [{'product_model': 'P100'}, {'version': 'v2.0'}]}
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>resolve_target_version("NONE", "2026-10")</code>이 <code>v2.0</code>을, <code>build_chroma_filter("P100", "v2.0")</code>가 <code>$and</code> 필터를 정확히 반환했습니다. 09강의 검증된 규칙을 중복 코드 없이 그대로 재사용합니다.
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">📦 09강 코드는 다시 쓰지 않고 가져옵니다 (<code>crag_lab</code>)</div>
+        <p>09강에서 직접 만든 <code>resolve_target_version</code> · <code>build_chroma_filter</code> · <code>QueryTarget</code>은 <code>src/langchain_lecture/crag_lab.py</code>에 판정 규칙 그대로 옮겨 두었습니다. 출력의 <code>('v2.0', '주문월(2026-10) >= ...')</code>처럼 09강과 같은 결과가 나오면 OK! 이번 강의에서 <strong>새로 타이핑하는 코드</strong>는 아래 판정 스키마 2개와 상태 필드뿐입니다.</p>
+      </div>
+
+      <p>
+        이제 10강의 핵심인 2단계 구조화 출력 스키마 두 개 — 개별 문단 채택용 <code>GradeDocument</code>와 전체 집합 충분성 판정용 <code>EvidenceSufficiency</code> — 를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 새 스키마 ① GradeDocument(문단 1개) · ② EvidenceSufficiency(집합 전체) (셀 3)</span></div>
+      <pre data-cell="a9e66908"><code># [오늘 새로 배우는 스키마 ①] 1단계: 문단 1개가 필수 하위 항목 중 '하나 이상'을 뒷받침하는지(부분 근거도 채택)
+class GradeDocument(BaseModel):
+    answers_question: bool = Field(
+        description="이 문단이 필수 하위 항목 중 하나 이상에 직접 답할 사실 근거(동의어·부분 근거 포함)를 담고 있으면 True, 무관하면 False"
+    )
+    covered_aspects: List[str] = Field(default_factory=list, description="이 문단이 직접 근거를 제공하는 하위 항목")
+    reason: str = Field(description="채택 또는 탈락 사유 한 줄")
+
+
+# [오늘 새로 배우는 스키마 ②] 2단계: 1단계를 통과한 문단 '집합 전체'가 모든 하위 항목을 빠짐없이 덮는지
+class EvidenceSufficiency(BaseModel):
+    covered_aspects: List[str] = Field(default_factory=list, description="채택 문단 집합에서 근거가 확인된 필수 하위 항목")
+    missing_aspects: List[str] = Field(default_factory=list, description="채택 문단 집합 전체에도 근거가 없는 필수 하위 항목")
+    is_sufficient: bool = Field(description="missing_aspects가 비어 있고 모든 하위 항목이 충족되면 True, 하나라도 비면 False")
+    reason: str = Field(description="집합 충분성 판정 사유 한 줄")</code></pre>
+      <p>
+        위 셀을 실행해 판정 스키마 두 개를 등록했다면, 바로 다음 셀에서 09강 상태에 <code>grade_logs</code>, <code>filtered_docs</code>, <code>covered_aspects</code>, <code>missing_aspects</code>, <code>grade</code> 필드를 더한 <code>EvidenceGradeState</code>를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 10강 상태 스키마 EvidenceGradeState 정의 (셀 4)</span></div>
+      <pre data-cell="u05c004"><code># 10강 그래프가 주고받을 상태(State): 09강 필드 + 오늘 추가하는 판정 결과 필드
+class EvidenceGradeState(TypedDict):
+    question: str
+    target_model: str
+    target_version: str
+    purchase_date: Optional[str]
+    target_rationale: str
+    required_aspects: List[str]          # 답해야 할 필수 하위 항목
+    retrieved_docs: List[Document]       # 검색된 후보 문단
+    grade_logs: List[Dict[str, Any]]     # (신규) 문단별 채택/탈락 사유
+    filtered_docs: List[Document]        # (신규) 1단계 통과 문단
+    covered_aspects: List[str]           # (신규) 2단계: 근거가 확인된 항목
+    missing_aspects: List[str]           # (신규) 2단계: 근거가 없는 항목
+    sufficiency_reason: str
+    grade: str                           # "sufficient" / "insufficient"
+    visited_nodes: Annotated[List[str], operator.add]</code></pre>
+      <p>
+        상태 스키마 준비가 끝났습니다. 이제 1단계와 2단계 판정 체인을 각각 만들고, 만들자마자 샘플 문단 1건으로 즉시 호출해 동작을 확인합니다.
+      </p>
+
+      <h2>2. 체인 2개 → 노드 3개 → 그래프: 작은 단계로 조립하기</h2>
+      <h3>2-1. 새 판정 체인 2개 (만들자마자 샘플 1회 호출로 확인)</h3>
+      <p>
+        먼저 1단계 문단 관련성 체인 <code>grader_chain</code>을 만들고, <code>P100 v2.0 1쪽</code> 문단 하나가 복합 질문의 첫 번째 하위 항목(단순 변심 반품 기한)만 덮을 때도 버리지 않고 <code>True</code>로 채택하는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 09강 target 체인 재사용 + 새 체인 ① grader_chain + 샘플 호출 (셀 5)</span></div>
+      <pre data-cell="360a1d06"><code>from langchain_core.prompts import ChatPromptTemplate
+
+# 09강의 질문 해석 체인(target)은 공용 모듈에서 그대로 가져옵니다
+target_chain = make_chains(llm, variant="u05_10").target
+
+# [새 체인 ①] 1단계 문단 관련성 검증 — 부분 근거 문단도 버리지 않고 채택!
+grader_chain = ChatPromptTemplate.from_messages([
+    ("system", "당신은 프레시마켓 이용가이드 1차 문단 관련성 검증관입니다. 문단 본문에 [필수 하위 항목] 중 단 1개라도 직접 답할 수 있는 "
+               "사실 근거가 적혀 있으면(나머지 하위 항목이 이 문단에 빠져 있더라도!) 반드시 answers_question=True로 채택하세요. "
+               "모든 하위 항목과 전혀 무관할 때만 False를 반환하세요."),
+    ("human", "질문: {question}\n필수 하위 항목: {required_aspects}\n요구 등급/판본: {target_model}/{target_version}\n\n문단:\n{doc_text}"),
+]) | llm.with_structured_output(GradeDocument)
+
+# 샘플 1회 호출: P100 v2.0 1쪽 문단이 '반품 기한' 항목을 뒷받침하는지 확인합니다
+sample_doc = vectorstore.similarity_search("P100 단순 변심 반품 기한", k=1, filter=build_chroma_filter("P100", "v2.0"))[0]
+verdict = grader_chain.invoke({
+    "question": "P100 단순 변심 반품 기한과 상온 방치 해동 시 무상 반품 여부는?",
+    "required_aspects": "단순 변심 반품 신청 기한, 상온 방치 해동 시 무상 반품 가능 여부",
+    "target_model": "P100", "target_version": "v2.0", "doc_text": sample_doc.page_content,
+})
+print(f"[샘플 문단 {sample_doc.metadata['page_num']}쪽] 채택={verdict.answers_question} | 덮는 항목={verdict.covered_aspects}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="360a1d06"><code>[샘플 문단 1쪽] 채택=True | 덮는 항목=['단순 변심 반품 신청 기한']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 1쪽 문단에는 <em>상온 방치 해동</em> 내용이 없지만, 첫 번째 하위 항목인 <code>단순 변심 반품 신청 기한</code>을 뒷받침하므로 1단계에서 버려지지 않고 <code>채택=True</code>로 통과한 점을 확인하세요.
+      </div>
+
+      <p>
+        이어서 2단계 집합 충분성 체인 <code>sufficiency_chain</code>을 만들고, 방금 채택된 1쪽 문단 1개만 넘겼을 때 나머지 하위 항목(상온 방치 해동)의 누락을 잡아내 <code>충분=False</code>를 반환하는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 새 체인 ② sufficiency_chain + 샘플 호출 (셀 6)</span></div>
+      <pre data-cell="c8688696"><code># [새 체인 ②] 2단계 집합 충분성 판정 — 채택 문단 '전체'를 하위 항목과 하나씩 대조합니다
+sufficiency_chain = ChatPromptTemplate.from_messages([
+    ("system", "당신은 프레시마켓 이용가이드 2차 근거 집합 충분성 판정관입니다. [필수 하위 항목] 각각을 [채택된 문단 집합] 전체와 하나씩 대조해 "
+               "근거가 있는 항목은 covered_aspects에, 전혀 없는 항목만 missing_aspects에 분류한 뒤 is_sufficient를 결정하세요. "
+               "동의어(현관 반나절 방치 녹음-&gt;6시간 이상 상온 방치 해동)와 부정 근거('무상 반품 제외·유상 회수비', '미지원')도 충분한 근거로 인정합니다."),
+    ("human", "질문: {question}\n필수 하위 항목: {required_aspects}\n\n[채택된 문단 집합]\n{evidence_text}"),
+]) | llm.with_structured_output(EvidenceSufficiency)
+
+# 샘플 1회 호출: 1쪽 문단 1개만으로 두 하위 항목을 모두 덮을 수 있을까요?
+suff = sufficiency_chain.invoke({
+    "question": "P100 단순 변심 반품 기한과 상온 방치 해동 시 무상 반품 여부는?",
+    "required_aspects": "단순 변심 반품 신청 기한, 상온 방치 해동 시 무상 반품 가능 여부",
+    "evidence_text": format_docs_with_citations([sample_doc]),
+})
+print(f"충분={suff.is_sufficient} | 부족 항목={suff.missing_aspects}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="c8688696"><code>충분=False | 부족 항목=['상온 방치 해동 시 무상 반품 가능 여부']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 셀 5에서 1쪽 문단을 <strong>부분 근거로 채택(<code>True</code>)</strong>했지만, 셀 6의 2단계 집합 판정에서는 <code>부족 항목=['상온 방치 해동 시 무상 반품 가능 여부']</code>를 정확히 짚어 내며 <code>충분=False</code>를 반환했습니다. 바로 이 1단계·2단계 역할 분리가 복합 질문 환각을 막는 핵심입니다.
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🧪 실험 설계 메모 — 왜 1차 검색을 일부러 <code>k=2</code> · 필터 없이 할까요?</div>
+        <p>09강의 메타데이터 필터를 켜면 후보가 처음부터 깨끗해져서, 오늘 만드는 판정기가 <strong>무엇을 걸러내는지</strong> 볼 기회가 사라집니다. 그래서 10강에서는 <code>similarity_search(question, k=2)</code>로 <span class="hl-yellow">일부러 좁고 지저분한 후보</span>(다른 등급 <code>B200</code>, 다른 판본 <code>v1.0</code>이 섞인 2개)를 만들어 ① 하드 가드가 오염 문단을 LLM 호출 없이 탈락시키고 ② 2단계 판정기가 "1쪽만 있고 3쪽이 없다"를 <code>insufficient</code>로 잡아내는 장면을 관찰합니다. 필터를 다시 켜서 후보를 넓히는 일(재검색)은 <strong>11강</strong>의 몫입니다.</p>
+      </div>
+
+      <h3>2-2. 노드 함수 3개 — 판정 로직은 순수 헬퍼 <code>grade_one_doc</code>으로 분리</h3>
+      <p>
+        먼저 앞단 두 노드 — 질문 해석 노드 <code>analyze_target_node</code>와 일부러 필터 없이 상위 2개만 가져오는 <code>retrieve_node</code> — 를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 노드 ① analyze_target · 노드 ② retrieve(k=2, 필터 없음) 정의 (셀 7)</span></div>
+      <pre data-cell="8eb57c29"><code># 노드 ① 질문 해석: 09강과 동일 — 등급·판본·필수 하위 항목을 상태에 기록합니다
+def analyze_target_node(state: EvidenceGradeState) -&gt; dict:
+    parsed: QueryTarget = target_chain.invoke({"question": state["question"]})
+    target_version, ver_rule = resolve_target_version(parsed.explicit_version, parsed.purchase_date)
+    return {
+        "target_model": parsed.target_model,
+        "target_version": target_version,
+        "purchase_date": parsed.purchase_date,
+        "target_rationale": f"{ver_rule} | {parsed.rationale}",
+        "required_aspects": parsed.required_aspects or [state["question"]],
+        "visited_nodes": ["analyze_target"],
+    }
+
+
+# 노드 ② 검색: 위 실험 설계 메모대로 필터 없이 상위 2개(k=2)만 가져옵니다
+def retrieve_node(state: EvidenceGradeState) -&gt; dict:
+    docs = vectorstore.similarity_search(state["question"], k=2)
+    return {"retrieved_docs": docs, "visited_nodes": ["retrieve"]}</code></pre>
+      <p>
+        위 셀을 실행해 두 노드를 등록했다면, 다음 셀에서 문단 1개를 ① 메타데이터 하드 가드(LLM 0회) → ② 1단계 LLM 판정 순으로 심사하는 순수 헬퍼 <code>grade_one_doc</code>을 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 문단 1개 심사 헬퍼 grade_one_doc 정의 (셀 8)</span></div>
+      <pre data-cell="6673372a"><code># 문단 1개를 판정해 (통과 여부, 기록 dict)를 돌려주는 순수 헬퍼 — 그래프 없이 단독 테스트할 수 있습니다
+def grade_one_doc(doc: Document, state: dict) -&gt; tuple[bool, dict]:
+    m = doc.metadata
+    model, ver = m.get("product_model", "UNKNOWN"), m.get("version", "UNKNOWN")
+    covered: List[str] = []
+    # ① 메타데이터 하드 가드: 등급·판본이 틀리면 LLM을 부르지 않고 즉시 탈락
+    if state["target_model"] != "ANY" and model != state["target_model"]:
+        passed, reason = False, f"등급 불일치 (요구={state['target_model']}, 문단={model})"
+    elif state["target_version"] != "AMBIGUOUS" and ver != state["target_version"]:
+        passed, reason = False, f"판본 불일치 (요구={state['target_version']}, 문단={ver})"
+    # ② 가드를 통과한 문단만 LLM 1단계 판정(부분 근거도 채택)
+    else:
+        v: GradeDocument = grader_chain.invoke({
+            "question": state["question"],
+            "required_aspects": ", ".join(state["required_aspects"]),
+            "target_model": state["target_model"],
+            "target_version": state["target_version"],
+            "doc_text": doc.page_content,
+        })
+        passed, reason, covered = v.answers_question, v.reason, v.covered_aspects
+    log = {"product_model": model, "version": ver, "page_num": m.get("page_num", "?"),
+           "passed": passed, "covered_aspects": covered, "reason": reason}
+    return passed, log</code></pre>
+      <p>
+        위 셀을 실행해 <code>grade_one_doc</code>을 등록했다면, 바로 다음 셀에서 <code>B200</code> 문단을 <code>P100</code> 질문 상태로 넣어 LLM 호출 없이 하드 가드에서 즉시 탈락하는지 단독 테스트합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · grade_one_doc 메타데이터 하드 가드 단독 테스트 (셀 9)</span></div>
+      <pre data-cell="66733728"><code># 단독 테스트: B200 문단을 'P100 질문' 상태로 판정하면 LLM 호출 없이 즉시 탈락해야 합니다
+b200_doc = vectorstore.similarity_search("반품 기한", k=1, filter={"product_model": "B200"})[0]
+print(grade_one_doc(b200_doc, {"question": "P100 반품 기한?", "target_model": "P100", "target_version": "v2.0", "required_aspects": ["반품 기한"]}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="66733728"><code>(False, {'product_model': 'B200', 'version': 'v2.0', 'page_num': 1, 'passed': False, 'covered_aspects': [], 'reason': '등급 불일치 (요구=P100, 문단=B200)'})
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 첫 번째 반환값이 <code>False</code>이고 <code>reason</code>에 <code>'등급 불일치 (요구=P100, 문단=B200)'</code>이 찍혀 있습니다. LLM을 단 한 번도 부르지 않고 Python <code>if</code> 문만으로 타 등급 문단을 차단했으므로 비용도 0원이고 오판 가능성도 0%입니다.
+      </div>
+
+      <p>
+        이제 1단계(<code>grade_one_doc</code> 순회)와 2단계(<code>sufficiency_chain</code> 집합 판정)를 결합한 세 번째 노드 <code>grade_docs_node</code>를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 노드 ③ grade_docs_node: 1단계 문단 판정 → 2단계 집합 판정 정의 (셀 10)</span></div>
+      <pre data-cell="96cf3625"><code># 노드 ③ 근거 판정: (a) 1단계 — 후보마다 grade_one_doc → (b) 2단계 — 채택 집합 전체의 충분성 판정
+def grade_docs_node(state: EvidenceGradeState) -&gt; dict:
+    required = state.get("required_aspects") or [state["question"]]
+    filtered, logs = [], []
+    for doc in state["retrieved_docs"]:
+        passed, log = grade_one_doc(doc, {**state, "required_aspects": required})
+        logs.append(log)
+        if passed:
+            filtered.append(doc)
+
+    if not filtered:  # 채택 0건이면 LLM을 부를 필요도 없이 '부족'
+        covered, missing, grade, reason = [], list(required), "insufficient", "채택된 근거 문단이 0건입니다."
+    else:
+        suff: EvidenceSufficiency = sufficiency_chain.invoke({
+            "question": state["question"],
+            "required_aspects": ", ".join(required),
+            "evidence_text": format_docs_with_citations(filtered),
+        })
+        covered, missing, reason = suff.covered_aspects, suff.missing_aspects, suff.reason
+        grade = "sufficient" if (suff.is_sufficient and not missing) else "insufficient"
+
+    return {"filtered_docs": filtered, "grade_logs": logs, "covered_aspects": covered,
+            "missing_aspects": missing, "sufficiency_reason": reason, "grade": grade,
+            "visited_nodes": ["grade_docs"]}</code></pre>
+      <p>
+        세 노드가 모두 준비되었습니다. 바로 다음 셀에서 <code>analyze_target → retrieve → grade_docs</code> 3-노드 직선 그래프로 컴파일하고 Mermaid 구조를 확인합니다.
+      </p>
+
+      <h3>2-3. 그래프 조립 (일직선 3노드)</h3>
+      <div class="code-block-header"><span>Python · 3노드 그래프 조립 및 Mermaid 구조 확인 (셀 11)</span></div>
+      <pre data-cell="u05c006"><code>from langgraph.graph import StateGraph, START, END
+
+# 3개 노드를 일직선으로 연결합니다: analyze_target → retrieve → grade_docs
+builder = StateGraph(EvidenceGradeState)
+builder.add_node("analyze_target", analyze_target_node)
+builder.add_node("retrieve", retrieve_node)
+builder.add_node("grade_docs", grade_docs_node)
+builder.add_edge(START, "analyze_target")
+builder.add_edge("analyze_target", "retrieve")
+builder.add_edge("retrieve", "grade_docs")
+builder.add_edge("grade_docs", END)
+
+grade_graph = builder.compile()
+print(grade_graph.get_graph().draw_mermaid())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c006"><code>---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	analyze_target(analyze_target)
+	retrieve(retrieve)
+	grade_docs(grade_docs)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; analyze_target;
+	analyze_target --&gt; retrieve;
+	retrieve --&gt; grade_docs;
+	grade_docs --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 09강 그래프 뒤에 <code>grade_docs</code> 노드가 추가되어 <code>analyze_target --&gt; retrieve --&gt; grade_docs --&gt; __end__</code> 3노드 파이프라인이 정상 조립되었습니다.
+      </div>
+
+      <h3>2-4. 대표 질문 4종 판정 실측</h3>
+      <p>
+        먼저 <code>grade_graph</code>를 호출해 문단별 <code>PASS/FAIL</code> 사유와 2단계 <code>covered/missing</code> 판정을 통일된 표로 출력하고 결과를 <code>grade_outputs</code>에 기록하는 헬퍼 함수들을 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 2단계 판정 실행·표시 헬퍼 run_grade · show_grade_result 정의 (셀 12)</span></div>
+      <pre data-cell="u05c008a"><code># question 하나만 넣으면 나머지 필드는 노드들이 채웁니다 (TypedDict 필드는 입력 시 생략 가능)
+<span class="code-hl" data-tip="질문 문자열 하나만 넘기면 `analyze_target` → `retrieve` → `grade_docs` 3단계를 실행해 **문단별 채택·탈락 사유(`grade_logs`)와 누락 하위 항목(`missing_aspects`)을 돌려주는 테스트 헬퍼**입니다.">def run_grade(q: str) -&gt; EvidenceGradeState:</span>
+    return grade_graph.invoke({"question": q, "visited_nodes": []})
+
+
+# 판정 결과를 통일된 표 형식으로 출력하고 grade_outputs 사전에 저장하는 헬퍼입니다
+grade_outputs = {}
+
+def show_grade_result(label: str, q: str) -&gt; None:
+    out = run_grade(q)
+    grade_outputs[label] = out
+    print("=" * 86)
+    print(f"[{label}] 경로={' -&gt; '.join(out['visited_nodes'])}")
+    print(f"  해석 목표 : 등급={out['target_model']} | 판본={out['target_version']} | 필수항목={out['required_aspects']}")
+    print(f"  최종 판정 : {out['grade'].upper()} (1단계 문단 채택 {len(out['filtered_docs'])}/{len(out['retrieved_docs'])}건)")
+    print(f"  충족/부족 : covered={out['covered_aspects']} | missing={out['missing_aspects']}")
+    for idx, log in enumerate(out["grade_logs"], 1):
+        tag = "PASS" if log["passed"] else "FAIL"
+        print(f"    [{idx}] {tag:4s} | {log['product_model']} {log['version']} {log['page_num']}쪽 | {log['reason']}")</code></pre>
+      <p>
+        위 셀을 실행해 헬퍼를 등록했다면, 먼저 1단계에서 똑같이 <code>1/2건</code>이 채택되지만 2단계 결과가 <code>SUFFICIENT</code>(<code>Q01</code>)와 <code>INSUFFICIENT</code>(복합 질문 부분 근거)로 갈라지는 두 핵심 시나리오를 실행합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 시나리오 ① Q01(충분) vs ② 복합 질문 부분 근거(부족) 실측 (셀 13)</span></div>
+      <pre data-cell="u05c008b"><code># 1) 판본 충돌(Q01: 충분)과 부분 근거 복합 질문(1쪽만 확보 -&gt; 부족) 2종 실측
+for label, q in [
+    ("Q01 · 판본 충돌", "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"),
+    ("복합 질문 · 부분 근거(1쪽만 확보)", "프레시패스 P100의 단순 변심 반품 기한은 며칠이고, 수령 후 냉동 식품을 상온 방치해 해동되면 무상 반품이 되나요?"),
+]:
+    show_grade_result(label, q)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c008b"><code>======================================================================================
+[Q01 · 판본 충돌] 경로=analyze_target -&gt; retrieve -&gt; grade_docs
+  해석 목표 : 등급=P100 | 판본=v2.0 | 필수항목=['단순 변심 반품 신청 기한']
+  최종 판정 : SUFFICIENT (1단계 문단 채택 1/2건)
+  충족/부족 : covered=['단순 변심 반품 기한은 상품 수령일로부터 14일 이내이다.'] | missing=[]
+    [1] PASS | P100 v2.0 1쪽 | 문단에 단순 변심 반품 신청 기한이 상품 수령일로부터 14일 이내로 연장되었다고 명시되어 있어 질문에 대한 답변이 포함되어 있습니다.
+    [2] FAIL | P100 v1.0 1쪽 | 판본 불일치 (요구=v2.0, 문단=v1.0)
+======================================================================================
+[복합 질문 · 부분 근거(1쪽만 확보)] 경로=analyze_target -&gt; retrieve -&gt; grade_docs
+  해석 목표 : 등급=P100 | 판본=v2.0 | 필수항목=['단순 변심 반품 기한', '상온 방치 해동 시 무상 반품 가능 여부']
+  최종 판정 : INSUFFICIENT (1단계 문단 채택 1/2건)
+  충족/부족 : covered=['단순 변심 반품 기한은 상품 수령일로부터 14일 이내로 연장됨'] | missing=['상온 방치 해동 시 무상 반품 가능 여부']
+    [1] PASS | P100 v2.0 1쪽 | 문단에서 단순 변심 반품 기한이 상품 수령일로부터 14일 이내로 연장되었다고 명시되어 있어, 해당 질문의 하위 항목 중 하나에 대한 답변이 포함되어 있습니다.
+    [2] FAIL | B200 v2.0 1쪽 | 등급 불일치 (요구=P100, 문단=B200)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 두 질문 모두 <code>1단계 문단 채택 1/2건</code>(오염 문단 <code>v1.0</code>·<code>B200</code>은 하드 가드에서 즉시 <code>FAIL</code>)이지만, <code>Q01</code>은 <code>missing=[]</code>이므로 <strong><code>SUFFICIENT</code></strong>, 복합 질문은 1쪽만 있고 3쪽 근거가 빠져 <code>missing=['상온 방치 해동 시 무상 반품 가능 여부']</code>가 남으므로 <strong><code>INSUFFICIENT</code></strong>로 정확히 갈라졌습니다.
+      </div>
+
+      <p>
+        이어서 1단계 문단 채택 자체가 <code>0/2건</code>이 되는 두 시나리오 — 구어체 해동 질문(11강 재작성 대상)과 문서에 아예 없는 <code>Q07</code> 근거 부재 질문(12강 보류 대상) — 를 실행합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 시나리오 ③ 구어체 해동 질문 · ④ Q07 근거 부재 실측 (셀 14)</span></div>
+      <pre data-cell="u05c008c"><code># 2) 구어체 해동 질문(1차 실패 -&gt; 11강 재작성 대상)과 근거 부재(Q07 -&gt; 12강 보류 대상) 2종 실측
+for label, q in [
+    ("구어체 · 해동 질문", "새벽배송 온 한우 밀키트 현관에 반나절 뒀다가 녹았는데 공짜 반품 되나요?"),
+    ("Q07 · 근거 부재", "프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료는 얼마인가요?"),
+]:
+    show_grade_result(label, q)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c008c"><code>======================================================================================
+[구어체 · 해동 질문] 경로=analyze_target -&gt; retrieve -&gt; grade_docs
+  해석 목표 : 등급=P100 | 판본=v2.0 | 필수항목=['상온 방치 해동 시 무상 반품 가능 여부']
+  최종 판정 : INSUFFICIENT (1단계 문단 채택 0/2건)
+  충족/부족 : covered=[] | missing=['상온 방치 해동 시 무상 반품 가능 여부']
+    [1] FAIL | P100 v1.0 1쪽 | 판본 불일치 (요구=v2.0, 문단=v1.0)
+    [2] FAIL | B200 v2.0 1쪽 | 등급 불일치 (요구=P100, 문단=B200)
+======================================================================================
+[Q07 · 근거 부재] 경로=analyze_target -&gt; retrieve -&gt; grade_docs
+  해석 목표 : 등급=ANY | 판본=v2.0 | 필수항목=['iOS 최소 지원 버전', '월 구독료']
+  최종 판정 : INSUFFICIENT (1단계 문단 채택 0/2건)
+  충족/부족 : covered=[] | missing=['iOS 최소 지원 버전', '월 구독료']
+    [1] FAIL | P100 v2.0 1쪽 | 문단에는 iOS 최소 지원 버전과 월 구독료에 대한 정보가 전혀 포함되어 있지 않음.
+    [2] FAIL | P100 v2.0 3쪽 | 문단에 iOS 최소 지원 버전이나 월 구독료에 대한 정보가 전혀 포함되어 있지 않음.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 구어체 해동 질문에서는 상위 2건이 모두 판본·등급 불일치로 하드 가드에서 탈락했고, <code>Q07</code>에서는 1단계 LLM이 "iOS 최소 지원 버전·월 구독료 정보 없음"으로 모두 <code>FAIL</code> 처리해 <code>채택 0/2건</code>이 되었습니다. 채택이 0건이면 <code>grade_docs_node</code>가 2단계 LLM을 부르지 않고 곧바로 <code>INSUFFICIENT</code>를 반환합니다.
+      </div>
+
+      <p>
+        이제 방금 <code>grade_outputs</code>에 저장된 <strong>복합 질문 부분 근거</strong> 판정 결과를 4가지 항목으로 <code>soft_check</code> 검증하고 일치율 요약을 출력합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 복합 질문 결과를 soft_check로 확인 (LLM 비결정 결과) (셀 15)</span></div>
+      <pre data-cell="ecb628ad"><code>from langchain_lecture import soft_check, soft_check_report
+
+# LLM 판정 결과는 실행마다 조금씩 달라질 수 있으므로 assert 대신 soft_check로 확인합니다
+partial_res = grade_outputs["복합 질문 · 부분 근거(1쪽만 확보)"]
+partial_pages = {d.metadata.get("page_num") for d in partial_res["filtered_docs"]}
+soft_check(partial_res["target_model"] == "P100" and partial_res["target_version"] == "v2.0", "P100 · v2.0으로 해석", label="복합 질문")
+soft_check(1 in partial_pages and 3 not in partial_pages, f"1차 채택 쪽수 = {partial_pages} (1쪽만)", label="복합 질문")
+soft_check(partial_res["grade"] == "insufficient", "1쪽만 있고 3쪽이 없으므로 INSUFFICIENT", label="복합 질문")
+soft_check(any(("해동" in a or "상온" in a) for a in partial_res["missing_aspects"]), "missing_aspects에 '상온 방치 해동' 기록", label="복합 질문")
+soft_check_report()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="ecb628ad"><code>✅ [통과] 복합 질문: P100 · v2.0으로 해석
+✅ [통과] 복합 질문: 1차 채택 쪽수 = {1} (1쪽만)
+✅ [통과] 복합 질문: 1쪽만 있고 3쪽이 없으므로 INSUFFICIENT
+✅ [통과] 복합 질문: missing_aspects에 '상온 방치 해동' 기록
+📊 soft_check 일치율: 4/4
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 4개 조건 모두 <code>✅ [통과]</code>(<code>4/4</code>)입니다. <code>1쪽만 채택</code>되면서 동시에 <code>INSUFFICIENT</code>와 <code>missing_aspects</code>에 상온 방치 해동이 기록되는 것 — 바로 이것이 11강 재검색 루프의 출발 신호입니다. LLM 출력은 실행마다 문장이 조금씩 달라지므로 확인은 <code>assert</code> 대신 <code>soft_check</code>로 합니다(⚠️가 떠도 노트북은 멈추지 않습니다).
+      </div>
+
+      <h2>3. 복합 질문 <code>Q04</code>(<code>1쪽</code> 보냉백 + <code>2쪽</code> 무상 품질보증 1년) <code>SUFFICIENT</code> 전환 및 완결 답변</h2>
+      <p>
+        이번에는 대조 실험으로, 복합 질문 <code>Q04</code>에 <code>P100 v2.0</code> 필터와 <code>k=4</code>를 적용해 1쪽·2쪽 후보를 함께 넣었을 때 <code>grade_docs_node</code>가 <code>SUFFICIENT</code>로 전환되는지 단독 호출해 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · Q04에 필터(P100, v2.0) + k=4 후보 투입 시 SUFFICIENT 전환 확인 (셀 16)</span></div>
+      <pre data-cell="u05c010"><code># P100 v2.0 필터 + k=4로 1쪽·2쪽 후보가 함께 들어왔을 때 Q04가 SUFFICIENT로 전환되는지 확인합니다
+q04_question = "P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요? 일반 생활용품 무상 품질보증 기간은 얼마인가요?"
+q04_target = analyze_target_node({"question": q04_question})          # 노드 함수도 그냥 파이썬 함수입니다
+docs_q04_k4 = vectorstore.similarity_search(q04_question, k=4, filter=build_chroma_filter("P100", "v2.0"))
+
+# 전체 그래프를 다시 돌리지 않고 grade_docs_node만 독립 호출해 단위 테스트합니다!
+q04_k4_graded = grade_docs_node({"question": q04_question, **q04_target, "retrieved_docs": docs_q04_k4})
+q04_k4_pages = sorted({d.metadata.get("page_num") for d in q04_k4_graded["filtered_docs"]})
+
+print("=== [Q04 대조 실험] 필터(P100, v2.0) + k=4 투입 결과 ===")
+print("  확보 후보 :", [(d.metadata["product_model"], d.metadata["version"], d.metadata["page_num"]) for d in docs_q04_k4])
+print(f"  2단계 판정: {q04_k4_graded['grade'].upper()} (채택 {len(q04_k4_graded['filtered_docs'])}/{len(docs_q04_k4)}건, 쪽수={q04_k4_pages})")
+print(f"  충족/부족 : covered={q04_k4_graded['covered_aspects']} | missing={q04_k4_graded['missing_aspects']}")
+for idx, log in enumerate(q04_k4_graded["grade_logs"], 1):
+    tag = "PASS" if log["passed"] else "FAIL"
+    print(f"    [{idx}] {tag:4s} | {log['product_model']} {log['version']} {log['page_num']}쪽 | {log['reason']}")
+
+soft_check({1, 2}.issubset(set(q04_k4_pages)), f"1쪽·2쪽 모두 채택: {q04_k4_pages}", label="Q04")
+soft_check(q04_k4_graded["grade"] == "sufficient" and not q04_k4_graded["missing_aspects"], "SUFFICIENT 전환", label="Q04")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c010"><code>=== [Q04 대조 실험] 필터(P100, v2.0) + k=4 투입 결과 ===
+  확보 후보 : [('P100', 'v2.0', 1), ('P100', 'v2.0', 2), ('P100', 'v2.0', 1), ('P100', 'v2.0', 3)]
+  2단계 판정: SUFFICIENT (채택 3/4건, 쪽수=[1, 2])
+  충족/부족 : covered=['다회용 알루미늄 보냉백 자동 회수 지원 여부', '일반 생활용품 무상 품질보증 기간'] | missing=[]
+    [1] PASS | P100 v2.0 1쪽 | 문단에 다회용 알루미늄 보냉백 자동 회수 서비스가 지원된다는 내용이 포함되어 있어, 해당 질문에 대한 답변이 가능합니다.
+    [2] PASS | P100 v2.0 2쪽 | 문단에 다회용 알루미늄 보냉백 자동 회수 지원 여부와 일반 생활용품 무상 품질보증 기간에 대한 정보가 모두 포함되어 있습니다.
+    [3] PASS | P100 v2.0 1쪽 | 문단에 다회용 알루미늄 보냉백 자동 회수 서비스가 새롭게 지원된다는 내용이 포함되어 있어, 해당 질문의 하위 항목 중 하나에 대한 답변이 제공되고 있습니다.
+    [4] FAIL | P100 v2.0 3쪽 | 문단에 다회용 알루미늄 보냉백 자동 회수 지원 여부와 일반 생활용품 무상 품질보증 기간에 대한 정보가 전혀 포함되어 있지 않음.
+✅ [통과] Q04: 1쪽·2쪽 모두 채택: [1, 2]
+✅ [통과] Q04: SUFFICIENT 전환
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 4개 후보 중 무관한 <code>3쪽</code>은 <code>[4] FAIL</code>로 걸러지고, 보냉백(<code>1쪽</code>)과 품질보증(<code>2쪽</code>) 문단 3건만 채택(<code>쪽수=[1, 2]</code>)되어 <code>missing=[]</code>·<strong><code>SUFFICIENT</code></strong>로 전환되었습니다. LangGraph 노드 함수도 일반 파이썬 함수이므로 그래프 밖에서 이렇게 단위 테스트할 수 있습니다.
+      </div>
+
+      <p>
+        이제 검증을 통과한 <code>filtered_docs</code>(<code>1쪽 + 2쪽</code>)만 문맥으로 조립해 LLM에 전달하고, 오염(6개월·미지원) 없는 완결 답변과 다중 쪽 인용(<code>1쪽</code>·<code>2쪽</code>)이 생성되는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · SUFFICIENT 통과 문단(1쪽 + 2쪽) 기반 Q04 완결 답변 생성 검증 (셀 17)</span></div>
+      <pre data-cell="u05c012"><code># 검증을 통과한 filtered_docs(1쪽 + 2쪽)만 문맥으로 조립해 오염 없는 완결 답변과 다중 쪽 인용을 생성합니다
+<span class="code-hl" data-tip="원본 검색 결과(`retrieved_docs`)가 아니라 **엄격한 2단계 심사를 통과한 `filtered_docs`만 `format_docs_with_citations()`로 포매팅해 생성기에 주입하는 줄**입니다. 탈락한 타 등급(`B200`: 미지원·6개월) 문단이 컨텍스트에 단 한 줄도 들어가지 않으므로 교차 오염 환각이 원천 차단됩니다.">q04_context = format_docs_with_citations(q04_k4_graded["filtered_docs"])</span>
+q04_answer_msg = llm.invoke([
+    (
+        "system",
+        "당신은 프레시마켓 고객행복센터 안내 AI입니다. 반드시 [채택된 근거 문단]의 사실만 사용해 모든 하위 질문에 빠짐없이 답하고, "
+        "사용한 모든 근거 문단의 출처를 `[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | N쪽]` 형식으로 표기하세요.",
+    ),
+    ("human", f"질문: {q04_question}\n\n[채택된 근거 문단]\n{q04_context}"),
+])
+q04_full_answer = q04_answer_msg.content.strip()
+
+print("=== Q04 완결 답변 (1쪽 + 2쪽 근거 기반) ===")
+print(q04_full_answer)
+
+print()
+soft_check("보냉백" in q04_full_answer and "1년" in q04_full_answer, "핵심 사실(보냉백·1년) 포함", label="Q04 답변")
+soft_check("1쪽" in q04_full_answer and "2쪽" in q04_full_answer, "다중 쪽 인용(1쪽·2쪽)", label="Q04 답변")
+soft_check("6개월" not in q04_full_answer and "미지원" not in q04_full_answer, "구약관 사실(6개월·미지원) 혼입 없음", label="Q04 답변")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012"><code>=== Q04 완결 답변 (1쪽 + 2쪽 근거 기반) ===
+P형 새벽배송(프레시패스 P100)에서는 다회용 알루미늄 보냉백 자동 회수를 지원합니다. 고객이 다음 주문 결제 시 보냉백 회수 신청을 체크하면, 배송 기사가 문 앞에서 보냉백을 자동으로 무료 회수합니다. 단, 미주문 상태로 30일이 경과하면 고객행복센터 방문 회수 접수가 필요합니다. 또한, 도서·산간 일부 지역에서는 일회용 종이 보냉박스로 자동 전환됩니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
+
+일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년입니다. 신선식품의 경우는 48시간입니다. 정상 보관 중 파손이나 변질 시 100% 무상 교환 및 환불이 가능합니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽]
+
+✅ [통과] Q04 답변: 핵심 사실(보냉백·1년) 포함
+✅ [통과] Q04 답변: 다중 쪽 인용(1쪽·2쪽)
+✅ [통과] Q04 답변: 구약관 사실(6개월·미지원) 혼입 없음
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 첫 문단(보냉백 자동 회수·30일)에는 <code>1쪽</code>, 둘째 문단(일반 생활용품 무상 품질보증 1년)에는 <code>2쪽</code> 출처가 정확히 달려 있고, 구약관/타등급의 <code>6개월</code>·<code>미지원</code> 오염 표현이 전혀 섞이지 않아 3개 <code>soft_check</code>를 모두 통과했습니다.
+      </div>
+
+      <h2>4. 직접 실험으로 발견한 판정기 오판 반례와 회귀 검사</h2>
+      <p>
+        이제 복합 질문을 직접 바꿔 실행해 보면서, 단순 LLM 판정기(인용 교차 검증 없음)가 <code>2쪽</code>의 품질보증 기간 문구를 <code>단순 변심 반품 기한</code>으로 착각하는 실제 오판 반례를 눈으로 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 직접 복합 질문 실험 — 보증 1년을 반품 기한으로 오인한 반례 관찰 (셀 18)</span></div>
+      <pre data-cell="u05c014"><code># 🎛️ 복합 질문을 직접 바꿔 실행하며 covered_aspects와 missing_aspects 변화를 관찰해 보세요!
+MY_QUESTION = "프레시패스 P100 개정약관(v2.0)의 다회용 보냉백 미주문 경과 일수 기준과 단순 변심 반품 기한은?"
+
+my_out = run_grade(MY_QUESTION)
+print("필수 하위 질문:", my_out["required_aspects"])
+print("최종 판정     :", my_out["grade"].upper())
+print("충족 항목     :", my_out["covered_aspects"])
+print("부족 항목     :", my_out["missing_aspects"])
+for log in my_out["grade_logs"]:
+    print(f"  - {'PASS' if log['passed'] else 'FAIL'} | {log['product_model']} {log['version']} {log['page_num']}쪽 | {log['reason']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c014"><code>필수 하위 질문: ['다회용 보냉백 미주문 경과 일수 기준', '단순 변심 반품 기한']
+최종 판정     : SUFFICIENT
+충족 항목     : ['다회용 보냉백 미주문 경과 일수 기준: 30일 경과 시 고객행복센터 방문 회수 접수 필요', '단순 변심 반품 기한: 결제일로부터 1년']
+부족 항목     : []
+  - PASS | P100 v2.0 2쪽 | 문단에 다회용 보냉백 미주문 경과 일수 기준이 30일로 명시되어 있으며, 단순 변심 반품 기한에 대한 정보는 포함되어 있지 않지만, 다회용 보냉백 미주문 경과 일수 기준이 포함되어 있어 질문에 답할 수 있습니다.
+  - FAIL | P100 v1.0 2쪽 | 판본 불일치 (요구=v2.0, 문단=v1.0)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>충족 항목</code>의 두 번째 줄을 주의 깊게 보세요! <code>'단순 변심 반품 기한: 결제일로부터 1년'</code>이라고 적혀 있습니다. <code>PASS</code> 문단은 <code>2쪽</code> 하나뿐이고 1단계 로그조차 <em>"단순 변심 반품 기한에 대한 정보는 포함되어 있지 않지만"</em>이라고 썼는데, 2단계 LLM이 2쪽의 <strong>품질보증 1년</strong>을 반품 기한으로 착각해 <code>SUFFICIENT</code>를 내려 버린 결정적 반례입니다!
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 판정기(LLM)도 틀릴 수 있습니다 — 보증 문구를 반품 기한으로 오인한 반례(셀 18)</div>
+        <p>위 실험 출력(반례)을 자세히 읽어 보세요! 채택된 문단은 <code>2쪽</code> 하나뿐이고 <code>2쪽</code>의 <code>"결제일로부터 1년"</code>은 <strong>일반 생활용품 무상 품질보증 기간</strong>인데도, 단순 프롬프트 판정기가 이를 <strong>단순 변심 반품 기한</strong> 근거로 잘못 인정해 <code>SUFFICIENT</code>를 내려 버렸습니다. 이런 정책 항목 혼동 오판을 막으려면 하위 질문마다 <strong>문단 내 직접 인용구(<code>AspectQuote</code>)와 정책 항목 키워드를 교차 검증</strong>해야 합니다.</p>
+      </div>
+
+      <h3>4-1. 오판 방지 회귀 검사: 하위 질문별 정책 항목 · 직접 인용 대조 (<code>verify_aspect_sufficiency</code>)</h3>
+      <p>
+        공용 모듈(<code>crag_lab</code>)의 <code>EvidenceSufficiency</code>는 충족 항목별 원문 인용구(<code>aspect_quotes</code>)를 함께 받고,
+        <span class="hl-blue"><code>verify_aspect_sufficiency(required_aspects, suff, docs)</code></span>가 ① 인용구가 실제 채택 문단에 존재하는지, ② 하위 질문이 요구한 정책 항목(<code>단순 변심 반품 기한 + 일수</code> vs <code>무상 품질보증 기간</code>)과 일치하는지를 결정론적으로 대조합니다.
+        먼저 <strong>보증 문구만 있는 <code>2쪽</code> 단독 반례(<code>false_pos</code>)</strong>가 <code>insufficient</code>로 차단되는지 LLM 호출 없이 <code>assert</code>로 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [회귀 검사 ①-A] 보증 문구만 있는 2쪽 단독 오판 반례 차단 단언 (셀 19)</span></div>
+      <pre data-cell="u05c016a"><code># [회귀 검사 ①-A · 결정론적 단위 검증] 보증 문구만 있는 2쪽 단독 입력 시 오판 반례를 차단합니다 (LLM 0회 → assert)
+from langchain_lecture.crag_lab import AspectQuote, EvidenceSufficiency as QuotedSufficiency, verify_aspect_sufficiency
+
+req_aspects = ["다회용 보냉백 미주문 경과 일수 기준", "단순 변심 반품 기한"]
+p2_only = vectorstore.similarity_search("보냉백 미주문 30일 품질보증", k=1, filter={"$and": [{"product_model": "P100"}, {"version": "v2.0"}, {"page_num": 2}]})
+p1_return = vectorstore.similarity_search("단순 변심 반품 기한 14일", k=1, filter={"$and": [{"product_model": "P100"}, {"version": "v2.0"}, {"page_num": 1}]})
+
+# 반례 입력: LLM이 2쪽의 '무상 품질보증 기간 1년'을 단순 변심 반품 기한으로 잘못 연결한 경우
+false_pos = QuotedSufficiency(
+    covered_aspects=req_aspects, missing_aspects=[], is_sufficient=True, reason="2쪽에서 두 항목 확인(오판 반례)",
+    aspect_quotes=[
+        AspectQuote(aspect="다회용 보냉백 미주문 경과 일수 기준", quote="미주문 상태로 30일 경과 시 고객행복센터 방문 회수 접수가 필요하며,"),
+        AspectQuote(aspect="단순 변심 반품 기한", quote="프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년"),
+    ],
+)
+<span class="code-hl" data-tip="하위 질문별로 **문단 원문 인용구(`aspect_quotes`)와 정책 항목 키워드(`단순 변심`/`반품 기한` + 일수 vs `품질보증`)를 교차 대조해 보증 문구 전용 오판을 차단하는 회귀 검증 호출**입니다.">cov_p2, miss_p2, ok_p2, _ = verify_aspect_sufficiency(req_aspects, false_pos, p2_only)</span>
+print(f"[2쪽만 제공 · 보증 전용 차단] grade={'sufficient' if ok_p2 else 'insufficient'} | covered={cov_p2} | missing={miss_p2}")
+assert not ok_p2 and miss_p2 == ["단순 변심 반품 기한"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c016a"><code>[2쪽만 제공 · 보증 전용 차단] grade=insufficient | covered=['다회용 보냉백 미주문 경과 일수 기준'] | missing=['단순 변심 반품 기한']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> LLM이 <code>is_sufficient=True</code>라고 우기더라도 <code>단순 변심 반품 기한</code>에 붙인 인용구가 <code>무상 품질보증 기간은 결제일로부터 1년</code>임을 감지해 <code>missing=['단순 변심 반품 기한']</code>으로 강등시키고 <code>grade=insufficient</code>로 차단했습니다.
+      </div>
+
+      <p>
+        이어서 실제 <code>14일</code> 반품 근거가 적힌 <code>1쪽</code>을 추가한 정례(<code>true_pos</code>)는 <code>sufficient</code>로 통과하는지, 그리고 <code>1쪽</code>이 후보에 들어와도 보증 인용을 반품에 오연결하거나 직접 인용을 누락하면 여전히 차단되는지 결정론적으로 단언합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [회귀 검사 ①-B] 1쪽(14일 반품) 정례 통과 + 오연결·인용 누락 차단 단언 (셀 20)</span></div>
+      <pre data-cell="u05c016b"><code># [회귀 검사 ①-B · 결정론적 단위 검증] 14일 반품 근거(1쪽) 추가 시 통과 + 오연결·인용 누락 차단 (LLM 0회 → assert)
+true_pos = QuotedSufficiency(
+    covered_aspects=req_aspects, missing_aspects=[], is_sufficient=True, reason="2쪽 보냉백 + 1쪽 14일 반품 기한 확인",
+    aspect_quotes=[
+        AspectQuote(aspect="다회용 보냉백 미주문 경과 일수 기준", quote="미주문 상태로 30일 경과 시 고객행복센터 방문 회수 접수가 필요하며,"),
+        AspectQuote(aspect="단순 변심 반품 기한", quote="단순 변심 반품 기한 상품 수령일로부터 14일 이내"),
+    ],
+)
+cov_all, miss_all, ok_all, _ = verify_aspect_sufficiency(req_aspects, true_pos, p2_only + p1_return)
+print(f"[2쪽 + 1쪽(14일 반품) 추가] grade={'sufficient' if ok_all else 'insufficient'} | covered={cov_all} | missing={miss_all}")
+assert ok_all and miss_all == []
+
+# 1쪽이 후보에 들어와도 보증 인용을 반품에 연결하거나 직접 인용을 빼면 통과할 수 없습니다.
+for bad in [false_pos, true_pos.model_copy(update={"aspect_quotes": true_pos.aspect_quotes[:1]})]:
+    _, missing, ok, _ = verify_aspect_sufficiency(req_aspects, bad, p2_only + p1_return)
+    assert not ok and missing == ["단순 변심 반품 기한"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c016b"><code>[2쪽 + 1쪽(14일 반품) 추가] grade=sufficient | covered=['다회용 보냉백 미주문 경과 일수 기준', '단순 변심 반품 기한'] | missing=[]
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>1쪽</code>의 실제 14일 반품 원문을 인용했을 때만 <code>grade=sufficient</code>(<code>missing=[]</code>)로 통과하고, 하단 <code>for bad in [...]</code> 루프에서 보증 문구 오연결이나 인용 누락 케이스는 <code>1쪽</code>이 후보 목록에 있더라도 모두 <code>assert</code>로 차단되었음을 확인하세요.
+      </div>
+
+      <p>
+        마지막으로 공용 모듈의 실제 LLM 판정 체인(<code>make_chains(llm, variant="u05_10").sufficiency</code>)과 <code>verify_aspect_sufficiency</code>를 결합해 <code>2쪽만 제공</code> vs <code>2쪽 + 1쪽(14일 반품) 추가</code> 두 조건을 종단 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [회귀 검사 ②] 실제 LLM 판정 체인 + verify_aspect_sufficiency 결합 검증 (셀 21)</span></div>
+      <pre data-cell="u05c017"><code># [회귀 검사 ② · 실제 LLM 체인 결합 검증] 공용 모듈의 인용·정책 대조 체인으로 동일 복합 질문을 검증합니다
+from langchain_lecture import soft_check, soft_check_report
+from langchain_lecture.nb_helpers import reset_soft_checks
+reset_soft_checks()
+guarded_suff_chain = make_chains(llm, variant="u05_10").sufficiency
+
+for tag, docs_in, expect_ok in [("2쪽만 제공", p2_only, False), ("2쪽 + 1쪽(14일 반품) 추가", p2_only + p1_return, True)]:
+    raw_s = guarded_suff_chain.invoke({
+        "question": "프레시패스 P100 개정약관(v2.0)의 다회용 보냉백 미주문 경과 일수 기준과 단순 변심 반품 기한은?",
+        "required_aspects": ", ".join(req_aspects),
+        "evidence_text": format_docs_with_citations(docs_in),
+    })
+    cov, miss, ok, _ = verify_aspect_sufficiency(req_aspects, raw_s, docs_in)
+    grade_str = "sufficient" if (ok and not miss) else "insufficient"
+    print(f"[{tag}] grade={grade_str} | covered={cov} | missing={miss}")
+    if not expect_ok:
+        soft_check(grade_str == "insufficient" and "단순 변심 반품 기한" in miss, "2쪽만 주면 반품 기한이 missing_aspects에 남아 insufficient", label=tag)
+    else:
+        soft_check(grade_str == "sufficient" and not miss, "14일 반품 근거 추가 시 두 항목 모두 충족", label=tag)
+soft_check_report()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c017"><code>[2쪽만 제공] grade=insufficient | covered=['다회용 보냉백 미주문 경과 일수 기준'] | missing=['단순 변심 반품 기한']
+✅ [통과] 2쪽만 제공: 2쪽만 주면 반품 기한이 missing_aspects에 남아 insufficient
+[2쪽 + 1쪽(14일 반품) 추가] grade=sufficient | covered=['다회용 보냉백 미주문 경과 일수 기준', '단순 변심 반품 기한'] | missing=[]
+✅ [통과] 2쪽 + 1쪽(14일 반품) 추가: 14일 반품 근거 추가 시 두 항목 모두 충족
+📊 soft_check 일치율: 2/2
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 셀 18에서는 보증 1년 문구만 있는 <code>2쪽</code>으로 반품 기한까지 충족 처리됐지만, 정책 항목·직접 인용 대조를 적용한 셀 19~21에서는 <code>2쪽</code>만 주었을 때 <code>missing=['단순 변심 반품 기한']</code>으로 <code>insufficient</code> 판정을 유지하고, <code>14일</code> 반품 근거가 적힌 <code>1쪽</code>을 함께 제공했을 때만 <code>sufficient</code>로 통과합니다(<code>2/2</code>).
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 1단계에서 "모든 하위 항목을 다 담지 못한 문단"을 탈락시키기</div>
+        <p>
+          <span class="hl-red">1단계(<code>GradeDocument</code>)에서 "이 문단이 질문 전체를 다 답해야만 PASS"라고 엄격하게 적으면, 1쪽(보냉백만 있음)도 탈락하고 2쪽(품질보증만 있음)도 탈락해 채택 문단이 0건이 되는 역설이 벌어집니다!</span>
+          <strong>1단계는 "하위 항목 중 단 1개라도 있으면 관대하게 채택"</strong>하고, <strong>2단계(<code>EvidenceSufficiency</code>)가 채택된 문단 전체를 놓고 "모두 덮였는가"를 엄격히 검사</strong>하는 역할 분리가 핵심입니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/10_evidence_grading_node.ipynb</code>의 셀 18에서 복합 질문을 직접 바꿔 실행하며 <code>covered_aspects</code>와 <code>missing_aspects</code> 변화를 관찰하고, 셀 19~21의 인용·정책 교차 검증이 오판을 어떻게 막아 주는지 확인해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

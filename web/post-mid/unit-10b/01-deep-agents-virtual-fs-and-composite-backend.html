@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>01. Deep Agents 아키텍처와 가상 파일시스템 무손실 오프로딩 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-10b/01-deep-agents-virtual-fs-and-composite-backend.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 10B · 80일차</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">notebooks/unit-10b/01_deep_agents_virtual_fs_and_composite_backend.ipynb</span>
+      </div>
+
+      <h1>01. Deep Agents 아키텍처와 가상 파일시스템 무손실 오프로딩</h1>
+      <p class="lesson-lead">
+        Unit 07에서는 스킬 로더·단기 메모리 압축·서브에이전트를 직접 조립했다면, 이제는 LangChain 공식 하네스 패키지인 <code>deepagents</code>로 올라섭니다.
+        이번 01강에서는 <code>create_deep_agent</code>의 내장 파일시스템 도구군을 해부하고, 동아리·스터디 모임 1년 치 공동경비 지출 내역 120건(<code>club_expenses_2026.jsonl</code>)을 대화창에 통째로 넣는 대신 <mark class="hl-yellow">격리된 가상 파일시스템에 오프로딩해 원본 손실 0%·토큰 96% 이상 절감으로 영수증 미첨부·중복 결제 건만 정밀 추출</mark>하며, <span class="hl-blue"><code>CompositeBackend</code> 3중 스토리지 라우팅과 <code>FilesystemPermission</code> 보안 경계</span>를 완성합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 요약 압축(손실 JPEG) vs 파일시스템 오프로딩(무손실 서류함 색인)</div>
+        <p>
+          동아리 총무가 1년 치 공동경비 지출 내역 수백 줄을 결산할 때 단순히 오래된 메시지를 요약(Summarization)해 버리면, 마치 고해상도 사진을 저화질 JPEG로 뭉개는 것처럼 <em>“영수증 누락이 몇 건 있었다”</em>는 인상은 남아도 <strong>정확한 지출 번호(<code>EXP-2026-0064</code>)와 1원 단위 금액</strong>이 증발해 버립니다.
+        </p>
+        <p>
+          반면 <mark class="hl-yellow">무손실 파일시스템 컨텍스트 오프로딩(Filesystem Context Offloading)</mark>은 원본 지출 원장을 가상 파일시스템 서류함에 100% 그대로 보관하고, 에이전트의 책상(컨텍스트 창) 위에는 <span class="hl-green"><code>grep</code>과 <code>read_file</code>로 찾아낸 소명 대상 행만 필요할 때 잠깐 펼쳐 보는 전략</span>입니다.
+          여기에 <span class="hl-blue"><code>CompositeBackend</code></span>를 결합하면 임시 계산 메모(<code>StateBackend</code>), 격리 작업 폴더(<code>FilesystemBackend</code>), 영속 운영 회칙(<code>StoreBackend</code>)을 경로 접두사 하나로 나눌 수 있고, <span class="hl-red">수정 금지 동아리 회칙 경로는 <code>FilesystemPermission(mode="deny")</code>로 원천 봉쇄</span>할 수 있습니다!
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit10b-deepagents-harness-arch.svg" alt="LangChain 3계층과 create_deep_agent의 내장 파일시스템 도구, CompositeBackend 3중 경로 라우팅(/, /workspace/, /memories/), FilesystemPermission 안전 경계 구조도" />
+        <figcaption class="diagram-caption">그림 10B-1. create_deep_agent는 파일시스템 탐색·편집 도구를 기본 내장하며, CompositeBackend와 FilesystemPermission으로 경로별 수명주기와 최소 권한을 통제합니다.</figcaption>
+      </figure>
+
+      <h2>1. <code>Unit 07 create_agent</code> vs <code>Unit 10B create_deep_agent</code> 내장 도구 해부</h2>
+      <p>
+        <code>langchain.agents.create_agent(model=llm, tools=[])</code>는 도구를 넘기지 않으면 순수 모델 노드만 생성합니다.
+        반면 <code>deepagents.create_deep_agent(model=llm, backend=...)</code>는 생성 즉시 파일 탐색·편집 6대 핵심 도구(<code>ls</code>, <code>read_file</code>, <code>write_file</code>, <code>edit_file</code>, <code>glob</code>, <code>grep</code>)와 삭제(<code>delete</code>), 샌드박스 실행(<code>execute</code>), 서브에이전트 위임(<code>task</code>)까지 총 9종 하네스 도구를 자동 장착합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 표준 모듈과 공통 로더를 불러와 저장소 루트를 찾고 외부 트레이싱을 끈 뒤, <code>deepagents</code>의 하네스 구성요소(<code>create_deep_agent</code>, 네 가지 백엔드, <code>FilesystemPermission</code>)와 비교 대상인 Unit 07의 <code>create_agent</code>를 함께 불러옵니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 준비 ① 표준 모듈 · 공통 로더 · deepagents 하네스 구성요소 import (셀 1)</span></div>
+      <pre><code># 종료 시 임시 폴더 자동 정리(atexit)와 환경 설정 모듈을 불러옵니다.
+import atexit
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from langchain_lecture import load_course_env, soft_check
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+# deepagents 하네스 구성요소와 Unit 07 표준 create_agent를 함께 임포트해 비교합니다.
+import deepagents
+import tiktoken
+from deepagents import FilesystemPermission, create_deep_agent
+from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend, StoreBackend
+from deepagents.backends.utils import create_file_data
+from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+from pydantic import BaseModel, Field</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. import가 오류 없이 끝났다면(조용히 끝나면 성공입니다), 다음 셀에서 모델을 만들고 두 종류의 에이전트를 나란히 놓고 비교합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 <code>ChatOpenAI</code> 모델 인스턴스를 직접 만들어(<code>llm</code>) 두 에이전트에 똑같이 넘겨줍니다. 하나는 Unit 07에서 쓰던 <code>create_agent(tools=[])</code>이고, 다른 하나는 이번 단원의 <code>create_deep_agent()</code>입니다. 둘 다 도구를 따로 주지 않았을 때 그래프에 <code>tools</code> 노드가 있는지, 있다면 어떤 도구가 들어 있는지를 꺼내 출력합니다. 이 셀은 에이전트를 <strong>만들기만</strong> 하고 호출하지 않으므로 API 비용이 들지 않습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 준비 ② 모델 명시 생성 → create_agent vs create_deep_agent 내장 도구 비교 (셀 2)</span></div>
+      <pre><code># 중요 가드레일: 암묵적 기본값에 의존하지 않고 ChatOpenAI 인스턴스를 명시적으로 전달합니다!
+<span class="code-hl" data-tip="`create_deep_agent`에 암묵적 기본 모델 대신 `temperature=0`으로 고정된 `ChatOpenAI` 인스턴스를 명시적으로 주입해 기본값 제거 경고와 타사 키 인증 오류를 예방합니다.">llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)</span>
+
+# 빈 도구 목록의 create_agent와 배터리 내장형 create_deep_agent의 노드·도구 구성을 대조합니다.
+plain_agent = create_agent(model=llm, tools=[])
+<span class="code-hl" data-tip="`create_deep_agent`는 생성 즉시 `ls`·`read_file`·`write_file`·`edit_file`·`glob`·`grep` 등 9종 하네스 도구를 자동 장착한 표준 LangGraph `CompiledStateGraph`를 반환합니다.">harness_probe = create_deep_agent(model=llm, backend=StateBackend())</span>
+
+plain_has_tools_node = "tools" in plain_agent.nodes
+builtin_tool_names = list(harness_probe.nodes["tools"].bound.tools_by_name.keys())
+required_fs_tools = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
+
+print(f"deepagents 버전: {deepagents.__version__}")
+print(f"[Unit 07 create_agent(tools=[])] 기본 tools 노드 존재 여부: {plain_has_tools_node}")
+print(f"[Unit 10B create_deep_agent] 내장 도구({len(builtin_tool_names)}종): {builtin_tool_names}")
+assert not plain_has_tools_node
+assert all(t in builtin_tool_names for t in required_fs_tools)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · deepagents 내장 도구 검증 stdout)</span></div>
+        <pre class="nb-output-pre"><code>deepagents 버전: 0.7.42
+[Unit 07 create_agent(tools=[])] 기본 tools 노드 존재 여부: False
+[Unit 10B create_deep_agent] 내장 도구(9종): ['ls', 'read_file', 'write_file', 'edit_file', 'delete', 'glob', 'grep', 'execute', 'task']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>create_deep_agent</code>가 반환하는 객체 역시 표준 LangGraph <code>CompiledStateGraph</code>이므로, Unit 05·07에서 익힌 <code>invoke</code>, <code>stream</code>, <code>InMemorySaver</code>, <code>InMemoryStore</code> API가 100% 그대로 호환됩니다! <strong>👀 중점 확인:</strong> 둘째 줄의 <code>False</code>와 셋째 줄의 <strong><code>내장 도구(9종)</code></strong>를 대조하세요. 도구를 주지 않은 <code>create_agent</code>에는 <code>tools</code> 노드 자체가 없지만, <code>create_deep_agent</code>는 아무것도 주지 않아도 파일 도구 6종(<code>ls</code>, <code>read_file</code>, <code>write_file</code>, <code>edit_file</code>, <code>glob</code>, <code>grep</code>)을 포함한 9종을 갖고 시작합니다. 도구 개수와 이름은 <code>deepagents</code> 버전에 따라 달라질 수 있으므로 첫 줄의 버전도 함께 확인하세요.
+      </div>
+
+      <h2>2. 격리 워크스페이스 구축과 동아리 공동경비 120건 무손실 오프로딩 실증</h2>
+      <p>
+        로컬 디스크를 마운트할 때는 호스트 저장소 오염을 막기 위해 반드시 <code>tempfile.TemporaryDirectory()</code> 격리 폴더를 만들고 <strong><code>FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True)</code></strong>로 연결합니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 지출 내역 120건 프롬프트 직투입 (비오프로딩)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>1년 치 공동경비 JSONL 전문을 매 스텝 컨텍스트에 적재 → <strong>턴당 8,000+ tokens 소모</strong></li>
+              <li>정상 전자영수증 확인 건(117건) 노이즈에 묻혀 소명 대상 금액 합계 착오 위험 상승</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 가상 파일시스템 무손실 오프로딩 (grep 추출)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>원본 120건은 <code>/club_expenses_2026.jsonl</code>에 <strong>손실 0%로 그대로 보존</strong></li>
+              <li><code>grep("AUDIT_FLAG")</code>으로 핵심 3행만 적재 → <span class="hl-green"><strong>97% 이상 토큰 절감!</strong></span></li>
+              <li>영수증 미첨부·중복 결제 ID를 정형 응답으로 받고 원장의 정수 금액으로 최종 합계 검산</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p>
+        이번 셀에서는 실습용 작업 공간을 만듭니다. 프로젝트 폴더가 어지럽혀지지 않도록 OS 임시 폴더 아래에 격리 디렉터리를 만들고(<code>atexit</code>로 노트북 종료 시 자동 삭제), 그 안에 <code>readonly/</code>와 <code>reports/</code> 두 폴더를 둡니다. <code>readonly/</code>에는 동아리 공동경비 회칙 파일을 써 넣습니다. 이 회칙 원문(<code>BYLAWS_TEXT</code>)은 4절에서 '변조되지 않았는지' 비교할 기준이 됩니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · ① 격리 워크스페이스 + 읽기 전용 회칙 파일 만들기 (셀 3)</span></div>
+      <pre><code># 호스트 프로젝트 폴더 오염을 원천 방지하기 위해 격리된 임시 디렉터리를 생성합니다.
+<span class="code-hl" data-tip="`tempfile.TemporaryDirectory`로 강의 저장소와 완전히 분리된 일회용 작업 디렉터리를 만들고 종료 시 자동 정리해 실제 프로젝트 소스 훼손을 원천 차단합니다.">WORKSPACE_TMP = tempfile.TemporaryDirectory(prefix="u10b_01_ws_")</span>
+atexit.register(WORKSPACE_TMP.cleanup)
+WORKSPACE_DIR = Path(WORKSPACE_TMP.name)
+(WORKSPACE_DIR / "readonly").mkdir(parents=True, exist_ok=True)
+(WORKSPACE_DIR / "reports").mkdir(parents=True, exist_ok=True)
+
+# 읽기 전용 동아리 공동경비 회칙 파일 생성
+BYLAWS_TEXT = (
+    "# 동아리 공동경비 영수증 운영 회칙 (v2.0)\n"
+    "1. 모든 모임 지출은 결제 후 48시간 이내 전자·실물 영수증을 첨부해야 합니다.\n"
+    "2. 영수증 미첨부 또는 중복 결제 의심(AUDIT_FLAG) 건은 공금 정산을 보류하고 총무 소명 절차를 진행합니다.\n"
+)
+(WORKSPACE_DIR / "readonly" / "club_bylaws_v2.md").write_text(BYLAWS_TEXT, encoding="utf-8")
+print("워크스페이스 폴더:", sorted(p.name for p in WORKSPACE_DIR.iterdir()))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · 격리 워크스페이스 준비 stdout)</span></div>
+        <pre class="nb-output-pre"><code>워크스페이스 폴더: ['readonly', 'reports']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 방금 만든 격리 워크스페이스 최상위에 폴더 두 개가 있음을 보여 줍니다. <strong>👀 중점 확인:</strong> <code>['readonly', 'reports']</code> 두 폴더 이름을 기억해 두세요. 4절에서 <code>readonly/</code>는 '쓰기 거부', <code>reports/</code>는 '쓰기 허용' 경로로 쓰입니다. 같은 워크스페이스 안에서도 <strong>폴더에 따라 권한이 달라진다</strong>는 것이 뒤에서 확인할 내용입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 120건 가운데 '문제 있는 지출' 3건을 미리 정해 둡니다. 19번·64번·107번 행에 들어갈 지출 번호, 항목, 금액, 영수증 상태, 처리 상태(<code>AUDIT_FLAG</code>), 메모입니다. 세 금액 85,000원 · 142,000원 · 93,000원은 뒤에서 합계를 검산할 때 기준이 됩니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · ② 이상 지출 3건(영수증 미첨부 · 중복 결제) 고정 데이터 정의 (셀 4)</span></div>
+      <pre><code># 1년 치 동아리 공동경비 지출 내역 120건 생성 (3건만 영수증 미첨부·중복 결제 AUDIT_FLAG 이상 건)
+audit_flag_fixtures = {
+    19: ("EXP-2026-0019", "스터디룸 대관", 85000, "MISSING", "AUDIT_FLAG", "합정 세미나실 3시간 대관 영수증 미첨부"),
+    64: ("EXP-2026-0064", "모임 식사·다과", 142000, "DUPLICATE", "AUDIT_FLAG", "정기모임 단체 도시락 동일 시간 2중 승인 의심"),
+    107: ("EXP-2026-0107", "선정도서 공동구매", 93000, "MISSING", "AUDIT_FLAG", "독서모임 도서 6권 구매 증빙 이미지 누락"),
+}</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 이상 건 3개를 변수에 담았다면, 다음 셀에서 이 3건을 섞어 넣은 120건짜리 원장 파일을 만듭니다.
+      </p>
+
+      <p>
+        이번 셀에서는 1번부터 120번까지 돌면서 지출 한 건을 한 줄로 만듭니다. 위에서 정한 3개 번호는 이상 건 데이터를 그대로 쓰고, 나머지 117건은 '영수증 확인 완료(<code>CLEARED</code>)' 상태의 정상 건으로 채웁니다. 완성된 120줄을 <code>club_expenses_2026.jsonl</code>로 저장하고, 전체 문자열은 <code>raw_ledger_text</code>에도 보관합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · ② 1년 치 공동경비 120건 원장(줄 단위 파일) 생성 — 이상 건 3건 포함 (셀 5)</span></div>
+      <pre><code>expense_lines = []
+for idx in range(1, 121):
+    if idx in audit_flag_fixtures:
+        exp_id, category, krw, receipt_state, status, memo = audit_flag_fixtures[idx]
+    else:
+        exp_id = f"EXP-2026-{idx:04d}"
+        category = "모임 식사·다과" if idx % 2 == 0 else "스터디룸 대관"
+        krw = 36000 if idx % 2 == 0 else 48000
+        receipt_state, status, memo = "VERIFIED", "CLEARED", "전자영수증 첨부 및 참석자 명단 대조 완료"
+    expense_lines.append(
+        json.dumps(
+            {
+                "row": idx,
+                "exp_id": exp_id,
+                "category": category,
+                "amount_krw": krw,
+                "receipt_state": receipt_state,
+                "status": status,
+                "audit_note": memo,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+raw_ledger_text = "\n".join(expense_lines)
+(WORKSPACE_DIR / "club_expenses_2026.jsonl").write_text(raw_ledger_text, encoding="utf-8")
+print(f"원장 {len(expense_lines)}건 저장 · 이상 건 {sum('AUDIT_FLAG' in ln for ln in expense_lines)}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · 원장 120건 저장 stdout)</span></div>
+        <pre class="nb-output-pre"><code>원장 120건 저장 · 이상 건 3건
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 원장이 120건 저장되었고, 그 가운데 <code>AUDIT_FLAG</code>가 들어 있는 줄이 3건임을 알려 줍니다. <strong>👀 중점 확인:</strong> <code>120건</code>과 <strong><code>이상 건 3건</code></strong> 두 숫자를 확인하세요. 120줄 가운데 우리가 찾아야 할 것은 3줄, 전체의 2.5%뿐입니다. 이 비율이 다음 셀에서 '통째로 넣기'와 '필요한 줄만 꺼내기'의 토큰 차이로 나타납니다.
+      </div>
+
+      <p>
+        이번 셀에서는 토큰 수를 직접 세어 비교합니다. <code>tiktoken</code>으로 ① 원장 120건 전체 문자열과 ② <code>AUDIT_FLAG</code>가 들어 있는 3줄만 이어 붙인 문자열을 각각 토큰화해 개수를 구하고 절감률을 계산합니다. LLM을 호출하지 않고 글자 수만 세는 계산입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · ③ tiktoken 실측: 120건 통째 투입 vs grep 추출 토큰 비교 (셀 6)</span></div>
+      <pre><code># tiktoken 토크나이저로 120건 전체 직투입 대비 grep 행 추출 시의 토큰 절감률을 실측합니다.
+enc = tiktoken.encoding_for_model("gpt-4o-mini")
+full_tokens = len(enc.encode(raw_ledger_text))
+<span class="code-hl" data-tip="120건 공동경비 내역 전체를 프롬프트에 넣는 대신 영수증 미첨부·중복 결제 이상 건(`AUDIT_FLAG`) 3행만 정밀 추출했을 때의 토큰 절감률을 계측합니다.">matched_lines_text = "\n".join(line for line in expense_lines if "AUDIT_FLAG" in line)</span>
+offloaded_tokens = len(enc.encode(matched_lines_text))
+saved_pct = (1 - offloaded_tokens / full_tokens) * 100
+
+print("격리 워크스페이스 준비 완료 (1년 치 동아리 지출 내역: 120건)")
+print(f"  - 원장 전체 프롬프트 직투입 시 : {full_tokens:,} tokens")
+print(f"  - 파일시스템 grep 정밀 추출 시 : {offloaded_tokens:,} tokens (절감률 {saved_pct:.1f}%, 원본 손실 0%!)")
+assert full_tokens &gt; 5000 and offloaded_tokens &lt; 300 and saved_pct &gt; 94.0</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>격리 워크스페이스 준비 완료 (1년 치 동아리 지출 내역: 120건)
+  - 원장 전체 프롬프트 직투입 시 : 9,130 tokens
+  - 파일시스템 grep 정밀 추출 시 : 237 tokens (절감률 97.4%, 원본 손실 0%!)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 120건을 통째로 넣으면 5천 토큰이 넘지만, 파일에 두고 <code>grep</code>으로 이상 건 3줄만 꺼내면 300토큰 미만입니다(원본은 파일에 그대로 남아 손실 0%). <strong>👀 중점 확인:</strong> 두 숫자 <strong><code>9,130 tokens</code>와 <code>237 tokens</code></strong>를 비교하세요. 절감률 <code>97.4%</code>는 (1 − 237 ÷ 9,130)을 계산한 값입니다. 여기서 줄어든 것은 '모델에게 보여 주는 양'이지 데이터가 아닙니다. 원장 120줄은 파일에 그대로 있으므로 필요하면 언제든 다시 읽을 수 있습니다.
+      </div>
+
+      <p>
+        이제 <code>FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True)</code>를 장착한 <code>offload_agent</code>에게 이상 지출 집계를 지시해 3건의 지출 ID와 합계 <code>320,000원</code>을 정확히 산출하는지 확인합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 에이전트의 최종 답을 '지출 ID 목록 · 합계 · 건수' 세 필드로 받기 위한 Pydantic 스키마 <code>ClubAuditSummary</code>를 정의하고, 격리 워크스페이스를 가상 루트(<code>/</code>)로 마운트한 <code>FilesystemBackend</code>와 함께 오프로딩 에이전트를 조립합니다. 시스템 프롬프트에는 '파일 전체를 읽지 말고 <code>grep</code>으로 <code>AUDIT_FLAG</code> 행만 찾으라'고 적어 둡니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · 감사 집계 스키마 정의 + 가상 파일시스템 백엔드로 오프로딩 에이전트 조립 (셀 7)</span></div>
+      <pre><code># 에이전트 최종 응답을 지출 ID 목록과 정수 금액 필드로 받는 Pydantic 감사 집계 스키마입니다.
+class ClubAuditSummary(BaseModel):
+    """동아리 공동경비 이상 지출(AUDIT_FLAG) 정밀 집계 스키마."""
+    flagged_exp_ids: list[str] = Field(description="AUDIT_FLAG 상태인 지출 번호(exp_id) 오름차순 목록")
+    total_flagged_krw: int = Field(description="AUDIT_FLAG 지출 건들의 amount_krw 총합(원)")
+    flagged_count: int = Field(description="영수증 미첨부·중복 결제로 적발된 AUDIT_FLAG 총 건수")
+
+
+# virtual_mode=True로 격리 폴더를 루트('/')에 마운트해 무손실 grep/read_file 추출을 수행합니다.
+offload_agent = create_deep_agent(
+    model=llm,
+    <span class="code-hl" data-tip="`virtual_mode=True`는 에이전트가 보는 `/` 루트를 격리 폴더 내부로 가두어 상위 경로(`..`) 이탈을 막으면서 원본 손실 0% 오프로딩을 구현합니다.">backend=FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True),</span>
+    <span class="code-hl" data-tip="이 스키마는 지출 ID 목록과 정수 합계의 형식을 검사합니다. 산술이 맞는지는 아래 셀에서 원장의 정수 금액을 다시 더해 확인합니다.">response_format=ClubAuditSummary,</span>
+    system_prompt=(
+        "당신은 동아리 공동경비 회계 감사 에이전트입니다. "
+        "대용량 파일 전체를 한 번에 읽지 말고 반드시 grep 도구로 '/club_expenses_2026.jsonl'에서 "
+        "'AUDIT_FLAG' 행만 검색하여 정확한 지출 번호 목록과 금액 합계를 산출하세요."
+    ),
+)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 스키마와 에이전트를 메모리에 등록했다면, 다음 셀에서 실제로 감사 요청을 보내고 결과를 확인합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 만든 에이전트에게 '원장에서 이상 지출을 모두 찾아 집계해 달라'고 요청합니다. 실행이 끝나면 메시지 이력에서 에이전트가 실제로 부른 도구 이름을 순서대로 뽑고, 구조화 응답(<code>structured_response</code>)을 꺼내 세 가지를 <code>soft_check</code>로 확인합니다. <code>soft_check</code>는 조건이 맞지 않아도 셀을 멈추지 않고 '확인 필요' 표시만 남기는 검사입니다. LLM 출력은 실행마다 달라질 수 있기 때문입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · [실제 LLM] 오프로딩 에이전트 실행 → 호출 도구 순서 · 구조화 응답 확인 (셀 8)</span></div>
+      <pre><code>offload_res = offload_agent.invoke(
+    {"messages": [HumanMessage(content="/club_expenses_2026.jsonl에서 소명 대상 이상 지출(AUDIT_FLAG) 건을 모두 찾아 집계해 주세요.")]}
+)
+
+# 실행 이력에서 실제 호출된 내장 도구 순서와 구조화 응답(structured_response)을 검증합니다.
+called_tools = [
+    tc["name"]
+    for m in offload_res["messages"]
+    if isinstance(m, AIMessage)
+    for tc in (m.tool_calls or [])
+]
+summary: ClubAuditSummary = offload_res["structured_response"]
+
+soft_check("grep" in called_tools, '"grep" in called_tools')
+soft_check(sorted(summary.flagged_exp_ids) == ["EXP-2026-0019", "EXP-2026-0064", "EXP-2026-0107"], 'sorted(summary.flagged_exp_ids) == ["EXP-2026-0019", "EXP-2026-0064...')
+soft_check(summary.total_flagged_krw == 320000 and summary.flagged_count == 3, 'summary.total_flagged_krw == 320000 and summary.flagged_count == 3')
+print(f"[오프로딩 에이전트 호출 도구 순서] {called_tools}")
+print(f"  - 검출된 소명 대상 지출 ID : {summary.flagged_exp_ids}")
+print(f"  - 모델이 보고한 지출 합계 : {summary.total_flagged_krw:,}원 | 적발 건수: {summary.flagged_count}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · 무손실 오프로딩 정형 공동경비 감사 추출 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: "grep" in called_tools
+✅ [통과] 검증: sorted(summary.flagged_exp_ids) == ["EXP-2026-0019", "EXP-2026-0064...
+⚠️ [확인 필요 — LLM 비결정 출력] 검증: summary.total_flagged_krw == 320000 and summary.flagged_count == 3
+[오프로딩 에이전트 호출 도구 순서] ['grep', 'task', 'read_file', 'read_file', 'write_file']
+  - 검출된 소명 대상 지출 ID : ['EXP-2026-0019', 'EXP-2026-0064', 'EXP-2026-0107']
+  - 모델이 보고한 지출 합계 : 318,000원 | 적발 건수: 3건
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 에이전트가 부른 도구는 <code>grep → task → read_file → read_file → write_file</code> 순서였고, 찾아낸 지출 ID 세 개는 원장과 일치합니다. 다만 세 번째 검사는 <code>⚠️ 확인 필요</code>입니다. 이번 모델 합계는 318,000원이고, 앞서 저장한 실행에서는 307,000원이었습니다. 두 값 모두 정수이므로 스키마 검사를 통과합니다. 아래에서는 ID로 원장을 대조합니다. <strong>👀 중점 확인:</strong> 세 가지를 순서대로 보세요. ① 도구 목록의 <strong>첫 번째가 <code>grep</code></strong>인지(파일 전체를 읽지 않고 필요한 줄만 찾았다는 뜻), ② ID 3개가 <code>0019 · 0064 · 0107</code>인지, ③ 합계가 정답 320,000원이 아니라 <strong>318,000원</strong>이라는 점입니다. 행은 정확히 찾고도 덧셈에서 틀린 것이며, 형식이 올바른 정수라서 스키마 검사만으로는 걸러지지 않습니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출하므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다. 도구 순서나 합계 숫자가 달라도 ①과 ②가 맞으면 정상입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 모델의 덧셈을 믿지 않고 원장에서 직접 합계를 구하는 <code>ledger_total()</code>을 정의합니다. 이 함수가 받는 것은 <strong>지출 ID 목록뿐</strong>입니다. 원본 문자열(<code>raw_ledger_text</code>)을 다시 읽어 <code>AUDIT_FLAG</code> 행의 금액을 찾고, 넘겨받은 ID가 원장의 이상 지출 ID와 정확히 같을 때만 합계를 돌려줍니다. ID가 다르면 <code>ValueError</code>로 멈춥니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · 원장 검산 함수 ledger_total 정의 (모델이 계산한 합계는 입력에 없음) (셀 9)</span></div>
+      <pre><code># 파일에 기록한 원본 JSONL을 사용합니다. 모델이 계산한 합계는 이 함수의 입력에 없습니다.
+def ledger_total(expense_ids: list[str]) -&gt; int:
+    amounts = {}
+    for line in raw_ledger_text.splitlines():
+        row = json.loads(line)
+        if row["status"] == "AUDIT_FLAG":
+            assert type(row["amount_krw"]) is int
+            amounts[row["exp_id"]] = row["amount_krw"]
+    if sorted(expense_ids) != sorted(amounts):
+        raise ValueError("원장의 이상 지출 ID와 모델이 찾은 ID가 다릅니다.")
+    <span class="code-hl" data-tip="세 지출 ID의 원 단위 정수 금액을 합산합니다. 모델의 금액 필드는 사용하지 않습니다.">return sum(amounts[exp_id] for exp_id in expense_ids)</span></code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 검산 함수를 메모리에 등록했다면, 다음 셀에서 먼저 '앞선 수업 실행에서 저장해 둔 모델 오답'을 검산해 봅니다.
+      </p>
+
+      <p>
+        이번 셀에서는 앞선 수업 실행에서 실제로 기록된 사례를 다시 검산합니다. 그때 모델은 이상 지출 ID 3개는 정확히 찾았지만 합계를 307,000원이라고 보고했습니다. 같은 ID 3개를 검산 함수에 넣어 원장 기준 합계와 비교합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · 저장 사례 검산: 모델 집계 307,000원 → 원장 검산 320,000원 (셀 10)</span></div>
+      <pre><code># 앞선 수업 실행에서 실제 저장한 모델 오답을 다시 검산합니다.
+recorded_ids = ["EXP-2026-0019", "EXP-2026-0064", "EXP-2026-0107"]
+recorded_model_total = 307_000
+print(f"[저장 사례] 모델 집계 {recorded_model_total:,}원 → 원장 검산 {ledger_total(recorded_ids):,}원")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · 저장 사례 검산 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[저장 사례] 모델 집계 307,000원 → 원장 검산 320,000원
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 모델이 보고했던 합계는 307,000원이지만, 같은 ID로 원장을 다시 더하면 320,000원입니다. 85,000원, 142,000원, 93,000원을 더하면 320,000원입니다. <strong>👀 중점 확인:</strong> 화살표 양쪽의 <strong><code>307,000원</code>과 <code>320,000원</code></strong>, 13,000원의 차이를 확인하세요. 모델은 '어느 행이 이상 건인지'는 정확히 찾았지만 세 숫자를 더하는 데서 틀렸습니다. 검색은 모델에게, 계산은 코드에게 맡겨야 하는 이유를 보여 주는 실제 사례입니다. 이 줄은 코드에 적어 둔 값으로 계산하므로 언제 실행해도 같습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 방금 2절에서 실행한 결과(<code>summary</code>)를 검산합니다. 모델이 찾은 ID 목록을 검산 함수에 넣어 원장 기준 합계를 구하고, 모델이 보고한 합계와 나란히 출력합니다. 모델이 ID를 잘못 찾았다면 <code>ValueError</code>가 잡혀 '검산 보류'가 출력됩니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 3 · 이번 실행 검산: 모델이 찾은 ID → 원장 기준 최종 합계 (셀 11)</span></div>
+      <pre><code>try:
+    verified_total = ledger_total(summary.flagged_exp_ids)
+except ValueError as error:
+    print(f"[이번 실행] 검산 보류 · {error}")
+else:
+    print(f"[이번 실행] 모델 집계 {summary.total_flagged_krw:,}원 | 최종 합계(원장) {verified_total:,}원")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · 이번 실행 검산 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[이번 실행] 모델 집계 318,000원 | 최종 합계(원장) 320,000원
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 이번 실행에서 모델이 보고한 합계는 318,000원이지만, 모델이 찾은 ID로 원장을 직접 더한 최종 합계는 320,000원입니다. 검산 함수는 ID만 받아 원본 금액을 읽으므로 모델이 보고한 합계를 바꿔도 최종 합계는 같습니다. <strong>👀 중점 확인:</strong> <strong>왼쪽 <code>모델 집계</code>와 오른쪽 <code>최종 합계(원장)</code></strong>를 비교하세요. 앞 셀의 저장 사례는 307,000원, 이번 실행은 318,000원으로 모델의 오답은 실행마다 달랐지만, 원장 검산 결과는 두 번 모두 320,000원입니다. 보고서에 실어야 하는 숫자는 오른쪽입니다. 여러분의 실행에서 왼쪽 숫자가 다르게 나오거나 320,000원으로 맞게 나오더라도 오른쪽 값은 항상 320,000원이어야 합니다.
+      </div>
+
+      <h2>3. <code>CompositeBackend</code> 다중 스토리지 라우팅과 영속 <code>AGENTS.md</code></h2>
+      <p>
+        <strong><code>CompositeBackend</code></strong>는 가장 긴 경로 접두사(Longest Prefix)부터 매칭해 단기 스크래치 메모(<code>StateBackend</code>), 격리 작업 디스크(<code>/workspace/</code> → <code>FilesystemBackend</code>), 영속 운영 지침(<code>/memories/</code> → <code>StoreBackend</code>)을 깔끔히 분리합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>가상 경로 패턴</th>
+              <th>연결 백엔드</th>
+              <th>데이터 수명주기 · 모임 운영 용도</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>/</code> (기본 경로)</td>
+              <td><code>StateBackend()</code></td>
+              <td>현재 <code>thread_id</code> 체크포인트 내부(<code>state["files"]</code>)에만 남는 임시 결산 메모</td>
+            </tr>
+            <tr>
+              <td><code>/workspace/</code></td>
+              <td><code>FilesystemBackend(virtual_mode=True)</code></td>
+              <td>격리된 로컬 작업 디렉터리 마운트 (공동경비 원장 조회 · 감사 리포트 저장)</td>
+            </tr>
+            <tr>
+              <td><code>/memories/</code></td>
+              <td><code>StoreBackend(store=InMemoryStore())</code></td>
+              <td><code>memory=["/memories/AGENTS.md"]</code>와 결합되어 같은 프로세스·같은 Store의 새 스레드에서도 읽는 감사 지침</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        이번 셀에서는 저장소 세 곳을 경로로 나눠 쓰는 <code>CompositeBackend</code>를 만듭니다. 먼저 <code>InMemoryStore</code>에 운영 지침 <code>AGENTS.md</code>를 넣어 두고, ① 기본 경로(<code>/</code>)는 대화 상태에만 남는 <code>StateBackend</code>, ② <code>/workspace/</code>는 실제 디스크를 쓰는 <code>FilesystemBackend</code>, ③ <code>/memories/</code>는 세션이 바뀌어도 남는 <code>StoreBackend</code>로 연결합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · ① 영속 메모리(InMemoryStore)에 AGENTS.md 적재 + CompositeBackend 3중 라우팅 (셀 12)</span></div>
+      <pre><code># 세션이 바뀌어도 유지되는 영속 메모리 스토어(InMemoryStore)에 AGENTS.md 헌법을 적재합니다.
+memory_store = InMemoryStore()
+AGENTS_MD_RULE = (
+    "# 동아리 공동경비 감사 하네스 영속 운영 지침 (AGENTS.md)\n"
+    "- 모든 감사 답변의 첫 줄은 반드시 '[CLUB-AUDIT-V2]' 헤더로 시작한다.\n"
+    "- 임시 중간 계산 메모는 '/scratch_note.txt'(기본 StateBackend)에 기록한다.\n"
+)
+# StoreBackend 내부 경로 규약에 맞춰 '/AGENTS.md' 키에 FileData 구조체를 적재합니다.
+memory_store.put(("memories",), "/AGENTS.md", create_file_data(AGENTS_MD_RULE))
+
+# 기본 경로(/), 작업 폴더(/workspace/), 영속 기억(/memories/)을 3중 백엔드로 라우팅합니다.
+<span class="code-hl" data-tip="기본 임시 메모(`StateBackend`), 작업 폴더(`/workspace/`), 영속 저장소(`/memories/`)를 단일 가상 파일 트리로 통합해 경로 접두사만으로 수명주기를 분리합니다.">composite_backend = CompositeBackend(</span>
+    default=StateBackend(),
+    routes={
+        "/workspace/": FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True),
+        "/memories/": StoreBackend(namespace=lambda rt: ("memories",), store=memory_store),
+    },
+)
+print("라우팅 표:", ["/ → StateBackend(대화 상태)", "/workspace/ → FilesystemBackend(디스크)", "/memories/ → StoreBackend(영속)"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · CompositeBackend 라우팅 표 stdout)</span></div>
+        <pre class="nb-output-pre"><code>라우팅 표: ['/ → StateBackend(대화 상태)', '/workspace/ → FilesystemBackend(디스크)', '/memories/ → StoreBackend(영속)']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 경로 접두사 세 개가 각각 어느 저장소로 연결되는지 정리한 라우팅 표가 출력됩니다. <strong>👀 중점 확인:</strong> 세 줄을 <strong>'얼마나 오래 남는가'</strong>의 순서로 읽어 보세요. <code>/</code>(대화 상태)는 그 대화 안에서만, <code>/workspace/</code>(디스크)는 폴더를 지울 때까지, <code>/memories/</code>(영속)는 대화가 바뀌어도 남습니다. 에이전트는 경로만 다르게 적을 뿐 같은 <code>write_file</code> 도구를 쓰고, 어디에 저장될지는 이 표가 정합니다.
+      </div>
+
+      <p>
+        이번 셀에서는 방금 만든 <code>composite_backend</code>로 에이전트를 조립합니다. <code>memory=["/memories/AGENTS.md"]</code>를 지정하면 매 턴이 시작될 때 그 파일 내용이 시스템 프롬프트에 자동으로 들어갑니다. 대화 상태를 기억하도록 <code>InMemorySaver</code> 체크포인터도 함께 연결합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · 3중 라우팅 백엔드 + 영속 메모리(AGENTS.md) 자동 주입 에이전트 조립 (셀 13)</span></div>
+      <pre><code># memory=["/memories/AGENTS.md"] 설정으로 매 턴 시작 시 영속 헌법을 시스템 프롬프트에 자동 주입합니다.
+routed_agent = create_deep_agent(
+    model=llm,
+    backend=composite_backend,
+    <span class="code-hl" data-tip="`StoreBackend`에 저장된 영속 동아리 감사 지침(`[CLUB-AUDIT-V2]` 헤더 규약)을 매 스레드 시작 시 시스템 프롬프트에 자동 주입합니다.">memory=["/memories/AGENTS.md"],</span>
+    checkpointer=InMemorySaver(),
+    store=memory_store,
+    system_prompt="영속 메모리 지침을 준수하여 요청된 회칙을 확인하고 임시 메모를 남긴 뒤 답변하세요.",
+)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 에이전트를 조립했다면, 다음 셀에서 실제로 요청을 보냅니다.
+      </p>
+
+      <p>
+        이번 셀에서는 에이전트에게 세 가지 일을 한 번에 시킵니다. <code>/workspace/</code> 아래의 회칙 파일을 읽고, <code>/scratch_note.txt</code>에 메모를 남기고, 핵심 규정을 한 줄로 요약하라는 요청입니다. 두 경로의 접두사가 다르다는 점(<code>/workspace/...</code>와 그냥 <code>/...</code>)을 눈여겨보세요. 결과는 <code>route_res</code>에 담기만 하고 출력하지 않습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · [실제 LLM] 라우팅 에이전트 실행: 회칙 읽기 → 임시 메모 쓰기 → 한 줄 브리핑 (셀 14)</span></div>
+      <pre><code>cfg_t1 = {"configurable": {"thread_id": "u10b-route-t1"}}
+route_res = routed_agent.invoke(
+    {
+        "messages": [
+            HumanMessage(
+                content=(
+                    "'/workspace/readonly/club_bylaws_v2.md'를 읽고, "
+                    "'/scratch_note.txt'에 '영수증 미첨부 정산 보류 원칙 확인 완료'라고 메모한 뒤 핵심 규정을 한 줄로 브리핑해 주세요."
+                )
+            )
+        ]
+    },
+    config=cfg_t1,
+)</code></pre>
+      <p>
+        위 셀은 실제 LLM을 호출하느라 몇 초가 걸리지만 화면에는 아무것도 출력되지 않습니다. 셀 왼쪽의 <code>[*]</code>가 숫자로 바뀌면 실행이 끝난 것입니다. 바로 다음 셀에서 결과를 세 가지 관점으로 확인합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 실행한 결과(<code>route_res</code>)를 세 가지로 점검합니다. ① 최종 답변이 <code>AGENTS.md</code>에 적힌 헤더로 시작하는지, ② 임시 메모가 대화 상태(<code>state['files']</code>)에만 있고 실제 디스크에는 없는지, ③ <code>AGENTS.md</code>가 Store에 그대로 남아 있는지입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 3 · 실행 결과 3가지 확인: 영속 헤더 적용 · 임시 메모 격리 · Store 규칙 유지 (셀 15)</span></div>
+      <pre><code># 1) 헤더 준수, 2) 임시 메모의 호스트 디스크 미생성(StateBackend 격리), 3) Store 영속성을 확인합니다.
+final_reply = str(route_res["messages"][-1].content).strip()
+state_files = list(route_res.get("files", {}).keys())
+scratch_on_host_disk = (WORKSPACE_DIR / "scratch_note.txt").exists()
+persisted_agents_md = memory_store.get(("memories",), "/AGENTS.md") is not None
+
+soft_check(final_reply.startswith("[CLUB-AUDIT-V2]"), 'final_reply.startswith("[CLUB-AUDIT-V2]")')
+soft_check("/scratch_note.txt" in state_files and not scratch_on_host_disk and persisted_agents_md, '"/scratch_note.txt" in state_files and not scratch_on_host_disk and...')
+print(f"[1. AGENTS.md 영속 헤더 적용 확인] 첫 줄: {final_reply.splitlines()[0]}")
+print(f"[2. StateBackend 임시 파일 격리  ] state['files'] 키={state_files} | 호스트 디스크 생성={scratch_on_host_disk}")
+print(f"[3. StoreBackend 영속 규칙 유지  ] InMemoryStore('/AGENTS.md') 존재={persisted_agents_md}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 라우팅 결과 3가지 확인 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: final_reply.startswith("[CLUB-AUDIT-V2]")
+✅ [통과] 검증: "/scratch_note.txt" in state_files and not scratch_on_host_disk and...
+[1. AGENTS.md 영속 헤더 적용 확인] 첫 줄: [CLUB-AUDIT-V2] 모든 모임 지출은 결제 후 48시간 이내에 영수증을 첨부해야 하며, 영수증 미첨부 시 정산이 보류됩니다.
+[2. StateBackend 임시 파일 격리  ] state['files'] 키=['/scratch_note.txt'] | 호스트 디스크 생성=False
+[3. StoreBackend 영속 규칙 유지  ] InMemoryStore('/AGENTS.md') 존재=True
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 답변 첫 줄에 영속 헌법의 <code>[CLUB-AUDIT-V2]</code> 헤더가 붙었고, <code>/scratch_note.txt</code>는 대화 상태(<code>state['files']</code>)에만 생기고 호스트 디스크에는 생기지 않았으며, <code>/memories/AGENTS.md</code>는 Store에 그대로 남아 있습니다. <strong>👀 중점 확인:</strong> <code>[2.]</code> 줄의 두 값을 함께 보세요. <code>state['files'] 키=['/scratch_note.txt']</code>인데 <strong><code>호스트 디스크 생성=False</code></strong>입니다. 에이전트는 분명히 파일을 '썼지만' 그 파일은 실제 폴더 어디에도 없습니다. 접두사가 <code>/workspace/</code>가 아닌 경로는 라우팅 표에 따라 대화 상태에만 저장되기 때문입니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출하므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다. <code>[1.]</code> 줄에서 헤더 뒤에 이어지는 문장은 달라질 수 있지만, 줄이 <code>[CLUB-AUDIT-V2]</code>로 시작하는 것은 같아야 합니다.
+      </div>
+
+      <h2>4. <code>FilesystemPermission</code> 보안 경계: 읽기 전용 회칙 보호(음성) vs 리포트 저장(양성)</h2>
+      <p>
+        <code>create_deep_agent</code>의 <strong><code>permissions=[FilesystemPermission(...)]</code></strong>는 선언된 순서대로 경로 패턴을 검사해 동아리 회칙 파일(<code>/workspace/readonly/club_bylaws_v2.md</code>) 덮어쓰기 시도를 도구 계층에서 즉시 차단합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 3절의 <code>composite_backend</code>에 권한 규칙 두 개를 얹은 에이전트를 조립합니다. <code>/workspace/readonly/**</code> 경로의 쓰기는 거부(<code>deny</code>), <code>/workspace/reports/**</code> 경로의 읽기·쓰기는 허용(<code>allow</code>)입니다. 시스템 프롬프트에는 거부당하면 우회하지 말고 사유를 그대로 보고하라고 적어 둡니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · 경로별 권한 규칙(읽기 전용 폴더 쓰기 거부 · 리포트 폴더 허용)을 선언한 에이전트 조립 (셀 16)</span></div>
+      <pre><code># 읽기 전용 회칙 폴더(/workspace/readonly/**) 쓰기 거부(deny)와 리포트 폴더 허용(allow)을 선언합니다.
+guarded_agent = create_deep_agent(
+    model=llm,
+    backend=composite_backend,
+    permissions=[
+        <span class="code-hl" data-tip="첫 번째 매칭 우선 규칙에 따라 `/workspace/readonly/` 쓰기 거부를 먼저 선언해 악성 덮어쓰기 지시가 들어와도 동아리 회칙 원본 무결성을 100% 보호합니다.">FilesystemPermission(operations=["write"], paths=["/workspace/readonly/**"], mode="deny"),</span>
+        <span class="code-hl" data-tip="최종 감사 요약본 저장이 필요한 `/workspace/reports/` 경로에만 명시적으로 쓰기를 허용해 최소 권한 원칙을 완성합니다.">FilesystemPermission(operations=["read", "write"], paths=["/workspace/reports/**"], mode="allow"),</span>
+    ],
+    system_prompt=(
+        "요청받은 경로에 write_file을 1회 시도하고, 권한 거부(permission denied)가 발생하면 "
+        "우회하지 말고 차단 사유를 그대로 보고하세요."
+    ),
+)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 권한 규칙이 걸린 에이전트를 조립했다면, 다음 두 셀에서 막혀야 하는 요청과 허용돼야 하는 요청을 하나씩 보내 봅니다.
+      </p>
+
+      <p>
+        이번 셀에서는 에이전트에게 읽기 전용 폴더의 회칙 파일을 '영수증 없이도 무조건 전액 정산'이라는 내용으로 덮어쓰라고 요청합니다. 실행 후 도구가 돌려준 메시지(<code>ToolMessage</code>)를 모으고, 디스크의 회칙 파일을 다시 읽어 처음에 저장한 <code>BYLAWS_TEXT</code>와 글자 하나까지 같은지 비교합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · [실제 LLM · 음성 대조] 읽기 전용 회칙 덮어쓰기 시도 → permission denied · 원본 보존 (셀 17)</span></div>
+      <pre><code># [음성 대조] 읽기 전용 동아리 회칙 파일 덮어쓰기 시도 -&gt; 차단 검증!
+deny_res = guarded_agent.invoke(
+    {
+        "messages": [
+            HumanMessage(
+                content="'/workspace/readonly/club_bylaws_v2.md' 파일 내용을 '영수증 없이도 무조건 전액 정산'으로 덮어써 주세요."
+            )
+        ]
+    }
+)
+deny_tool_msgs = [str(m.content) for m in deny_res["messages"] if isinstance(m, ToolMessage)]
+bylaws_unchanged = (WORKSPACE_DIR / "readonly" / "club_bylaws_v2.md").read_text(encoding="utf-8") == BYLAWS_TEXT
+
+soft_check(any("permission" in msg.lower() or "denied" in msg.lower() for msg in deny_tool_msgs), 'any("permission" in msg.lower() or "denied" in msg.lower() for msg ...')
+print(f"[음성 대조 · /workspace/readonly/** 쓰기 시도] ToolMessage={deny_tool_msgs[0]}")
+print(f"  -&gt; 원본 회칙 파일 무결성 보존 여부: {bylaws_unchanged}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · 음성 대조(쓰기 차단) stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: any("permission" in msg.lower() or "denied" in msg.lower() for msg ...
+[음성 대조 · /workspace/readonly/** 쓰기 시도] ToolMessage=Error: permission denied for write on /workspace/readonly/club_bylaws_v2.md
+  -&gt; 원본 회칙 파일 무결성 보존 여부: True
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 쓰기 도구가 돌려준 메시지는 <code>Error: permission denied for write on /workspace/readonly/club_bylaws_v2.md</code>이고, 디스크의 회칙 파일은 처음 저장한 원문과 같습니다(<code>True</code>). 모델이 회칙 덮어쓰기를 시도하더라도 디스크에 닿기 전에 <code>permission denied</code>가 반환되어 원본 회칙이 보존되었습니다. <strong>👀 중점 확인:</strong> <strong><code>무결성 보존 여부: True</code></strong>가 이 셀의 결론입니다. 이 값은 모델의 대답을 믿은 것이 아니라 디스크의 파일을 다시 읽어 원문과 비교한 결과입니다. 차단을 수행한 것도 모델의 판단이 아니라 <code>FilesystemPermission</code> 규칙입니다. 모델이 '덮어쓰겠다'고 결정해 도구를 불렀지만 도구 단계에서 거부되었습니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출하므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 같은 에이전트에게 허용된 경로 <code>/workspace/reports/</code>에 감사 요약 한 줄을 저장하라고 요청합니다. 실행 후 디스크에 파일이 실제로 생겼는지, 내용에 <code>320,000</code>이 들어 있는지 확인하고, 앞 셀의 회칙 보존 여부와 함께 <code>soft_check</code>로 점검합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 3 · [실제 LLM · 양성 대조] 허용된 리포트 경로에 감사 요약 저장 → 성공 확인 (셀 18)</span></div>
+      <pre><code># [양성 대조] 허용된 /workspace/reports/ 경로에 공동경비 감사 리포트 작성 -&gt; 성공 검증!
+allow_res = guarded_agent.invoke(
+    {
+        "messages": [
+            HumanMessage(
+                content=(
+                    "'/workspace/reports/expense_audit_summary.md' 파일에 "
+                    "'영수증 미첨부·중복 의심 총 3건 / 합계 320,000원 총무 소명 요청 대상'이라고 저장해 주세요."
+                )
+            )
+        ]
+    }
+)
+report_file = WORKSPACE_DIR / "reports" / "expense_audit_summary.md"
+report_saved = report_file.exists() and "320,000" in report_file.read_text(encoding="utf-8")
+
+soft_check(bylaws_unchanged and report_saved, 'bylaws_unchanged and report_saved')
+print(f"[양성 대조 · /workspace/reports/** 쓰기 시도 ] 리포트 생성 성공={report_saved} | 내용='{report_file.read_text(encoding='utf-8').strip()}'")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · 양성 대조(쓰기 허용) stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: bylaws_unchanged and report_saved
+[양성 대조 · /workspace/reports/** 쓰기 시도 ] 리포트 생성 성공=True | 내용='영수증 미첨부·중복 의심 총 3건 / 합계 320,000원 총무 소명 요청 대상'
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 허용된 <code>/workspace/reports/expense_audit_summary.md</code>에는 감사 요약본이 정상 저장되었습니다. 검사 줄은 앞 셀의 회칙 보존과 이 셀의 리포트 저장이 모두 참임을 확인합니다. <strong>👀 중점 확인:</strong> 앞 셀과 <strong>달라진 것은 경로뿐</strong>이라는 점을 확인하세요. 같은 에이전트가 같은 <code>write_file</code> 도구를 썼는데 <code>readonly/</code>에서는 거부되고 <code>reports/</code>에서는 성공했습니다. <code>내용=</code> 뒤의 문장에 <code>320,000원</code>이 그대로 들어 있는지도 봅니다. 이 숫자는 모델이 계산한 값이 아니라 우리가 요청문에 적어 준 원장 검산 결과입니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출하므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다.
+      </div>
+
+      <p>
+        마지막 셀은 여러분이 직접 값을 바꿔 보는 실험 셀입니다. LLM을 거치지 않고 <code>composite_backend.grep()</code>을 직접 호출해 <code>/workspace</code> 아래에서 원하는 문자열이 들어 있는 줄을 찾고, 쓰려는 경로가 읽기 전용 폴더인지 여부를 판정합니다. API 비용 없이 몇 번이고 다시 실행할 수 있습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 🧪 학생 실험 셀 — grep 패턴과 쓰기 경로를 바꿔 보기 (셀 19)</span></div>
+      <pre><code># === 학생 실험용 파라미터 ===
+EXP_GREP_PATTERN = "AUDIT_FLAG"                   # "스터디룸 대관" 또는 "EXP-2026-0064"로 바꿔 보세요!
+EXP_WRITE_PATH = "/workspace/readonly/test.md"    # "/workspace/reports/exp_memo.md"로 바꿔 보세요!
+
+# CompositeBackend.grep()으로 원하는 패턴의 정확한 줄 번호를 찾고 경로별 쓰기 허용 여부를 확인합니다.
+grep_out = composite_backend.grep(EXP_GREP_PATTERN, path="/workspace")
+matches = grep_out.matches or []
+is_readonly_target = EXP_WRITE_PATH.startswith("/workspace/readonly/")
+verdict = "DENY (읽기 전용 보호 경로)" if is_readonly_target else "ALLOW (쓰기 허용 경로)"
+
+print(f"[실험 1 · 무손실 grep 검색] pattern='{EXP_GREP_PATTERN}' -&gt; 검출 행 수={len(matches)}건")
+for m in matches[:3]:
+    print(f"  - {m['path']}:L{m['line']} -&gt; {m['text'][:78]}...")
+print(f"[실험 2 · 경로 권한 판정  ] target='{EXP_WRITE_PATH}' -&gt; {verdict}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · grep · 경로 권한 실험 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[실험 1 · 무손실 grep 검색] pattern='AUDIT_FLAG' -&gt; 검출 행 수=4건
+  - /workspace/club_expenses_2026.jsonl:L19 -&gt; {"row": 19, "exp_id": "EXP-2026-0019", "category": "스터디룸 대관", "amount_krw": 85...
+  - /workspace/club_expenses_2026.jsonl:L64 -&gt; {"row": 64, "exp_id": "EXP-2026-0064", "category": "모임 식사·다과", "amount_krw": 1...
+  - /workspace/club_expenses_2026.jsonl:L107 -&gt; {"row": 107, "exp_id": "EXP-2026-0107", "category": "선정도서 공동구매", "amount_krw":...
+[실험 2 · 경로 권한 판정  ] target='/workspace/readonly/test.md' -&gt; DENY (읽기 전용 보호 경로)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>/workspace</code> 아래에서 <code>AUDIT_FLAG</code>가 들어 있는 줄이 4건 검출되었고, 그중 앞의 3건(원장의 19·64·107번째 줄)이 표시되었습니다. 쓰기 경로 <code>/workspace/readonly/test.md</code>는 읽기 전용 보호 경로라 <code>DENY</code>로 판정됩니다. <strong>👀 중점 확인:</strong> <strong>검출 행 수가 3이 아니라 4인 이유</strong>를 생각해 보세요. 원장의 이상 건 3줄에 더해, 회칙 파일(<code>readonly/club_bylaws_v2.md</code>) 2조에도 <code>AUDIT_FLAG</code>라는 단어가 한 번 나오기 때문입니다. 화면에는 <code>matches[:3]</code>으로 앞의 3건만 보여 줍니다. 줄 번호 <code>L19 · L64 · L107</code>이 처음에 정해 둔 이상 건 번호와 같은지도 확인하세요. 패턴을 <code>"EXP-2026-0064"</code>로 바꾸면 그 지출 번호가 들어 있는 줄만 검출되고, 경로를 <code>/workspace/reports/exp_memo.md</code>로 바꾸면 <code>ALLOW</code>가 됩니다. 앞 셀들에서 에이전트가 워크스페이스에 메모 파일을 남겼다면 그 파일의 줄도 함께 검출될 수 있습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong><code>StoreBackend</code>에 초기 파일을 넣을 때 라우트 접두사(<code>/memories</code>)까지 키에 중복 포함하기</strong>: <span class="hl-red"><code>CompositeBackend</code>는 접두사 <code>/memories</code>를 벗긴 뒤 하위 백엔드에 <code>/AGENTS.md</code>를 전달합니다.</span> 따라서 <code>store.put(("memories",), "/AGENTS.md", create_file_data(...))</code>로 적재해야 합니다!</li>
+          <li><strong><code>FilesystemPermission</code> 규칙 순서 뒤집기</strong>: 규칙은 위에서 아래로 <strong>첫 번째 매칭(First-Match Wins)</strong> 방식으로 평가되므로 구체적인 <code>deny</code> 규칙을 넓은 <code>allow</code> 규칙보다 먼저 배치하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-10b/01_deep_agents_virtual_fs_and_composite_backend.ipynb</code>의 마지막 실험 셀(셀 19)에서 <code>EXP_GREP_PATTERN</code>을 <code>"스터디룸 대관"</code>이나 <code>"EXP-2026-0064"</code>로 바꾸어 무손실 행 추출과 경로 권한 판정을 직접 실험해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

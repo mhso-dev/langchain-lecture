@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. 실전 청킹 실험: 쪽 경계 예외 조항 구출하기 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/07-page-boundary-chunking-lab.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 16일차</span>
+        <span class="badge badge-time">4시간 · 07강</span>
+        <span class="badge badge-nb">notebooks/unit-03/07_page_boundary_chunking_lab.ipynb</span>
+      </div>
+
+<h1>07. 실전 청킹 실험: 쪽 경계 예외 조항 구출하기</h1>
+      <p class="lesson-lead">
+        실무 약관·이용가이드 RAG에서 가장 치명적인 사고는 <strong>"2쪽 하단의 100% 무상 반품·교환 원칙만 읽고 바로 다음 3쪽 상단의 상온 방치 해동 무상 반품 제외 예외 조항을 놓쳐 정반대 답을 하는 경우"</strong>입니다. 페이지별 분할이 왜 실패하는지 확인하고 <span class="hl-blue">반복 머리글 제거 + 쪽 마커(<code>[p.N]</code>) 병합 + <code>chunk_overlap</code></span>으로 예외 조항을 완결 구출합니다.
+      </p>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit03-chunking-reranking.svg" alt="쪽 경계에서 2쪽 100% 무상 반품 원칙과 3쪽 상온 방치 해동 제외 조항이 갈라지는 문제와 쪽 텍스트 연결+겹침 해결 구조" />
+        <figcaption class="diagram-caption">그림 3-7. 왼쪽: 페이지별 분할에서 2쪽 보장 원칙과 3쪽 상온 방치 해동 예외가 단절되는 문제와 쪽 연결 + 겹침(overlap) 해결 원리 (오른쪽 2단계 리랭킹은 14강에서 다룹니다)</figcaption>
+      </figure>
+
+      <h2>1. 실험 A: 페이지별 <code>split_documents(pages)</code>의 구조적 한계</h2>
+      <p>
+        <code>split_documents([Doc(p.1), Doc(p.2), Doc(p.3)])</code>는 각 페이지 내부에서만 조각을 나눌 뿐 절대 페이지 경계 너머로 이어 붙이지 않으므로, <code>chunk_size</code>를 아무리 키워도 2~3쪽 완결 청크는 <code>0개</code>입니다.
+      </p>
+      <p>공통 로더로 P100 개정약관 한 권을 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 경계 실험용 P100 PDF 읽기 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 쪽 경계 절단 문제가 숨어 있는 프레시패스 P100 개정약관(v2.0) 3쪽 분량 페이지를 불러옵니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import re
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_lecture.rag_baseline import load_manual_pages, split_manual_pages
+
+p100_v2_pages = load_manual_pages(["freshmarket_p100_guide_v2.pdf"])
+print(f"로드 완료: freshmarket_p100_guide_v2.pdf ({len(p100_v2_pages)}쪽)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>로드 완료: freshmarket_p100_guide_v2.pdf (3쪽)
+</code></pre>
+      </div>
+      <div class="output-note">파일명이 v2이고 페이지 수가 3인지 보세요. 원칙과 예외를 이 판본 안에서 비교합니다.</div>
+      <p>페이지를 표시하는 함수를 정의하고 먼저 개정약관 2쪽을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 2쪽 끝의 무상 교환·환불 원칙 읽기 (셀 2)</span></div>
+      <pre><code># 1) 문제 원인 관찰: 2쪽 맨 아래('100% 무상 교환·환불 원칙')와 3쪽 맨 위('단, 6시간 이상 상온 방치 해동은 무상 반품 대상에서 제외')가 갈라져 있습니다!
+def show_page(doc):
+    p = doc.metadata["page_num"]
+    print(f"================ P100 v2.0 · {p}쪽 ({len(doc.page_content)}자) ================")
+    print(doc.page_content)
+    print()
+
+show_page(p100_v2_pages[1])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>================ P100 v2.0 · 2쪽 (387자) ================
+[반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (개정약관 v2.0 · 2026.09)
+- 2쪽 -
+3. 다회용 알루미늄 보냉백 자동 회수 조건 (에코백 v2.4 규격)
+다음 주문 결제 시 [보냉백 회수 신청]을 체크하고 잔여 보증금 0원 조건이 충족되면 배송 기사가 문 앞
+보냉백을 자동 무료 회수합니다. 단, 미주문 상태로 30일 경과 시 고객행복센터 방문 회수 접수가 필요하며,
+도서·산간 일부 지역은 일회용 종이 보냉박스로 자동 전환됩니다.
+4. 신선도 보장 및 무상 반품·교환 원칙 (본문 — 다음 쪽 예외 필독)
+프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)이며, 정상
+보관 중 파손·변질 시 100% 무상 교환·환불됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">맨 아래의 ‘100% 무상 교환·환불됩니다’에서 페이지가 끝납니다. 예외가 어디서 시작할지 생각해 보세요.</div>
+
+      <p>바로 다음 페이지의 첫머리를 열어 원칙의 적용 조건을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 3쪽에서 예외와 제외 결론 찾기 (셀 3)</span></div>
+      <pre><code>show_page(p100_v2_pages[2])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>================ P100 v2.0 · 3쪽 (321자) ================
+[반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (개정약관 v2.0 · 2026.09)
+- 3쪽 -
+단, 앞 쪽의 무상 교환·환불 원칙에도 불구하고 ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ②
+밀봉 씰 개봉 또는 사은품·구성품 일부 소비·임의 소분 흔적이 있는 경우, ③ 냉동 전용 드라이아이스
+보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.
+5. 이용 제한 안내
+본 멤버십은 해외 직배송 대행이나 무인택배함 냉동 보관 기능은 지원하지 않으므로 새벽 시간대 공동현관
+출입 방법을 미리 등록해 주십시오.
+
+</code></pre>
+      </div>
+      <div class="output-note">머리글 뒤 ‘단,’으로 시작해 해동 예외와 ‘무상 반품 대상에서 제외됩니다’가 나옵니다. 앞 페이지 원칙만 검색하면 이 제한을 놓칩니다.</div>
+
+      <p>원칙의 시작과 끝, 해동 예외, 제외 결론을 나타내는 네 구절을 함께 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 완결된 반품 조항 판정 함수 정의 (셀 4)</span></div>
+      <pre><code># 1) 완결 구출 채점 기준: 2쪽 원칙 + 3쪽 상온 방치 해동 예외 사유 + 3쪽 '무상 반품 대상에서 제외됩니다' 결론 4가지 키워드가 한 청크에 모두 들어 있어야 합격!
+KEYWORD_RULE = "무상 품질보증 기간은"               # 2쪽 본문: 무상 보증·반품 원칙 시작
+KEYWORD_RULE_END = "100% 무상 교환·환불됩니다"       # 2쪽 본문: 100% 무상 반품·교환 원칙 완결
+KEYWORD_EXCEPTION = "상온 방치로 해동된 경우"         # 3쪽 예외 사유: 6시간 이상 상온 방치 해동
+KEYWORD_CONCLUSION = "무상 반품 대상에서 제외됩니다"  # 3쪽 최종 결론: 유상 회수비 및 무상 반품 제외
+
+def is_complete_policy_rescue(text: str) -&gt; bool:
+    """2쪽 무상 반품·교환 원칙 + 3쪽 상온 방치 해동 예외 + 무상 반품 제외 결론이 모두 완결된 청크만 구출 성공으로 판정."""
+    <span class="code-hl" data-tip="네 구절 중 하나라도 빠지면 False입니다. 원칙과 해동 예외가 있어도 제외 결론이 잘린 청크를 걸러냅니다.">return all(</span>
+        kw in text
+        for kw in (KEYWORD_RULE, KEYWORD_RULE_END, KEYWORD_EXCEPTION, KEYWORD_CONCLUSION)
+    )</code></pre>
+      <p>다음 실험의 각 청크는 이 함수가 True를 반환할 때만 완결 구출로 집계됩니다.</p>
+
+      <p>다섯 설정으로 각 페이지를 따로 나눠 완결된 정책을 포함한 청크 수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 페이지별 분할의 경계 확인 (셀 5)</span></div>
+      <pre><code># 2) [실험 A] 페이지별 리스트를 그대로 split_documents(pages)에 넣으면 overlap을 아무리 키워도 페이지 장벽을 절대 넘지 못합니다!
+print("[실험 A] 페이지별 split_documents(p100_v2_pages) 결과")
+print("-" * 74)
+for size, overlap in [(220, 0), (340, 120), (420, 90), (650, 150), (1000, 300)]:
+    sp = RecursiveCharacterTextSplitter(
+        chunk_size=size,
+        chunk_overlap=overlap,
+        separators=["\n\n", "\n", ". ", " ", ""],
+    )
+    <span class="code-hl" data-tip="`split_documents()`는 입력 리스트의 **각 페이지 `Document`를 서로 완전히 독립된 문서로 취급해 개별 분할**합니다! 따라서 `chunk_overlap`을 `300`으로 늘려도 2쪽 하단과 3쪽 상단은 영원히 합쳐지지 않으므로(`구출 0개`), 쪽 경계 문맥을 잇기 위해서는 분할 전 페이지 병합 전처리가 필수입니다.">chs = sp.split_documents(p100_v2_pages)</span>
+    rescued = [c for c in chs if is_complete_policy_rescue(c.page_content)]
+    print(f"  size={size:4d}, overlap={overlap:3d} -&gt; 총 {len(chs):2d}청크 | 완결 구출 청크: {len(rescued)}개")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[실험 A] 페이지별 split_documents(p100_v2_pages) 결과
+--------------------------------------------------------------------------
+  size= 220, overlap=  0 -&gt; 총  9청크 | 완결 구출 청크: 0개
+  size= 340, overlap=120 -&gt; 총  7청크 | 완결 구출 청크: 0개
+  size= 420, overlap= 90 -&gt; 총  5청크 | 완결 구출 청크: 0개
+  size= 650, overlap=150 -&gt; 총  4청크 | 완결 구출 청크: 0개
+  size=1000, overlap=300 -&gt; 총  3청크 | 완결 구출 청크: 0개
+</code></pre>
+      </div>
+      <div class="output-note">가장 큰 size 1000에서도 완결 구출은 0개입니다. 분할기의 입력이 서로 다른 페이지라는 점을 확인하세요.</div>
+
+      <h2>2. 해법: 반복 머리글 제거 + 쪽 경계 마커(<code>[p.N]</code>) 병합</h2>
+      <p>
+        같은 파일 내부의 페이지들을 하나로 이어 붙이되, 매 페이지 상단의 반복 머리글(<code>[반복 머리글] 프레시마켓...</code>)과 <code>- 3쪽 -</code> 같은 쪽 번호 줄을 지우고 짧은 <code>[p.1]</code>, <code>[p.2]</code>, <code>[p.3]</code> 마커를 남겨 출처 쪽수 범위를 보존합니다.
+      </p>
+      <p>반복 안내 줄과 장식용 쪽 번호를 제외하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 반복 머리글 제거 규칙 정의 (셀 6)</span></div>
+      <pre><code># 1) 2쪽 하단과 3쪽 상단 사이를 가로막는 반복 머리글·꼬리말 노이즈 줄을 먼저 제거합니다.
+def clean_repeated_header(text: str) -&gt; str:
+    cleaned_lines = []
+    for line in text.splitlines():
+        s = line.strip()
+        # '[반복 머리글] ...' 줄이나 '- 3쪽 -' 형태의 쪽 번호 줄(r"^-\s*\d+쪽\s*-$")을 제거합니다.
+        <span class="code-hl" data-tip="페이지마다 되풀이되는 머리글과 쪽 번호 꼬리말(`- 3쪽 -`)을 정규식으로 걸러내어 **2쪽 끝 문장(`100% 무상 교환·환불됩니다`)과 3쪽 첫 문장(`단, ... 6시간 이상 상온 방치로 해동된 경우`)이 바로 맞닿게 정리**합니다. 머리글을 안 지우고 페이지만 합치면 긴 머리글이 `chunk_overlap` 예산을 잡아먹어 핵심 예외 조항이 잘려 나갑니다!">if s.startswith("[반복 머리글]") or re.match(r"^-\s*\d+쪽\s*-$", s):</span>
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()</code></pre>
+      <p>다음 함수에서 이 정제 본문에 출처를 복원할 수 있는 쪽 마커를 붙입니다.</p>
+
+      <p>각 쪽에 마커를 붙인 뒤 구분자가 다른 문서 두 개를 만들고 길이를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 쪽 마커를 심어 문서 병합 (셀 7)</span></div>
+      <pre><code># 2) 출처 추적을 잃지 않도록 각 페이지 시작점에 얇은 '[p.N]' 마커를 심어 단일 연속 Document로 병합합니다!
+def build_merged_manual(pages: list[Document], page_joiner: str = "\n\n") -&gt; Document:
+    <span class="code-hl" data-tip="페이지를 하나로 합치기 직전에 짧은 **`[p.1]`, `[p.2]`, `[p.3]` 인라인 쪽수 마커**를 심어 둡니다. 마커 없이 텍스트만 통째로 합쳐 버리면 나중에 분할된 청크가 원래 몇 쪽에서 왔는지 출처(`page_range`)를 복원할 수 없게 됩니다!">parts = [f"[p.{d.metadata['page_num']}]\n{clean_repeated_header(d.page_content)}" for d in pages]</span>
+    base_meta = {
+        k: pages[0].metadata[k]
+        for k in ["source_file", "doc_title", "product_model", "model_group", "version", "published_at", "is_latest"]
+    }
+    return Document(page_content=page_joiner.join(parts), metadata=base_meta)
+
+merged_para_doc = build_merged_manual(p100_v2_pages, page_joiner="\n\n")
+merged_flow_doc = build_merged_manual(p100_v2_pages, page_joiner="\n")
+
+orig_len = sum(len(d.page_content) for d in p100_v2_pages)
+print(f"머리글 제거 후 병합 길이: {len(merged_para_doc.page_content)}자 (원본 합계 {orig_len}자 대비 노이즈 {orig_len - len(merged_para_doc.page_content)}자 절감)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>머리글 제거 후 병합 길이: 1445자 (원본 합계 1606자 대비 노이즈 161자 절감)
+</code></pre>
+      </div>
+      <div class="output-note">빈 줄로 이은 문서는 1,445자입니다. 원본 합계 1,606자와의 차이 161자는 마커와 구분자까지 반영한 순감소량입니다.</div>
+
+      <p>한 줄바꿈으로 이은 문서에서 환불 조항 주변 330자를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 병합 문서 이음새 읽기 (셀 8)</span></div>
+      <pre><code>idx_rule = merged_flow_doc.page_content.find("4. 신선도 보장")
+print("--- 머리글 제거 후 2쪽 하단 ↔ 3쪽 상단 이음새 ---")
+print(merged_flow_doc.page_content[idx_rule : idx_rule + 330])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>--- 머리글 제거 후 2쪽 하단 ↔ 3쪽 상단 이음새 ---
+4. 신선도 보장 및 무상 반품·교환 원칙 (본문 — 다음 쪽 예외 필독)
+프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)이며, 정상
+보관 중 파손·변질 시 100% 무상 교환·환불됩니다.
+[p.3]
+단, 앞 쪽의 무상 교환·환불 원칙에도 불구하고 ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ②
+밀봉 씰 개봉 또는 사은품·구성품 일부 소비·임의 소분 흔적이 있는 경우, ③ 냉동 전용 드라이아이스
+보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.
+5. 이용 제한 안내
+본 멤버십은 해
+</code></pre>
+      </div>
+      <div class="output-note">원칙의 마지막 문장과 예외의 첫 문장 사이에 [p.3]이 남아 원래 쪽이 바뀌는 지점을 알 수 있습니다.</div>
+      <h3>🔥 워밍업 (대조군): 20글자짜리 짧은 문서에서는 <code>"\n\n"</code>과 <code>"\n"</code> 결과가 같을 수 있다</h3>
+      <p>실험 B의 결과표를 읽기 전에, <strong>두 쪽짜리 아주 짧은 대조군 문서</strong>로 먼저 확인합니다. 각 쪽이 짧아 <code>chunk_size</code> 안에 따로 떨어질 때는 쪽 사이 구분자를 <code>"\n\n"</code>에서 <code>"\n"</code>으로 바꿔도 결과가 똑같이 나옵니다. <strong>실제 차이는 바로 아래 실제 PDF 격자 실험(셀 11·12의 <code>340/120</code> 행)</strong>에서 확인합니다.</p>
+      <p>짧은 두 문장을 빈 줄과 한 줄바꿈으로 각각 합친 뒤 같은 설정으로 나눕니다.</p>
+      <div class="code-block-header"><span>Python · 짧은 대조 문서에서 구분자 비교 (셀 9)</span></div>
+      <pre><code># 1) 대조군 워밍업: 각 쪽이 짧은 2문장 문서에서는 "\n\n"과 "\n" 모두 같은 2조각으로 나뉩니다.
+toy_pages = ["원칙: 신선식품은 무상 반품.", "단, 해동 시 제외."]
+toy_results = {}
+
+for joiner in ["\n\n", "\n"]:
+    sp = RecursiveCharacterTextSplitter(chunk_size=22, chunk_overlap=12, separators=["\n\n", "\n", " ", ""])
+    chunks_toy = sp.split_text(joiner.join(toy_pages))
+    toy_results[joiner] = chunks_toy
+    print(f"쪽 사이 = {joiner!r:6} → {chunks_toy}")
+
+print("워밍업 두 결과 동일 여부:", toy_results["\n\n"] == toy_results["\n"], "(실제 차이는 아래 PDF 실험 B-1/B-2의 340/120 행에서 확인)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>쪽 사이 = '\n\n' → ['원칙: 신선식품은 무상 반품.', '단, 해동 시 제외.']
+쪽 사이 = '\n'   → ['원칙: 신선식품은 무상 반품.', '단, 해동 시 제외.']
+워밍업 두 결과 동일 여부: True (실제 차이는 아래 PDF 실험 B-1/B-2의 340/120 행에서 확인)
+</code></pre>
+      </div>
+      <div class="output-note">두 결과가 같은 두 조각이라서 True입니다. 실제 PDF 실험의 340/120 행과 비교할 대조군입니다. 실제 PDF에서는 같은 340/120에서 빈 줄은 분리되고 한 줄바꿈은 336자 청크를 구출합니다.</div>
+      
+      <h2>3. 실험 B: 쪽 연결 구분자(<code>\n\n</code> vs <code>\n</code>) 비교와 실패 사례 교차 점검</h2>
+      <p>
+        쪽 사이를 단일 줄바꿈(<code>"\n"</code>)으로 이어 주면 <code>chunk_size=340, chunk_overlap=120</code>부터 무상 반품 원칙·상온 방치 해동 사유·무상 반품 제외 결론이 한 청크에 온전히 담깁니다. 반면 <code>300/120</code>처럼 뒷문장(<code>무상 반품 대상에서 제외됩니다</code>)이 잘린 미완성 청크는 거짓 성공으로 통과하지 않도록 반드시 걸러내야 합니다.
+      </p>
+
+      <p>완결, 미완성, 분리 상태를 구별하는 함수를 만들고 한 설정으로 시험합니다.</p>
+      <div class="code-block-header"><span>Python · 청크 상태 채점하기 (셀 10)</span></div>
+      <pre><code># 1) (chunk_size, chunk_overlap) 8종 격자 조합과, 청크 목록 하나를 채점해 한 줄 결과로 돌려주는 함수입니다.
+grid = [(220, 0), (300, 0), (300, 120), (340, 120), (380, 120), (420, 90), (450, 150), (650, 150)]
+
+<span class="code-hl" data-tip="청크 목록 하나를 받아 **완결 구출 → 미완성 절단 → 분리됨** 순서로 판정해 한 줄 문자열을 돌려줍니다. 격자 실험 루프와 채점 규칙을 분리해서, 실험 셀은 &#x27;반복&#x27;만, 이 함수는 &#x27;채점&#x27;만 담당해요.">def judge_chunks(chs: list[Document]) -&gt; str:</span>
+    """완결 구출(4개 키워드 모두) → 미완성 절단(원칙+예외만) → 분리됨 순서로 판정합니다."""
+    for i, c in enumerate(chs):
+        if is_complete_policy_rescue(c.page_content):
+            return f"✅ 완결 구출 (청크 #{i}, {len(c.page_content)}자)"
+    for i, c in enumerate(chs):
+        if KEYWORD_RULE in c.page_content and KEYWORD_EXCEPTION in c.page_content:
+            return f"❌ 미완성 절단 (청크 #{i}, {len(c.page_content)}자 — '무상 반품 제외' 결론 누락)"
+    return "❌ 분리됨 (예외 조항 누락 위험)"
+
+def split_with(doc: Document, size: int, overlap: int) -&gt; list[Document]:
+    sp = RecursiveCharacterTextSplitter(chunk_size=size, chunk_overlap=overlap, separators=["\n\n", "\n", ". ", " ", ""])
+    return sp.split_documents([doc])
+
+print("단일 실행 예시 (340/120, 쪽 사이 \\n):", judge_chunks(split_with(merged_flow_doc, 340, 120)))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>단일 실행 예시 (340/120, 쪽 사이 \n): ✅ 완결 구출 (청크 #5, 336자)
+</code></pre>
+      </div>
+      <div class="output-note">340/120에서 청크 #5는 336자이며 네 구절이 한 조각에 들어가 완결 구출로 표시됩니다.</div>
+      <p>격자 실험 함수를 만들고 빈 줄로 병합한 문서에 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 빈 줄 경계에서 여덟 설정 비교 (셀 11)</span></div>
+      <pre><code># 2) 격자 8칸을 돌며 결과표를 출력하고, 처음으로 '완결 구출'에 성공한 (size, overlap)을 돌려줍니다.
+def run_grid_experiment(doc: Document, label: str):
+    print(f"=== {label} ===")
+    print(f"{'size':&gt;5s} | {'overlap':&gt;7s} | {'총청크':&gt;5s} | 결과")
+    print("-" * 78)
+    first_hit = None
+    for size, overlap in grid:
+        chs = split_with(doc, size, overlap)
+        msg = judge_chunks(chs)
+        if first_hit is None and msg.startswith("✅"):
+            first_hit = (size, overlap)
+        print(f"{size:5d} | {overlap:7d} | {len(chs):5d} | {msg}")
+    print()
+    return first_hit
+
+hit_b1 = run_grid_experiment(merged_para_doc, '실험 B-1: 쪽 사이 "\\n\\n" (문단 경계 유지)')</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 실험 B-1: 쪽 사이 "\n\n" (문단 경계 유지) ===
+ size | overlap |   총청크 | 결과
+------------------------------------------------------------------------------
+  220 |       0 |     9 | ❌ 분리됨 (예외 조항 누락 위험)
+  300 |       0 |     6 | ❌ 분리됨 (예외 조항 누락 위험)
+  300 |     120 |     7 | ❌ 분리됨 (예외 조항 누락 위험)
+  340 |     120 |     6 | ❌ 분리됨 (예외 조항 누락 위험)
+  380 |     120 |     5 | ❌ 분리됨 (예외 조항 누락 위험)
+  420 |      90 |     5 | ❌ 분리됨 (예외 조항 누락 위험)
+  450 |     150 |     5 | ❌ 분리됨 (예외 조항 누락 위험)
+  650 |     150 |     3 | ✅ 완결 구출 (청크 #2, 600자)
+
+</code></pre>
+      </div>
+      <div class="output-note">340/120 행은 분리됨입니다. 저장 예시에서는 마지막 650/150에서 처음으로 완결 구출이 나타납니다.</div>
+      <p>같은 함수를 연속 본문에 적용하고 처음 성공한 설정을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 한 줄바꿈 경계에서 같은 격자 비교 (셀 12)</span></div>
+      <pre><code># 3) 같은 격자를 쪽 사이 "\n"(연속 본문 + [p.N] 마커) 문서에 적용해 B-1과 비교합니다.
+hit_b2 = run_grid_experiment(merged_flow_doc, '실험 B-2: 쪽 사이 "\\n" (연속 본문 + [p.N] 마커)')
+print("B-1 첫 완결 구출:", hit_b1, "| B-2 첫 완결 구출:", hit_b2)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 실험 B-2: 쪽 사이 "\n" (연속 본문 + [p.N] 마커) ===
+ size | overlap |   총청크 | 결과
+------------------------------------------------------------------------------
+  220 |       0 |     8 | ❌ 분리됨 (예외 조항 누락 위험)
+  300 |       0 |     5 | ❌ 분리됨 (예외 조항 누락 위험)
+  300 |     120 |     7 | ❌ 미완성 절단 (청크 #5, 295자 — '무상 반품 제외' 결론 누락)
+  340 |     120 |     7 | ✅ 완결 구출 (청크 #5, 336자)
+  380 |     120 |     5 | ✅ 완결 구출 (청크 #4, 356자)
+  420 |      90 |     5 | ✅ 완결 구출 (청크 #3, 414자)
+  450 |     150 |     5 | ✅ 완결 구출 (청크 #3, 418자)
+  650 |     150 |     3 | ✅ 완결 구출 (청크 #2, 398자)
+
+B-1 첫 완결 구출: (650, 150) | B-2 첫 완결 구출: (340, 120)
+</code></pre>
+      </div>
+      <div class="output-note">300/120은 예외 결론이 잘리지만 340/120은 완결됩니다. 두 표의 첫 성공이 650/150과 340/120으로 다릅니다.</div>
+      <p>300/120 청크에서 원칙과 예외 사유를 찾고 최종 결론도 있는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 결론이 잘린 반례 검증 (셀 13)</span></div>
+      <pre><code># 4) 실패 사례 교차 점검: 300/120 분할에서 '원칙+예외'는 있지만 결론이 잘린 청크를 번호 대신 '내용'으로 찾습니다.
+neg_chunks = split_with(merged_flow_doc, 300, 120)
+neg_chunk = next(
+    c for c in neg_chunks
+    if KEYWORD_RULE in c.page_content and KEYWORD_EXCEPTION in c.page_content
+)
+print(f"찾은 청크 길이: {len(neg_chunk.page_content)}자 | 결론 포함 여부: {KEYWORD_CONCLUSION in neg_chunk.page_content}")
+assert is_complete_policy_rescue(neg_chunk.page_content) is False, "결론이 잘린 청크는 반드시 실패해야 합니다!"
+print("✅ 결론이 잘린 미완성 청크는 채점기에서 정확히 걸러집니다.")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>찾은 청크 길이: 295자 | 결론 포함 여부: False
+✅ 결론이 잘린 미완성 청크는 채점기에서 정확히 걸러집니다.
+</code></pre>
+      </div>
+      <div class="output-note">295자 청크의 결론 포함 여부는 False입니다. 통과 표시는 이 미완성 사례를 채점기가 제대로 거부했다는 뜻입니다.</div>
+      <h2>4. 구출된 청크 확인 &amp; <code>page_range</code>(<code>2~3쪽</code>) 자동 복원</h2>
+
+      <p>처음 성공한 설정으로 다시 나누고 네 구절이 모두 있는 청크를 꺼냅니다.</p>
+      <div class="code-block-header"><span>Python · 최초 완결 청크의 원문 확인 (셀 14)</span></div>
+      <pre><code># 1) B-2에서 처음 완결 구출된 설정으로 다시 분할하고, 4개 키워드를 모두 담은 청크를 번호 대신 '내용'으로 찾습니다.
+sz, ov = hit_b2
+rescued_chunks = split_with(merged_flow_doc, sz, ov)
+hit_idx, hit_chunk = next((i, c) for i, c in enumerate(rescued_chunks) if is_complete_policy_rescue(c.page_content))
+print(f"--- [실험 B-2 최초 완결 구출 청크] size={sz}, overlap={ov}, 청크 #{hit_idx} ({len(hit_chunk.page_content)}자) ---")
+print(hit_chunk.page_content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>--- [실험 B-2 최초 완결 구출 청크] size=340, overlap=120, 청크 #5 (336자) ---
+프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)이며, 정상
+보관 중 파손·변질 시 100% 무상 교환·환불됩니다.
+[p.3]
+단, 앞 쪽의 무상 교환·환불 원칙에도 불구하고 ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ②
+밀봉 씰 개봉 또는 사은품·구성품 일부 소비·임의 소분 흔적이 있는 경우, ③ 냉동 전용 드라이아이스
+보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.
+5. 이용 제한 안내
+본 멤버십은 해외 직배송 대행이나 무인택배함 냉동 보관 기능은 지원하지 않으므로 새벽 시간대 공동현관
+</code></pre>
+      </div>
+      <div class="output-note">336자 본문에서 원칙과 해동 예외를 거쳐 ‘무상 반품 대상에서 제외됩니다’까지 직접 찾아보세요.</div>
+      <p>마커 위치 또는 직전 쪽수를 이용해 쪽 목록을 복원하는 함수를 세 입력으로 시험합니다.</p>
+      <div class="code-block-header"><span>Python · 쪽 마커 세 형태 시험 (셀 15)</span></div>
+      <pre><code># 2) [p.N] 마커로 청크가 걸친 쪽 범위를 복원하는 헬퍼 함수 — 먼저 입력 3종으로 동작을 확인합니다.
+<span class="code-hl" data-tip="본문 속 `[p.N]` 마커로 청크가 걸친 쪽 번호를 복원합니다. 마커로 시작하지 않는 청크는 **앞 쪽 끝부분을 이어받은 것**이므로 앞 쪽 번호를 하나 더 붙이고, 마커가 없으면 직전 쪽을 그대로 이어받아요.">def page_range_of(text: str, last_page: int) -&gt; list[int]:</span>
+    """본문의 [p.N] 마커로 걸친 쪽 번호 목록을 돌려줍니다. 마커가 없으면 직전 쪽(last_page)을 이어받아요."""
+    found = sorted({int(n) for n in re.findall(r"\[p\.(\d+)\]", text)})  # '[p.3]' → 3
+    if not found:
+        return [last_page]
+    if not text.lstrip().startswith("[p.") and found[0] &gt; 1:  # [p.N]으로 시작하지 않으면 앞 쪽 끝부분을 이어받은 것
+        found = [found[0] - 1] + found
+    return found
+
+print(page_range_of("[p.2]\n원칙 본문", 1))         # [2]    — 2쪽에서 시작
+print(page_range_of("원칙 끝부분\n[p.3]\n예외", 2))  # [2, 3] — 2쪽 끝 + 3쪽 시작
+print(page_range_of("마커 없는 본문", 3))            # [3]    — 직전 쪽을 이어받음</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[2]
+[2, 3]
+[3]
+</code></pre>
+      </div>
+      <div class="output-note">[2]는 2쪽 시작, [2, 3]은 경계를 넘은 본문, [3]은 마커가 없어 직전 3쪽을 이어받은 결과입니다.</div>
+      <p>앞에서 찾은 쪽수로 각 청크에 범위와 ID를 붙이고 완결 청크의 범위를 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 복원한 쪽 범위와 청크 ID 확인 (셀 16)</span></div>
+      <pre><code># 3) 모든 청크에 page_range 메타데이터를 붙이고, 완결 구출 청크가 '2~3쪽'으로 복원되는지 확인합니다.
+last_page = 1
+print(f"--- 복원된 청크별 page_range &amp; 완결 구출 여부 (size={sz}, overlap={ov}) ---")
+for i, ch in enumerate(rescued_chunks):
+    pages_here = page_range_of(ch.page_content, last_page)
+    last_page = pages_here[-1]
+    page_range = f"{pages_here[0]}쪽" if len(pages_here) == 1 else f"{pages_here[0]}~{pages_here[-1]}쪽"
+    ch.metadata["page_range"] = page_range
+    ch.metadata["chunk_id"] = f"p100_v2_rescued_c{i:02d}"
+    flag = "⭐ 완결 구출 성공!" if is_complete_policy_rescue(ch.page_content) else ""
+    print(f"  {ch.metadata['chunk_id']} | 범위={page_range:5s} | {len(ch.page_content):3d}자 | {flag}")
+
+assert rescued_chunks[hit_idx].metadata["page_range"] == "2~3쪽"</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>--- 복원된 청크별 page_range &amp; 완결 구출 여부 (size=340, overlap=120) ---
+  p100_v2_rescued_c00 | 범위=1쪽    | 339자 | 
+  p100_v2_rescued_c01 | 범위=1쪽    | 332자 | 
+  p100_v2_rescued_c02 | 범위=1쪽    | 308자 | 
+  p100_v2_rescued_c03 | 범위=1~2쪽  | 296자 | 
+  p100_v2_rescued_c04 | 범위=2~3쪽  | 338자 | 
+  p100_v2_rescued_c05 | 범위=2~3쪽  | 336자 | ⭐ 완결 구출 성공!
+  p100_v2_rescued_c06 | 범위=3쪽    |  88자 | 
+</code></pre>
+      </div>
+      <div class="output-note">c05 행에 2~3쪽과 완결 구출 표시가 함께 있습니다. 여러 쪽에 걸친 청크가 모두 완결인 것은 아니므로 c04와 비교하세요.</div>
+
+      
+
+      
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔗 심화 예고 — 앞 문단의 주어(등급명·판본)까지 잘려 나간 '고아 청크'는 어떻게 구출할까요?</div>
+        <p>
+          쪽 경계를 이어 붙이더라도, 본문 중간 조항에 <code>P100 v2.0</code>이라는 주어 자체가 생략되어 있으면 검색기가 등급과 판본을 헷갈릴 수 있습니다. 이 문제를 해결하는 <strong>Contextual Retrieval(문맥 명찰 부착 청킹)</strong> 기법은 임베딩·검색 지표·하이브리드 검색을 모두 익힌 직후인 <a href="./13c-contextual-retrieval-chunk-enrichment.html">13c. Contextual Retrieval 문맥 부착 청킹과 하이브리드 결합</a>에서 다룹니다!
+        </p>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 서로 다른 PDF 파일끼리 합치지 마세요!</div>
+        <p>
+          쪽 병합은 반드시 <strong>같은 파일 내부의 페이지들끼리만</strong> 수행하세요. <code>v1.pdf</code>와 <code>v2.pdf</code>를 한 문자열로 합치면 구약관 끝과 개정약관 시작이 한 청크에 섞여 버립니다.
+        </p>
+      </div>
+
+      <p>세 가이드를 페이지별 420/90 설정으로 나눠 전체 청크 수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 공통 기준선의 크기 확인 (셀 17)</span></div>
+      <pre><code># 1) 이후 단원(08~12강)에서 기준선(Baseline)으로 사용할 페이지별 분할(420/90) 청크 목록을 대조 확인합니다.
+all_pages = load_manual_pages()
+baseline_chunks = split_manual_pages(all_pages, chunk_size=420, chunk_overlap=90)
+print(f"공통 기준선(페이지별 420/90): 3종 이용가이드 {len(all_pages)}쪽 -&gt; {len(baseline_chunks)}개 청크")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>공통 기준선(페이지별 420/90): 3종 이용가이드 7쪽 -&gt; 13개 청크
+</code></pre>
+      </div>
+      <div class="output-note">이후 검색 실습의 기준선은 3종 7쪽에서 나온 13개입니다.</div>
+
+      <p>기준선 중 P100 개정판만 골라 각 청크에 원칙과 예외가 있는지 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 기준선에서 원칙과 예외의 위치 확인 (셀 18)</span></div>
+      <pre><code># P100 v2 청크만 확인: 페이지별 분할에서는 무상원칙(p.2)과 해동예외(p.3)가 두 청크로 나뉘어 있음을 기억해 두세요!
+for c in baseline_chunks:
+    if c.metadata["source_file"] == "freshmarket_p100_guide_v2.pdf":
+        has_r = KEYWORD_RULE in c.page_content
+        has_e = KEYWORD_EXCEPTION in c.page_content
+        print(f"  {c.metadata['chunk_id']} (p.{c.metadata['page_num']}) | {len(c.page_content):3d}자 | 무상원칙={has_r} | 해동예외={has_e}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  freshmarket_p100_guide_v2_v2.0_p1_c005 (p.1) | 394자 | 무상원칙=False | 해동예외=False
+  freshmarket_p100_guide_v2_v2.0_p1_c006 (p.1) | 400자 | 무상원칙=False | 해동예외=False
+  freshmarket_p100_guide_v2_v2.0_p1_c007 (p.1) | 237자 | 무상원칙=False | 해동예외=False
+  freshmarket_p100_guide_v2_v2.0_p2_c008 (p.2) | 387자 | 무상원칙=True | 해동예외=False
+  freshmarket_p100_guide_v2_v2.0_p3_c009 (p.3) | 321자 | 무상원칙=False | 해동예외=True
+</code></pre>
+      </div>
+      <div class="output-note">p2_c008에서는 원칙만 True이고 p3_c009에서는 예외만 True입니다. 원래 페이지별 분할의 한계가 다시 보입니다.</div>
+
+      <p>머리글 제거와 쪽 연결 방식, 크기, 겹침을 정해 문서를 분할합니다.</p>
+      <div class="code-block-header"><span>Python · 내 설정으로 병합 문서 분할 (셀 19)</span></div>
+      <pre><code># 🎛️ CHUNK_SIZE(300 등), CHUNK_OVERLAP(0 등), PAGE_JOINER("\n\n"), STRIP_HEADER(False)를 바꿔 실험해 보세요!
+CHUNK_SIZE = 340         # 300으로 줄이면 '무상 반품 제외' 결론이 잘려 미완성 절단으로 실패합니다!
+CHUNK_OVERLAP = 120      # 0으로 줄이면 overlap 부족으로 경계가 분리됩니다!
+PAGE_JOINER = "\n"       # "\n\n"으로 바꾸면 결과가 어떻게 달라지는지 확인해 보세요!
+STRIP_HEADER = True      # False로 바꾸면 반복 머리글이 이음새를 방해하는 모습을 볼 수 있습니다.
+
+parts = [
+    f"[p.{d.metadata['page_num']}]\n" + (clean_repeated_header(d.page_content) if STRIP_HEADER else d.page_content)
+    for d in p100_v2_pages
+]
+lab_doc = Document(page_content=PAGE_JOINER.join(parts), metadata={"source_file": "freshmarket_p100_guide_v2.pdf"})
+lab_chunks = RecursiveCharacterTextSplitter(
+    chunk_size=CHUNK_SIZE,
+    chunk_overlap=CHUNK_OVERLAP,
+    separators=["\n\n", "\n", ". ", " ", ""],
+).split_documents([lab_doc])
+
+print(f"설정: size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP}, joiner={repr(PAGE_JOINER)}, strip_header={STRIP_HEADER} -&gt; {len(lab_chunks)}개 청크")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>설정: size=340, overlap=120, joiner='\n', strip_header=True -&gt; 7개 청크
+</code></pre>
+      </div>
+      <div class="output-note">기본값 340/120, 한 줄바꿈, 머리글 제거를 적용하면 7개 청크입니다.</div>
+
+      <p>만든 청크를 순회해 원칙과 예외 결론이 함께 남았는지 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 내 설정에서 완결 여부 판정 (셀 20)</span></div>
+      <pre><code>for i, c in enumerate(lab_chunks):
+    complete = is_complete_policy_rescue(c.page_content)
+    partial = (KEYWORD_RULE in c.page_content and KEYWORD_EXCEPTION in c.page_content) and not complete
+    if complete:
+        tag = "⭐ 완결 구출!"
+    elif partial:
+        tag = "⚠️ 미완성 절단"
+    else:
+        tag = ""
+    preview = c.page_content[:60].replace("\n", " ")
+    print(f"  [{i}] {len(c.page_content):3d}자 {tag:10s} | {preview}...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (07_page_boundary_chunking_lab.ipynb · 셀 20 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  [0] 339자            | [p.1] 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 — 개정약관 v2.0 문서...
+  [1] 332자            | 도착을 보장하는 프리미엄 새벽배송 서비스입니다. 2026년 9월 개정약관(v2.0)부터는 에코백 v2.4 규...
+  [2] 308자            | 다회용 알루미늄 보냉백 지원 (다음 주문 시 문 앞에 두면 자동 무료 회수) v2.0 신규 도입 무료 새벽배...
+  [3] 296자            | 2. 교환·반품 정책 (2026년 개정약관 v2.0 현행 기준) 소비자 권익 강화를 위해 2026년 9월 1...
+  [4] 338자            | [p.2] 3. 다회용 알루미늄 보냉백 자동 회수 조건 (에코백 v2.4 규격) 다음 주문 결제 시 [보냉백...
+  [5] 336자 ⭐ 완결 구출!   | 프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)이며, 정상 보...
+  [6]  88자            | 5. 이용 제한 안내 본 멤버십은 해외 직배송 대행이나 무인택배함 냉동 보관 기능은 지원하지 않으므로 새벽 ...
+</code></pre>
+      </div>
+      <div class="output-note">기본값에서는 #5의 336자 청크에 별이 붙습니다. 크기를 300으로 바꾸면 결론 누락 표시가 어디에 나타나는지 확인하세요.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/07_page_boundary_chunking_lab.ipynb</code>의 셀 19~20에서 <code>PAGE_JOINER</code>를 <code>"\n"</code>과 <code>"\n\n"</code>으로 바꿔 보며 완결 구출 여부를 비교해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

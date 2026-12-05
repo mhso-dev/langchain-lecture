@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>12. 구약관·개정약관 출처 인용과 근거 부족 보류(Abstain) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/12-version-citation-and-abstain.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 19~20일차</span>
+        <span class="badge badge-time">8시간 · 12강</span>
+        <span class="badge badge-nb">notebooks/unit-03/12_version_citation_and_abstain.ipynb</span>
+      </div>
+
+<h1>12. 구약관·개정약관 출처 인용과 근거 부족 보류(Abstain)</h1>
+      <p class="lesson-lead">
+        같은 <code>P100</code> 멤버십이라도 <mark class="hl-yellow">구약관(v1.0: 반품 7일, 보냉백 미지원)과 개정약관(v2.0: 반품 14일, 다회용 알루미늄 보냉백 지원)</mark>이 섞이면 고객에게 잘못된 규정을 안내하게 됩니다. 적용 판본을 메타데이터 필터로 분리하고, <strong>표준 4요소 인용(<code>[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]</code>) 및 근거 부족 시 답변 보류(Abstain)</strong> 검증 함수로 기본 텍스트 RAG를 마무리합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 실전 RAG의 3중 안전벨트</div>
+        <ol>
+          <li><strong>적용 판본 격리</strong>: <code>product_model</code>과 <code>version</code> / <code>is_latest</code> 메타데이터 필터로 구약관 혼입을 막습니다.</li>
+          <li><strong>출처 블록 실제 검색 대조</strong>: LLM이 적은 <code>[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]</code>이 실제 <code>used_docs</code> 안에 존재하는지 코드로 확인합니다.</li>
+          <li><strong>근거 부족 시 정직한 보류(Abstain)</strong>: 문서에 없는 기능(스마트 냉장고 자동 재주문 앱 월 구독료, 해외 항공 직구 통관 수수료 등)은 추측하지 않고 표준 보류 문장만 단독 출력하게 합니다.</li>
+        </ol>
+      </div>
+
+      <h2>1. 구약관(v1.0) vs 개정약관(v2.0) 판본 충돌 관찰과 필터 분리</h2>
+      <p>인용 검사와 보류 실습 도구를 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 인용 검사와 보류 실습 도구를 불러오기 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 구약관(v1.0)·개정약관(v2.0)·일반택배(B200) 3종 문서 전체를 격리된 Chroma 컬렉션에 색인합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+import os
+os.environ["LANGSMITH_TRACING"] = "false"
+
+import re
+import shutil
+from langchain_chroma import Chroma
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_core.documents import Document
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_lecture.rag_baseline import (
+    load_manual_pages,
+    split_manual_pages,
+    format_docs_with_citations,
+)
+from langchain_lecture.nb_helpers import soft_check  # LLM 답변 검사는 assert 대신 soft_check
+
+print("인용·보류 실습 도구 임포트 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>인용·보류 실습 도구 임포트 완료
+</code></pre>
+      </div>
+      <div class="output-note">완료 문구는 검색·생성·검사에 쓸 클래스와 함수가 준비됐다는 표시입니다.</div>
+      <p>세 약관의 청크를 Chroma에 색인합니다.</p>
+      <div class="code-block-header"><span>Python · 세 약관의 청크를 Chroma에 색인하기 (셀 2)</span></div>
+      <pre><code># 2) 임베딩 모델과 결정론적 응답(temperature=0.0)을 위한 ChatOpenAI를 초기화합니다.
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0)
+
+# 3) 구약관(v1.0)·개정약관(v2.0)·일반택배(B200) 3종 문서 전체를 전용 격리 컬렉션(chroma_u03_12)에 색인합니다.
+chroma_dir = get_data_dir() / "chroma_u03_12"
+if chroma_dir.exists():
+    shutil.rmtree(chroma_dir)
+
+pages = load_manual_pages()
+chunks = split_manual_pages(pages, chunk_size=420, chunk_overlap=90)
+vectorstore = Chroma.from_documents(
+    documents=chunks,
+    embedding=embeddings,
+    collection_name="freshmarket_guides",
+    persist_directory=str(chroma_dir),
+)
+print(f"Chroma 색인 완료: {len(vectorstore.get()['ids'])}개 청크 (P100 v1.0 / P100 v2.0 / B200 v2.0)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Chroma 색인 완료: 13개 청크 (P100 v1.0 / P100 v2.0 / B200 v2.0)
+</code></pre>
+      </div>
+      <div class="output-note">총 13개 청크 안에 P100 두 판본과 B200이 함께 들어갑니다. 이제 필터 유무가 후보 구성에 주는 영향을 비교할 수 있습니다.</div>
+      <p>필터 없이 개정약관 질문의 후보를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 필터 없이 개정약관 질문의 후보를 확인 (셀 3)</span></div>
+      <pre><code>q_v2 = "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"
+q_v1 = "2025년 4월 구약관(v1.0) 기준으로 안내되던 P100의 단순 변심 반품 기한과 밀봉 포장 개봉 시 조건은 무엇이었나요?"
+
+# (A) 필터 없음: 현행 약관 질문인데도 구약관(v1.0, 반품 7일)과 B200 청크가 후보에 섞여 들어와 오인용 위험이 생깁니다!
+docs_no_filter = vectorstore.as_retriever(search_kwargs={"k": 4}).invoke(q_v2)
+print("[필터 없음] 검색된 후보:")
+for i, d in enumerate(docs_no_filter, 1):
+    m = d.metadata
+    print(f"  {i}. {m['source_file']} | 등급={m['product_model']} | 판본={m['version']} | {m['page_num']}쪽")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[필터 없음] 검색된 후보:
+  1. freshmarket_p100_guide_v2.pdf | 등급=P100 | 판본=v2.0 | 1쪽
+  2. freshmarket_p100_guide_v1.pdf | 등급=P100 | 판본=v1.0 | 1쪽
+  3. freshmarket_b200_guide_v2.pdf | 등급=B200 | 판본=v2.0 | 1쪽
+  4. freshmarket_p100_guide_v2.pdf | 등급=P100 | 판본=v2.0 | 2쪽
+</code></pre>
+      </div>
+      <div class="output-note">첫 행은 개정판이지만 2위에는 구판, 3위에는 B200이 섞여 있습니다. 등급과 판본을 모두 보세요.</div>
+      <p>최신판 필터로 개정약관만 검색합니다.</p>
+      <div class="code-block-header"><span>Python · 최신판 필터로 개정약관만 검색하기 (셀 4)</span></div>
+      <pre><code># (B) P100 최신판(is_latest=True) 필터: 현행 규정 질문에는 개정약관(v2.0) 청크만 검색되도록 원천 차단!
+<span class="code-hl" data-tip="`is_latest=True` 메타데이터 필터로 **폐기된 구약관(`v1.0`, 반품 7일·보냉백 미지원) 청크가 프롬프트 문맥에 유입되는 것 자체를 검색 단계에서 차단**합니다. 프롬프트 지시만 믿고 구약관과 개정약관을 한꺼번에 넣어 주면 두 조항의 어휘가 거의 똑같아 LLM이 숫자를 섞어 답하는 사고가 자주 일어납니다!">docs_v2 = vectorstore.as_retriever(</span>
+    search_kwargs={"k": 3, "filter": {"$and": [{"product_model": "P100"}, {"is_latest": True}]}}
+).invoke(q_v2)
+print("\n[P100 최신판(is_latest=True) 필터] 검색된 후보:")
+for i, d in enumerate(docs_v2, 1):
+    m = d.metadata
+    print(f"  {i}. {m['source_file']} | 등급={m['product_model']} | 판본={m['version']} | {m['page_num']}쪽")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[P100 최신판(is_latest=True) 필터] 검색된 후보:
+  1. freshmarket_p100_guide_v2.pdf | 등급=P100 | 판본=v2.0 | 1쪽
+  2. freshmarket_p100_guide_v2.pdf | 등급=P100 | 판본=v2.0 | 2쪽
+  3. freshmarket_p100_guide_v2.pdf | 등급=P100 | 판본=v2.0 | 1쪽
+</code></pre>
+      </div>
+      <div class="output-note">세 행 모두 P100 v2.0입니다. 같은 문서 안에서도 1쪽과 2쪽에서 서로 다른 청크가 나옵니다.</div>
+      <p>구약관 필터로 과거 주문의 후보를 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 구약관 필터로 과거 주문의 후보를 찾기 (셀 5)</span></div>
+      <pre><code># (C) P100 구약관(version='v1.0') 필터: 과거 약관 이력 질문에는 정확히 v1.0 문서만 인출!
+<span class="code-hl" data-tip="구약관 규정을 명시적으로 묻는 감사·민원 질문에는 `version=&#x27;v1.0&#x27;` 필터를 걸어 **구약관 전용 근거만 정확히 회수**합니다. 그래서 구약관 PDF를 디스크에서 무작정 삭제하지 않고 `version`과 `is_latest` 꼬리표로 구분해 함께 보관하는 것이 커머스·금융 RAG의 정석입니다.">docs_v1 = vectorstore.as_retriever(</span>
+    search_kwargs={"k": 3, "filter": {"$and": [{"product_model": "P100"}, {"version": "v1.0"}]}}
+).invoke(q_v1)
+print("\n[P100 구약관(v1.0) 필터] 검색된 후보:")
+for i, d in enumerate(docs_v1, 1):
+    m = d.metadata
+    print(f"  {i}. {m['source_file']} | 등급={m['product_model']} | 판본={m['version']} | {m['page_num']}쪽")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[P100 구약관(v1.0) 필터] 검색된 후보:
+  1. freshmarket_p100_guide_v1.pdf | 등급=P100 | 판본=v1.0 | 1쪽
+  2. freshmarket_p100_guide_v1.pdf | 등급=P100 | 판본=v1.0 | 2쪽
+  3. freshmarket_p100_guide_v1.pdf | 등급=P100 | 판본=v1.0 | 1쪽
+</code></pre>
+      </div>
+      <div class="output-note">이번 세 행의 파일명이 모두 guide_v1.pdf이고 판본도 v1.0인지 확인하세요.</div>
+      <p>인용 규격과 표준 보류 문구를 프롬프트에 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 인용 규격과 표준 보류 문구를 프롬프트에 작성하기 (셀 6)</span></div>
+      <pre><code># 1) 판본 구분 · 정확한 [파일명 | 등급 | 판본 | N쪽] 표기 · 근거 부재 시 표준 보류(Abstain) 4대 원칙을 담은 시스템 프롬프트입니다.
+GROUNDED_SYSTEM_PROMPT = """당신은 프레시마켓 고객행복센터 이용약관 안내 어시스턴트입니다.
+반드시 아래 규칙을 지켜 답변하세요:
+1. 아래 [참고 근거]에 직접 명시된 사실만 사용해 답변하고, 배경지식으로 추측하거나 보충하지 마세요.
+2. 질문의 대상 등급(P100 vs B200)과 약관 판본(v1.0 vs v2.0)을 혼동하지 말고, 적용 판본을 본문에 명시하세요.
+3. 답변 마지막에 반드시 해당 사실이 적힌 [근거 N] 블록 맨 첫 줄 헤더(`문서=... | 모델=... | 판본=... | N쪽`)의 값을 정확히 옮겨 `[파일명 | 등급 | 실제판본 | N쪽]` 형식으로 인용을 표기하세요.
+   - 주의: 본문의 한글 문서 제목('프레시마켓 프레시패스...')이나 한글 번역명을 쓰지 말고, 반드시 [근거 N] 첫 줄의 `문서=` 뒤에 적힌 `.pdf` 영문 파일명(예: `freshmarket_p100_guide_v2.pdf`)을 글자 그대로 복사하세요.
+   - 주의: '파일명', '등급', '판본', 'N' 같은 자리표시자 단어를 그대로 출력하지 마세요.
+   - 주의: 다른 근거 블록의 쪽수나 본문 조항 번호와 혼동하지 말고, 인용한 문장이 속한 [근거 N] 헤더의 쪽수(`| N쪽 |`)만 적으세요.
+   - 올바른 출력 예시: `[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]`
+4. 질문의 핵심 정보(스마트 냉장고 앱 구독료, 해외 직구 통관 수수료 등 미기재 기능·가격)가 [참고 근거]에 전혀 없다면, 추측·추가 설명·출처 표기를 일절 붙이지 말고
+   반드시 다음 표준 보류 문장만 단독으로 출력하세요:
+   "제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다."
+
+[참고 근거]
+{context}"""</code></pre>
+      <p>다음 셀에서 이 문자열의 context 자리에 검색 근거를 넣을 수 있도록 체인을 구성합니다.</p>
+      <p>프롬프트와 모델을 근거 기반 생성 체인으로 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 프롬프트와 모델을 근거 기반 생성 체인으로 연결하기 (셀 7)</span></div>
+      <pre><code># 2) 프롬프트 템플릿과 모델, 문자열 파서를 연결해 근거 기반 생성 체인을 완성합니다.
+grounded_prompt = ChatPromptTemplate.from_messages([
+    ("system", GROUNDED_SYSTEM_PROMPT),
+    ("human", "{question}"),
+])
+rag_generation_chain = grounded_prompt | llm | StrOutputParser()
+print("근거 기반 생성 체인 준비 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>근거 기반 생성 체인 준비 완료!
+</code></pre>
+      </div>
+      <div class="output-note">완료 메시지는 체인 조립을 확인합니다. 실제 답변의 인용 형식은 뒤의 검사 함수로 판정합니다.</div>
+
+      <h2>2. 간결하고 명확한 핵심 출처·보류 검사 함수 (<code>verify_answer_citation</code>)</h2>
+      <p>
+        ① 보류가 기대될 때는 <strong>표준 보류 문장 일치 및 가짜 대괄호 인용 미포함</strong>을 확인하고, ② 답변이 기대될 때는 <code>CITATION_RE</code>로 뽑은 모든 4요소 출처 블록이 <strong>실제 검색된 <code>(파일명, 등급, 판본, 쪽수)</code> 집합 안에 속하는지</strong> <code>all(...)</code>로 깔끔하게 검사합니다.
+      </p>
+      <h3>🔥 워밍업: 정규식 없이 출처 블록 하나를 손으로 쪼개 보기</h3>
+      <p><code>[파일명 | 등급 | 판본 | N쪽]</code> 블록이 <strong>하나뿐</strong>이라면 <code>strip()</code>과 <code>split("|")</code>만으로 충분합니다. 그런데 긴 답변 문장 <strong>속에서</strong> 이런 블록을 *찾아내려면* 정규식이 필요해요. 그래서 아래 셀부터 정규식을 씁니다.</p>
+      <p>인용 한 건에서 네 필드를 분리합니다.</p>
+      <div class="code-block-header"><span>Python · 인용 한 건에서 네 필드를 분리하기 (셀 8)</span></div>
+      <pre><code># 1) 대괄호를 벗기고 | 로 4칸을 나눈 뒤, 칸마다 앞뒤 공백을 지웁니다.
+block = "[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]"
+src, model, ver, page = [p.strip() for p in block.strip("[]").split("|")]
+print("파일:", src, "| 등급:", model, "| 판본:", ver, "| 쪽:", int(page.rstrip("쪽")))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>파일: freshmarket_p100_guide_v2.pdf | 등급: P100 | 판본: v2.0 | 쪽: 1
+</code></pre>
+      </div>
+      <div class="output-note">P100과 v2.0이 따로 분리되고 마지막 쪽수가 숫자 1이 되는지 보세요.</div>
+      <p>정규식으로 답변에서 인용 튜플을 추출합니다.</p>
+      <div class="code-block-header"><span>Python · 정규식으로 답변에서 인용 튜플을 추출하기 (셀 9)</span></div>
+      <pre><code># 1) '[파일명.pdf | 등급 | v숫자.숫자 | N쪽]' 4요소 규격을 추출하는 정규식과 표준 보류 문구 상수를 정의합니다.
+CITATION_RE = re.compile(r"\[\s*([A-Za-z0-9_.-]+\.pdf)\s*\|\s*(P100|B200)\s*\|\s*(v\d+\.\d+)\s*\|\s*(\d+)쪽\s*\]")
+CANDIDATE_BRACKET_RE = re.compile(r"\[([^\]]*(?:\.pdf|\||쪽)[^\]]*)\]")
+STANDARD_ABSTAIN = "제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다."
+
+def parse_citation_blocks(answer: str) -&gt; list[tuple[str, str, str, int]]:
+    candidates = CANDIDATE_BRACKET_RE.findall(answer)
+    matches = CITATION_RE.findall(answer)
+    if not matches or len(matches) != len(candidates):
+        return []  # '판본' 같은 자리표시자 오출력이나 깨진 대괄호가 하나라도 섞이면 즉시 탈락 처리!
+    return [(src.strip(), mdl.strip(), ver.strip(), int(pg)) for src, mdl, ver, pg in matches]
+
+print(parse_citation_blocks("14일입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[('freshmarket_p100_guide_v2.pdf', 'P100', 'v2.0', 1)]
+</code></pre>
+      </div>
+      <div class="output-note">리스트의 유일한 튜플에 파일명·등급·판본·정수 쪽수 1이 순서대로 들어 있습니다.</div>
+      <p>인용 튜플을 검색된 출처와 대조하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 인용 튜플을 검색된 출처와 대조하는 함수를 정의 (셀 10)</span></div>
+      <pre><code># 2) 인용된 (파일명, 등급, 판본, 쪽수)가 실제 검색된 used_docs 안에 존재하는지까지 교차 대조하는 결정론적 채점기!
+def matches_retrieved_citations(parsed, used_docs, expected_version, expected_page, expected_source):
+    retrieved = {
+        (d.metadata["source_file"], d.metadata["product_model"], d.metadata["version"], int(d.metadata["page_num"]))
+        for d in used_docs
+    }
+    return (
+        <span class="code-hl" data-tip="답변에 적힌 모든 `(파일명, 등급, 판본, 쪽수)` 인용 튜플이 **실제로 이번 턴 검색기가 찾아 준 `used_docs` 집합 안에 존재하는지 대조**해 &#x27;없는 쪽수 지어내기(환각 인용)&#x27;를 100% 잡아냅니다. 모양만 그럴듯한 `[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 9쪽]` 오답이 통과하는 것을 막아 줍니다!">all((s, m, v, p) in retrieved for s, m, v, p in parsed)</span>
+        and all(expected_version is None or v == expected_version for _, _, v, _ in parsed)
+        and all(expected_source is None or s == expected_source for s, _, _, _ in parsed)
+        and (expected_page is None or any(p == expected_page for _, _, _, p in parsed))
+    )</code></pre>
+      <p>파일·등급·판본·쪽수가 실제 검색된 문서와 일치하는지 검사하도록 준비했습니다.</p>
+      <p>보류 여부와 인용 형식을 판정하는 채점기를 완성합니다.</p>
+      <div class="code-block-header"><span>Python · 보류 여부와 인용 형식을 판정하는 채점기를 완성하기 (셀 11)</span></div>
+      <pre><code><span class="code-hl" data-tip="LLM 답변의 **4요소 출처 형식 준수 여부, 실제 검색 문단(`used_docs`) 내 존재 여부, 정답 판본·단일 쪽수 일치, 보류 문구 정확성**을 한 번에 판정하는 규칙 기반 검증기입니다. 주의할 점으로 `expected_page`는 정수 한 개만 받아 `any(p == expected_page)`로 검사하므로, 여러 쪽(예: 2쪽 원칙 + 3쪽 예외)을 모두 인용했는지 검증하려면 별도 다중 쪽수 검사가 필요합니다.">def verify_answer_citation(</span>
+    answer: str,
+    used_docs: list,
+    expected_version: str | None,
+    expected_page: int | None,
+    expected_source: str | None = None,
+    expect_abstain: bool | None = None,
+) -&gt; bool:
+    """expected_page는 정수 1개만 받으므로 any(p == expected_page)로 해당 단일 쪽 인용 여부만 검사합니다."""
+    should_abstain = (expected_version is None) if expect_abstain is None else expect_abstain
+    text = answer.strip()
+    if should_abstain:
+        <span class="code-hl" data-tip="문서 밖 질문(`should_abstain=True`)일 때는 **표준 보류 문장만 깔끔하게 출력하고 엉뚱한 가짜 `[파일명 | ... | N쪽]` 꼬리표를 덧붙이지 않았는지** 동시에 검사합니다. 보류한다면서 아무 쪽수나 인용해 붙이는 모순 출력을 차단하는 핵심 조건입니다.">return (text == STANDARD_ABSTAIN) and (len(CANDIDATE_BRACKET_RE.findall(text)) == 0)</span>
+
+    parsed = parse_citation_blocks(text)
+    if not parsed:
+        return False
+    return matches_retrieved_citations(parsed, used_docs, expected_version, expected_page, expected_source)
+
+print("verify_answer_citation 준비 완료 (expected_page=단일 쪽 인용 확인)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>verify_answer_citation 준비 완료 (expected_page=단일 쪽 인용 확인)
+</code></pre>
+      </div>
+      <div class="output-note">expected_page는 지정한 한 쪽의 인용을 확인합니다. 여러 쪽의 근거가 모두 포함됐는지는 별도 검사 대상입니다.</div>
+      <p>정상 인용과 잘못된 인용 및 보류를 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 인용과 잘못된 인용 및 보류를 검증 (셀 12)</span></div>
+      <pre><code># 3) 정상 인용 / 자리표시자 오출력 / 검색되지 않은 가짜 쪽수(9쪽) / 정상 보류 4가지 단위 테스트를 먼저 통과시킵니다.
+_sample_docs = [Document(page_content="반품 14일", metadata={"source_file": "freshmarket_p100_guide_v2.pdf", "product_model": "P100", "version": "v2.0", "page_num": 1})]
+assert verify_answer_citation("14일 이내입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]", _sample_docs, "v2.0", 1) is True
+assert verify_answer_citation("오류 [freshmarket_p100_guide_v2.pdf | P100 | 판본 | 1쪽]", _sample_docs, "v2.0", 1) is False
+assert verify_answer_citation("미검색 쪽수 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 9쪽]", _sample_docs, "v2.0", 1) is False
+assert verify_answer_citation(STANDARD_ABSTAIN, [], None, None) is True
+print("✅ 핵심 출처·보류 검사 함수 기본 검증 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ 핵심 출처·보류 검사 함수 기본 검증 완료!
+</code></pre>
+      </div>
+      <div class="output-note">기본 검증 완료는 정상 인용과 보류는 허용하고 자리표시자와 미검색 9쪽은 거부했다는 뜻입니다.</div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔗 Unit 06 심화 평가와의 역할 분담</div>
+        <p>
+          위 <code>verify_answer_citation</code>은 개발 단계에서 출처 형식과 검색 메타데이터 일치를 즉시 점검하는 <strong>가벼운 핵심 가드레일</strong>입니다. 수십 가지 우회 문장을 방어하는 정밀 계약 검증기(<code>langchain_lecture.eval_utils.validate_canonical_abstention</code>)와 본문 의미 왜곡을 채점하는 <strong><code>LLM-as-a-Judge</code></strong>는 <strong>Unit 06-05~06</strong>에서 본격적으로 결합합니다!
+        </p>
+      </div>
+
+      <h2>3. 구약관 · 개정약관 · 쪽 경계 · 보류 4대 시나리오 통합 실행</h2>
+      <p>질문에 대한 답변과 검색 문서를 함께 반환하는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 질문에 대한 답변과 검색 문서를 함께 반환하는 함수를 만들기 (셀 13)</span></div>
+      <pre><code># 1) 메타데이터 필터 검색과 근거 생성 체인을 묶어 답변과 사용된 문서 목록을 함께 반환하는 실행 함수
+def ask_rag(question: str, metadata_filter: dict | None = None, k: int = 4) -&gt; tuple[str, list]:
+    search_kwargs: dict = {"k": k}
+    if metadata_filter is not None:
+        search_kwargs["filter"] = metadata_filter
+    docs = vectorstore.as_retriever(search_kwargs=search_kwargs).invoke(question)
+    context = format_docs_with_citations(docs)
+    answer = rag_generation_chain.invoke({"context": context, "question": question})
+    return answer, docs</code></pre>
+      <p>ask_rag를 등록했습니다. 다음 셀의 문항에는 판본·쪽수·보류 여부의 기대값이 들어갑니다.</p>
+      <p>판본과 보류 조건이 다른 평가 문항을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 판본과 보류 조건이 다른 평가 문항을 준비 (셀 14)</span></div>
+      <pre><code># 2) 개정약관(Q01), 구약관(Q02), 3쪽 상온 방치 해동 예외 인용(Q03), 문서 밖 보류(Q07) 통합 검증!
+#    주의: Q03은 expected_page=3으로 "3쪽 예외 인용 확인"만 검사하며, 2쪽 원칙과 3쪽 예외 양쪽 근거를 모두 회수·인용했는지는 별도 검사 대상입니다.
+test_cases = [
+    ("Q01 (P100 최신 v2.0 반품 14일)", q_v2, {"$and": [{"product_model": "P100"}, {"is_latest": True}]}, 3, "v2.0", 1, "freshmarket_p100_guide_v2.pdf", "인용/보류 규칙 준수"),
+    ("Q02 (P100 구약관 v1.0 반품 7일)", q_v1, {"$and": [{"product_model": "P100"}, {"version": "v1.0"}]}, 3, "v1.0", 1, "freshmarket_p100_guide_v1.pdf", "인용/보류 규칙 준수"),
+    (
+        "Q03 (P100 v2.0 3쪽 상온 방치 해동 예외)",
+        "프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동된 경우에도 무상 교환·환불이 되나요?",
+        {"$and": [{"product_model": "P100"}, {"version": "v2.0"}]},
+        5, "v2.0", 3, "freshmarket_p100_guide_v2.pdf",
+        "3쪽 예외 인용 확인 (2쪽 원칙 동시 회수·인용은 별도 검사)",
+    ),
+    (
+        "Q07 (문서에 없는 스마트 냉장고 앱 구독료 -&gt; 보류)",
+        "프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료는 얼마인가요?",
+        {"$and": [{"product_model": "P100"}, {"is_latest": True}]},
+        4, None, None, None, "인용/보류 규칙 준수",
+    ),
+]</code></pre>
+      <p>개정판과 구판은 적용 기한이 다릅니다. Q03은 3쪽 예외, Q07은 근거 부재를 검사하도록 설정했습니다.</p>
+      <p>약관 질문에 답하고 실제 출처를 채점합니다.</p>
+      <div class="code-block-header"><span>Python · 약관 질문에 답하고 실제 출처를 채점하기 (셀 15)</span></div>
+      <pre><code>def check_rag_case(label, q, flt, k_val, exp_ver, exp_page, exp_src, check_msg):
+    <span class="code-hl" data-tip="각 문항의 대상 등급·판본 필터(`flt`)를 적용해 검색·생성을 수행하고 **생성 답변(`ans`)과 실제 투입된 근거 문단(`used_docs`)을 쌍으로 회수**합니다. 참고로 벡터 검색기는 문서 밖 질문(`Q07`)에도 무조건 상위 `k`개 청크를 반환하므로 생성 단계의 보류 규칙이 반드시 함께 작동해야 합니다!">ans, used_docs = ask_rag(q, metadata_filter=flt, k=k_val)</span>
+    <span class="code-hl" data-tip="4가지 핵심 시나리오(개정약관 14일, 구약관 7일, 3쪽 상온 방치 해동 예외 인용, 미기재 스마트 냉장고 앱 구독료 보류)를 자동 채점합니다. `Q03`은 `expected_page=3` 단일 쪽 인용 여부만 확인하므로 2쪽 원칙과 3쪽 예외 양쪽 근거를 모두 회수·인용했다는 뜻으로 해석하지 않도록 결과를 구분해 출력합니다.">ok = verify_answer_citation(ans, used_docs, exp_ver, exp_page, expected_source=exp_src)</span>
+    parsed_cites = parse_citation_blocks(ans)
+    print(f"=== {label} ===")
+    print("답변:", ans)
+    soft_check(ok, f"{label} {check_msg}", label="검증")
+    print("파싱된 인용:", parsed_cites if exp_ver is not None else "표준 보류(Abstain) 기대")
+for case in test_cases[:3]:
+    check_rag_case(*case)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== Q01 (P100 최신 v2.0 반품 14일) ===
+답변: 2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 상품 수령일로부터 14일 이내입니다. 이는 2026년 9월 1일 이후 주문분부터 적용되는 정책입니다.
+
+[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
+✅ [통과] 검증: Q01 (P100 최신 v2.0 반품 14일) 인용/보류 규칙 준수
+파싱된 인용: [('freshmarket_p100_guide_v2.pdf', 'P100', 'v2.0', 1)]
+=== Q02 (P100 구약관 v1.0 반품 7일) ===
+답변: 2025년 4월 구약관(v1.0) 기준으로 P100의 단순 변심 반품 기한은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 하며, 밀봉 포장을 개봉한 경우에는 초기 불량 확인서가 있을 때에만 교환이 가능합니다.
+
+[ freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽 ]
+✅ [통과] 검증: Q02 (P100 구약관 v1.0 반품 7일) 인용/보류 규칙 준수
+파싱된 인용: [('freshmarket_p100_guide_v1.pdf', 'P100', 'v1.0', 1)]
+=== Q03 (P100 v2.0 3쪽 상온 방치 해동 예외) ===
+답변: 프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동된 경우에는 무상 교환·환불이 되지 않습니다. 해당 경우는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.
+
+[ freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽 ]
+✅ [통과] 검증: Q03 (P100 v2.0 3쪽 상온 방치 해동 예외) 3쪽 예외 인용 확인 (2쪽 원칙 동시 회수·인용은 별도 검사)
+파싱된 인용: [('freshmarket_p100_guide_v2.pdf', 'P100', 'v2.0', 3)]
+</code></pre>
+      </div>
+      <div class="output-note">Q01의 14일과 Q02의 7일이 각각 개정판과 구판 1쪽에 연결되는지 보세요. Q03의 통과 범위는 3쪽 예외 인용입니다. <strong>🔍 출력 결과 읽기 — <code>Q03</code> 통과 범위의 정확한 해석:</strong> <code>verify_answer_citation</code>은 <code>expected_page</code>를 정수 한 개(<code>3</code>)로 받아 <code>any(p == expected_page ...)</code>로 확인합니다. 따라서 위 <code>Q03</code> 출력(인용이 <code>3쪽</code> 1건)이 통과한 것은 <strong>3쪽 예외 조항 인용이 확인되었다는 뜻</strong>일 뿐, <strong>2쪽 원칙과 3쪽 예외 양쪽 근거를 모두 회수·인용했다는 완비 검사가 아닙니다</strong>. 다중 쪽 근거 완비가 필요할 때는 <code>expected_pages={2, 3}</code> 집합 포함 검사로 별도 확인해야 합니다.</div>
+      <p>약관에 없는 구독료 질문의 보류를 채점합니다.</p>
+      <div class="code-block-header"><span>Python · 약관에 없는 구독료 질문의 보류를 채점하기 (셀 16)</span></div>
+      <pre><code>check_rag_case(*test_cases[3])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== Q07 (문서에 없는 스마트 냉장고 앱 구독료 -&gt; 보류) ===
+답변: 제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다.
+✅ [통과] 검증: Q07 (문서에 없는 스마트 냉장고 앱 구독료 -&gt; 보류) 인용/보류 규칙 준수
+파싱된 인용: 표준 보류(Abstain) 기대
+</code></pre>
+      </div>
+      <div class="output-note">Q07은 등급 필터로 후보를 가져와도 구독료 근거가 없습니다. 표준 보류 문구와 검증 통과가 함께 나오는지 확인하세요.</div>
+      
+      <p>문서 밖 통관 질문의 상위 세 이웃을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 문서 밖 통관 질문의 상위 세 이웃을 확인 (셀 17)</span></div>
+      <pre><code># 1) 왜 벡터 검색만으로는 보류가 안 되는지 확인: 문서에 없는 해외 항공 직구 통관 질문(Q08)에도 검색기는 B200 청크 3개를 반환합니다!
+q08 = "베이직 B200 등급의 해외 항공 직구 합배송 통관 수수료 절차는 어떻게 되나요?"
+b200_scored = vectorstore.similarity_search_with_score(q08, k=3, filter={"product_model": "B200"})
+b200_docs = [d for d, _ in b200_scored]
+b200_context = format_docs_with_citations(b200_docs)
+
+print("[Q08 검색 결과와 L2^2 거리 — 문서는 나오지만 해외 직구 통관 수수료 근거가 없음!]")
+for rank, (d, dist) in enumerate(b200_scored, 1):
+    print(f"  #{rank} | L2^2={dist:.4f} | {d.metadata['source_file']} ({d.metadata['page_num']}쪽)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[Q08 검색 결과와 L2^2 거리 — 문서는 나오지만 해외 직구 통관 수수료 근거가 없음!]
+  #1 | L2^2=1.0335 | freshmarket_b200_guide_v2.pdf (1쪽)
+  #2 | L2^2=1.0841 | freshmarket_b200_guide_v2.pdf (1쪽)
+  #3 | L2^2=1.0984 | freshmarket_b200_guide_v2.pdf (1쪽)
+</code></pre>
+      </div>
+      <div class="output-note">Q08에도 검색기는 거리 1.0335부터 세 후보를 반환합니다. 문서가 검색됐다는 사실만으로 통관 수수료의 근거가 생기지는 않습니다.</div>
+      <p>느슨한 프롬프트로 같은 근거에서 답변을 생성합니다.</p>
+      <div class="code-block-header"><span>Python · 느슨한 프롬프트로 같은 근거에서 답변을 생성하기 (셀 18)</span></div>
+      <pre><code># 2) 느슨한 프롬프트 vs 엄격한 보류 규칙 프롬프트의 답변을 나란히 비교합니다.
+loose_prompt = ChatPromptTemplate.from_messages([
+    ("system", "아래 참고 문서를 참고해 사용자 질문에 친절하게 답해 주세요.\n\n{context}"),
+    ("human", "{question}"),
+])
+loose_ans = (loose_prompt | llm | StrOutputParser()).invoke({"context": b200_context, "question": q08})
+
+print("\n[느슨한 프롬프트 답변]")
+print(loose_ans)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[느슨한 프롬프트 답변]
+베이직 B200 등급은 해외 항공 직구 합배송 및 통관 수수료에 대한 구체적인 절차를 제공하지 않습니다. B200은 일반택배 서비스로, 주로 국내 배송에 초점을 맞추고 있습니다. 해외 직구 및 통관 관련 정보는 별도의 안내가 필요할 수 있습니다.
+
+해외 직구와 관련된 통관 수수료 및 절차는 해당 국가의 세관 규정에 따라 다를 수 있으며, 일반적으로는 상품의 가치에 따라 세금이 부과됩니다. 따라서, 해외 직구를 계획하고 계신다면 해당 국가의 세관 웹사이트를 참고하시거나, 전문적인 배송 서비스에 문의하시는 것이 좋습니다. 
+
+추가적인 질문이 있으시면 언제든지 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note">구체적인 절차가 없다는 말 뒤에 일반적인 세관 설명이 덧붙습니다. 이 설명을 뒷받침하는 B200 약관 문장이 있는지 살펴보세요.</div>
+      <p>엄격한 프롬프트의 표준 보류 여부를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 엄격한 프롬프트의 표준 보류 여부를 검사 (셀 19)</span></div>
+      <pre><code>strict_ans = rag_generation_chain.invoke({"context": b200_context, "question": q08})
+print("\n[보류 규칙 적용 답변]")
+print(strict_ans)
+print()
+passed = soft_check(verify_answer_citation(strict_ans, b200_docs, None, None, expect_abstain=True), "근거 없는 Q08에 표준 보류 문구로 답함", label="Q08 보류")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[보류 규칙 적용 답변]
+제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다.
+
+✅ [통과] Q08 보류: 근거 없는 Q08에 표준 보류 문구로 답함
+</code></pre>
+      </div>
+      <div class="output-note">정해 둔 보류 문장 한 줄과 통과 표시를 보세요. 표준 문장 뒤에 근거 없는 통관 절차가 붙지 않았습니다.</div>
+
+      <h2>4. 거리 임계값(Distance Threshold) 사전 보류 가드레일</h2>
+      <p>
+        벡터 저장소는 문서에 전혀 없는 질문을 던져도 무조건 가장 덜 먼 상위 K개 문단을 돌려줍니다. 하지만 아래 실측처럼 문서 밖 질문은 1등 문단의 <code>L2²</code> 거리가 눈에 띄게 멀어지므로, 프롬프트 보류 규칙과 거리 임계값 사전 차단을 함께 쓰면 비용과 환각을 이중으로 방어할 수 있습니다.
+      </p>
+      <p>문서 안팎 질문의 첫 후보 거리를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 문서 안팎 질문의 첫 후보 거리를 비교 (셀 20)</span></div>
+      <pre><code># 1) 문서 안에 답이 있는 질문(Q01)과 문서 밖 질문(Q07, Q08)의 Top-1 L2² 거리가 얼마나 벌어지는지 수치로 비교합니다.
+probe_queries = [
+    ("Q01 (문서 내 정답 있음)", q_v2),
+    ("Q07 (문서 밖 - 냉장고 앱 구독료)", "프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료는 얼마인가요?"),
+    ("Q08 (문서 밖 - 해외 직구 통관)", q08),
+]
+
+for label, pq in probe_queries:
+    <span class="code-hl" data-tip="가장 가까운 1등 청크조차 문서 밖 질문(`Q07` 스마트 냉장고 앱 구독료, `Q08` 해외 직구 통관)에서는 **`L2²` 거리가 문서 내 질문보다 눈에 띄게 멀어짐**을 확인합니다. 단, 숫자 거리 임계치 하나만으로 자르면 의역 질문까지 잘못 탈락시킬 수 있어 실무에서는 **거리 신호 + 프롬프트 보류 규칙(또는 Unit 05 관련성 평가 노드)**을 이중으로 결합합니다!">top1_doc, top1_dist = vectorstore.similarity_search_with_score(pq, k=1)[0]</span>
+    print(f"{label:&lt;30s} | Top-1 L2^2 = {top1_dist:.4f} | {top1_doc.metadata['source_file']} p{top1_doc.metadata['page_num']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 20 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Q01 (문서 내 정답 있음)               | Top-1 L2^2 = 0.8074 | freshmarket_p100_guide_v2.pdf p1
+Q07 (문서 밖 - 냉장고 앱 구독료)         | Top-1 L2^2 = 1.2701 | freshmarket_p100_guide_v2.pdf p1
+Q08 (문서 밖 - 해외 직구 통관)          | Top-1 L2^2 = 1.0335 | freshmarket_b200_guide_v2.pdf p1
+</code></pre>
+      </div>
+      <div class="output-note">Q01은 0.8074, 문서 밖 두 질문은 1.2701과 1.0335입니다. 이 세 값은 해당 질문의 관찰값입니다.</div>
+      <p>실습 질문과 기대 출처를 설정합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 질문과 기대 출처를 설정하기 (셀 21)</span></div>
+      <pre><code># 🎛️ TARGET_MODEL, TARGET_VERSION, QUESTION, EXPECT_ABSTAIN을 자유롭게 바꿔 인용·보류 검증을 실험해 보세요!
+TARGET_MODEL = "B200"       # "P100" 또는 "B200"
+TARGET_VERSION = "v2.0"     # "v1.0" 또는 "v2.0"
+QUESTION = "일반택배 베이직 B200의 무료 배송 최소 주문 금액과 소모성 주방용품 품질보증 기간은 얼마인가요?"
+EXPECT_ABSTAIN = False      # 문서 밖 질문 테스트 시 True로 변경!
+EXPECTED_PAGE = 1           # 확인할 쪽수 (제한이 없으면 None)
+
+SOURCE_BY_KEY = {
+    ("P100", "v1.0"): "freshmarket_p100_guide_v1.pdf",
+    ("P100", "v2.0"): "freshmarket_p100_guide_v2.pdf",
+    ("B200", "v2.0"): "freshmarket_b200_guide_v2.pdf",
+}</code></pre>
+      <p>선택한 등급·판본에 대응하는 파일과 기대 쪽수를 다음 셀에서 검증에 사용합니다.</p>
+      <p>지정한 판본에서 B200 답변의 인용을 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 지정한 판본에서 B200 답변의 인용을 검증 (셀 22)</span></div>
+      <pre><code>def run_lab_check(model: str, version: str, question: str, expect_abstain: bool = False, expected_page=1) -&gt; None:
+    custom_filter = {"$and": [{"product_model": model}, {"version": version}]}
+    ans, docs = ask_rag(question, metadata_filter=custom_filter, k=3)
+    if expect_abstain:
+        ok = verify_answer_citation(ans, docs, None, None, expect_abstain=True)
+    else:
+        ok = verify_answer_citation(ans, docs, version, expected_page, expected_source=SOURCE_BY_KEY.get((model, version)))
+    print(f"필터: {model} / {version} | 기대 상태: {'보류' if expect_abstain else '출처 인용'}")
+    print("답변:", ans)
+    soft_check(ok, "보류 규칙 준수" if expect_abstain else f"인용 {parse_citation_blocks(ans)}", label="실습 검증")
+
+run_lab_check(TARGET_MODEL, TARGET_VERSION, QUESTION, expect_abstain=EXPECT_ABSTAIN, expected_page=EXPECTED_PAGE)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 22 stdout)</span></div>
+        <pre class="nb-output-pre"><code>필터: B200 / v2.0 | 기대 상태: 출처 인용
+답변: 일반택배 베이직 B200의 무료 배송 최소 주문 금액은 30,000원 이상이며, 소모성 주방용품의 품질보증 기간은 3개월입니다.
+
+[ freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽 ]
+✅ [통과] 실습 검증: 인용 [('freshmarket_b200_guide_v2.pdf', 'B200', 'v2.0', 1)]
+</code></pre>
+      </div>
+      <div class="output-note">무료 배송 30,000원과 보증 3개월을 확인한 뒤 출처 튜플이 B200 v2.0의 1쪽인지 읽어 보세요.</div>
+      <p>약관에 없는 연회비 질문으로 보류를 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 약관에 없는 연회비 질문으로 보류를 검증 (셀 23)</span></div>
+      <pre><code># 미지원 질문(문서에 없는 와인 라운지 연회비) → 보류해야 정답입니다.
+run_lab_check("P100", "v2.0", "프레시마켓 오프라인 와인 시음 라운지 연회비와 발렛파킹 요금은 얼마인가요?", expect_abstain=True, expected_page=None)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (12_version_citation_and_abstain.ipynb · 셀 23 stdout)</span></div>
+        <pre class="nb-output-pre"><code>필터: P100 / v2.0 | 기대 상태: 보류
+답변: 제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다.
+✅ [통과] 실습 검증: 보류 규칙 준수
+</code></pre>
+      </div>
+      <div class="output-note">앞의 B200 질문과 달리 이번 기대 상태는 보류입니다. 표준 보류 문구와 통과 표시가 함께 나옵니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 본문 조항 번호·한글 문서명과 PDF 영문 파일명·쪽수 혼동 주의</div>
+        <p>
+          1쪽 본문에 적힌 <code>2. 단순 변심 반품</code> 제목이나 반복 머리글의 한글 제목을 보고 모델이 엉뚱한 파일명·쪽수를 적지 않도록, 프롬프트에 <strong>"조항 번호나 한글 제목이 아니라 <code>[근거 N]</code> 첫 줄 헤더의 <code>문서=영문파일명.pdf | ... | N쪽</code> 값을 글자 그대로 복사하라"</strong>고 명시하세요.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/12_version_citation_and_abstain.ipynb</code>의 셀 21에서 문서 안의 B200 질문을 설정하고 셀 22에서 인용을 검증하세요. 이어서 셀 23를 실행해 문서에 없는 와인 라운지 연회비 질문에 표준 보류 문장이 나오는지 확인하세요.
+        </p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">➡️ 다음 강의 미리 보기 — 쪽 단위 인용에서 글자 단위 근거로 (12b강)</div>
+        <p>
+          이번 강의의 <code>[파일명 | 등급 | 판본 | N쪽]</code> 인용은 <strong>어느 문서 몇 쪽</strong>에서 왔는지를 보장합니다. 금융 약관 감사에서는 한 걸음 더 들어가 <mark class="hl-yellow">"추출된 수수료·기한 숫자가 원문 <strong>몇 번째 글자</strong>에서 나왔는가?"</mark>를 묻습니다.
+          <a href="./12b-langextract-grounded-span-extraction.html">12b. 근거 문자 구간까지 검수하는 정보 추출: <code>LangExtract</code></a>에서 <code>char_interval</code>(<code>start_pos ~ end_pos</code>)과 ✅ 완전 일치 / ⚠️ 부분·퍼지 정렬 / ❌ 정렬 실패(환각 의심) 3분류 검수, 그리고 <strong>정렬 성공 ≠ 의미 정확</strong> 채점을 이어서 배웁니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

@@ -1,0 +1,148 @@
+# 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 (전·후반부 통합 교재 및 실습 저장소)
+
+- **라이브 웹 교재 (Vercel 프로덕션 · 총 172페이지)**: [https://hankyung-tossbank-llm-textbook.vercel.app/](https://hankyung-tossbank-llm-textbook.vercel.app/)
+- **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
+- **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
+- **스페셜 단원 · 3대 에이전트 실전 바이브코딩 & DayPilot 풀스택 (`Unit 12 · 13강`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html)
+
+전반부 일반 수업(`1~42일 · 336시간`, `Unit 01~06`), 후반부 일반 수업(`53~85일 · 264시간`, `Unit 07~11` · `80일차 Unit 10B deepagents` 포함 전 구간 완결), 그리고 중간·최종 프로젝트 킥오프 브리지 스페셜 단원(`Unit 12 · 43일차 기초 + 86~87일차 심화 워크숍`)을 아우르는 **초보자 맞춤형 인터랙티브 웹 교재(`web/`, 총 172페이지: 단원 169편 + 홈/가이드 3편)**, **전 셀 실행 검증 완료 Jupyter Notebook(`notebooks/`, 총 145개: 전반부 85 + 후반부 60)**, **한국어 SVG 개념·아키텍처 다이어그램(`web/assets/images/`, 총 26종: 전반부 13 + 후반부 정규 11 + Unit 12 2)** 및 **풀스택/실행형 애플리케이션·배포 구성(`apps/` · `deploy/` · `tests/`, 총 24개 실행 앱: Streamlit 19 · FastAPI·FastMCP·A2A 서버 4 · DayPilot 풀스택 1)** 통합 저장소입니다.
+
+## 주요 특징
+
+1. **중복 없는 전·후반부 단방향 누적 설계 + 프로젝트 브리지 스페셜 단원(`Unit 12`)**:
+   - **전반부(`Unit 01~06`)**: 친숙한 일상 다중 시나리오 기초(Python/Git → OpenAI `Responses API` · Streamlit 입문)에서 출발해, 새벽배송·라이프스타일 마켓 **`프레시마켓(FreshMarket)`** 도메인 위에서 LangChain LCEL 직선형·멀티모달 RAG(한국어 표 마크다운 보존 파싱 · `BM25 + Vector` 하이브리드 검색(`RRF`) · `Contextual Retrieval`(`13c`) · FlashRank 리랭킹 · Vision 표/차트 RAG(`14b`) 포함) → OpenAI SDK 5대 워크플로 패턴 → LangGraph 자기교정 RAG(`StateGraph` · 단일 스레드 체크포인트 기초) → LangSmith RAG LLMOps까지 단계적으로 완성합니다.
+   - **후반부(`Unit 07~11`)**: 전반부의 프레시마켓(`FreshMarket`) 이용가이드·약관 RAG 자산을 그대로 계승한 **`프레시마켓 × TossPay 고객행복 에이전트 서비스`** 도메인 위에서, 컨텍스트 엔지니어링 4대 축·거버넌스 에이전트(`Unit 07, 53~65일` · 전 노트북 무-DB 인메모리 즉시 실행) → Docker PostgreSQL·트랜잭션·비동기 풀(`Unit 08, 66~68일`) → `pgvector` 이관 검증 및 `AsyncPostgresSaver`·`AsyncPostgresStore`·원자적 승인 트랜잭션 기반 FastAPI·실시간 SSE 스트리밍/승인(HITL) 웹 UI 풀스택 통합(`Unit 09, 69~73일`) → Docker Compose·AWS EC2·GitHub Actions CI/CD 배포 자동화(`Unit 10, 74~79일`) → `Deep Agents` 하네스(`Unit 10B, 80일`) → 프로덕션 LLMOps·`AgentEvals` 배포 차단 게이트(`Unit 11, 81~85일`)로 직결합니다.
+   - **스페셜 단원(`Unit 12 · 실전 바이브코딩 & 에이전틱 공학`)**: `43일차` 중간 프로젝트와 `86~87일차` 최종 프로젝트 킥오프에 맞춰 **`🟣 Claude Code` · `🟢 OpenAI Codex` · `🔵 Google Antigravity` 전역 동기화 3탭**으로 벤더 중립 SSOT(`AGENTS.md` · `specs/` EARS SDD · 5계층 실용 DDD · 변조 방지 에이전틱 TDD · 4대 하네스 `Skills/FastMCP/Hooks/Subagents`)와 **`DayPilot` 풀스택 앱(`apps/daypilot/`: PostgreSQL 16 + FastAPI + LangChain v1 `create_agent` + React 19/TS/Tailwind)**을 완주합니다.
+2. **초보자를 위한 '개념 먼저 잡기(Concept Primer)' & 한국어 SVG 다이어그램 26종**: 토큰·자기어텐션, Streamlit Rerun, 하이브리드 검색(`BM25+RRF`), 상태 그래프부터 컨텍스트 엔지니어링 4대 축(`Skill` · `Compaction & Store` · `MCP` · `Subagent`), HITL 체크포인트 복원, TypeSafe `Jev`(System 1) 의사결정 모델 라우팅·위험 판정, PostgreSQL 트랜잭션·비동기 커넥션 풀, SSE 풀스택 시퀀스, `Deep Agents` 하네스, `AgentEvals`, 그리고 3대 코딩 에이전트 SSOT 바인딩 및 `DayPilot` 결정론적 검증 루프까지 26종의 한국어 SVG 다이어그램으로 먼저 설명합니다.
+3. **웹 교재 형광펜 하이라이트 · 전역 에이전트 3탭 동기화 · 실제 실행 결과 내장**:
+   - 4색 형광펜 하이라이트(핵심 개념·API 파라미터·실무 판단 기준·초보자 단골 실수) 및 상단 **🖍️ 하이라이트 집중 모드** 제공
+   - 시선 고정 스크롤 보정과 `localStorage` 영속화가 적용된 **전역 동기화 3탭(`.agent-tabs`)** 및 **📥 입력 조건 ↔ 📤 실제 출력 결과** 비교 카드 내장
+
+## 전체 과정(120일 · 960시간) 편성 및 교재 산출물 요약
+
+| 구간 | 편성 및 시수 | 핵심 패러다임 및 실무 엔지니어링 흐름 | 교재 산출물 규모 |
+|---|---|---|---|
+| **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프**: 단일/추론(`gpt-5-mini`) 지시문·스트리밍·`web_search`, `BM25 + Vector(RRF)`·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract 글자 구간 근거 추출(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph` 자기교정 RAG · `Send` 동적 병렬 분기(`05b`) · Functional API 내구 실행(`07b`), LangSmith 평가 기준선 | 웹 교재 **92페이지**(단원 91 + 가이드 1) · 노트북 **85개** · SVG **13종** · Streamlit 앱 **11개** |
+| **후반부** (`53~120일`) | 일반 수업 `264h`(`53~85일`) + 최종 프로젝트 `248h`(`86~116일`, `86~87일차` Unit 12 심화 연계) + 특강·현장실습 `32h`(`117~120일`) | **컨텍스트 4대 축 · 내장 미들웨어/Jev · 비동기 PostgreSQL · 듀얼모드 풀스택 웹/API · 클라우드 배포 · `Deep Agents` 하네스 · OpenTelemetry/`AgentEvals` + 스페셜 바이브코딩(`Unit 12`)**: 컨텍스트 4대 축·거버넌스·TypeSafe `Jev`(`Unit 07 · 53~65일`, `Unit 07-15b·15c` 포함) → PostgreSQL·트랜잭션·`psycopg3` 비동기 풀(`Unit 08 · 66~68일`) → `pgvector`·FastAPI SSE·승인 웹 UI(`Unit 09 · 69~73일`) → Docker·AWS·CI/CD(`Unit 10 · 74~79일`) → `Deep Agents`(`80일 · Unit 10B`) → OpenTelemetry·`AgentEvals`(`Unit 11 · 81~85일`) → 3대 코딩 에이전트 하네스 & `DayPilot` 풀스택(`Unit 12 Special`) | 웹 교재 **79페이지**(정규 65 + Unit 12 13 + 가이드 1, 포털 홈 별도 1) · 노트북 **60개** · SVG **13종**(정규 11 + Unit 12 2) · 실행 앱 **13개**(Streamlit 8 · FastMCP 1 · FastAPI 2 · A2A 1 · **`DayPilot` 풀스택** 1) · HTML/JS 실습 2종 |
+| **합계** (`1~120일`) | **총 960시간** (`일반 수업 600h 완결` · `프로젝트 328h` · `특강 32h`) | 결정론적 RAG·워크플로 기준선에서 자율 하네스·통제·배포·회귀 검증 및 에이전틱 소프트웨어 공학까지 완주 | **웹 교재 총 172페이지** · **실습 노트북 총 145개** · **한국어 SVG 26종** · **풀스택/실행 앱 24개** |
+
+## 폴더 구조
+
+```text
+.
+├── .github/workflows/
+│   └── care-agent-ci.yml             # PR/푸시마다 pgvector 서비스 · 스모크 스위트 · 배포 게이트 CLI · Docker 빌드 자동 실행
+├── .dockerignore                     # 로컬 .env 비밀키·가상환경·노트북/교재 아티팩트의 Docker 이미지 유입 원천 차단
+├── web/                              # Vercel 정적 배포용 HTML 웹 교재 루트 (총 172페이지: 단원 169편 + 홈/가이드 3편)
+│   ├── index.html                    # 과정 통합 포털 홈
+│   ├── assets/                       # 공통 CSS(하이라이트·3탭·반응형), JS(아코디언·검색·3탭 동기화·진도), 한국어 SVG 26종
+│   ├── pre-mid/
+│   │   ├── reading-guide.html        # 전반부 세분화 목차 및 실습 가이드 (43일차 Unit 12 Part 1 브리지 포함)
+│   │   └── unit-01 ~ unit-06/        # 전반부 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 85 = 91편)
+│   └── post-mid/
+│       ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~11 + Unit 12 Special 매핑)
+│       ├── unit-07 ~ unit-11/        # 후반부 정규 단원별 웹 교재 레슨 (Unit 10B 포함 단원 개요 6 + 세분화 강의 59 = 65편)
+│       └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브코딩 & 에이전틱 공학 (3탭 동기화 13편)
+├── notebooks/                        # 전 셀 실행 검증 완료 Jupyter Notebook (총 145개 .ipynb)
+│   ├── unit-01 ~ unit-06/            # 전반부 실습 노트북 (85개: U01 15 · U02 13 · U03 21 · U04 11 · U05 15 · U06 10)
+│   └── unit-07 ~ unit-11/            # 후반부 실습 노트북 (60개: U07 23 · U08 6 · U09 10 · U10 8 · U10B 3 · U11 10)
+├── apps/                             # 풀스택 및 실행형 실습 애플리케이션 (총 24개: Streamlit 19 · FastAPI·FastMCP·A2A 서버 4 · DayPilot 1)
+│   ├── unit-02 ~ unit-06/            # 전반부 단원별 Streamlit 기초·챗봇·RAG·워크플로·HITL·평가 게이트 앱 (11개 .py: U02 4 · U03 3(02_langextract_span_highlighter.py 포함) · U04 1 · U05 2 · U06 1)
+│   ├── unit-07/                      # Streamlit 도구·메모리 챗봇 · HITL 승인 챗봇(02_hitl_approval_chatbot.py) · TypeSafe Jev 의사결정 놀이터(03_jev_decision_playground.py) · 핸드오프 상담 데스크(04_handoff_desk_chatbot.py) + 로컬 FastMCP 서버(mcp_care_server.py)
+│   ├── unit-09/                      # 영속 FastAPI 백엔드(care_agent_api.py) · DB 없는 축소판(care_agent_api_lite.py) · Streamlit SSE 클라이언트 · A2A 원격 배송 에이전트 서버(a2a_shipping_server.py) · A2A 에이전트 디렉터리(02_a2a_agent_directory.py) · static/ SSE·HITL 웹 콘솔과 HTML/JS 실습(lab06 · lab07_sse)
+│   ├── unit-10b/                     # Deep Agents Streamlit 스튜디오(01_deep_agent_streamlit_studio.py)
+│   ├── unit-11/                      # 멀티턴 사용자 시뮬레이션 · GEPA 프롬프트 최적화 스튜디오(01_multiturn_sim_and_gepa_studio.py)
+│   └── daypilot/                     # 스페셜 Unit 12 관통 풀스택 프로젝트 (AGENTS.md · specs/ · 3대 하네스 · FastAPI + React 19)
+├── deploy/unit-10/                   # 후반부 Unit 10 비루트 Dockerfile, pgvector 멀티 컨테이너 Compose, 워크플로 참조본
+├── scripts/run_deploy_gate.py        # 실제 FastAPI 후보 구동 · 재시작 복원 · 동시 승인 원자성 · 비유한 수치 차단 CI 배포 게이트 CLI
+├── data/
+│   ├── docs/                         # 판본·등급·표/차트 실습용 프레시마켓(P100 v1/v2, B200 v2, 수수료·차트)·SPRI 한국어 PDF 5종
+│   ├── eval/                         # RAG·에이전트 평가 골든 데이터셋 및 기준선 매니페스트
+│   └── skills/                       # 후반부 단계적 공개(Progressive Disclosure) 실습용 한국어 SKILL.md SOP 3종
+├── src/langchain_lecture/            # 루트 .env 로더, 공통 RAG·엄격 평가 유틸, 후반부 Unit 08~11 PostgreSQL 풀·스키마·PII/인젝션 가드레일(post_mid_db.py), Unit 07-15b·15c TypeSafe Jev 실습 도우미(jev_lab.py)
+├── tests/test_care_service_smoke.py  # 후반부 비동기 세션 격리(401/403) · 재시작 복원 · 동시 승인(409) · 가드레일 pytest 스모크 스위트
+├── tests/test_jev_lab.py             # 07-15b·15c Jev 교육용 응답기 확률 보정(합계 1.0) · AutoMode 차단 · Streamlit AppTest (DB·네트워크 불필요)
+└── docs/
+    ├── curriculum.md                 # 공식 과정 커리큘럼 (120일 · 960시간 · 정규 600h 보존 및 Unit 12 프로젝트 브리지 반영)
+    ├── pre-mid-textbook-plan.md      # 전반부(Unit 01~06) 교재 집필 계획서
+    └── post-mid-textbook-plan.md     # 후반부(Unit 07~11) 커리큘럼 재정렬 근거 및 세분화 교재 집필 계획서
+```
+
+## 빠른 실행 방법
+
+### 1) 환경 변수 및 패키지 설치
+저장소 루트에 `.env` 파일을 두고 `OPENAI_API_KEY`, `LANGSMITH_API_KEY`, `LANGSMITH_TRACING=true`를 설정한 뒤 의존성을 설치합니다. `Unit 07`(`53~65일차`) 전 노트북(23개)은 DB 컨테이너 없이 `.env`만으로 즉시 실행되며, `Unit 07-15b·15c`의 TypeSafe `Jev` 실습은 `TYPESAFE_API_KEY`가 있으면 실제 API(`LIVE_API`)를, 없으면 같은 `TypeSafeClassifier`에 교육용 응답기를 꽂은 `EDU_MOCK`으로 실행됩니다(선택).
+
+```bash
+uv sync
+```
+
+### 2) 웹 교재 로컬 미리보기 (`총 172페이지`)
+```bash
+python3 -m http.server -d web 8000
+# 브라우저에서 http://localhost:8000 접속
+```
+
+### 3) Jupyter Notebook 실습 실행 (`총 145개`)
+```bash
+uv run jupyter lab
+```
+
+### 4) 전반부 Streamlit 기초·챗봇·워크플로·평가 앱 실행 (`Unit 02 ~ 06` · 11개)
+```bash
+uv run streamlit run apps/unit-02/01_streamlit_text_and_data.py
+uv run streamlit run apps/unit-02/02_streamlit_widgets_layout.py
+uv run streamlit run apps/unit-02/02b_streamlit_rerun_state.py
+uv run streamlit run apps/unit-02/03_first_chatbot.py
+uv run streamlit run apps/unit-03/00_rag_retriever_playground.py
+uv run streamlit run apps/unit-03/01_rag_chatbot.py
+uv run streamlit run apps/unit-03/02_langextract_span_highlighter.py   # 03-12b LangExtract 근거 형광펜 검수기 (fixture 재생 $0)
+uv run streamlit run apps/unit-04/01_workflow_inspector.py
+uv run streamlit run apps/unit-05/00_hitl_time_travel_demo.py
+uv run streamlit run apps/unit-05/01_langgraph_rag_app.py
+uv run streamlit run apps/unit-06/01_eval_gate_dashboard.py
+```
+
+### 4-B) 후반부 Streamlit 핸즈온 앱 실행 (`Unit 07 · 09 · 10B · 11` · 8개)
+```bash
+uv run streamlit run apps/unit-07/01_agent_tool_memory_chat.py
+uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py        # 07-13b HITL 승인 챗봇 (DB 없음)
+uv run streamlit run apps/unit-07/03_jev_decision_playground.py     # 07-15c TypeSafe Jev 의사결정 놀이터 (DB·생성형 LLM 없음, TYPESAFE_API_KEY 없으면 EDU_MOCK)
+uv run streamlit run apps/unit-07/04_handoff_desk_chatbot.py        # 07-12c 멀티에이전트 핸드오프 상담 데스크 (프리셋 $0)
+uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py    # FastAPI(care_agent_api_lite 또는 본판) 실행 후
+uv run streamlit run apps/unit-09/02_a2a_agent_directory.py          # 09-04b A2A 에이전트 디렉터리 (a2a_shipping_server 실행 후)
+uv run streamlit run apps/unit-10b/01_deep_agent_streamlit_studio.py
+uv run streamlit run apps/unit-11/01_multiturn_sim_and_gepa_studio.py # 11-04b·05b 멀티턴 시뮬레이션 · GEPA 스튜디오
+```
+
+### 5) 후반부 FastMCP(`Unit 07`) · PostgreSQL(`pgvector`) · FastAPI 풀스택 콘솔 · CI 배포 게이트 실행 (`Unit 07 ~ 11`)
+```bash
+# 1. Unit 07(53~65일차) 로컬 FastMCP 도구 서버 실행 점검 (DB 컨테이너 불필요)
+uv run python apps/unit-07/mcp_care_server.py
+
+# 2. Unit 08(66일차) ~ Unit 11 로컬 실습용 Docker PostgreSQL(pgvector:pg16) 컨테이너 기동 및 스모크 테스트 (reading-guide.html과 100% 동일)
+docker run -d --name hk-toss-pgvector \
+  -e POSTGRES_USER=llm_student \
+  -e POSTGRES_PASSWORD=llm_pass_local \
+  -e POSTGRES_DB=tossbank_llm \
+  -p 127.0.0.1:15432:5432 pgvector/pgvector:pg16
+
+export COURSE_POSTGRES_URI="postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm"
+uv sync
+uv run pytest tests/test_care_service_smoke.py -v
+
+# 3. Unit 09 영속 FastAPI 백엔드 + 실시간 SSE 스트리밍·사람 승인(HITL) 웹 콘솔 실행 (http://localhost:8000)
+uv run uvicorn care_agent_api:app --app-dir apps/unit-09 --reload --port 8000
+#    (DB 없는 축소판: uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --reload --port 8000
+#  HTML/JS 실습 2종 apps/unit-09/static/lab06.html · lab07_sse.html은 서버 없이 더블클릭으로도 열립니다)
+
+# 3-B. Unit 09-04b A2A 원격 배송 에이전트 서버 (DB 없음, http://localhost:9999/.well-known/agent-card.json)
+uv run uvicorn a2a_shipping_server:app --app-dir apps/unit-09 --port 9999
+
+# 4. Unit 10~11 실전 배포 차단 게이트 CLI 및 비루트 Docker 이미지 빌드 (.dockerignore · .github/workflows/care-agent-ci.yml 동일 경로)
+uv run python scripts/run_deploy_gate.py --schema care_ci_gate_cli
+docker build -f deploy/unit-10/Dockerfile -t care-agent-api:local .
+```
+
+### 6) 스페셜 단원 DayPilot 풀스택 에이전트 워크스페이스 (`Unit 12 · apps/daypilot`)
+`web/post-mid/unit-12/index.html`의 전역 동기화 3탭(`Claude Code` · `OpenAI Codex` · `Google Antigravity`) 안내에 따라 `apps/daypilot/` 내 `AGENTS.md`, `specs/`, 3대 에이전트 하네스 설정, FastAPI 백엔드(`pytest` 검증) 및 React 19 + TypeScript + Tailwind 프론트엔드(`tsc --noEmit` 및 브라우저 E2E 검증)를 실행합니다.

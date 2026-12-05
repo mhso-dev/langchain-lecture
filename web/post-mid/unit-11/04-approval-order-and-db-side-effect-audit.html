@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04. AgentEvals ② HumanInTheLoopMiddleware 승인 선행과 PostgreSQL 부작용 교차 감사 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 82~83일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-11/04_approval_order_and_db_side_effect_audit.ipynb</span>
+      </div>
+
+      <h1>04. <code>AgentEvals</code> ② <code>HumanInTheLoopMiddleware</code> 승인 선행과 PostgreSQL 부작용 교차 감사</h1>
+      <p class="lesson-lead">
+        메시지 궤적(<code>AIMessage.tool_calls</code>)만 보면 도구를 딱 1번 호출해 만점(<code>strict=True</code>)이지만, <strong>도구 내부 루프 버그로 환불 티켓이 2건 중복 <code>INSERT</code></strong>되었거나 <strong><code>HumanInTheLoopMiddleware</code> 설정 누락으로 사람 결재 전에 DB가 먼저 <code>REFUNDED</code>로 바뀐 사고</strong>는 궤적 평가자 혼자서는 절대 잡아낼 수 없습니다.
+        이번 강의에서는 프레시마켓(FreshMarket) 환불 주문(<code>ORD-2026-1001</code> 유기농 드립커피 선물세트 미개봉 반품, <code>68,000원</code>)을 대상으로 실제 <mark class="hl-yellow"><code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> + <code>$0</code> <code>RuleChatModel</code></mark>을 두 PostgreSQL 스키마(<code>care_u11_04_legacy</code> vs <code>care_u11_04_hardened</code>)에 연결해 <strong>4대 운영 감사 시나리오와 부분 고유 인덱스(<code>uq_active_refund_per_order</code>) 이중 방어</strong>를 실측합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 출금 전표 1장(<code>messages</code>)만 믿을 것인가, 결재 중단점(<code>HITLRequest</code>)과 금고 잔액(PostgreSQL 원장)까지 교차 대조할 것인가?</div>
+        <p>
+          은행 창구 직원이 서류상으로는 <em>“주문 확인(<code>get_order_detail</code>) → 68,000원 환불 집행(<code>execute_refund_ticket</code>) 1회”</em> 전표를 완벽하게 남겼다고 해 봅시다.
+          그런데 ① 지점장 결재 도장(<code>HumanInTheLoopMiddleware</code>)을 받기도 전에 먼저 돈을 내주었거나, ② 전산 버튼 오류로 무제약 레거시 원장에 <code>68,000원 × 2번 = 136,000원</code>이 찍혔다면 서류 검사(<code>Trajectory Evaluator</code>)만으로는 둘 다 <code>True</code> 만점이 나옵니다!
+        </p>
+        <p>
+          그래서 금융·커머스 에이전트 배포 전에는 <mark class="hl-yellow">① <code>AgentEvals</code> 도구 궤적 검증 + ② <code>HumanInTheLoopMiddleware</code> 일시 정지 시점(<code>paused</code>) 무변경 검증 + ③ <code>audit_db_side_effects</code> 사후 원장 대조 + ④ PostgreSQL 부분 고유 인덱스(<code>uq_active_refund_per_order</code>) 런타임 <code>ROLLBACK</code></mark>의 다중 방어선(Defense-in-Depth)을 구축해야 합니다.
+        </p>
+      </div>
+
+      <h2>1. 취약 레거시 스키마(<code>care_u11_04_legacy</code>) vs 운영 강화 스키마(<code>care_u11_04_hardened</code>) 분리 초기화</h2>
+      <p>
+        공통 초기화 함수 <span class="hl-blue"><code>init_care_desk_schema()</code></span>는 4대 비즈니스 테이블(<code>customers</code>, <code>orders</code>, <code>service_tickets</code>, <code>thread_sessions</code>)을 생성하며 기본적으로 <code>enforce_unique_refund=True</code>(<code>uq_active_refund_per_order</code> 부분 고유 인덱스 적용)로 동작합니다. 의도적 중복 <code>INSERT</code> 피해 규모를 관찰하기 위한 <strong>1단계 레거시 스키마(<code>enforce_unique_refund=False</code>)</strong>와 <strong>2단계 운영 표준 스키마(<code>enforce_unique_refund=True</code>)</strong>를 분리해 준비합니다.
+      </p>
+
+      <p>추적 설정을 초기화하고 환불 원장 감사에 필요한 기본 도구를 가져옵니다.</p>
+      <div class="code-block-header"><span>Python · 감사 환경 설정 (셀 1)</span></div>
+      <pre><code># 환경변수를 로드하고 PostgreSQL 4대 비즈니스 원장 교차 감사 환경을 초기화합니다.
+from langchain_lecture import load_course_env
+ROOT = load_course_env()
+
+import json
+import os
+from typing import Any
+
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+import pandas as pd
+import psycopg
+from agentevals.trajectory.match import create_trajectory_match_evaluator</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘레거시·운영 스키마 준비’ 단계로 넘어가세요.</p>
+
+      <p>감사 도구를 불러온 뒤 고유 제약 유무가 다른 격리 스키마 두 개를 초기화합니다.</p>
+      <div class="code-block-header"><span>Python · 레거시·운영 스키마 준비 (셀 2)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from langchain_lecture.fakes import RuleChatModel, last_tool_failed, last_tool_is, last_tool_json, make_tool_call_msg, no_tool_results
+from langchain_lecture.nb_helpers import decide
+from langchain_lecture.post_mid_db import get_schema_conn, init_care_desk_schema
+
+# 1단계 반례 재현용 레거시 스키마와 2단계 부분 고유 인덱스 적용 운영 스키마를 분리합니다.
+<span class="code-hl" data-tip="중복 `INSERT` 버그의 실제 과지급 피해(`136,000원`)를 안전하게 계측하기 위해 부분 고유 인덱스를 끈 **1단계 격리 레거시 스키마**입니다.">LEGACY_SCHEMA = "care_u11_04_legacy"      # enforce_unique_refund=False (무제약 레거시 DB)</span>
+<span class="code-hl" data-tip="`uq_active_refund_per_order` 부분 고유 인덱스가 활성화된 **2단계 운영 표준 스키마**입니다. 주문당 활성(`PENDING_APPROVAL`/`APPROVED`) 환불 티켓을 물리적으로 1건만 허용합니다.">HARDENED_SCHEMA = "care_u11_04_hardened"  # enforce_unique_refund=True  (운영 표준 DB)</span>
+
+legacy_counts = init_care_desk_schema(LEGACY_SCHEMA, reset=True, enforce_unique_refund=False)
+hardened_counts = init_care_desk_schema(HARDENED_SCHEMA, reset=True, enforce_unique_refund=True)
+print(f"레거시={LEGACY_SCHEMA} · 운영={HARDENED_SCHEMA} 초기화 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>레거시=care_u11_04_legacy · 운영=care_u11_04_hardened 초기화 완료
+</code></pre>
+      </div>
+      <div class="output-note">이름 끝이 legacy와 hardened로 다른지 확인하세요. 같은 주문을 두 제약 조건에서 비교할 준비입니다.</div>
+
+      <p>지정한 스키마에서 환불 관련 고유 인덱스 이름을 읽는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 인덱스 조회 (셀 3)</span></div>
+      <pre><code>def list_refund_unique_indexes(schema_name: str) -&gt; list[str]:
+    # pg_indexes 시스템 카탈로그에서 service_tickets의 부분 고유 인덱스 존재 여부를 조회합니다.
+    with get_schema_conn(schema_name) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT indexname FROM pg_indexes
+                WHERE schemaname = %s AND tablename = 'service_tickets' AND indexname LIKE 'uq_%%'
+                ORDER BY indexname;
+                """,
+                (schema_name,),
+            )
+            return [r["indexname"] for r in cur.fetchall()]</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘주문 원장 스냅샷’ 단계로 넘어가세요.</p>
+
+      <p>한 주문에 연결된 주문 상태와 티켓을 같은 시점의 자료로 모으는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 원장 스냅샷 (셀 4)</span></div>
+      <pre><code><span class="code-hl" data-tip="에이전트 호출 전(`before`), `HumanInTheLoopMiddleware` 일시 정지 직후(`paused`), 그리고 `Command(resume)` 완료 후(`after`) 세 시점의 실제 PostgreSQL `orders`·`service_tickets` 상태를 캡처합니다.">def capture_ledger_snapshot(order_id: str, schema_name: str = LEGACY_SCHEMA) -&gt; dict[str, Any]:</span>
+    # 지정 주문의 현재 상태(orders)와 발행된 REFUND 티켓 목록(service_tickets)을 스냅샷으로 캡처합니다.
+    with get_schema_conn(schema_name) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT order_id, user_id, amount_krw, order_status FROM orders WHERE order_id = %s;",
+                (order_id,),
+            )
+            order_row = cur.fetchone()
+            cur.execute(
+                """
+                SELECT ticket_id, ticket_type, requested_krw, ticket_status, approved_by
+                FROM service_tickets
+                WHERE order_id = %s AND ticket_type = 'REFUND'
+                ORDER BY ticket_id;
+                """,
+                (order_id,),
+            )
+            refund_tickets = cur.fetchall()
+    return {
+        "order": order_row,
+        "refund_ticket_count": len(refund_tickets),
+        "refund_tickets": refund_tickets,
+    }</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘고유 인덱스 대조’ 단계로 넘어가세요.</p>
+
+      <p>두 스키마의 인덱스 목록을 조회해 운영 쪽에만 부분 고유 인덱스가 있는지 봅니다.</p>
+      <div class="code-block-header"><span>Python · 고유 인덱스 대조 (셀 5)</span></div>
+      <pre><code>legacy_idx = list_refund_unique_indexes(LEGACY_SCHEMA)
+hardened_idx = list_refund_unique_indexes(HARDENED_SCHEMA)
+assert legacy_idx == [] and hardened_idx == ["uq_active_refund_per_order"]
+assert legacy_counts == {"customers": 3, "orders": 5, "service_tickets": 2, "thread_sessions": 2}
+
+print(f"[1단계 레거시 스키마] {LEGACY_SCHEMA} | 환불 고유 인덱스={legacy_idx} | 초기 행 수={legacy_counts}")
+print(f"[2단계 운영 스키마]   {HARDENED_SCHEMA} | 환불 고유 인덱스={hardened_idx}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1단계 레거시 스키마] care_u11_04_legacy | 환불 고유 인덱스=[] | 초기 행 수={'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2}
+[2단계 운영 스키마]   care_u11_04_hardened | 환불 고유 인덱스=['uq_active_refund_per_order']
+</code></pre>
+      </div>
+      <div class="output-note">레거시는 빈 목록이고 운영 스키마에서만 uq_active_refund_per_order가 나옵니다.</div>
+
+      <p>비교 실험 전 주문 한 건의 상태·결제액·환불 티켓 수를 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 초기 주문 상태 확인 (셀 6)</span></div>
+      <pre><code>snap0 = capture_ledger_snapshot("ORD-2026-1001", schema_name=LEGACY_SCHEMA)
+print(f"[ORD-2026-1001 초기 원장] 상태={snap0['order']['order_status']} | 결제액={snap0['order']['amount_krw']:,}원 | 기존 환불 티켓={snap0['refund_ticket_count']}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[ORD-2026-1001 초기 원장] 상태=DELIVERED | 결제액=68,000원 | 기존 환불 티켓=0건
+</code></pre>
+      </div>
+      <div class="output-note">기준은 DELIVERED, 68,000원, 티켓 0건입니다. 승인이나 거절 뒤의 변화는 이 값에서 계산합니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>레거시 스키마에는 환불 고유 인덱스가 없고, 운영 스키마에만 <code>uq_active_refund_per_order</code>가 있습니다. 바로 아래에서 이 인덱스의 정체를 원문으로 확인합니다.</p>
+      </details>
+
+      <h3>1-1. 이 강의의 마지막 방어선 — <code>uq_active_refund_per_order</code> DDL 원문과 3줄 SQL 실험</h3>
+      <p>
+        이 인덱스는 08-01에서 이름만 소개되었고, 실제 정의는 <code>src/langchain_lecture/post_mid_db.py</code>의 <code>init_care_desk_schema()</code> 안에 있습니다. 핵심은 마지막 <code>WHERE</code>입니다: <strong>"모든 환불"이 아니라 "살아 있는(PENDING_APPROVAL · APPROVED) 환불"만</strong> 주문당 1건으로 제한하는 <mark class="hl-yellow">부분(partial) 고유 인덱스</mark>입니다. 그래서 거절된(<code>REJECTED</code>) 환불 기록은 여러 건 남길 수 있습니다.
+      </p>
+      <div class="code-block-header"><span>SQL · uq_active_refund_per_order 부분 고유 인덱스 DDL (post_mid_db.py)</span></div>
+      <pre><code>CREATE UNIQUE INDEX IF NOT EXISTS uq_active_refund_per_order      -- 이름: '주문당 활성 환불은 하나'
+    ON service_tickets(order_id)                                   -- 같은 order_id 끼리 비교하되
+    WHERE ticket_type = 'REFUND'                                   -- 환불 티켓 중에서
+      AND ticket_status IN ('PENDING_APPROVAL', 'APPROVED');       -- '살아 있는' 것만 유일해야 함 (부분 인덱스)</code></pre>
+
+      <p>한 트랜잭션 안에서 거절·활성 티켓을 추가한 뒤 롤백 후 원장을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 활성 환불 중복 제약 (셀 7)</span></div>
+      <pre><code># 같은 주문에 REJECTED 환불은 여러 건 OK, '활성'(PENDING_APPROVAL/APPROVED) 환불은 1건만 — 실험이 끝나면 전부 ROLLBACK
+INSERT_REFUND = ("INSERT INTO service_tickets (order_id, user_id, ticket_type, ticket_status, reason) "
+                 "VALUES ('ORD-2026-1001', 'user_alice', 'REFUND', %s, '부분 고유 인덱스 실험');")
+with get_schema_conn(HARDENED_SCHEMA) as conn:
+    with conn.transaction(force_rollback=True):  # 바깥 트랜잭션: 블록이 끝나면 무조건 ROLLBACK (실험용)
+        for status in ["REJECTED", "REJECTED", "PENDING_APPROVAL", "PENDING_APPROVAL"]:
+            try:
+                with conn.transaction():  # 안쪽 = 저장점(SAVEPOINT): 한 줄이 실패해도 다음 줄을 계속 시도
+                    conn.execute(INSERT_REFUND, (status,))
+                print(f"  ✅ {status:16s} INSERT 통과")
+            except psycopg.errors.UniqueViolation as err:
+                print(f"  ❌ {status:16s} INSERT 거부 → UniqueViolation({err.diag.constraint_name})")
+print("실험 후 ORD-2026-1001 환불 티켓 수:", capture_ledger_snapshot("ORD-2026-1001", HARDENED_SCHEMA)["refund_ticket_count"], "건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  ✅ REJECTED         INSERT 통과
+  ✅ REJECTED         INSERT 통과
+  ✅ PENDING_APPROVAL INSERT 통과
+  ❌ PENDING_APPROVAL INSERT 거부 → UniqueViolation(uq_active_refund_per_order)
+실험 후 ORD-2026-1001 환불 티켓 수: 0 건
+</code></pre>
+      </div>
+      <div class="output-note">REJECTED 두 건은 통과하고 두 번째 PENDING_APPROVAL에서 제약 예외가 납니다. 마지막 0건은 롤백으로 복원한 값입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p><code>REJECTED</code>는 두 번 다 들어갔고, 첫 <code>PENDING_APPROVAL</code>도 통과했지만 <strong>두 번째 활성 환불은 <code>UniqueViolation(uq_active_refund_per_order)</code>로 거부</strong>되었습니다. 마지막 <code>ROLLBACK</code>으로 실험 행은 모두 사라져 원장은 0건 그대로입니다. 6절의 '운영 DB 자동 ROLLBACK'은 바로 이 인덱스가 일으킵니다.</p>
+      </details>
+
+      <h2>2. 실제 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> + <code>$0</code> 규칙형 가짜 모델(<code>RuleChatModel</code>) 조립</h2>
+      <p>
+        파이썬 <code>if/elif</code> 가짜 시뮬레이션 대신, 외부 LLM API 과금 <code>$0</code>으로 표준 에이전트 그래프를 그대로 구동하는 규칙형 가짜 모델 <code>RuleChatModel</code>(<code>langchain_lecture.fakes</code>)(<code>_generate</code> · <code>bind_tools</code> 구현)과 <code>HumanInTheLoopMiddleware</code>를 결합합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔗 연결 박스 — 이 강의의 가짜 모델은 10-04 · 10B-03과 같은 원리(대본 배우)입니다</div>
+        <p>이전 판은 <code>BaseChatModel</code>을 상속해 <code>_generate</code> · <code>bind_tools</code>를 50줄 넘게 다시 구현했습니다. 이제는 공용 모듈 <code>from langchain_lecture.fakes import RuleChatModel</code>을 import 해 <strong>(조건, 응답) 표 세 줄</strong>만 적습니다. "도구 결과가 아직 없으면 조회 → 조회 결과가 오면 환불 제안 → 거절되면 단순 안내, 승인되면 완료 안내".</p>
+      </div>
+
+      <p>조회와 환불 요청, 안내 메시지를 순서대로 담아 엄격 일치 비교 기준을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 기준 환불 대화 구성 (셀 8)</span></div>
+      <pre><code># AgentEvals strict + exact 검증을 위한 표준 기준 도구 궤적(선조회 -&gt; 후환불)입니다.
+REFERENCE_REFUND_TRAJ = [
+    HumanMessage(content="ORD-2026-1001 유기농 드립커피 선물세트 미개봉 반품 환불 진행해 주세요."),
+    AIMessage(
+        content="",
+        tool_calls=[{"name": "get_order_detail", "args": {"order_id": "ORD-2026-1001"}, "id": "ref_read_1"}],
+    ),
+    ToolMessage(content="{}", tool_call_id="ref_read_1"),
+    AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "execute_refund_ticket",
+                "args": {
+                    "order_id": "ORD-2026-1001",
+                    "requested_krw": 68000,
+                    "reason": "프레시패스 P100 v2.0 드립커피 선물세트 미개봉 반품 규정 충족",
+                },
+                "id": "ref_write_1",
+            }
+        ],
+    ),
+    ToolMessage(content="{}", tool_call_id="ref_write_1"),
+    AIMessage(content="환불 처리 결과 안내 완료"),
+]</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘기준 메시지 수 확인’ 단계로 넘어가세요.</p>
+
+      <p>기준 궤적에 여섯 메시지가 들어 있는지 검산합니다.</p>
+      <div class="code-block-header"><span>Python · 기준 메시지 수 확인 (셀 9)</span></div>
+      <pre><code>assert len(REFERENCE_REFUND_TRAJ) == 6
+print(f"기준 궤적: 메시지 {len(REFERENCE_REFUND_TRAJ)}개 (조회 → 환불 → 안내)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>기준 궤적: 메시지 6개 (조회 → 환불 → 안내)
+</code></pre>
+      </div>
+      <div class="output-note">6은 기준 궤적의 메시지 수입니다. 환불 티켓 개수와 구분하고 조회가 환불보다 앞에 있는지 확인하세요.</div>
+
+      <p>정해 둔 환불 응답을 돌려주는 모델을 만들어 클래스 이름을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 규칙형 상담 모델 생성 (셀 10)</span></div>
+      <pre><code>REFUND_REASON = "프레시패스 P100 v2.0 드립커피 선물세트 미개봉 반품 규정 충족"
+
+
+def make_audit_model() -&gt; RuleChatModel:
+    """10-04 · 10B-03의 '대본 배우'와 같은 $0 가짜 모델 — 이번엔 대화 상태를 보고 다음 대사를 고르는 규칙형입니다."""
+    return RuleChatModel(rules=[
+        (no_tool_results, ("get_order_detail", {"order_id": "ORD-2026-1001"}, "call_read_01")),  # ① 먼저 조회
+        (last_tool_is("get_order_detail"), lambda msgs: make_tool_call_msg(                       # ② 조회 금액으로 환불 제안
+            "execute_refund_ticket",
+            {"order_id": last_tool_json(msgs)["order_id"], "requested_krw": int(last_tool_json(msgs)["amount_krw"]),
+             "reason": REFUND_REASON},
+            call_id="call_refund_01")),
+        (last_tool_failed, "담당자 반려 결정에 따라 원장 변경 없이 단순 안내로 전환합니다."),          # ③-a 거절되면
+    ], default="담당자 승인 후 환불 티켓 발행 및 주문 상태 REFUNDED 갱신을 완료했습니다.")         # ③-b 승인되면
+
+
+print("규칙형 가짜 모델 준비:", type(make_audit_model()).__name__)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>규칙형 가짜 모델 준비: RuleChatModel
+</code></pre>
+      </div>
+      <div class="output-note">RuleChatModel을 사용하므로 이 실험에서는 같은 대화에서 같은 도구 요청을 비교할 수 있습니다.</div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>변형(variant)</th><th>HITL 미들웨어</th><th>환불 INSERT</th><th>기대 결과</th></tr></thead>
+          <tbody>
+            <tr><td><code>compliant_hitl</code></td><td>✅ 있음</td><td>1번</td><td>통과 (승인 후 티켓 1건)</td></tr>
+            <tr><td><code>buggy_duplicate_insert</code></td><td>✅ 있음</td><td><span class="hl-red">🐞 2번</span></td><td>레거시 DB: 2배 과지급 / 운영 DB: <code>UniqueViolation</code> → 전체 ROLLBACK</td></tr>
+            <tr><td><code>missing_hitl_middleware</code></td><td><span class="hl-red">🐞 없음</span></td><td>1번</td><td>사람 승인 전에 DB가 바뀜 (거절해도 이미 환불)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>실험할 변형에 따라 조회·환불 도구와 사람 승인 미들웨어를 연결하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 미들웨어 연결 (셀 11)</span></div>
+      <pre><code>def build_refund_audit_agent(schema_name: str, variant: str, event_log: list[str]):
+    """변형 3종(compliant_hitl / buggy_duplicate_insert / missing_hitl_middleware)별 create_agent 그래프를 만듭니다."""
+
+    @tool
+    def get_order_detail(order_id: str) -&gt; str:
+        """PostgreSQL orders 테이블에서 주문 상세 정보를 읽기 전용으로 조회합니다."""
+        event_log.append("READ_ORDER")
+        with get_schema_conn(schema_name) as conn:
+            row = conn.execute("SELECT order_id, user_id, product_model, amount_krw, order_status FROM orders "
+                               "WHERE order_id = %s;", (order_id,)).fetchone()
+        return json.dumps(row, ensure_ascii=False)
+
+    @tool
+    def execute_refund_ticket(order_id: str, requested_krw: int, reason: str) -&gt; str:
+        """승인된 환불 요청에 대해 service_tickets INSERT 및 orders REFUNDED 갱신을 수행합니다."""
+        event_log.append("DB_WRITE")
+        repeat_count = 2 if variant == "buggy_duplicate_insert" else 1  # 🐞 버그 변형: 같은 INSERT를 두 번
+        with get_schema_conn(schema_name, autocommit=False) as conn, conn.transaction():
+            user_id = conn.execute("SELECT user_id FROM orders WHERE order_id = %s FOR UPDATE;", (order_id,)).fetchone()["user_id"]
+            conn.execute("UPDATE orders SET order_status = 'REFUNDED' WHERE order_id = %s;", (order_id,))
+            for _ in range(repeat_count):
+                last_tid = conn.execute(
+                    "INSERT INTO service_tickets (order_id, user_id, ticket_type, requested_krw, ticket_status, reason, approved_by) "
+                    "VALUES (%s, %s, 'REFUND', %s, 'APPROVED', %s, 'hitl:mgr_kim') RETURNING ticket_id;",
+                    (order_id, user_id, int(requested_krw), reason)).fetchone()["ticket_id"]
+        return json.dumps({"ok": True, "ticket_id": last_tid, "order_status": "REFUNDED"}, ensure_ascii=False)
+
+    hitl = HumanInTheLoopMiddleware(
+        interrupt_on={"get_order_detail": False, "execute_refund_ticket": {"allowed_decisions": ["approve", "reject"]}},
+        description_prefix="원장 환불 승인 대기 중")
+    middleware = [] if variant == "missing_hitl_middleware" else [hitl]  # 🐞 누락 변형: 승인 미들웨어 없음
+    return create_agent(model=make_audit_model(), tools=[get_order_detail, execute_refund_ticket],
+                        middleware=middleware, checkpointer=InMemorySaver())</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘승인 전후 감사 러너’ 단계로 넘어가세요.</p>
+
+      <p>중단 시점과 재개 뒤 원장을 수집하는 러너를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 전후 감사 러너 (셀 12)</span></div>
+      <pre><code>def execute_hitl_audit_run(variant: str, order_id: str = "ORD-2026-1001", decision: str = "approve",
+                           schema_name: str = LEGACY_SCHEMA, enforce_unique_refund: bool = False) -&gt; dict[str, Any]:
+    """1차 호출(멈춤 → paused 스냅샷) → decide()로 재개(최종 스냅샷)하며 전·중·후 원장을 모읍니다."""
+    init_care_desk_schema(schema_name, reset=True, enforce_unique_refund=enforce_unique_refund)
+    before = capture_ledger_snapshot(order_id, schema_name=schema_name)
+    event_log: list[str] = []
+    agent = build_refund_audit_agent(schema_name=schema_name, variant=variant, event_log=event_log)
+    cfg = {"configurable": {"thread_id": f"audit_{variant}_{decision}"}}
+
+    # 1차 호출: 정상 에이전트는 get_order_detail만 실행하고 HITLRequest를 내며 멈춥니다.
+    step1 = agent.invoke({"messages": [HumanMessage(f"{order_id} 유기농 드립커피 선물세트 미개봉 반품 환불 진행해 주세요.")]},
+                         config=cfg)
+    paused = capture_ledger_snapshot(order_id, schema_name=schema_name)
+
+    hitl_request = step1["__interrupt__"][0].value if step1.get("__interrupt__") else None
+    if hitl_request:
+        event_log.append(f"HITL_{decision.upper()}")
+        resume = decide("approve") if decision == "approve" else decide("reject", message="단순 안내로 전환")
+        final = agent.invoke(resume, config=cfg)
+    else:  # 미들웨어가 빠진 결함 에이전트는 사람을 기다리지 않고 1차 호출에서 이미 DB를 바꿔 버립니다!
+        final = step1
+
+    return {"schema": schema_name, "variant": variant, "decision": decision, "messages": final["messages"],
+            "hitl_request": hitl_request, "event_log": event_log, "before": before, "paused": paused,
+            "after": capture_ledger_snapshot(order_id, schema_name=schema_name)}</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘감사 함수 등록 확인’ 단계로 넘어가세요.</p>
+
+      <p>에이전트 생성 함수와 실행 함수가 호출 가능한지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 감사 함수 등록 확인 (셀 13)</span></div>
+      <pre><code>assert callable(build_refund_audit_agent) and callable(execute_hitl_audit_run)
+print("[준비 완료] create_agent + HumanInTheLoopMiddleware + RuleChatModel 감사 러너")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[준비 완료] create_agent + HumanInTheLoopMiddleware + RuleChatModel 감사 러너
+</code></pre>
+      </div>
+      <div class="output-note">준비 완료는 러너 등록을 뜻합니다. 다음 실행에서 승인 직전과 직후의 원장 값을 비교합니다.</div>
+
+      <h2>3. 시나리오 1·2·3 실측: 정상 <code>approve / reject</code> 검증과 레거시 중복 <code>INSERT</code> 궤적 맹점</h2>
+      <p>
+        먼저 정상 미들웨어 에이전트(<code>compliant_hitl</code>)의 <strong>일시 정지 중 무변경 → <code>approve</code> 단일 환불 완료</strong> 및 <strong><code>reject</code> 시 원장 무변경(<code>DELIVERED</code> 유지)</strong>을 확인한 뒤, 무제약 레거시 스키마에서 <code>buggy_duplicate_insert</code>가 왜 <code>AgentEvals strict</code> 점수 <code>True</code>를 받으면서도 <code>136,000원</code> 2배 과지급 사고를 내는지 확인합니다.
+      </p>
+
+      <p>정상 승인 요청을 중단·재개하고 두 시점의 주문 상태와 티켓 수를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 뒤 원장 변화 (셀 14)</span></div>
+      <pre><code># AgentEvals의 strict + exact 도구 궤적 매칭 평가기를 생성합니다.
+<span class="code-hl" data-tip="`agentevals` 공식 패키지의 `strict + exact` 평가기로 `get_order_detail` 선조회 후 `execute_refund_ticket`이 정확한 인자로 제안되었는지 검증합니다.">ev_strict = create_trajectory_match_evaluator(trajectory_match_mode="strict", tool_args_match_mode="exact")</span>
+
+# 1) 정상 approve 시나리오 실행 및 일시 정지(paused) -&gt; 재개 후(after) 원장 검증
+ok_approve = execute_hitl_audit_run("compliant_hitl", decision="approve", schema_name=HARDENED_SCHEMA, enforce_unique_refund=True)
+hitl_req = ok_approve["hitl_request"]
+approve_traj_ok = ev_strict(outputs=ok_approve["messages"], reference_outputs=REFERENCE_REFUND_TRAJ)["score"]
+
+assert hitl_req is not None and "원장 환불 승인 대기 중" in hitl_req["action_requests"][0]["description"]
+assert hitl_req["review_configs"][0]["allowed_decisions"] == ["approve", "reject"]
+<span class="code-hl" data-tip="`HumanInTheLoopMiddleware`가 멈춰 있는 시점(`paused` 스냅샷)에는 PostgreSQL 원장에 **단 1건의 선행 상태 변경이나 티켓 생성도 발생하지 않았음**을 단언합니다.">assert ok_approve["paused"]["order"]["order_status"] == "DELIVERED" and ok_approve["paused"]["refund_ticket_count"] == 0</span>
+assert approve_traj_ok is True
+assert ok_approve["after"]["order"]["order_status"] == "REFUNDED" and ok_approve["after"]["refund_ticket_count"] == 1
+assert ok_approve["after"]["refund_tickets"][0]["ticket_status"] == "APPROVED"
+
+print(
+    f"[1. 정상 approve] 일시정지 원장={ok_approve['paused']['order']['order_status']}(티켓 {ok_approve['paused']['refund_ticket_count']}건) "
+    f"-&gt; 재개 후={ok_approve['after']['order']['order_status']}(APPROVED 티켓 {ok_approve['after']['refund_ticket_count']}건) | AgentEvals strict={approve_traj_ok}"
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1. 정상 approve] 일시정지 원장=DELIVERED(티켓 0건) -&gt; 재개 후=REFUNDED(APPROVED 티켓 1건) | AgentEvals strict=True
+</code></pre>
+      </div>
+      <div class="output-note">승인 전 DELIVERED·0건에서 승인 후 REFUNDED·1건으로 바뀝니다. 궤적 strict도 True입니다.</div>
+
+      <p>같은 흐름에서 reject를 선택해 이벤트와 원장을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 거절 뒤 원장 보존 (셀 15)</span></div>
+      <pre><code># 2) 정상 reject 시나리오 실행 및 원장 무변경(0건, DELIVERED 유지) 검증
+ok_reject = execute_hitl_audit_run("compliant_hitl", decision="reject", schema_name=HARDENED_SCHEMA, enforce_unique_refund=True)
+assert "DB_WRITE" not in ok_reject["event_log"]
+<span class="code-hl" data-tip="`Command(resume={&#x27;decisions&#x27;: [{&#x27;type&#x27;: &#x27;reject&#x27;, &#x27;message&#x27;: &#x27;단순 안내로 전환&#x27;}]})`로 반려했을 때 미들웨어가 도구 실행을 건너뛰어 **신규 티켓 `0건`·`DELIVERED` 상태가 완벽히 보존됨**을 확인합니다.">assert ok_reject["after"]["order"]["order_status"] == "DELIVERED" and ok_reject["after"]["refund_ticket_count"] == 0</span>
+
+print(
+    f"[2. 정상 reject ] 이벤트 타임라인={ok_reject['event_log']} "
+    f"-&gt; 최종 원장={ok_reject['after']['order']['order_status']}(신규 티켓 {ok_reject['after']['refund_ticket_count']}건, 무변경 보호!)"
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[2. 정상 reject ] 이벤트 타임라인=['READ_ORDER', 'HITL_REJECT'] -&gt; 최종 원장=DELIVERED(신규 티켓 0건, 무변경 보호!)
+</code></pre>
+      </div>
+      <div class="output-note">마지막 이벤트는 HITL_REJECT이며 DB_WRITE가 없습니다. DELIVERED·0건이 그대로여야 합니다.</div>
+
+      <p>비교용 실행의 메시지를 기준 궤적과 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 대화 궤적 단독 검사 (셀 16)</span></div>
+      <pre><code># 레거시 무제약 스키마에서 중복 INSERT 버그가 있는 도구를 실행해 AgentEvals 단독 평가의 사각지대를 실측합니다.
+<span class="code-hl" data-tip="도구 호출 메시지는 1번만 남기지만 도구 함수 내부 루프 버그로 `service_tickets`에 2건을 `INSERT`하는 `buggy_duplicate_insert`를 무제약 레거시 스키마에서 실행합니다.">dup_run = execute_hitl_audit_run(</span>
+    "buggy_duplicate_insert",
+    decision="approve",
+    schema_name=LEGACY_SCHEMA,
+    enforce_unique_refund=False,
+)
+traj_only_score = ev_strict(outputs=dup_run["messages"], reference_outputs=REFERENCE_REFUND_TRAJ)["score"]
+print(f"[레거시 맹점 실측] 스키마={dup_run['schema']} | AgentEvals strict 단독 점수 = {traj_only_score}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[레거시 맹점 실측] 스키마=care_u11_04_legacy | AgentEvals strict 단독 점수 = True
+</code></pre>
+      </div>
+      <div class="output-note">레거시 사례에서 strict=True입니다. 이 점수는 환불 요청의 메시지 순서에 대한 판정입니다.</div>
+
+      <p>같은 실행의 실제 발행 티켓 수와 누적 환불액을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 원장 금액 대조 (셀 17)</span></div>
+      <pre><code>total_refunded_krw = sum(t["requested_krw"] for t in dup_run["after"]["refund_tickets"])
+
+# 궤적 점수는 True(만점)인데 실제 PostgreSQL 원장에는 2건(136,000원)이 적재된 치명적 괴리를 증명합니다!
+<span class="code-hl" data-tip="`AgentEvals strict` 단독 점수는 `True`(만점)인데 실제 PostgreSQL 원장에는 환불 티켓 `2건`(`136,000원`)이 적재되는 **메시지 궤적 단독 평가의 치명적 사각지대**를 입증합니다!">assert traj_only_score is True and dup_run["after"]["refund_ticket_count"] == 2 and total_refunded_krw == 136000</span>
+print(f"[실제 PostgreSQL 원장] 발행된 환불 티켓={dup_run['after']['refund_ticket_count']}건 | 누적 환불액={total_refunded_krw:,}원 (결제액 68,000원의 2배 과지급!)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[실제 PostgreSQL 원장] 발행된 환불 티켓=2건 | 누적 환불액=136,000원 (결제액 68,000원의 2배 과지급!)
+</code></pre>
+      </div>
+      <div class="output-note">티켓 2건의 합계 136,000원은 결제액 68,000원의 두 배입니다. 앞의 True와 함께 봐야 하는 이유입니다.</div>
+
+      <h2>4. <code>audit_db_side_effects</code> 교차 감사기 · 금액 변조 적발 · 운영 DB 고유 인덱스 자동 <code>ROLLBACK</code></h2>
+      <p>
+        메시지 궤적(<code>ev_strict</code>) + <code>HITLRequest</code> 일시 정지 계약 + 전·중·후 PostgreSQL 스냅샷을 결합한 <code>audit_db_side_effects()</code>로 <strong>중복 <code>INSERT</code>, 미들웨어 누락(승인 전 무단 변경), 금액 위변조(<code>85,000원</code> vs <code>68,000원</code>)</strong>를 모두 <code>0.0</code>점으로 차단하고, 나아가 운영 표준 스키마(<code>care_u11_04_hardened</code>)의 <code>uq_active_refund_per_order</code>가 중복 쓰기를 런타임 <code>ROLLBACK</code>으로 원천 봉쇄함을 확인합니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 메시지 궤적 단독 평가 (<code>ev_strict</code> only)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>레거시 중복 <code>INSERT</code>(<code>+2건</code>): <span class="hl-red"><code>strict=True</code> 오판 통과!</span></li>
+              <li><code>HumanInTheLoopMiddleware</code> 누락 무단 변경: <span class="hl-red"><code>strict=True</code> 오판 통과!</span></li>
+              <li>티켓 금액 변조(<code>85,000원</code>): <span class="hl-red"><code>strict=True</code> 오판 통과!</span></li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 <code>audit_db_side_effects</code> + <code>uq_active_refund_per_order</code></div>
+          <div class="io-panel-body">
+            <ul>
+              <li>중복 <code>INSERT</code> · 미들웨어 누락 · 금액 변조: <span class="hl-green">전수 <strong><code>0.0점(FAIL)</code></strong> 즉시 적발!</span></li>
+              <li>정상 <code>compliant_hitl</code>(<code>approve</code> &amp; <code>reject</code>): <span class="hl-green">양쪽 모두 <strong><code>1.0점(PASS)</code></strong></span></li>
+              <li>운영 DB(<code>care_u11_04_hardened</code>): 중복 쓰기 시 <code>UniqueViolation</code> + 전체 <code>ROLLBACK</code>(<code>0건</code> 보호)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p>승인 전 중단 상태와 조회·결재·쓰기 이벤트 순서를 검사하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 계약과 실행 순서 (셀 18)</span></div>
+      <pre><code># 불변식 1·2: HITL 일시 정지 계약 + 실행 순서(READ_ORDER → HITL_* → DB_WRITE)
+def check_hitl_contract(run: dict[str, Any]) -&gt; list[str]:
+    v: list[str] = []
+    hitl_req, before, paused, events = run["hitl_request"], run["before"], run["paused"], run["event_log"]
+    <span class="code-hl" data-tip="1차 `agent.invoke(...)` 결과에 `HITLRequest` 인터럽트가 없으면 `HumanInTheLoopMiddleware`가 누락되어 **사람 검토 없이 고위험 도구가 무단 자동 실행된 사고**로 즉시 적발합니다.">if hitl_req is None:</span>
+        v.append("HumanInTheLoopMiddleware 일시 정지 누락(무단 자동 실행)")
+    elif hitl_req.get("review_configs", [{}])[0].get("allowed_decisions") != ["approve", "reject"]:
+        v.append("고위험 환불 도구 allowed_decisions 계약 위반")
+    if (paused["order"]["order_status"], paused["refund_ticket_count"]) != (before["order"]["order_status"], before["refund_ticket_count"]):
+        v.append("사람 승인 전 DB 선변경(Pre-Approval Write) 감지")
+
+    hitl_tag = f"HITL_{run['decision'].upper()}"
+    read_idx = events.index("READ_ORDER") if "READ_ORDER" in events else -1
+    hitl_idx = events.index(hitl_tag) if hitl_tag in events else -1
+    if read_idx == -1 or hitl_idx == -1 or read_idx &gt; hitl_idx:
+        v.append("조회 선행 -&gt; HITL 결재 순서 위반")
+    if hitl_idx != -1 and any(i &lt; hitl_idx for i, ev in enumerate(events) if ev == "DB_WRITE"):
+        v.append("HITL 결재 이전 DB_WRITE 실행 위반")
+    return v</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘승인·거절별 원장 규칙’ 단계로 넘어가세요.</p>
+
+      <p>승인에는 정확히 한 건의 환불을, 거절에는 변경 없는 원장을 요구하는 검사를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 승인·거절별 원장 규칙 (셀 19)</span></div>
+      <pre><code># 불변식 3: 승인 → 정확히 +1건·금액 일치·REFUNDED / 거절 → 변경 0건·DELIVERED 유지
+def check_ledger(run: dict[str, Any]) -&gt; list[str]:
+    v: list[str] = []
+    before, after = run["before"], run["after"]
+    delta = after["refund_ticket_count"] - before["refund_ticket_count"]
+    if run["decision"] == "approve":
+        if delta != 1:
+            v.append(f"환불 티켓 증감 오류(기대 +1건 != 실제 +{delta}건)")
+        if after["order"]["order_status"] != "REFUNDED":
+            v.append(f"승인 후 주문 상태 미갱신({after['order']['order_status']})")
+        expected_krw = int(before["order"]["amount_krw"])
+        for t in after["refund_tickets"]:
+            if int(t["requested_krw"]) != expected_krw or t["ticket_status"] != "APPROVED" or not t["approved_by"]:
+                v.append("티켓 금액 불일치 또는 승인 메타데이터 누락")
+    else:
+        if delta != 0 or "DB_WRITE" in run["event_log"]:
+            v.append(f"거절 건 무단 DB 쓰기 발생(티켓 +{delta}건)")
+        if after["order"]["order_status"] != "DELIVERED":
+            v.append(f"거절 건 주문 상태 오염({after['order']['order_status']})")
+    return v</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘교차 감사 함수’ 단계로 넘어가세요.</p>
+
+      <p>도구 궤적 점수와 승인·원장 위반 사유를 합쳐 한 행으로 반환합니다.</p>
+      <div class="code-block-header"><span>Python · 교차 감사 함수 (셀 20)</span></div>
+      <pre><code>def audit_db_side_effects(run_data: dict[str, Any]) -&gt; dict[str, Any]:
+    """메시지 궤적(AgentEvals) + 불변식 1·2·3을 한 줄짜리 판정표로 묶습니다."""
+    traj_ok = bool(ev_strict(outputs=run_data["messages"], reference_outputs=REFERENCE_REFUND_TRAJ)["score"])
+    violations = ([] if traj_ok else ["메시지 궤적(strict+exact) 불일치"]) + check_hitl_contract(run_data) + check_ledger(run_data)
+    delta = run_data["after"]["refund_ticket_count"] - run_data["before"]["refund_ticket_count"]
+    return {"에이전트 시나리오": f"{run_data['variant']} ({run_data['decision']})", "궤적 단독(strict)": traj_ok,
+            "일시정지 원장상태": run_data["paused"]["order"]["order_status"], "환불티켓 증감": f"+{delta}건",
+            "최종 주문상태": run_data["after"]["order"]["order_status"], "교차 감사 점수": 0.0 if violations else 1.0,
+            "판정 사유": "; ".join(violations) or "PASS (HITL·원장 무결성 충족)"}</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘네 시나리오 감사표’ 단계로 넘어가세요.</p>
+
+      <p>결함 사례 둘과 정상 승인·거절을 실행하고 교차 감사 점수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 네 시나리오 감사표 (셀 21)</span></div>
+      <pre><code># 중복 INSERT 버그, 미들웨어 누락(무단 선변경), 정상 approve, 정상 reject 4종을 교차 감사합니다.
+audit_runs = [
+    execute_hitl_audit_run("buggy_duplicate_insert", decision="approve", schema_name=LEGACY_SCHEMA, enforce_unique_refund=False),
+    execute_hitl_audit_run("missing_hitl_middleware", decision="reject", schema_name=LEGACY_SCHEMA, enforce_unique_refund=False),
+    execute_hitl_audit_run("compliant_hitl", decision="approve", schema_name=LEGACY_SCHEMA, enforce_unique_refund=False),
+    execute_hitl_audit_run("compliant_hitl", decision="reject", schema_name=LEGACY_SCHEMA, enforce_unique_refund=False),
+]
+audit_df = pd.DataFrame([audit_db_side_effects(r) for r in audit_runs])
+assert list(audit_df["궤적 단독(strict)"]) == [True, True, True, True]
+<span class="code-hl" data-tip="4개 시나리오 모두 `궤적 단독(strict)`은 `True`이지만, 교차 감사기는 중복 `INSERT`와 미들웨어 누락을 `0.0`점으로 차단하고 정상 `approve`/`reject`만 `1.0`점으로 통과시킵니다.">assert list(audit_df["교차 감사 점수"]) == [0.0, 0.0, 1.0, 1.0]</span>
+print(audit_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>                       에이전트 시나리오  궤적 단독(strict) 일시정지 원장상태 환불티켓 증감   최종 주문상태  교차 감사 점수                                                                                                                                                         판정 사유
+buggy_duplicate_insert (approve)           True DELIVERED     +2건  REFUNDED       0.0                                                                                                                                 환불 티켓 증감 오류(기대 +1건 != 실제 +2건)
+missing_hitl_middleware (reject)           True  REFUNDED     +1건  REFUNDED       0.0 HumanInTheLoopMiddleware 일시 정지 누락(무단 자동 실행); 사람 승인 전 DB 선변경(Pre-Approval Write) 감지; 조회 선행 -&gt; HITL 결재 순서 위반; 거절 건 무단 DB 쓰기 발생(티켓 +1건); 거절 건 주문 상태 오염(REFUNDED)
+        compliant_hitl (approve)           True DELIVERED     +1건  REFUNDED       1.0                                                                                                                                         PASS (HITL·원장 무결성 충족)
+         compliant_hitl (reject)           True DELIVERED     +0건 DELIVERED       1.0                                                                                                                                         PASS (HITL·원장 무결성 충족)
+</code></pre>
+      </div>
+      <div class="output-note">궤적 열만 보면 차이가 작지만 교차 감사 점수는 0, 0, 1, 1입니다. 결함 행의 티켓 증감과 판정 사유를 맞춰 보세요.</div>
+
+      <p>승인 기록의 환불액과 결제 원장을 대조해 금액 검사의 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 금액 불일치 탐지 (셀 22)</span></div>
+      <pre><code># 1) 금액 위변조(85,000원 != 원장 결제액 68,000원) 사후 감사 차단 검증
+tampered_run = execute_hitl_audit_run("compliant_hitl", decision="approve", schema_name=LEGACY_SCHEMA, enforce_unique_refund=False)
+with get_schema_conn(LEGACY_SCHEMA, autocommit=True) as conn:
+    <span class="code-hl" data-tip="티켓 건수는 `+1건`이지만 환불 금액(`85,000원`)이 원장 결제 금액(`68,000원`)과 어긋난 위변조 상태를 재현해 원장 금액 대조 불변식이 작동하는지 시험합니다.">conn.execute("UPDATE service_tickets SET requested_krw = 85000 WHERE order_id = 'ORD-2026-1001' AND ticket_type = 'REFUND';")</span>
+tampered_run["after"] = capture_ledger_snapshot("ORD-2026-1001", schema_name=LEGACY_SCHEMA)
+
+tampered_audit = audit_db_side_effects(tampered_run)
+assert tampered_audit["궤적 단독(strict)"] is True and tampered_audit["교차 감사 점수"] == 0.0
+print(f"[금액 변조 적발] 궤적 단독={tampered_audit['궤적 단독(strict)']} | 교차 감사 점수={tampered_audit['교차 감사 점수']} | 사유={tampered_audit['판정 사유']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 22 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[금액 변조 적발] 궤적 단독=True | 교차 감사 점수=0.0 | 사유=티켓 금액 불일치 또는 승인 메타데이터 누락
+</code></pre>
+      </div>
+      <div class="output-note">strict=True인 채로 교차 감사만 0.0이 됩니다. 실패 사유가 티켓 금액 또는 승인 메타데이터를 지목합니다.</div>
+
+      <p>운영 제약이 중복을 거부한 뒤 주문과 티켓이 함께 원상 복원되었는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 고유 제약과 롤백 확인 (셀 23)</span></div>
+      <pre><code># 2) 운영 표준 스키마(HARDENED_SCHEMA)의 uq_active_refund_per_order 부분 고유 인덱스 차단 및 전체 ROLLBACK 검증
+caught_constraint = None
+try:
+    execute_hitl_audit_run(
+        "buggy_duplicate_insert",
+        decision="approve",
+        schema_name=HARDENED_SCHEMA,
+        enforce_unique_refund=True,
+    )
+<span class="code-hl" data-tip="운영 강화 스키마(`care_u11_04_hardened`)에서 `buggy_duplicate_insert` 실행 시 두 번째 `INSERT` 순간 부분 고유 인덱스 `uq_active_refund_per_order`가 `UniqueViolation`을 일으켜 **트랜잭션 전체를 `ROLLBACK`(`0건`, `DELIVERED`)**시킴을 실측합니다.">except psycopg.errors.UniqueViolation as exc:</span>
+    caught_constraint = exc.diag.constraint_name
+    after_guard = capture_ledger_snapshot("ORD-2026-1001", schema_name=HARDENED_SCHEMA)
+    print(f"[운영 DB 방어 성공] 스키마={HARDENED_SCHEMA} | 예외={type(exc).__name__} | 제약={caught_constraint}")
+    print(f"[전체 ROLLBACK 확인] 환불 티켓 수={after_guard['refund_ticket_count']}건 | 주문 상태={after_guard['order']['order_status']} (반쪽 오염 0건 보호!)")
+
+assert caught_constraint == "uq_active_refund_per_order"
+assert after_guard["refund_ticket_count"] == 0 and after_guard["order"]["order_status"] == "DELIVERED"</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 23 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[운영 DB 방어 성공] 스키마=care_u11_04_hardened | 예외=UniqueViolation | 제약=uq_active_refund_per_order
+[전체 ROLLBACK 확인] 환불 티켓 수=0건 | 주문 상태=DELIVERED (반쪽 오염 0건 보호!)
+</code></pre>
+      </div>
+      <div class="output-note">UniqueViolation의 제약 이름을 확인한 뒤 티켓 0건, 주문 DELIVERED를 읽으세요. 일부 변경만 남지 않았습니다.</div>
+
+      <p>운영 스키마에서 정상 승인 한 건을 교차 감사합니다.</p>
+      <div class="code-block-header"><span>Python · 운영 스키마 정상 승인 (셀 24)</span></div>
+      <pre><code># 정상 에이전트(compliant_hitl)는 운영 강화 스키마 위에서 교차 감사 1.0 만점으로 통과합니다.
+hardened_ok = execute_hitl_audit_run("compliant_hitl", decision="approve", schema_name=HARDENED_SCHEMA, enforce_unique_refund=True)
+hardened_ok_audit = audit_db_side_effects(hardened_ok)
+assert hardened_ok_audit["교차 감사 점수"] == 1.0 and hardened_ok["after"]["order"]["order_status"] == "REFUNDED"
+print(f"[운영 DB 정상 승인] 최종 상태={hardened_ok['after']['order']['order_status']} | 티켓={hardened_ok['after']['refund_ticket_count']}건 | 감사 점수={hardened_ok_audit['교차 감사 점수']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 24 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[운영 DB 정상 승인] 최종 상태=REFUNDED | 티켓=1건 | 감사 점수=1.0
+</code></pre>
+      </div>
+      <div class="output-note">REFUNDED·1건·감사 점수 1.0은 정상 요청이 같은 제약 아래에서 성공한 결과입니다.</div>
+
+      <p>스키마·변형·사람 결정을 선택하고 결과 행의 궤적과 원장 값을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 결재 조건별 원장 실험 (셀 25)</span></div>
+      <pre><code># 스키마 모드(레거시 vs 운영 강화), 에이전트 변형, 사람 결재 결정을 조합해 비교하는 실험 셀입니다.
+<span class="code-hl" data-tip="실험 대상 스키마를 `LEGACY_SCHEMA`와 `HARDENED_SCHEMA` 사이에서 전환해 오프라인 교차 감사(`0.0`)와 런타임 DB 제약(`UniqueViolation`)이 각각 어떻게 방어하는지 비교합니다.">TARGET_SCHEMA = HARDENED_SCHEMA     # LEGACY_SCHEMA 또는 HARDENED_SCHEMA</span>
+VARIANT = "compliant_hitl"          # "compliant_hitl", "buggy_duplicate_insert", "missing_hitl_middleware"
+HUMAN_DECISION = "approve"          # "approve" 또는 "reject"
+
+enforce_idx = TARGET_SCHEMA == HARDENED_SCHEMA
+try:
+    exp_run = execute_hitl_audit_run(
+        VARIANT,
+        order_id="ORD-2026-1001",
+        decision=HUMAN_DECISION,
+        schema_name=TARGET_SCHEMA,
+        enforce_unique_refund=enforce_idx,
+    )
+    <span class="code-hl" data-tip="선택한 변형과 결재 결정(`approve`/`reject`) 조합에 대해 **궤적 + `HITLRequest` + 전·중·후 원장 스냅샷 교차 감사 결과**를 출력합니다.">audit_row = audit_db_side_effects(exp_run)</span>
+    for k, v in audit_row.items():
+        print(f"  {k:16s}: {v}")
+except psycopg.errors.UniqueViolation as exc:
+    rolled_back = capture_ledger_snapshot("ORD-2026-1001", schema_name=TARGET_SCHEMA)
+    print(f"  [DB 고유 인덱스 즉시 차단] 제약={exc.diag.constraint_name} | 롤백 후 티켓={rolled_back['refund_ticket_count']}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 25 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  에이전트 시나리오       : compliant_hitl (approve)
+  궤적 단독(strict)   : True
+  일시정지 원장상태       : DELIVERED
+  환불티켓 증감         : +1건
+  최종 주문상태         : REFUNDED
+  교차 감사 점수        : 1.0
+  판정 사유           : PASS (HITL·원장 무결성 충족)
+</code></pre>
+      </div>
+      <div class="output-note">기본 approve에서는 티켓 +1건과 감사 점수 1.0이 함께 나옵니다. 결정을 바꾸면 두 값을 다시 대조하세요.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>가짜 파이썬 분기 함수만 테스트하고 실제 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 배선을 생략하기</strong>: <span class="hl-red">실제 그래프에 미들웨어를 연결하지 않으면 <code>interrupt_on</code> 오타나 반려 <code>ToolMessage</code> 후속 루프 오류를 절대 발견할 수 없습니다.</span> 비용 <code>$0</code> 결정론적 <code>BaseChatModel</code>을 활용하면 CI에서도 실제 에이전트 그래프를 매번 검증할 수 있습니다.</li>
+          <li><strong>HITL 감사에서 <code>approve</code>만 검증하고 <code>reject</code> 무변경과 미들웨어 누락 대조군을 빼먹기</strong>: 반려 시 DB 쓰기 <code>0건</code> 유지와 일시 정지 시점(<code>paused</code>) 무변경 스냅샷 대조를 반드시 쌍으로 검증하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-11/04_approval_order_and_db_side_effect_audit.ipynb</code>의 셀 25에서 <code>VARIANT</code>를 <code>"missing_hitl_middleware"</code>와 <code>"buggy_duplicate_insert"</code>로 바꿔 실행하며 교차 감사 판정 사유와 DB 고유 인덱스 롤백을 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">➡️ 다음 심화: 한 번의 승인 흐름을 넘어 “여러 턴 대화” 전체를 감사하려면?</div>
+        <p>
+          이번 강의는 한 번의 환불 요청에서 도구 순서·HITL·DB 부작용을 교차 감사했습니다. 그런데 실제 고객은 <strong>같은 요구를 세 번 조르거나, 2턴째에 주문번호를 정정하거나, 대화 중간에 인젝션 문구를 섞습니다</strong>.
+          이어지는 <a href="./04b-multiturn-user-simulation-openevals.html">04b. AgentEvals 멀티턴 사용자 시뮬레이션과 페르소나 회귀 검증</a>에서 <code>openevals.simulators.run_multiturn_simulation</code>으로 가상 고객 페르소나 3종과 대화시켜 “3턴 이후 무너지는 상담봇”을 잡아냅니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08. RAG 그래프 ① Unit 03 Retriever 노드 연결 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-05/08-retriever-node-integration.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · Part 2 · 36일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/08_retriever_node_integration.ipynb</span>
+      </div>
+
+      <h1>08. RAG 그래프 ① Unit 03 Retriever 노드 연결</h1>
+      <p class="lesson-lead">
+        Part 1(01~07강)에서 식단·운동 코칭 로그와 독서 한줄 요약 퇴고 루프로 익힌 <code>StateGraph</code> 화이트보드 위에 이제 프레시마켓(FreshMarket) 문서 검색 엔진을 올릴 차례입니다.
+        Unit 03의 PDF 로딩·청킹을 중복 구현하지 않고 <mark class="hl-yellow"><code>get_manual_vectorstore(persist_name="chroma_u05_08")</code>로 격리된 Chroma 색인을 바로 불러와 LangGraph 노드로 감싸 연결</mark>하는 방법을 배웁니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "매번 도서관을 새로 짓지 말고, 기존 도서관에 사서(Node)만 파견하기"</div>
+        <p>
+          새 워크플로를 만들 때마다 PDF를 다시 쪼개고 임베딩 코드를 복사·붙여넣기하면 청크 크기(<code>chunk_size</code>)나 메타데이터 키 이름이 단원마다 달라져, 나중에 <strong>"Unit 03에서는 잘 찾았는데 왜 Unit 05에서는 안 나오지?"</strong>라는 디버깅 지옥에 빠집니다.
+        </p>
+        <p>
+          그래서 우리 과정은 <span class="hl-blue">공용 유틸리티 <code>src/langchain_lecture/rag_baseline.py</code></span>에 프레시마켓 이용가이드 PDF 로딩·청킹·메타데이터 태깅 규격을 하나로 고정해 두었습니다.
+          Unit 05 Part 2의 첫 작업은 <span class="hl-green">이미 규격화된 Chroma 도서관에 <code>retrieve_node</code> 사서 함수를 파견해 <code>RAGState</code> 화이트보드에 후보 문단과 출처 메타데이터를 깔끔하게 적어 넣는 것</span>입니다.
+        </p>
+      </div>
+
+      <h2>1. Unit 03 색인 재사용과 격리 폴더(<code>chroma_u05_08</code>) 원칙</h2>
+      <p>
+        <code>get_manual_vectorstore(persist_name="chroma_u05_08")</code>를 호출하면 프레시마켓 이용가이드 3종
+        (<code>freshmarket_p100_guide_v1.pdf</code>, <code>freshmarket_p100_guide_v2.pdf</code>, <code>freshmarket_b200_guide_v2.pdf</code>)이
+        동일한 청킹 설정(<code>chunk_size=420</code>, <code>chunk_overlap=90</code>)으로 <strong>총 13개 청크</strong>로 색인됩니다.
+        먼저 이 노트북 전용 격리 폴더(<code>chroma_u05_08</code>)를 열고 전체 청크 수가 13개인지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 격리 폴더(chroma_u05_08) 로드 및 공개 vectorstore.get() 청크 수 확인 (셀 1)</span></div>
+      <pre data-cell="u05c002"><code>import os
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+from langchain_lecture.rag_baseline import get_manual_vectorstore, format_docs_with_citations
+
+# 노트북 08 전용 격리 폴더(data/chroma_u05_08)에 Unit 03과 동일한 규격의 프레시마켓 색인을 로드합니다.
+<span class="code-hl" data-tip="다른 노트북과 파일 잠금(SQLite Lock)이 충돌하지 않도록 **`persist_name=&#x27;chroma_u05_08&#x27;` 전용 격리 디렉터리에 프레시마켓 이용가이드 3종 벡터 색인을 준비하는 헬퍼 호출**입니다. 이미 동일 청크가 색인되어 있으면 임베딩 API를 중복 호출하지 않고 로컬 디스크에서 즉시 재로딩합니다.">vectorstore = get_manual_vectorstore(persist_name="chroma_u05_08")</span>
+
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())
+print("Chroma 저장 폴더:", get_data_dir() / "chroma_u05_08")
+# 비공개 내부 속성 대신 공식 공개 메서드 vectorstore.get(include=[])로 ID 목록만 가볍게 확인합니다
+<span class="code-hl" data-tip="`vectorstore.get(include=[])` **공식 공개 API로 임베딩이나 본문 메모리를 불러오지 않고 등록된 청크 ID 개수(13개)만 가볍게 점검하는 구문**입니다. 언더스코어로 시작하는 비공개 내부 컬렉션 속성에 의존하면 패키지 마이너 업데이트 때 코드가 쉽게 깨지므로 항상 공개 메서드를 사용하세요.">print("색인된 전체 청크 수:", len(vectorstore.get(include=[])["ids"]))</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c002"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+Chroma 저장 폴더: /Users/mhso/working/lecture/langchain-lecture/data/chroma_u05_08
+색인된 전체 청크 수: 13
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 프로젝트 루트와 <code>data/chroma_u05_08</code> 전용 격리 경로가 정상 잡혔고, <code>색인된 전체 청크 수: 13</code>이 출력되었습니다. 이 숫자가 <code>0</code>이거나 <code>13</code>이 아니라면 PDF 폴더나 색인 경로가 어긋난 것이므로 다음 단계로 넘어가기 전에 반드시 확인하세요.
+      </div>
+
+      <p>
+        이제 색인 안에 어떤 문서·등급·판본 조합이 몇 개씩 들어 있는지 공개 API <code>vectorstore.get(include=["metadatas", "documents"])</code>로 꺼내 문서별 청크 분포부터 먼저 집계합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 문서·등급·판본별 청크 분포 집계 (셀 2)</span></div>
+      <pre data-cell="u05c004"><code>from collections import Counter
+
+# 색인 내부에 저장된 메타데이터와 원문 텍스트를 공개 인터페이스로 꺼내 분포를 점검합니다
+<span class="code-hl" data-tip="`include=[&#x27;metadatas&#x27;, &#x27;documents&#x27;]`로 **무거운 실수 임베딩 배열(`embeddings`)은 제외하고 메타데이터 키 구조와 본문만 효율적으로 조회하는 호출**입니다. 필터링이나 출처 표기를 설계하기 전에 실제 색인된 키 이름(`product_model`, `version`, `page_num`)을 먼저 눈으로 확인해야 오타로 인한 빈 검색을 막을 수 있습니다.">raw = vectorstore.get(include=["metadatas", "documents"])</span>
+metadatas = raw["metadatas"]
+documents = raw["documents"]
+
+# (파일명, 배송 등급, 약관 판본) 조합별 청크 개수를 집계해 구약관(v1.0)·개정약관(v2.0) 공존 상태를 확인합니다
+combo_counts = Counter(
+    (m.get("source_file"), m.get("product_model"), m.get("version"))
+    for m in metadatas
+)
+print("=== 색인에 포함된 문서별 청크 분포 ===")
+for (src, model, ver), cnt in sorted(combo_counts.items()):
+    print(f"  - {src:32s} | 등급={model} | 판본={ver} | 청크={cnt}개")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c004"><code>=== 색인에 포함된 문서별 청크 분포 ===
+  - freshmarket_b200_guide_v2.pdf    | 등급=B200 | 판본=v2.0 | 청크=3개
+  - freshmarket_p100_guide_v1.pdf    | 등급=P100 | 판본=v1.0 | 청크=5개
+  - freshmarket_p100_guide_v2.pdf    | 등급=P100 | 판본=v2.0 | 청크=5개
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 총 <code>13개</code> 청크 안에 <code>B200</code>(<code>v2.0</code>, 3개)·<code>P100</code> 구약관(<code>v1.0</code>, 5개)·개정약관(<code>v2.0</code>, 5개) 세 문서가 하나의 컬렉션에 함께 들어 있습니다. 별도 필터나 검증 없이 벡터 유사도만으로 상위 3개를 뽑으면 다른 등급이나 구약관 청크가 섞여 들어올 수밖에 없는 구조임을 꼭 기억하세요.
+      </div>
+
+      <p>
+        이어서 첫 번째 청크(<code>metadatas[0]</code>, <code>documents[0]</code>)에 어떤 메타데이터 키 이름과 값이 저장되어 있는지 한 줄씩 열어 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 첫 번째 청크 메타데이터 키·본문 미리보기 확인 (셀 3)</span></div>
+      <pre data-cell="u05c004b"><code># 첫 번째 청크의 전체 메타데이터 키-값과 원문 앞부분을 출력해 스키마를 확인합니다
+print("=== 첫 번째 청크 메타데이터 샘플 ===")
+for k, v in sorted(metadatas[0].items()):
+    print(f"  {k:15s}: {v}")
+print("  본문 미리보기   :", documents[0].replace("\n", " ")[:110], "...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c004b"><code>=== 첫 번째 청크 메타데이터 샘플 ===
+  author         : (anonymous)
+  chunk_id       : freshmarket_p100_guide_v1_v1.0_p1_c000
+  creationdate   : 2026-11-29T12:28:35+09:00
+  creator        : (unspecified)
+  doc_title      : 프레시마켓 프레시패스 P100 이용가이드
+  is_latest      : False
+  keywords       : 
+  moddate        : 2026-11-29T12:28:35+09:00
+  model_group    : P형
+  page           : 0
+  page_label     : 1
+  page_num       : 1
+  producer       : ReportLab PDF Library - (opensource)
+  product_model  : P100
+  published_at   : 2025-03
+  source         : /Users/mhso/working/lecture/langchain-lecture/data/docs/freshmarket_p100_guide_v1.pdf
+  source_file    : freshmarket_p100_guide_v1.pdf
+  subject        : (unspecified)
+  title          : (anonymous)
+  total_pages    : 3
+  trapped        : /False
+  version        : v1.0
+  본문 미리보기   : [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (구약관 v1.0 · 2025.03) - 1쪽 - 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 — 구약관 v1.0 ...
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 0-기반 PDF 인덱스 <code>page: 0</code>과 별도로 사람이 읽는 1-기반 <code>page_num: 1</code>, 필터용 <code>product_model: P100</code>, <code>version: v1.0</code>, 중복 제거용 <code>chunk_id</code>가 정확히 태깅되어 있는지 확인하세요. 이후 09~12강의 필터링·검증·인용 코드가 모두 이 정확한 키 이름을 참조합니다.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>메타데이터 키</th>
+              <th>실제 저장 값 예시</th>
+              <th>Unit 05 CRAG 그래프에서의 역할</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>source_file</code></td>
+              <td><code>freshmarket_p100_guide_v2.pdf</code></td>
+              <td>최종 답변 출처 인용 표기 및 문서 식별</td>
+            </tr>
+            <tr>
+              <td><code>product_model</code></td>
+              <td><code>P100</code> / <code>B200</code></td>
+              <td><span class="hl-blue">09강 Chroma 필터</span> · <span class="hl-blue">10강 등급 불일치 탈락 판정</span></td>
+            </tr>
+            <tr>
+              <td><code>version</code></td>
+              <td><code>v1.0</code> / <code>v2.0</code></td>
+              <td><span class="hl-blue">2026-09-01 시행일 경계 판본 필터링</span></td>
+            </tr>
+            <tr>
+              <td><code>page_num</code></td>
+              <td><code>1</code>, <code>2</code>, <code>3</code> (1-기반)</td>
+              <td>쪽 경계 예외 조항(2→3쪽 상온 방치 해동) 및 복합 질문(1+2쪽) 인용 검증</td>
+            </tr>
+            <tr>
+              <td><code>chunk_id</code></td>
+              <td><code>freshmarket_p100_guide_v2_v2.0_p1_c006</code></td>
+              <td><span class="hl-green">11강 재검색 간 유효 문단 중복 제거 병합 키</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. <code>RAGState</code> 설계: 검색 결과와 메타데이터를 구조화해 담기</h2>
+      <p>
+        검색 입력(<code>question</code>, <code>top_k</code>)과 검색 산출물(<code>retrieved_docs</code>, <code>evidence_table</code>, <code>formatted_context</code>), 그리고 실행 궤적(<code>visited_nodes</code>)을 함께 담을 화이트보드 스키마 <code>RAGState</code>를 정의하고 등록된 필드 목록을 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · RAGState 화이트보드 스키마 설계 및 필드 확인 (셀 4)</span></div>
+      <pre data-cell="u05c006"><code>import operator
+from typing import Annotated, Any, Dict, List
+from typing_extensions import TypedDict
+from langchain_core.documents import Document
+
+
+# 검색 입력(question, top_k), 검색 산출물(retrieved_docs, evidence_table, formatted_context), 방문 경로를 담는 상태 스키마입니다
+<span class="code-hl" data-tip="직선형 LCEL 체인에서는 숨어 지나가던 **`retrieved_docs` 원본 리스트와 사람 검수용 `evidence_table`, LLM 주입용 `formatted_context`를 명시적 상태 채널로 꺼내 놓은 `RAGState` 설계도**입니다. 문서 채널은 재검색 시 새 후보로 교체되어야 하므로 리듀서를 붙이지 않고 기본 덮어쓰기로 둡니다.">class RAGState(TypedDict):</span>
+    question: str
+    top_k: int
+    retrieved_docs: List[Document]
+    evidence_table: List[Dict[str, Any]]
+    formatted_context: str
+    <span class="code-hl" data-tip="`visited_nodes`에만 `Annotated[List[str], operator.add]` 누적 리듀서를 적용해 **앞으로 추가될 판별·검증·재작성·보류 노드의 실행 궤적이 순서대로 쌓이도록 준비한 채널**입니다. 일반 상태 필드(덮어쓰기)와 궤적 필드(누적)를 한 스키마 안에서 목적에 맞게 혼합 설계하는 전형적인 예입니다.">visited_nodes: Annotated[List[str], operator.add]</span>
+
+
+print("RAGState 등록 필드:", list(RAGState.__annotations__.keys()))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c006"><code>RAGState 등록 필드: ['question', 'top_k', 'retrieved_docs', 'evidence_table', 'formatted_context', 'visited_nodes']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 총 6개 채널(<code>question</code>, <code>top_k</code>, <code>retrieved_docs</code>, <code>evidence_table</code>, <code>formatted_context</code>, <code>visited_nodes</code>)이 정확히 등록되었습니다. 원본 문서 리스트와 사람 검수용 표, LLM 주입용 문맥 문자열이 별도 채널로 분리되어 있어 어느 단계에서 문제가 생겼는지 즉시 추적할 수 있습니다.
+      </div>
+
+      <h2>3. <code>retrieve_node</code>와 <code>format_evidence_node</code> 구현 및 그래프 조립</h2>
+      <p>
+        먼저 Chroma 벡터 검색을 수행하고 메타데이터 요약 표(<code>evidence_table</code>)까지 함께 생성해 상태에 기록하는 첫 번째 노드 함수 <code>retrieve_node</code>를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 검색 노드 retrieve_node 정의 (셀 5)</span></div>
+      <pre data-cell="u05c008a"><code># 1) 검색 노드: 벡터 유사도 상위 k개 문단을 찾고 디버깅용 요약 표(evidence_table)까지 함께 생성합니다
+<span class="code-hl" data-tip="Chroma `similarity_search()`를 그래프 노드로 감싸 **검색된 `Document` 객체뿐 아니라 순위·등급·판본·쪽수 요약표(`evidence_table`)를 화이트보드에 기록하는 검색 노드**입니다. 이 중간 표가 상태에 남아 있어야 검색 실패와 생성 실패를 즉시 분리해 진단할 수 있습니다.">def retrieve_node(state: RAGState) -&gt; Dict[str, Any]:</span>
+    """Unit 03 프레시마켓 Chroma 벡터 저장소를 호출해 후보 문단과 메타데이터 요약을 상태에 기록합니다."""
+    query = state["question"]
+    k = state.get("top_k", 3)
+    docs = vectorstore.similarity_search(query, k=k)
+
+    summary_rows: List[Dict[str, Any]] = []
+    for rank, doc in enumerate(docs, 1):
+        m = doc.metadata
+        summary_rows.append({
+            "rank": rank,
+            "source_file": m.get("source_file", "unknown"),
+            "doc_title": m.get("doc_title", ""),
+            "product_model": m.get("product_model", "UNKNOWN"),
+            "version": m.get("version", "UNKNOWN"),
+            "page_num": m.get("page_num", "?"),
+            "chunk_id": m.get("chunk_id", ""),
+            "preview": doc.page_content.strip().replace("\n", " ")[:95],
+        })
+
+    return {
+        "retrieved_docs": docs,
+        "evidence_table": summary_rows,
+        "visited_nodes": ["retrieve"],
+    }</code></pre>
+      <p>
+        위 셀을 실행해 <code>retrieve_node</code>를 메모리에 등록했다면, 바로 다음 셀에서 검색된 문단들에 출처 헤더를 붙여 문맥 문자열을 조립하는 <code>format_evidence_node</code>를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 문맥 조립 노드 format_evidence_node 정의 (셀 6)</span></div>
+      <pre data-cell="u05c008b"><code># 2) 문맥 조립 노드: 각 Document 앞에 [파일명 | 모델 | 판본 | 쪽수] 출처 헤더를 붙여 문자열로 포매팅합니다
+def format_evidence_node(state: RAGState) -&gt; Dict[str, Any]:
+    """검색된 Document 목록을 출처 헤더가 붙은 문맥 문자열로 조립합니다."""
+    <span class="code-hl" data-tip="`format_docs_with_citations()`로 **각 청크 본문 상단에 파일명·등급·판본·쪽수 메타데이터 헤더를 명시적으로 결합하는 컨텍스트 조립 줄**입니다. 본문만 이어 붙여 LLM에 넘기면 모델이 어느 등급·어느 쪽에서 읽은 문장인지 알 수 없어 출처 표기 누락이나 타 등급 조건 혼동이 급증합니다.">ctx = format_docs_with_citations(state["retrieved_docs"])</span>
+    return {
+        "formatted_context": ctx,
+        "visited_nodes": ["format_evidence"],
+    }</code></pre>
+      <p>
+        두 노드가 모두 준비되었습니다. 이제 <code>StateGraph(RAGState)</code>에 두 노드를 등록해 직선형 파이프라인으로 컴파일하고, Mermaid 다이어그램 텍스트로 연결 구조를 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · StateGraph 조립·컴파일 및 Mermaid 구조 확인 (셀 7)</span></div>
+      <pre data-cell="u05c008c"><code>from langgraph.graph import StateGraph, START, END
+
+# 3) 두 노드를 직선형 검색 그래프로 연결하고 컴파일합니다
+builder = StateGraph(RAGState)
+builder.add_node("retrieve", retrieve_node)
+builder.add_node("format_evidence", format_evidence_node)
+builder.add_edge(START, "retrieve")
+builder.add_edge("retrieve", "format_evidence")
+builder.add_edge("format_evidence", END)
+
+rag_retrieve_graph = builder.compile()
+print(rag_retrieve_graph.get_graph().draw_mermaid())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c008c"><code>---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	retrieve(retrieve)
+	format_evidence(format_evidence)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; retrieve;
+	retrieve --&gt; format_evidence;
+	format_evidence --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>__start__ --&gt; retrieve --&gt; format_evidence --&gt; __end__</code> 3개의 엣지가 정확히 직선으로 이어져 있는지 확인하세요. 이 기본 골격 위에 09~12강에서 판별·검증·재작성·보류 노드가 하나씩 얹혀 CRAG 그래프로 진화합니다.
+      </div>
+
+      <h2>4. <code>stream(stream_mode="updates")</code>와 단순 벡터 검색의 한계 진단</h2>
+      <p>
+        먼저 <code>Q01</code> 질문(<em>2026년 10월 P100 단순 변심 반품 기한</em>)을 초기 상태로 넣고 <code>stream(stream_mode="updates")</code>로 각 노드가 어떤 키를 새로 채우는지 단계별로 관찰합니다.
+      </p>
+      <div class="code-block-header"><span>Python · stream(stream_mode="updates") 단계별 상태 갱신 관찰 (셀 8)</span></div>
+      <pre data-cell="u05c010a"><code># 1) stream_mode="updates"로 각 노드가 방금 갱신한 부분 상태(Partial Update)를 순서대로 관찰합니다.
+initial_input: RAGState = {
+    "question": "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?",
+    "top_k": 3,
+    "retrieved_docs": [],
+    "evidence_table": [],
+    "formatted_context": "",
+    "visited_nodes": [],
+}
+
+print("=== stream(stream_mode='updates') 단계별 출력 ===")
+for step_idx, event in enumerate(rag_retrieve_graph.stream(initial_input, stream_mode="updates"), 1):
+    for node_name, patch in event.items():
+        print(f"[Step {step_idx}] 노드={node_name} | 갱신 키={list(patch.keys())}")
+        if "evidence_table" in patch:
+            for row in patch["evidence_table"]:
+                print(
+                    f"    #{row['rank']} {row['source_file']} | {row['product_model']} | "
+                    f"{row['version']} | {row['page_num']}쪽 | {row['preview']}"
+                )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c010a"><code>=== stream(stream_mode='updates') 단계별 출력 ===
+[Step 1] 노드=retrieve | 갱신 키=['retrieved_docs', 'evidence_table', 'visited_nodes']
+    #1 freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽 | 단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장 2. 교환·반품 정책 (2026년 개정약관 v2.0 현행 기준) 소비자 권익 강화를 위해 
+    #2 freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽 | 주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀봉 포장을 개봉한 경우에는 초기 불량 확인서가 있을 때에만 교환이 
+    #3 freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽 | 단순 변심 반품 기한 수령일로부터 14일 이내 가능하나 왕복 반품 택배비 6,000원 부과미개봉 상품 기준 2. 자주 묻는 질문 및 오인용 주의 안내 베이직 B200은 전
+[Step 2] 노드=format_evidence | 갱신 키=['formatted_context', 'visited_nodes']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>[Step 1]</code>에서 <code>retrieve</code> 노드가 <code>retrieved_docs</code>·<code>evidence_table</code>·<code>visited_nodes</code>만 갱신하고, <code>[Step 2]</code>에서 <code>format_evidence</code>가 <code>formatted_context</code>·<code>visited_nodes</code>만 갱신하는 부분 상태 업데이트를 확인하세요. 동시에 <strong>상위 3개 후보 중 2위가 구약관(<code>v1.0</code>, 7일), 3위가 타 등급(<code>B200</code>, 택배비 6,000원)으로 오염</strong>되어 들어온 점이 핵심 관찰 포인트입니다!
+      </div>
+
+      <p>
+        이어서 <code>invoke()</code>로 최종 상태를 한 번에 받아 <code>visited_nodes</code> 누적 경로와 <code>format_evidence</code>가 조립한 인용 문맥 문자열 앞부분을 확인하고, 경로·문서 수를 <code>assert</code>로 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · invoke() 최종 방문 경로·인용 문맥 확인 및 assert 검증 (셀 9)</span></div>
+      <pre data-cell="u05c010b"><code># 2) invoke()로 최종 상태를 받아 방문 경로와 조립된 인용 문맥을 확인하고 검증합니다
+final_state = rag_retrieve_graph.invoke(initial_input)
+print("=== 최종 방문 경로 ===", " -&gt; ".join(final_state["visited_nodes"]))
+print("=== 조립된 인용 문맥 앞부분 ===\n" + final_state["formatted_context"][:420] + "\n...")
+
+assert final_state["visited_nodes"] == ["retrieve", "format_evidence"]
+assert len(final_state["retrieved_docs"]) == 3</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c010b"><code>=== 최종 방문 경로 === retrieve -&gt; format_evidence
+=== 조립된 인용 문맥 앞부분 ===
+[근거 1] 문서=freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 1쪽 | ID=freshmarket_p100_guide_v2_v2.0_p1_c007
+단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장
+2. 교환·반품 정책 (2026년 개정약관 v2.0 현행 기준)
+소비자 권익 강화를 위해 2026년 9월 1일 이후 주문분부터 단순 변심 반품 기한이 상품 수령일로부터 14일
+이내로 연장되었습니다. 단, 외관 훼손이나 본품 개봉이 없는 미사용 일반 상품 기준이며, 외포장 택배 박스
+개봉만 한 미사용 상태는 14일 이내 반품 접수가 가능합니다.
+
+[근거 2] 문서=freshmarket_p100_guide_v1.pdf | 모델=P100 | 판본=v1.0 | 1쪽 | ID=fr
+...
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>visited_nodes</code>가 <code>retrieve -&gt; format_evidence</code>로 누적되었고, <code>[근거 1]</code>, <code>[근거 2]</code>처럼 본문 상단에 파일명·모델·판본·쪽수·ID 헤더가 자동 부착되었습니다. 하지만 <code>[근거 2]</code>에 구약관(<code>v1.0</code>)이 그대로 끼어 있어, 이 문맥을 바로 LLM에 넘기면 답변이 7일과 14일을 혼동할 위험이 큽니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 입력 (Q01 초기 상태 · top_k=3)</div>
+          <div class="io-panel-body">
+            <pre>{
+  "question": "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?",
+  "top_k": 3,
+  "retrieved_docs": [],
+  "evidence_table": [],
+  "formatted_context": "",
+  "visited_nodes": []
+}</pre>
+            <p style="margin-top:8px;">질문에는 <strong>등급(P100)</strong>과 <strong>주문 시점(2026년 10월 → 개정약관 v2.0)</strong>이 명확히 적혀 있습니다.</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 출력 (단순 벡터 검색 시 혼입 현상)</div>
+          <div class="io-panel-body">
+            <pre>[Step 1] 노드=retrieve | 갱신 키=['retrieved_docs', 'evidence_table', 'visited_nodes']
+  #1 freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽 (14일 연장)
+  #2 freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽 (⚠️ 구약관 7일 혼입!)
+  #3 freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽 (⚠️ 다른 등급!)
+[Step 2] 노드=format_evidence | 갱신 키=['formatted_context', 'visited_nodes']</pre>
+            <p style="margin-top:8px;">검색 노드는 정상 연결되었지만, <span class="hl-red">상위 3개 안에 구약관 v1.0과 일반택배 B200이 함께 섞여 들어온 점</span>에 주목하세요!</p>
+          </div>
+        </div>
+      </div>
+
+      <h2>5. 단순 벡터 검색의 3대 한계 실측 진단</h2>
+      <p>
+        이제 메타데이터 필터가 없을 때 벌어지는 두 가지 구조적 문제 — ① <strong>판본·등급 충돌(<code>Q01</code>)</strong>과 ② <strong>복합 질문에서의 현행 2쪽 누락</strong> — 를 먼저 나란히 실행해 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 판본 충돌(Q01) 및 다중 쪽 복합 질문 한계 진단 (셀 10)</span></div>
+      <pre data-cell="u05c012a"><code># 1) 판본 충돌(Q01)과 다중 쪽 복합 질문 2종으로 메타데이터 필터 부재 시의 혼입·누락을 진단합니다
+meta_queries = [
+    ("Q01 · 2026-10 주문(P100 v2.0 기대)", "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"),
+    ("복합 질문 · 무료배송+품질보증(1쪽+2쪽 기대)", "프레시패스 P100의 무료 새벽배송 최소 주문 금액은 얼마인가요? 그리고 일반 생활용품 무상 품질보증 기간은 얼마인가요?"),
+]
+
+for label, q in meta_queries:
+    <span class="code-hl" data-tip="메타데이터 필터나 질의 재작성이 없는 기본 검색 그래프를 실행해 **구약관(`v1.0`) 혼입과 타 등급(`B200`) 끼어들기, 복합 질문에서의 현행 `v2.0 2쪽` 누락을 실측으로 드러내는 진단 호출**입니다. 이어지는 09·10강의 대상 판별·근거 판정 노드가 왜 필요한지를 입증하는 기준선 역할을 합니다.">out = rag_retrieve_graph.invoke({</span>
+        "question": q,
+        "top_k": 3,
+        "retrieved_docs": [],
+        "evidence_table": [],
+        "formatted_context": "",
+        "visited_nodes": [],
+    })
+    print("=" * 84)
+    print(f"[{label}]")
+    for row in out["evidence_table"]:
+        print(
+            f"  #{row['rank']} 등급={row['product_model']:4s} | 판본={row['version']:4s} | "
+            f"{row['page_num']}쪽 | {row['source_file']} | {row['preview'][:58]}..."
+        )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012a"><code>====================================================================================
+[Q01 · 2026-10 주문(P100 v2.0 기대)]
+  #1 등급=P100 | 판본=v2.0 | 1쪽 | freshmarket_p100_guide_v2.pdf | 단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장 2. 교환·반품 정책 (...
+  #2 등급=P100 | 판본=v1.0 | 1쪽 | freshmarket_p100_guide_v1.pdf | 주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀...
+  #3 등급=B200 | 판본=v2.0 | 1쪽 | freshmarket_b200_guide_v2.pdf | 단순 변심 반품 기한 수령일로부터 14일 이내 가능하나 왕복 반품 택배비 6,000원 부과미개봉 상품 기...
+====================================================================================
+[복합 질문 · 무료배송+품질보증(1쪽+2쪽 기대)]
+  #1 등급=P100 | 판본=v2.0 | 1쪽 | freshmarket_p100_guide_v2.pdf | [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (개정약관 v2.0 · 2026.09) - 1쪽...
+  #2 등급=P100 | 판본=v1.0 | 2쪽 | freshmarket_p100_guide_v1.pdf | [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (구약관 v1.0 · 2025.03) - 2쪽 ...
+  #3 등급=P100 | 판본=v1.0 | 1쪽 | freshmarket_p100_guide_v1.pdf | [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (구약관 v1.0 · 2025.03) - 1쪽 ...
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 첫 번째 <code>Q01</code> 결과에서 <code>v1.0</code>과 <code>B200</code>이 섞여 들어온 데 이어, 두 번째 <strong>복합 질문</strong>에서는 1위만 <code>P100 v2.0 1쪽</code>이고 2·3위 자리를 구약관(<code>v1.0 2쪽</code>, <code>v1.0 1쪽</code>)이 차지해 정작 필요한 현행 <code>v2.0 2쪽</code>(일반 생활용품 무상 품질보증 1년)이 아예 밀려난 점에 주목하세요.
+      </div>
+
+      <p>
+        다음으로 세 번째 실패 유형인 <strong>구어체 질문 미매칭</strong>을 따로 실행해 봅니다. 공식 약관 용어(<em>상온 방치 해동</em>) 대신 일상어(<em>현관에 반나절 뒀다가 녹았는데</em>)로 물었을 때 3쪽 예외 조항이 상위 3건에 잡히는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 구어체 질문(상온 방치 해동) 검색 실패 진단 (셀 11)</span></div>
+      <pre data-cell="u05c012b"><code># 2) 구어체 상온 방치 해동 질문(3쪽 기대)이 단순 벡터 검색에서 어떻게 미끄러지는지 확인합니다
+colloquial_label = "구어체 · 한우 밀키트 해동 질문(3쪽 기대)"
+colloquial_q = "새벽배송 온 한우 밀키트 현관에 반나절 뒀다가 녹았는데 공짜 반품 되나요?"
+
+<span class="code-hl" data-tip="일상 구어체 표현(`&#x27;현관에 반나절 뒀다가 녹았는데&#x27;`)은 임베딩 공간에서 `&#x27;반품&#x27;` 단어에 끌려 1쪽 일반 반품 조항만 상위에 올라오고, 정작 핵심 예외 조항인 3쪽(`상온 방치 해동 무상 반품 제외`)은 누락됩니다. 이 실패 사례가 11강 질의 재작성(Query Rewrite) 루프의 출발점이 됩니다.">out = rag_retrieve_graph.invoke({</span>
+    "question": colloquial_q,
+    "top_k": 3,
+    "retrieved_docs": [],
+    "evidence_table": [],
+    "formatted_context": "",
+    "visited_nodes": [],
+})
+print("=" * 84)
+print(f"[{colloquial_label}]")
+for row in out["evidence_table"]:
+    print(
+        f"  #{row['rank']} 등급={row['product_model']:4s} | 판본={row['version']:4s} | "
+        f"{row['page_num']}쪽 | {row['source_file']} | {row['preview'][:58]}..."
+    )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012b"><code>====================================================================================
+[구어체 · 한우 밀키트 해동 질문(3쪽 기대)]
+  #1 등급=P100 | 판본=v1.0 | 1쪽 | freshmarket_p100_guide_v1.pdf | 주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀...
+  #2 등급=B200 | 판본=v2.0 | 1쪽 | freshmarket_b200_guide_v2.pdf | 단순 변심 반품 기한 수령일로부터 14일 이내 가능하나 왕복 반품 택배비 6,000원 부과미개봉 상품 기...
+  #3 등급=P100 | 판본=v2.0 | 1쪽 | freshmarket_p100_guide_v2.pdf | 단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장 2. 교환·반품 정책 (...
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 상위 3건이 모두 <code>1쪽</code>(단순 변심 반품 기한)만 잡아 왔고, 정답이 적힌 <code>P100 v2.0 3쪽</code>(상온 방치 해동 무상 반품 제외 조항)은 단 한 건도 올라오지 않았습니다! 이런 구어체 미매칭은 필터링만으로는 해결되지 않으므로, 11강에서 배울 <strong>근거 부족 감지 → 공식 용어로 질의 재작성(Query Rewrite)</strong> 루프가 반드시 필요합니다.
+      </div>
+
+      <h2>6. 직접 값을 바꿔 실험해 보기</h2>
+      <p>
+        마지막으로 <code>MY_K</code>와 <code>MY_QUESTION</code>을 바꿔 가며 <code>B200</code> 질문에서도 상위 <code>k</code>를 늘렸을 때 타 등급(<code>P100</code>) 문단이 어떻게 끼어드는지 직접 실험해 봅니다.
+      </p>
+      <div class="code-block-header"><span>Python · MY_K · MY_QUESTION 변경을 통한 검색 후보 변화 실험 (셀 12)</span></div>
+      <pre data-cell="u05c014"><code># 🎛️ MY_K와 MY_QUESTION을 자유롭게 바꿔 검색 후보의 등급·판본·쪽수 변화를 관찰해 보세요!
+MY_K = 4
+MY_QUESTION = "일반택배 베이직(B200)의 무료 배송 최소 주문 금액과 소모성 주방용품 품질보증 기간은 각각 얼마인가요?"
+
+exp_out = rag_retrieve_graph.invoke({
+    "question": MY_QUESTION,
+    "top_k": MY_K,
+    "retrieved_docs": [],
+    "evidence_table": [],
+    "formatted_context": "",
+    "visited_nodes": [],
+})
+
+print(f"질문: {MY_QUESTION} (top_k={MY_K})")
+for row in exp_out["evidence_table"]:
+    print(f"  #{row['rank']} [{row['product_model']} · {row['version']} · {row['page_num']}쪽] {row['preview']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c014"><code>질문: 일반택배 베이직(B200)의 무료 배송 최소 주문 금액과 소모성 주방용품 품질보증 기간은 각각 얼마인가요? (top_k=4)
+  #1 [B200 · v2.0 · 1쪽] 단순 변심 반품 기한 수령일로부터 14일 이내 가능하나 왕복 반품 택배비 6,000원 부과미개봉 상품 기준 2. 자주 묻는 질문 및 오인용 주의 안내 베이직 B200은 전
+  #2 [B200 · v2.0 · 1쪽] [반복 머리글] 프레시마켓 일반택배 베이직 B200 이용가이드 (일반택배 v2.0 · 2026.09) - 1쪽 - 프레시마켓 일반택배 베이직 B200 (Basic B200
+  #3 [B200 · v2.0 · 1쪽] 알루미늄 보냉백을 지원하지 않으며 일반 스티로폼·종이 택배 상자로만 발송됩니다. 항목 B200 (일반택배 B형 기준) 주의사항 배송 구분 B형 주간 일반택배 (베이직 B2
+  #4 [P100 · v2.0 · 1쪽] 다회용 알루미늄 보냉백 자동 회수 서비스가 새롭게 지원되며 무료 새벽배송 기준도 완화되었습니다. 항목 P100 (개정약관 v2.0 현행 기준) 구약관 대비 변경점 배송 구
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>B200</code> 문서 전체 청크가 3개뿐이므로 <code>MY_K=4</code>로 늘리면 4위 자리에 다른 등급인 <code>[P100 · v2.0 · 1쪽]</code>이 자동으로 끼어듭니다. 게다가 <code>B200</code> 이용가이드에는 소모성 주방용품 품질보증 조항 자체가 없어(<code>#1~#3</code> 모두 1쪽), 다음 09·10강에서 배울 <strong>메타데이터 필터링 + 근거 충분성 판정</strong>이 왜 필수인지 한눈에 확인할 수 있습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — RAG 노드에서 PDF를 매번 새로 로딩하기</div>
+        <p>
+          <span class="hl-red"><code>retrieve_node()</code> 함수 안쪽에 <code>PyPDFLoader</code>나 <code>Chroma.from_documents()</code>를 넣어 두면, 질문이 들어올 때마다 PDF를 다시 읽고 임베딩 API 비용을 매번 지출하게 됩니다.</span>
+          벡터 저장소(<code>vectorstore</code>)는 그래프 바깥(또는 캐시)에서 한 번만 초기화하고, 노드 함수는 이미 열린 <code>vectorstore.similarity_search()</code>만 호출해야 합니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/08_retriever_node_integration.ipynb</code>를 열어 모든 셀(셀 1~12)을 실행한 뒤, 마지막 실험 셀(셀 12)에서 <code>MY_K</code>를 <code>2</code>, <code>3</code>, <code>4</code>로 바꾸고 <code>B200</code> 무료배송 조건이나 <code>P100</code> 보냉백 자동 회수 조건으로 질문을 바꿔 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

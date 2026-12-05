@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. 체크포인터·스레드 격리와 정적 중단(interrupt_before)·타임 트래블 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-05/07-checkpointer-and-threads.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · 07강</span>
+        <span class="badge badge-time">체크포인터 · 정적 HITL · 타임 트래블 · 4시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/07_checkpointer_and_threads.ipynb</span>
+      </div>
+
+      <h1>07. 체크포인터(<code>InMemorySaver</code>)·스레드 격리와 정적 중단(<code>interrupt_before</code>)·타임 트래블</h1>
+      <p class="lesson-lead">
+        주말 모임·식당 예약 비서를 통해 <mark class="hl-yellow"><code>InMemorySaver</code> 체크포인터와 <code>thread_id</code>로 다중 사용자 대화를 독립 격리</mark>하는 기초부터, 예약·조회 도구 실행 직전에 브레이크를 거는 <span class="hl-blue">1단계 정적 HITL(<code>interrupt_before=["tools"]</code> · <code>stream(None, config)</code>)</span>과 과거 시점부터 다시 달리는 <span class="hl-green">타임 트래블 재실행(Time Travel Replay)</span>까지 한 번에 마스터합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "게임 세이브 파일(<code>Checkpointer</code>)"이 여는 3가지 초능력: 기억 유지 · 일시 정지(HITL) · 타임머신!</div>
+        <p>
+          체크포인터가 없는 기본 LangGraph는 <strong>세이브 기능이 꺼진 오락실 게임</strong>과 같습니다. 한 판(<code>invoke</code>)이 끝나면 화이트보드가 초기화되므로 다음 턴에 "방금 제가 물어본 브런치 식당이 어디였죠?"라고 물어도 기억하지 못합니다.
+        </p>
+        <p>
+          여기에 <span class="hl-blue"><code>compile(checkpointer=InMemorySaver())</code></span>와 유저별 슬롯 번호인 <span class="hl-green"><code>config={"configurable": {"thread_id": "..."}}</code></span>를 붙이면 세 가지 핵심 기능이 동시에 열립니다:
+          ① <strong>멀티턴 기억 &amp; 사용자 격리</strong>, ② 식당 예약금 결제 등 도구 실행 직전에 세이브하고 사람 확인을 기다리는 <strong>일시 중단·재개(<code>interrupt_before</code>)</strong>, ③ 과거 세이브 지점(<code>checkpoint_id</code>)을 골라 다시 달리는 <strong>타임 트래블(Time Travel)</strong>입니다!
+        </p>
+      </div>
+
+      <h2>1. 기억 상실 재현: 왜 기본 <code>compile()</code> 그래프는 Stateless일까요?</h2>
+      <p>
+        먼저 과정 공통 유틸리티로 <code>.env</code>를 로드하고, 실습 중 불필요한 트레이싱 노이즈를 끈 뒤 프로젝트·데이터 경로를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 과정 공통 환경 로드 및 실습 경로 확인 (셀 1)</span></div>
+      <pre data-cell="u0507-code-01"><code># 0) 과정 공통 환경(.env)을 로드하고 추적 노이즈 없이 실습 경로를 확인합니다.
+import os
+from langchain_lecture import load_course_env, get_data_dir
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-01"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 프로젝트 루트와 데이터 폴더 경로가 정상 확인되었습니다. 이제 주말 모임 안내 비서 그래프를 만들어 체크포인터가 없을 때의 기억 상실을 먼저 재현합니다.
+      </div>
+
+      <p>
+        먼저 주말 모임 안내 기준(<code>SYSTEM_POLICY</code>)과 현재 메시지 목록에 시스템 기준을 붙여 <code>ChatOpenAI</code>를 호출하는 단일 노드 <code>assistant_node</code>를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 주말 모임 비서 SYSTEM_POLICY 및 assistant_node 정의 (셀 2)</span></div>
+      <pre data-cell="u0507-code-02"><code># 1) 주말 모임 비서의 시스템 기준(SYSTEM_POLICY)과 단일 어시스턴트 노드를 정의합니다.
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import SystemMessage, HumanMessage
+from langgraph.graph import StateGraph, START, END, MessagesState
+
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+SYSTEM_POLICY = SystemMessage(
+    content=(
+        "당신은 주말 모임 일정·식당 예약 안내 비서입니다. 다음 기준만 바탕으로 친절히 답하세요:\n"
+        "- 성수동 브런치 키친: 주말 브런치 10:30~15:00 운영, 4인 이상 예약 시 1인당 예약금 10,000원\n"
+        "- 여의도 한강 러닝 크루: 일요일 오전 8시 집결, 참가비 무료, 우천 시 실내 트랙 전환\n"
+        "사용자가 이전 답변의 말투나 형식을 정정해 달라고 하면 대화 이력을 참고해 정확히 반영하세요."
+    )
+)
+
+
+# 2) 시스템 안내 기준과 현재 상태의 메시지 목록을 합쳐 모델을 호출하는 단일 어시스턴트 노드입니다.
+def assistant_node(state: MessagesState) -&gt; dict:
+    response = llm.invoke([SYSTEM_POLICY] + state["messages"])
+    return {"messages": [response]}</code></pre>
+      <p>
+        노드를 정의했다면, 이제 <code>checkpointer</code> 없이 기본 <code>builder.compile()</code>만 호출한 <code>stateless_graph</code>에 1턴과 2턴 질문을 연속으로 넣어 기억이 사라지는 현상을 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 체크포인터 없는 기본 compile() 그래프의 2턴 기억 상실 확인 (셀 3)</span></div>
+      <pre data-cell="u0507-code-02b"><code>builder = StateGraph(MessagesState)
+builder.add_node("assistant", assistant_node)
+builder.add_edge(START, "assistant")
+builder.add_edge("assistant", END)
+
+# 3) checkpointer 없이 기본 compile() -&gt; 호출이 끝나면 기억이 즉시 증발합니다!
+<span class="code-hl" data-tip="`checkpointer` 인자 없이 `builder.compile()`만 호출해 **`invoke()` 1회가 끝나는 즉시 내부 화이트보드가 소멸하는 무상태(Stateless) 그래프**를 만드는 줄입니다. `MessagesState`(`add_messages`)를 썼더라도 체크포인터가 없으면 2턴 호출에서 직전 성수동 브런치 질문을 전혀 기억하지 못합니다.">stateless_graph = builder.compile()</span>
+
+# 4) 1턴과 2턴을 연속 호출해도 2턴에서는 1턴의 이름과 물어본 모임 장소를 전혀 기억하지 못합니다.
+r1 = stateless_graph.invoke({"messages": [HumanMessage(content="안녕하세요, 저는 앨리스입니다. 성수동 브런치 키친 4명 예약금 기준을 알려 주세요.")]})
+r2 = stateless_graph.invoke({"messages": [HumanMessage(content="방금 제 이름과 제가 물어본 장소가 어디였나요?")]})
+
+print("=== [Stateless 1턴 응답] ===")
+print(r1["messages"][-1].content)
+print("\n=== [Stateless 2턴 응답 (기억 상실!)] ===")
+print(r2["messages"][-1].content)
+print(f"\n2턴 최종 메시지 수: {len(r2['messages'])}개 (1턴 기록이 전혀 남아 있지 않아요!)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-02b"><code>=== [Stateless 1턴 응답] ===
+안녕하세요, 앨리스님! 성수동 브런치 키친에서 4인 이상 예약 시, 1인당 예약금은 10,000원입니다. 주말 브런치는 10:30부터 15:00까지 운영되고 있으니, 원하시는 시간에 맞춰 예약하시면 됩니다. 추가로 궁금한 점이 있으시면 언제든지 말씀해 주세요!
+
+=== [Stateless 2턴 응답 (기억 상실!)] ===
+죄송하지만, 이전 대화에서 사용자의 이름이나 특정 장소에 대한 정보는 기억하지 못합니다. 성수동 브런치 키친이나 여의도 한강 러닝 크루에 대해 궁금한 점이 있으시면 말씀해 주세요!
+
+2턴 최종 메시지 수: 2개 (1턴 기록이 전혀 남아 있지 않아요!)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>MessagesState</code>(<code>add_messages</code> 포함)를 썼는데도 2턴 최종 메시지 수가 4개가 아니라 <strong><code>2개</code></strong>뿐이며, 1턴에서 말한 이름(앨리스)과 장소(성수동 브런치 키친)를 전혀 기억하지 못합니다. 턴을 넘어 기억을 유지하려면 반드시 체크포인터가 필요합니다.
+      </div>
+
+      <h2>2. <code>InMemorySaver</code> 연결과 두 스레드(<code>thread-alice</code> · <code>thread-bob</code>) 교차 격리</h2>
+      <p>
+        성수동 브런치 키친 예약금을 묻는 앨리스(<code>thread-alice</code>)와 여의도 한강 러닝 크루 일정을 묻는 밥(<code>thread-bob</code>)의 요청을 하나의 그래프에 교차(Interleaved)로 보내 격리가 완벽히 유지되는지 확인합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔗 03-04b <code>RunnableConfig</code> 연결 브리지 — <code>thread_id</code>는 <code>configurable</code> 칸에 들어갑니다</div>
+        <p style="margin-bottom:0;">
+          <code>graph.invoke(입력, config={"configurable": {"thread_id": "thread-alice"}})</code>의 <code>configurable</code>은 <a href="../unit-03/04b-runnable-config-and-runtime-configure.html">03-04b</a>에서 <code>llm_temperature</code> · <code>audience</code> 스위치를 넣었던 <strong>바로 그 사용자 정의 칸</strong>입니다. LangGraph 체크포인터는 이 칸에서 <code>thread_id</code>(어느 세이브 파일인가)와 <code>checkpoint_id</code>(그 파일의 몇 번째 저장 지점인가, 5절 타임 트래블)를 꺼내 읽습니다. 참고로 <code>thread_id</code>를 최상위에 잘못 적어도 LangChain이 모르는 키를 <code>configurable</code>로 옮겨 주긴 하지만, 읽는 사람이 헷갈리지 않도록 <strong>공식 표기대로 <code>configurable</code> 안에 명시</strong>하세요. 반대로 <code>recursion_limit</code>처럼 정해진 최상위 키를 <code>configurable</code> 안에 넣으면 적용되지 않습니다.
+        </p>
+      </div>
+
+      <p>
+        먼저 <code>InMemorySaver()</code>를 연결해 <code>stateful_graph</code>를 컴파일하고, <code>config(thread_id)</code>를 빼먹고 호출했을 때 즉시 <code>ValueError</code>로 방어되는 필수 규칙부터 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · InMemorySaver 연결 및 thread_id 누락 시 ValueError 방어 확인 (셀 4)</span></div>
+      <pre data-cell="u0507-code-03"><code># 1) 인메모리 체크포인터를 연결해 매 슈퍼스텝마다 스레드별 상태 스냅샷을 자동 저장합니다.
+from langgraph.checkpoint.memory import InMemorySaver
+
+memory = InMemorySaver()
+<span class="code-hl" data-tip="`compile(checkpointer=memory)`로 **매 슈퍼스텝 종료 시점의 상태 스냅샷을 `InMemorySaver`에 자동 저장·복원하도록 영속 계층을 활성화하는 구문**입니다. 단, `InMemorySaver`는 프로세스 재시작 시 초기화되는 실습용이며, 운영 환경(Unit 09)에서는 동일 인터페이스의 `PostgresSaver`로 교체합니다.">stateful_graph = builder.compile(checkpointer=memory)</span>
+
+# 2) thread_id 없이 호출하면 체크포인터가 슬롯 번호를 몰라 즉시 ValueError로 방어합니다.
+try:
+    stateful_graph.invoke({"messages": [HumanMessage(content="안녕하세요")]})
+except ValueError as e:
+    print("❌ config(thread_id) 누락 시 차단됨 -&gt; ValueError:", e)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-03"><code>❌ config(thread_id) 누락 시 차단됨 -&gt; ValueError: Checkpointer requires one or more of the following 'configurable' keys: thread_id, checkpoint_ns, checkpoint_id
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 체크포인터가 붙은 그래프는 어느 세이브 슬롯에 읽고 쓸지 알아야 하므로 <code>configurable.thread_id</code>를 생략하면 실행 즉시 <code>ValueError</code>로 차단합니다.
+      </div>
+
+      <p>
+        이제 앨리스 전용 방 번호(<code>thread-alice</code>)를 지정해 1턴 대화(성수동 브런치 키친 4명 예약금 문의)를 시작하고 체크포인터에 첫 기록을 남깁니다.
+      </p>
+      <div class="code-block-header"><span>Python · thread-alice 방 번호 지정 및 1턴 대화 실행 (셀 5)</span></div>
+      <pre data-cell="u0507-code-03b"><code># 3) thread-alice 방 번호를 지정해 1턴 대화를 시작합니다.
+<span class="code-hl" data-tip="체크포인터가 어느 대화방의 기록을 불러오고 저장할지 식별하는 **필수 파티션 키 `configurable.thread_id` 설정 딕셔너리**입니다. 체크포인터가 붙은 그래프에 `config`를 빼먹으면 `ValueError`가 나고, 모든 사용자에게 고정 문자열 `&#x27;default&#x27;`를 공유시키면 타인의 모임 예약 기록이 섞여 유출됩니다.">config_alice = {"configurable": {"thread_id": "thread-alice"}}</span>
+a1 = stateful_graph.invoke(
+    {"messages": [HumanMessage(content="안녕하세요, 저는 앨리스입니다. 성수동 브런치 키친 4명 예약금 기준을 간단히 알려 주세요.")]},
+    config=config_alice,
+)
+print("=== [thread-alice · 1턴 응답] ===")
+print(a1["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-03b"><code>=== [thread-alice · 1턴 응답] ===
+안녕하세요, 앨리스님! 성수동 브런치 키친에서 4인 이상 예약 시, 1인당 예약금은 10,000원입니다. 주말 브런치는 10:30부터 15:00까지 운영됩니다. 추가로 궁금한 점이 있으시면 언제든지 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>thread-alice</code> 슬롯에 앨리스의 1턴 질문과 성수동 브런치 키친 답변이 자동 저장되었습니다. 이제 중간에 다른 사용자를 끼워 넣어도 이 기억이 유지되는지 시험해 봅니다.
+      </div>
+
+      <p>
+        두 번째 사용자 밥(<code>thread-bob</code>)의 여의도 한강 러닝 크루 1턴 질문을 중간에 끼워 넣은 직후, <code>config_alice</code>로 앨리스의 2턴 정정 요청만 보내 1턴 기억(성수동 브런치, 앨리스)이 오염 없이 이어지는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · Bob 1턴 교차 투입 후 thread-alice 2턴 정정 결과 확인 (셀 6)</span></div>
+      <pre data-cell="u0507-code-04"><code># 1) 두 번째 사용자 Bob을 위한 별도의 독립 스레드 키(thread-bob)를 준비하고 1턴 질문을 끼워 넣습니다.
+<span class="code-hl" data-tip="하나의 `stateful_graph`와 `InMemorySaver` 인스턴스를 공유하면서도 **앨리스와 완전히 분리된 밥 전용 상태 공간을 여는 `thread-bob` 설정**입니다. 웹 서버에서 그래프 객체를 싱글톤 1개로 띄워도 `thread_id`만으로 수천 명의 세션이 안전하게 격리됩니다.">config_bob = {"configurable": {"thread_id": "thread-bob"}}</span>
+b1 = stateful_graph.invoke(
+    {"messages": [HumanMessage(content="안녕하세요, 저는 밥(Bob)입니다. 여의도 한강 러닝 크루 집결 시간과 우천 기준을 알려 주세요.")]},
+    config=config_bob,
+)
+
+# 2) Alice 2턴: 새 질문 1개만 넘겨도 thread-alice의 1턴(성수동 브런치, 앨리스) 기억만 정확히 이어받아 정정합니다.
+<span class="code-hl" data-tip="2턴 호출 시 이전 대화 리스트 전체가 아니라 **이번 턴의 신규 `HumanMessage` 단 1개만 넘기는 체크포인터 표준 호출 방식**입니다. 체크포인터가 `thread-alice`의 성수동 브런치 키친 1턴 기억을 복원한 뒤 `add_messages`로 새 정정 요청을 덧붙입니다.">a2 = stateful_graph.invoke(</span>
+    {"messages": [HumanMessage(content="방금 안내를 아주 정중한 모임 초대 공지 문구 1문장으로 고치고, 제 이름(앨리스)을 꼭 불러 주세요.")]},
+    config=config_alice,
+)
+print("=== [thread-alice · 2턴 정정 결과] ===")
+print(a2["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-04"><code>=== [thread-alice · 2턴 정정 결과] ===
+안녕하세요, 앨리스님! 성수동 브런치 키친에서 4인 이상 예약 시 1인당 10,000원의 예약금이 필요하니 참고해 주시기 바랍니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 바로 직전에 밥(Bob)의 한강 러닝 크루 질문이 같은 그래프를 통과했지만, <code>thread-alice</code> 2턴에는 밥의 내용이 한 글자도 섞이지 않고 <strong>앨리스님 · 성수동 브런치 키친 · 10,000원</strong> 기억만 정확히 이어받아 정중한 1문장으로 다듬어졌습니다.
+      </div>
+
+      <p>
+        이어서 <code>config_bob</code>으로 밥의 2턴 정정 요청을 보내, 앨리스의 브런치 기억과 완전히 분리된 채 밥의 한강 러닝 크루 기억만 독립 복원되는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · thread-bob 2턴 정정 결과 확인 (독립 격리 검증) (셀 7)</span></div>
+      <pre data-cell="u0507-code-04b"><code># 3) Bob 2턴: thread-bob의 1턴(한강 러닝, 밥) 기억만 독립적으로 불러와 정정합니다.
+<span class="code-hl" data-tip="앨리스의 2턴 직후 곧바로 `config_bob`으로 호출해 **모임 장소(`여의도 한강 러닝 크루` vs `성수동 브런치 키친`), 이름(`밥` vs `앨리스`), 어조 지시가 단 한 글자도 교차 오염되지 않음을 실증하는 테스트**입니다.">b2 = stateful_graph.invoke(</span>
+    {"messages": [HumanMessage(content="방금 내용을 초등학생도 이해할 수 있게 이모지 2개를 넣어 한 문장으로 고치고, 제 이름(밥)도 넣어 주세요.")]},
+    config=config_bob,
+)
+print("=== [thread-bob · 2턴 정정 결과] ===")
+print(b2["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-04b"><code>=== [thread-bob · 2턴 정정 결과] ===
+안녕하세요, 밥(Bob)님! 여의도 한강 러닝 크루는 일요일 오전 8시에 집결해요🏃‍♂️☔️, 비가 오면 실내에서 해요!
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>thread-bob</code> 2턴 역시 <strong>밥(Bob)님 · 여의도 한강 러닝 크루 · 일요일 오전 8시 · 이모지 2개</strong> 요구를 완벽히 반영했습니다. 싱글톤 그래프 객체 1개와 체크포인터 1개로 여러 사용자의 대화를 독립 격리하는 핵심 원리입니다.
+      </div>
+
+      <h2>3. <code>StateSnapshot</code> 4대 핵심 속성 해부 (<code>get_state</code>)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><code>StateSnapshot</code> 속성</th>
+              <th>자료형 · 예시</th>
+              <th>실무 디버깅 및 HITL에서의 의미</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>snapshot.values</code></strong></td>
+              <td><code>dict</code> (<code>{"messages": [...]}</code>)</td>
+              <td>해당 시점 화이트보드에 저장된 전체 대화 상태 데이터</td>
+            </tr>
+            <tr>
+              <td><strong><code>snapshot.next</code></strong></td>
+              <td><code>tuple[str, ...]</code> (<code>()</code> 또는 <code>("tools",)</code>)</td>
+              <td>다음 실행 대기 노드 튜플 — <strong>빈 튜플 <code>()</code>이면 <code>END</code>까지 완료, <code>('tools',)</code>이면 도구 실행 직전 일시 중단 대기 중!</strong></td>
+            </tr>
+            <tr>
+              <td><strong><code>snapshot.config</code></strong></td>
+              <td><code>dict</code> (<code>checkpoint_id</code> 포함)</td>
+              <td>이 스냅샷 1개를 정확히 가리키는 고유 주소 (그대로 <code>stream(None, snap.config)</code>에 넣으면 타임 트래블 재실행!)</td>
+            </tr>
+            <tr>
+              <td><strong><code>snapshot.metadata</code></strong></td>
+              <td><code>dict</code> (<code>step</code>, <code>source</code>)</td>
+              <td><code>step=-1, source="input"</code>은 최초 입력 직전 빈 출발점, <code>source="loop"</code>는 각 노드 실행 직후 기록된 스텝 번호</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        LLM을 추가 호출하지 않고 <code>stateful_graph.get_state(cfg)</code>만으로 두 스레드의 최신 <code>checkpoint_id</code>·<code>next</code>·누적 메시지 4개를 각각 점검합니다.
+      </p>
+      <div class="code-block-header"><span>Python · get_state()로 스레드별 최신 StateSnapshot 점검 (셀 8)</span></div>
+      <pre data-cell="u0507-code-05"><code># 1) LLM 추가 호출 없이 get_state(cfg)만으로 각 스레드의 최신 StateSnapshot을 점검합니다.
+for label, cfg in [("thread-alice", config_alice), ("thread-bob", config_bob)]:
+    <span class="code-hl" data-tip="LLM 추가 호출 비용 없이 **특정 `thread_id`의 최신 체크포인트(`StateSnapshot`)를 읽어 누적 메시지(`values`), 고유 `checkpoint_id`, 다음 실행 대기 노드(`next`)를 점검하는 조회 API**입니다. 정상 종료(`END`) 상태면 `snapshot.next`는 빈 튜플 `()`입니다.">snapshot = stateful_graph.get_state(cfg)</span>
+    msgs = snapshot.values["messages"]
+    print(f"================ {label} ================")
+    print("최신 checkpoint_id :", snapshot.config["configurable"]["checkpoint_id"])
+    print("다음 대기 노드(next):", snapshot.next)
+    print(f"누적 메시지 수     : {len(msgs)}개")
+    for idx, m in enumerate(msgs, 1):
+        print(f"  {idx}. [{m.type:5s}] {m.content}")
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-05"><code>================ thread-alice ================
+최신 checkpoint_id : 1f1ebd21-22de-61fa-8004-65c56484374c
+다음 대기 노드(next): ()
+누적 메시지 수     : 4개
+  1. [human] 안녕하세요, 저는 앨리스입니다. 성수동 브런치 키친 4명 예약금 기준을 간단히 알려 주세요.
+  2. [ai   ] 안녕하세요, 앨리스님! 성수동 브런치 키친에서 4인 이상 예약 시, 1인당 예약금은 10,000원입니다. 주말 브런치는 10:30부터 15:00까지 운영됩니다. 추가로 궁금한 점이 있으시면 언제든지 말씀해 주세요!
+  3. [human] 방금 안내를 아주 정중한 모임 초대 공지 문구 1문장으로 고치고, 제 이름(앨리스)을 꼭 불러 주세요.
+  4. [ai   ] 안녕하세요, 앨리스님! 성수동 브런치 키친에서 4인 이상 예약 시 1인당 10,000원의 예약금이 필요하니 참고해 주시기 바랍니다.
+
+================ thread-bob ================
+최신 checkpoint_id : 1f1ebd21-2ec9-6d3e-8004-dfebea0e0119
+다음 대기 노드(next): ()
+누적 메시지 수     : 4개
+  1. [human] 안녕하세요, 저는 밥(Bob)입니다. 여의도 한강 러닝 크루 집결 시간과 우천 기준을 알려 주세요.
+  2. [ai   ] 안녕하세요, 밥(Bob)님! 여의도 한강 러닝 크루는 일요일 오전 8시에 집결합니다. 우천 시에는 실내 트랙으로 전환되어 진행됩니다. 추가로 궁금한 점이 있으시면 언제든지 말씀해 주세요!
+  3. [human] 방금 내용을 초등학생도 이해할 수 있게 이모지 2개를 넣어 한 문장으로 고치고, 제 이름(밥)도 넣어 주세요.
+  4. [ai   ] 안녕하세요, 밥(Bob)님! 여의도 한강 러닝 크루는 일요일 오전 8시에 집결해요🏃‍♂️☔️, 비가 오면 실내에서 해요!
+
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 두 스레드 모두 <code>다음 대기 노드(next): ()</code>로 정상 완주된 상태이며, 각각 서로 다른 <code>checkpoint_id</code> 아래 1턴·2턴 대화 총 <strong>4개</strong> 메시지가 섞임 없이 독립 보관되어 있습니다.
+      </div>
+
+      <h2>4. 1단계 정적 HITL 기초: <code>interrupt_before=["tools"]</code> 중단 · 검사 · 재개</h2>
+      <p>
+        자율 에이전트가 식당 예약금 결제(<code>book_restaurant_deposit</code>) 같은 민감한 도구를 실행하기 전에 <strong>사람이 개입해 확인하는 패턴을 Human-in-the-Loop(HITL)</strong>라고 합니다. 가장 기본이 되는 <strong>1단계(Tier 1) 정적 HITL</strong>은 <code>StateGraph</code> + <code>ToolNode</code>를 컴파일할 때 <mark class="hl-yellow"><code>interrupt_before=["tools"]</code></mark>를 지정하는 방식입니다.
+      </p>
+
+      <h3>4-0. 워밍업: 도구도 LLM도 없는 HITL — "멈춤 → 확인·수정 → 재개"만 먼저</h3>
+      <p>
+        도구 호출(<code>@tool</code>)을 보기 전에, 공지 초안 노드(<code>draft_notice</code>)와 발송 노드(<code>send_notice</code>) 2개짜리 순수 파이썬 그래프로 중단·수정·재개 메커니즘부터 손에 익힙니다. 먼저 <code>interrupt_before=["send_notice"]</code>로 발송 직전에 멈추는 <code>notice_app</code>을 컴파일합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 워밍업 ①-1: 발송 직전 멈춤 공지 그래프(notice_app) 컴파일 (셀 9)</span></div>
+      <pre data-cell="d908f8d2"><code># 워밍업 ①-1: LLM·도구 없이 '발송 직전 멈춤' 2-노드 공지 그래프를 조립합니다 (API 호출 0회)
+from typing import TypedDict
+
+
+class NoticeState(TypedDict):
+    draft: str   # 공지 초안
+    sent: bool   # 발송 여부
+
+
+def draft_notice(state: NoticeState) -&gt; dict:
+    return {"draft": "[공지] 토요일 11:30 성수동 브런치 키친 4명 예약 — 예약금 1인 10,000원"}
+
+
+def send_notice(state: NoticeState) -&gt; dict:
+    print("📤 발송:", state["draft"])
+    return {"sent": True}
+
+
+warm_builder = StateGraph(NoticeState)
+warm_builder.add_node("draft_notice", draft_notice)
+warm_builder.add_node("send_notice", send_notice)
+warm_builder.add_edge(START, "draft_notice")
+warm_builder.add_edge("draft_notice", "send_notice")
+warm_builder.add_edge("send_notice", END)
+notice_app = warm_builder.compile(checkpointer=InMemorySaver(), interrupt_before=["send_notice"])  # ← 발송 직전에 멈춤</code></pre>
+      <p>
+        워밍업 그래프를 컴파일했다면, 바로 다음 셀에서 <code>hitl-warmup</code> 스레드로 실행을 걸어 <code>send_notice</code> 실행 직전에 정확히 멈춰 있는지 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 워밍업 ①-2: 실행 후 발송 직전 일시 중단(next=('send_notice',)) 확인 (셀 10)</span></div>
+      <pre data-cell="d908f8d3"><code># 워밍업 ①-2: 실행을 걸면 send_notice 직전에서 멈추므로 sent=False 상태로 대기합니다
+cfg_warm = {"configurable": {"thread_id": "hitl-warmup"}}
+notice_app.invoke({"draft": "", "sent": False}, cfg_warm)
+snap = notice_app.get_state(cfg_warm)
+print("다음 대기 노드:", snap.next, "| 발송 여부:", snap.values["sent"])
+print("현재 초안   :", snap.values["draft"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="d908f8d3"><code>다음 대기 노드: ('send_notice',) | 발송 여부: False
+현재 초안   : [공지] 토요일 11:30 성수동 브런치 키친 4명 예약 — 예약금 1인 10,000원
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>다음 대기 노드: ('send_notice',)</code>, <code>발송 여부: False</code>로 표시되었고 <code>📤 발송:</code>이 출력되지 않았습니다. <code>draft_notice</code>까지만 실행한 뒤 발송 직전에 안전하게 브레이크가 걸린 상태입니다.
+      </div>
+
+      <p>
+        이제 사람이 <code>update_state</code>로 공지 시간을 <code>12:00</code>로 고친 뒤, 입력에 <code>None</code>을 넘겨 중단된 지점부터 이어서 재개(<code>Resume</code>)합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 워밍업 ②: update_state로 초안 수정 → invoke(None) 재개 발송 (셀 11)</span></div>
+      <pre data-cell="259678ee"><code># 워밍업 ②: 사람이 초안을 고친 뒤(update_state) None으로 재개합니다 — 고친 내용이 그대로 발송됩니다
+notice_app.update_state(cfg_warm, {"draft": "[공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명 — 예약금 1인 10,000원"})
+print("수정 후 초안:", notice_app.get_state(cfg_warm).values["draft"])
+
+result = notice_app.invoke(None, cfg_warm)  # 입력 None = '멈춘 곳부터 이어서 실행'
+print("발송 완료   :", result["sent"], "| 다음 대기 노드:", notice_app.get_state(cfg_warm).next)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="259678ee"><code>수정 후 초안: [공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명 — 예약금 1인 10,000원
+📤 발송: [공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명 — 예약금 1인 10,000원
+발송 완료   : True | 다음 대기 노드: ()
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>update_state</code>로 고친 <code>12:00</code> 문구가 그대로 <code>📤 발송</code>되었고, 완료 후 <code>발송 완료 : True</code>와 <code>다음 대기 노드: ()</code>로 깔끔하게 종료되었습니다. 아래 도구 기반 HITL도 동작 원리는 100% 똑같습니다.
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🖥️ Streamlit으로 직접 눌러 보기 — <code>apps/unit-05/00_hitl_time_travel_demo.py</code></div>
+        <p>같은 공지 그래프를 버튼으로 조작합니다: <strong>[⏸️ 실행 후 멈춤 확인]</strong> → <strong>[✏️ 상태(State) 수정]</strong> → <strong>[▶️ 이어서 실행 (Resume)]</strong>, 그리고 체크포인트 이력 목록에서 <strong>⏪ 여기서 다시 실행</strong>(타임 트래블)까지. LLM·API 키 없이 동작합니다.</p>
+        <div class="code-block-header"><span>Terminal · Streamlit HITL · 타임 트래블 데모 실행</span></div>
+        <pre><code>uv run streamlit run apps/unit-05/00_hitl_time_travel_demo.py</code></pre>
+      </div>
+
+      <h3>4-1. 도구 2개 정의 + <code>tools_condition</code> 속 들여다보기</h3>
+      <p>
+        이제 도구 호출 버전으로 확장합니다. 먼저 외부 부작용이 없는 읽기 전용(Read) 도구 <code>check_calendar_weather</code>와 실행 기록 리스트(<code>TOOL_EXECUTION_LOG</code>)를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 읽기 전용(Read) 일정·날씨 조회 도구(check_calendar_weather) 정의 (셀 12)</span></div>
+      <pre data-cell="811807e3"><code># 1) 외부 API나 DB 없이 순수 파이썬으로 동작하는 일정·날씨 조회(Read) 도구를 먼저 정의합니다.
+from typing import Literal
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolNode, tools_condition
+
+TOOL_EXECUTION_LOG: list[str] = []
+
+
+@tool
+def check_calendar_weather(day_of_week: Literal["토요일", "일요일"]) -&gt; str:
+    """지정한 요일('토요일' 또는 '일요일')의 캘린더 빈 시간대와 날씨 예보를 조회합니다."""
+    TOOL_EXECUTION_LOG.append(f"check_calendar_weather({day_of_week})")
+    schedules = {
+        "토요일": "토요일 일정: 11:30~15:00 비어 있음 | 날씨: 맑음(기온 18도, 야외 브런치 적합)",
+        "일요일": "일요일 일정: 오전 08:00 러닝 후 오후 비어 있음 | 날씨: 흐리고 오후 약한 비 예보",
+    }
+    return schedules.get(day_of_week, "등록된 주말 일정 정보가 없습니다.")</code></pre>
+      <p>
+        이어서 실제 결제 부작용이 있는 고위험 쓰기(Write) 도구 <code>book_restaurant_deposit</code>을 정의하고, 두 도구를 <code>llm.bind_tools(hitl_tools)</code>로 모델에 연결합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 고위험 쓰기(Write) 예약금 결제 도구 정의 및 bind_tools 연결 (셀 13)</span></div>
+      <pre data-cell="811807e4"><code># 2) 식당 예약금 결제(Write) 도구를 정의하고 두 도구를 모델에 바인딩합니다.
+@tool
+def book_restaurant_deposit(host_name: str, party_size: int) -&gt; str:
+    """예약자 성함과 인원수로 성수동 브런치 키친 예약금(1인 10,000원)을 결제하고 좌석을 확정합니다."""
+    total_deposit = party_size * 10000
+    TOOL_EXECUTION_LOG.append(f"book_restaurant_deposit({host_name}, {party_size}명, {total_deposit}원)")
+    return f"[예약금 결제 완료] {host_name}님 외 {party_size - 1}명(총 {party_size}명) 예약금 {total_deposit:,}원이 결제되었습니다."
+
+
+hitl_tools = [check_calendar_weather, book_restaurant_deposit]
+llm_with_tools = llm.bind_tools(hitl_tools)</code></pre>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔀 <code>tools_condition</code>은 5줄짜리 라우터입니다</div>
+        <p>04강에서 "조건부 간선에는 경로표를 꼭 적자"고 배웠죠. <code>tools_condition</code>은 LangGraph가 미리 만들어 둔 라우터일 뿐이고, 하는 일은 아래 <code>my_tools_condition</code>과 같습니다: <strong>마지막 AI 메시지에 도구 요청서(<code>tool_calls</code>)가 있으면 <code>"tools"</code>, 없으면 <code>END</code></strong>. 그래서 다음 셀에서는 경로표 <code>{"tools": "tools", END: END}</code>를 명시합니다. 도구 호출 자체의 원리는 Unit 07-01에서 자세히 다룹니다.</p>
+      </div>
+
+      <p>
+        먼저 <code>tools_condition</code>과 똑같이 동작하는 5줄짜리 <code>my_tools_condition</code>을 직접 작성해, 도구 요청이 있는 메시지와 일반 응답 메시지 각각에서 어떤 분기 키가 나오는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · tools_condition 원리 5줄 구현(my_tools_condition) 동작 확인 (셀 14)</span></div>
+      <pre data-cell="2ba911e6"><code>from langchain_core.messages import AIMessage
+
+
+# tools_condition의 속을 직접 쓰면 이 5줄입니다 (비교용)
+def my_tools_condition(state: MessagesState) -&gt; str:
+    last = state["messages"][-1]
+    return "tools" if getattr(last, "tool_calls", None) else END
+
+
+print(my_tools_condition({"messages": [AIMessage(content="", tool_calls=[{"name": "check_calendar_weather", "args": {}, "id": "c1"}])]}))
+print(my_tools_condition({"messages": [AIMessage(content="토요일은 맑아요!")]}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="2ba911e6"><code>tools
+__end__
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>tool_calls</code>가 비어 있지 않은 첫 번째 메시지는 <code>tools</code>로, 일반 텍스트 답변인 두 번째 메시지는 <code>__end__</code>로 분기 키가 반환되었습니다. <code>tools_condition</code>은 내부적으로 바로 이 판정을 수행합니다.
+      </div>
+
+      <p>
+        이제 <code>chatbot</code> 노드와 <code>ToolNode</code>를 순환 연결하고, <code>interrupt_before=["tools"]</code>로 도구 실행 직전에 멈추는 <code>hitl_graph</code>를 컴파일합니다.
+      </p>
+      <div class="code-block-header"><span>Python · chatbot + ToolNode + interrupt_before=['tools'] 그래프 컴파일 (셀 15)</span></div>
+      <pre data-cell="2ba911e7"><code># chatbot 노드(도구 요청 판단) + ToolNode(실제 실행)를 연결하고, 도구 실행 직전에 멈추도록 컴파일합니다
+def chatbot_node(state: MessagesState) -&gt; dict:
+    return {"messages": [llm_with_tools.invoke(state["messages"])]}
+
+
+hitl_builder = StateGraph(MessagesState)
+hitl_builder.add_node("chatbot", chatbot_node)
+hitl_builder.add_node("tools", ToolNode(tools=hitl_tools))
+hitl_builder.add_edge(START, "chatbot")
+hitl_builder.add_conditional_edges("chatbot", tools_condition, {"tools": "tools", END: END})  # 경로표 명시
+hitl_builder.add_edge("tools", "chatbot")
+hitl_graph = hitl_builder.compile(checkpointer=InMemorySaver(), interrupt_before=["tools"])</code></pre>
+      <p>
+        정적 HITL 그래프 컴파일이 끝났다면, 바로 다음 셀에서 안전한 일정·날씨 조회 질문을 보내 <code>tools</code> 노드 앞에서 멈춘 스냅샷과 대기 중인 도구 호출 요청서를 검사합니다.
+      </p>
+
+      <h3>4-2. 도구 실행 직전 멈춤 → 대기 중인 요청서 검사 → <code>stream(None)</code> 재개</h3>
+      <div class="code-block-header"><span>Python · [1단계] interrupt_before=['tools'] 일시 중단 스냅샷 및 요청서 검사 (셀 16)</span></div>
+      <pre data-cell="u0507-code-06"><code>from langchain_lecture import soft_check
+
+# 안전한 일정·날씨 조회 질문을 보냈는데도 tools 노드 직전에서 멈추는지 확인합니다
+TOOL_EXECUTION_LOG.clear()
+config_hitl = {"configurable": {"thread_id": "thread-hitl-tier1"}}
+for event in hitl_graph.stream(
+    {"messages": [HumanMessage(content="이번 주 토요일 캘린더 빈 시간대와 날씨 예보를 도구로 조회해서 알려 주세요.")]},
+    config_hitl, stream_mode="values",
+):
+    pass
+
+<span class="code-hl" data-tip="일시 중단 직후 `get_state(config)`로 스냅샷을 조회하면 `paused_snapshot.next == (&#x27;tools&#x27;,)`로 멈춘 위치를 확인할 수 있고, 마지막 `AIMessage.tool_calls`에서 **아직 실행되지 않은 대기 도구 이름과 인자**를 사람에게 미리 보여 줄 수 있습니다.">paused_snapshot = hitl_graph.get_state(config_hitl)</span>
+pending_ai_msg = paused_snapshot.values["messages"][-1]
+print("[1단계 · interrupt_before 일시 중단 상태 점검]")
+print("  - 다음 실행 대기 노드(snapshot.next):", paused_snapshot.next)
+print("  - 중단 중 실제 도구 실행 횟수        :", len(TOOL_EXECUTION_LOG))
+for tc in pending_ai_msg.tool_calls:
+    print(f"  - 대기 중인 도구 호출: name={tc['name']} | args={tc['args']}")
+# 모델이 도구를 부를지는 LLM이 정하므로(비결정) assert 대신 soft_check로 확인합니다
+soft_check(paused_snapshot.next == ("tools",) and len(TOOL_EXECUTION_LOG) == 0, "도구 실행 직전에 멈춤", label="중단")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-06"><code>[1단계 · interrupt_before 일시 중단 상태 점검]
+  - 다음 실행 대기 노드(snapshot.next): ('tools',)
+  - 중단 중 실제 도구 실행 횟수        : 0
+  - 대기 중인 도구 호출: name=check_calendar_weather | args={'day_of_week': '토요일'}
+✅ [통과] 중단: 도구 실행 직전에 멈춤
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>snapshot.next == ('tools',)</code>에서 정확히 멈췄고 <code>중단 중 실제 도구 실행 횟수 : 0</code>입니다. 사람이 승인하기 전에 <code>pending_ai_msg.tool_calls</code>로 어떤 도구(<code>check_calendar_weather</code>)에 어떤 인자(<code>{'day_of_week': '토요일'}</code>)가 넘어갈지 미리 확인할 수 있습니다.
+      </div>
+
+      <p>
+        사람이 대기 중인 도구 호출을 확인·승인했다면, 이제 입력 자리에 <code>None</code>을 넘겨 <code>stream(None, config_hitl)</code>으로 멈춘 지점부터 이어서 재개(Resume)하고 완료 상태를 점검합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [2단계] stream(None, config) 재개 → 도구 1회 실행 및 종료 확인 (셀 17)</span></div>
+      <pre data-cell="76d7d565"><code># 입력값으로 None을 넘겨 중단된 지점('tools' 노드)부터 이어서 재개(Resume)합니다!
+for event in hitl_graph.stream(None, config_hitl, stream_mode="values"):
+    resumed_last_msg = event["messages"][-1]
+
+final_snapshot = hitl_graph.get_state(config_hitl)
+print("[2단계 · stream(None, config) 재개 완료 후 점검]")
+print("  - 완료 후 대기 노드(snapshot.next):", final_snapshot.next)
+print("  - 재개 후 누적 도구 실행 기록     :", TOOL_EXECUTION_LOG)
+print("  - 최종 안내 응답                  :", resumed_last_msg.content)
+soft_check(final_snapshot.next == () and len(TOOL_EXECUTION_LOG) == 1, "재개 후 도구 1회 실행 · END 도착", label="재개")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="76d7d565"><code>[2단계 · stream(None, config) 재개 완료 후 점검]
+  - 완료 후 대기 노드(snapshot.next): ()
+  - 재개 후 누적 도구 실행 기록     : ['check_calendar_weather(토요일)']
+  - 최종 안내 응답                  : 이번 주 토요일의 캘린더 빈 시간대는 11:30부터 15:00까지입니다. 날씨는 맑고 기온은 18도이며, 야외 브런치에 적합한 날씨입니다.
+✅ [통과] 재개: 재개 후 도구 1회 실행 · END 도착
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>None</code>으로 재개하자 대기 중이던 <code>check_calendar_weather(토요일)</code>가 1회 실행된 뒤 다시 <code>chatbot</code> 노드로 돌아가 최종 날씨·일정 안내를 완성하고 <code>snapshot.next == ()</code>로 종료되었습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 1단계 · <code>interrupt_before=["tools"]</code> 일시 중단 직후</div>
+          <div class="io-panel-body">
+            <pre>snapshot.next        : ('tools',)
+중단 중 도구 실행 횟수 : 0회
+대기 중인 tool_calls  : check_calendar_weather(day_of_week='토요일')</pre>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 2단계 · <code>stream(None, config)</code> 재개 완료 직후</div>
+          <div class="io-panel-body">
+            <pre>snapshot.next        : ()
+재개 후 누적 실행 기록 : ['check_calendar_weather(토요일)']
+최종 응답: 11:30~15:00 비어 있음 · 맑음 18도(야외 브런치 적합)</pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🧱 왜 <code>interrupt_before=["tools"]</code> 정적 중단점은 실무 프로덕션에서 한계에 부딪힐까요? (후반부 Unit 07-13 진화 동기!)</div>
+        <p>
+          방금 실험 결과를 자세히 보세요! 사용자가 요청한 작업은 결제 부작용이 전혀 없는 <strong>안전한 단순 캘린더·날씨 조회(<code>check_calendar_weather</code>)</strong>였는데도 <code>"tools"</code> 노드 전체에 정적 브레이크가 걸려 있어 실행이 멈춰 버렸습니다. 프로덕션 서비스에서 이 방식을 그대로 쓰면 세 가지 벽에 부딪힙니다:
+        </p>
+        <ol>
+          <li><strong>읽기(Read)와 쓰기(Write) 구분 불가</strong>: 부작용 없는 일정·날씨 조회는 즉시 통과시키고 예약금 결제(<code>book_restaurant_deposit</code>) 같은 고위험 도구에서만 멈추는 선택적 제어가 불가능합니다.</li>
+          <li><strong>개별 도구·인자 조건부 정책 불가</strong>: 한 턴에 여러 도구가 동시에 호출될 때 하나는 승인(<code>approve</code>)하고 다른 하나는 인원수를 수정해 실행(<code>edit</code>)하거나 반려(<code>reject</code>)하는 세밀한 결정을 선언할 수 없습니다.</li>
+          <li><strong>우리 과정의 3단계 HITL 진화 로드맵</strong>: 그래서 이번 <strong><code>Unit 05-07</code>(Tier 1)</strong>에서는 체크포인터 기반 중단·재개·타임 트래블의 바닥 원리를 익히고, 후반부 <strong><code>Unit 07-13</code>(Tier 2)</strong>에서 도구·인자별 4대 결정을 제어하는 표준 <strong><code>HumanInTheLoopMiddleware</code></strong>로, 나아가 <strong><code>Unit 10B-03</code>(Tier 3)</strong>에서 상위 하네스 <strong><code>create_deep_agent(interrupt_on=...)</code></strong>로 확장합니다!</li>
+        </ol>
+      </div>
+
+      <h3>4-3. 거절(reject) 경로: 승인만 있는 HITL은 반쪽입니다</h3>
+      <p>
+        사람이 <strong>"결제하지 마세요"</strong>라고 거절하면, 도구를 실행하는 대신 <code>update_state(..., as_node="tools")</code>로 <strong>"도구 노드가 이미 실행된 것처럼" 거절 결과(<code>ToolMessage</code>)를 끼워 넣고</strong> 재개합니다. 먼저 거절 대상 ID를 꺼내는 헬퍼(<code>pending_deposit_id</code>)와 결제 실행 횟수 집계 헬퍼(<code>payment_count</code>)를 정의하고, 요청 전 빈 스레드에는 대기 호출이 없음을 대조 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 거절 경로 ①: 대기 결제 ID·결제 횟수 헬퍼 정의 및 요청 전 대조 확인 (셀 18)</span></div>
+      <pre data-cell="98d6c64e"><code>from uuid import uuid4
+from langchain_core.messages import ToolMessage
+
+def pending_deposit_id(snapshot):
+    if snapshot.next != ("tools",):
+        return None
+    calls = getattr(snapshot.values["messages"][-1], "tool_calls", [])
+    if len(calls) == 1 and calls[0]["name"] == "book_restaurant_deposit":
+        return calls[0]["id"]
+    return None  # 이 예제는 단일 결제 요청만 처리합니다.
+
+def payment_count():
+    return sum(log.startswith("book_restaurant_deposit(") for log in TOOL_EXECUTION_LOG)
+
+cfg_reject = {"configurable": {"thread_id": f"reject-{uuid4()}"}}
+empty_id = pending_deposit_id(hitl_graph.get_state(cfg_reject))
+soft_check(empty_id is None, "대기 호출이 없어 거절을 적용하지 않음", label="요청 전 대조")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="98d6c64e"><code>✅ [통과] 요청 전 대조: 대기 호출이 없어 거절을 적용하지 않음
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 새 스레드(<code>reject-...</code>)에서는 아직 대기 중인 결제 요청이 없으므로 <code>pending_deposit_id</code>가 <code>None</code>을 반환하며 사전 대조를 통과했습니다.
+      </div>
+
+      <p>
+        이제 예약금 결제 요청을 실행해 <code>interrupt_before=["tools"]</code>에서 멈추게 한 뒤, 실제 결제 도구로 넘어가기 직전에 대기 중인 단일 결제 호출 ID(<code>pending_id</code>)를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 거절 경로 ②: 결제 요청 중단 후 대기 중인 단일 호출 ID 확인 (셀 19)</span></div>
+      <pre data-cell="98d6c64f"><code>before_count = payment_count()
+request = HumanMessage(content="예약자 김민지 이름으로 4명 성수동 브런치 키친 예약금 결제를 도구로 진행해 주세요.")
+hitl_graph.invoke({"messages": [request]}, cfg_reject)
+pending_id = pending_deposit_id(hitl_graph.get_state(cfg_reject))
+print("대기 중인 단일 결제 호출 ID:", pending_id)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="98d6c64f"><code>대기 중인 단일 결제 호출 ID: call_RCJUt9GpDMUgGWqtiLqIxbny
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 모델이 <code>book_restaurant_deposit</code> 도구 호출을 요청했지만 실행 직전에 멈추며 고유 호출 ID(<code>call_RCJUt9GpDMUgGWqtiLqIxbny</code>)가 잡혔습니다. 거절할 때는 바로 이 ID와 정확히 일치하는 <code>ToolMessage</code>를 만들어 넣어야 합니다.
+      </div>
+
+      <p>
+        이제 <code>ToolMessage(content=reason, tool_call_id=pending_id)</code>를 <code>as_node="tools"</code>로 상태에 주입하고 <code>invoke(None, cfg_reject)</code>로 재개해, 실제 결제 실행 증가량이 <code>0</code>인 채로 거절 안내가 마무리되는지 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 거절 경로 ③: 거절 ToolMessage를 as_node='tools'로 주입 후 재개 검증 (셀 20)</span></div>
+      <pre data-cell="98d6c650"><code>if pending_id is None:
+    soft_check(False, "단일 결제 요청이 대기하지 않아 거절을 검증할 수 없음", label="거절")
+else:
+    reason = "사용자가 예약금 결제를 거절했습니다. 결제하지 마세요."
+    <span class="code-hl" data-tip="대기 중이던 요청과 같은 ID를 기록해야 거절 대상을 확인할 수 있습니다.">rejection = ToolMessage(content=reason, tool_call_id=pending_id)</span>
+    hitl_graph.update_state(cfg_reject, {"messages": [rejection]}, as_node="tools")
+    hitl_graph.invoke(None, cfg_reject)
+    final = hitl_graph.get_state(cfg_reject)
+    rejection_ids = [m.tool_call_id for m in final.values["messages"]
+                     if isinstance(m, ToolMessage) and m.content == reason]
+    delta = payment_count() - before_count
+    print("저장된 거절 호출 ID:", rejection_ids)
+    print("이번 시도의 결제 실행 증가량:", delta)
+    print("최종 응답:", final.values["messages"][-1].content)
+    soft_check(rejection_ids == [pending_id] and delta == 0 and not final.next,
+               "동일 호출 ID 거절 기록 · 결제 실행 증가량 0 · 종료", label="거절")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="98d6c650"><code>저장된 거절 호출 ID: ['call_RCJUt9GpDMUgGWqtiLqIxbny']
+이번 시도의 결제 실행 증가량: 0
+최종 응답: 예약금 결제가 거절되었습니다. 다른 도움이 필요하시면 말씀해 주세요!
+✅ [통과] 거절: 동일 호출 ID 거절 기록 · 결제 실행 증가량 0 · 종료
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 셀 19의 대기 호출 ID와 체크포인트에 저장된 거절 ID(<code>['call_RCJUt9GpDMUgGWqtiLqIxbny']</code>)가 정확히 일치하고, <strong>결제 실행 증가량이 <code>0</code></strong>인 채로 모델이 거절 안내를 마치고 종료(<code>not final.next</code>)되었습니다. 스레드가 멈춘 채 방치되지 않는 안전한 거절 패턴입니다.
+      </div>
+
+      <h2>5. 진짜 타임 트래블(Time Travel Replay): 과거 <code>checkpoint_id</code>부터 다시 실행하기</h2>
+      <p>
+        <code>get_state_history(config)</code>로 저장된 체크포인트 목록을 최신순(역순)으로 조회한 뒤, 원하는 과거 시점 스냅샷(<code>to_replay</code>)을 골라 <mark class="hl-yellow"><code>hitl_graph.stream(None, to_replay.config, stream_mode="values")</code></mark>를 호출하면 그 과거 시점부터 그래프 실행을 실제로 재개(새 실행 분기 생성)할 수 있습니다!
+      </p>
+
+      <p>
+        먼저 <code>thread-hitl-tier1</code> 스레드의 전체 체크포인트 계보(5개)를 최신순으로 펼쳐 보고, 도구 실행 직후이자 최종 답변 직전 시점(<code>msgs=3</code>, <code>next=('chatbot',)</code>)인 <code>to_replay</code> 스냅샷을 선택합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 타임 트래블 ①: get_state_history() 역순 이력 조회 및 복원 지점 선택 (셀 21)</span></div>
+      <pre data-cell="u0507-code-07"><code># 1) 방금 완주한 thread-hitl-tier1 스레드의 전체 체크포인트 계보를 최신순(역순)으로 조회합니다.
+<span class="code-hl" data-tip="`get_state_history(config)`로 **해당 스레드의 모든 과거 슈퍼스텝 체크포인트를 최신순(역순, `[0]`번이 가장 최근)으로 불러오는 이력 API**입니다. 각 원소(`StateSnapshot`)의 `config` 안에는 그 시점 하나를 정확히 가리키는 고유 `checkpoint_id`가 들어 있습니다.">history_list = list(hitl_graph.get_state_history(config_hitl))</span>
+print(f"=== thread-hitl-tier1 체크포인트 이력: 총 {len(history_list)}개 (최신 -&gt; 과거 순) ===")
+for idx, state in enumerate(history_list):
+    cp_id = state.config["configurable"]["checkpoint_id"]
+    msg_cnt = len(state.values.get("messages", []))
+    print(f"  [{idx}] step={str(state.metadata.get('step')):&gt;2s} | next={str(state.next):12s} | msgs={msg_cnt} | checkpoint_id={cp_id[:18]}...")
+
+# 2) 메시지 3개(Human + AI tool_call + ToolMessage)가 모이고 chatbot 최종 답변 직전이었던 과거 시점을 선택합니다.
+# next(조건식 for ...)는 '조건에 맞는 첫 번째 원소 하나만 꺼내는' 관용구입니다
+to_replay = next(
+    s for s in history_list
+    if len(s.values.get("messages", [])) == 3 and s.next == ("chatbot",)
+)
+selected_cp_id = to_replay.config["configurable"]["checkpoint_id"]
+print(f"\n[선택한 타임 트래블 복원 지점] msgs={len(to_replay.values['messages'])} | next={to_replay.next} | checkpoint_id={selected_cp_id[:18]}...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-07"><code>=== thread-hitl-tier1 체크포인트 이력: 총 5개 (최신 -&gt; 과거 순) ===
+  [0] step= 3 | next=()           | msgs=4 | checkpoint_id=1f1ebd21-4381-6254...
+  [1] step= 2 | next=('chatbot',) | msgs=3 | checkpoint_id=1f1ebd21-3859-6fde...
+  [2] step= 1 | next=('tools',)   | msgs=2 | checkpoint_id=1f1ebd21-3835-67b0...
+  [3] step= 0 | next=('chatbot',) | msgs=1 | checkpoint_id=1f1ebd21-2f2b-6e26...
+  [4] step=-1 | next=('__start__',) | msgs=0 | checkpoint_id=1f1ebd21-2f2b-60ac...
+
+[선택한 타임 트래블 복원 지점] msgs=3 | next=('chatbot',) | checkpoint_id=1f1ebd21-3859-6fde...
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>[4] step=-1</code>(최초 입력 전)부터 <code>[0] step=3</code>(최종 완료)까지 총 5개의 타임라인이 역순으로 기록되어 있습니다. 그중 <code>[1] step=2</code>(<code>msgs=3</code>, <code>next=('chatbot',)</code>)는 도구가 이미 실행 완료된 직후 지점이므로, 여기서 다시 달리면 도구를 중복 호출하지 않고 답변만 새로 생성할 수 있습니다.
+      </div>
+
+      <p>
+        이제 선택한 <code>to_replay.config</code>와 <code>None</code>을 <code>hitl_graph.stream()</code>에 전달해 과거 시점부터 실제로 재실행(Replay)하고, 체크포인트 분기 증가(<code>5개 → 7개</code>)와 도구 중복 호출 없음을 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 타임 트래블 ②: to_replay.config로 과거 시점부터 실제 재실행(Replay) (셀 22)</span></div>
+      <pre data-cell="u0507-code-07b"><code># 3) 새 입력 없이(None) to_replay.config를 그대로 전달해 과거 체크포인트부터 실제로 재실행(Replay)합니다!
+replayed_final_msg = None
+<span class="code-hl" data-tip="단순히 과거 상태를 열람하는 데 그치지 않고, 선택한 과거 스냅샷의 **`to_replay.config`(`checkpoint_id` 포함)와 `None` 입력을 `stream()`에 전달해 그 시점부터 그래프를 실제로 다시 실행하는 진짜 타임 트래블(Time Travel Replay)**입니다. 도구 실행 직후 시점(`msgs=3`)을 골랐기 때문에 도구를 중복 실행하지 않고 최종 응답 생성 노드만 새 분기로 재실행됩니다.">for event in hitl_graph.stream(None, to_replay.config, stream_mode="values"):</span>
+    replayed_final_msg = event["messages"][-1]
+
+# 4) 재실행 이후 새로운 분기 체크포인트가 추가되었고 도구는 중복 실행되지 않았음을 확인합니다.
+after_replay_history = list(hitl_graph.get_state_history(config_hitl))
+
+print("[타임 트래블 재실행(Replay) 완료 검증]")
+print(f"  - 체크포인트 총 개수 변화 : {len(history_list)}개 -&gt; {len(after_replay_history)}개 (새 실행 분기 생성!)")
+print(f"  - 도구 누적 실행 기록     : {TOOL_EXECUTION_LOG} (도구 실행 이후 시점부터 재실행되어 조회 도구 중복 호출 없음)")
+print("  - 재실행된 최종 응답      :", replayed_final_msg.content)
+soft_check(len(after_replay_history) &gt; len(history_list), "재실행으로 새 체크포인트 분기 생성", label="타임 트래블")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 22 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-07b"><code>[타임 트래블 재실행(Replay) 완료 검증]
+  - 체크포인트 총 개수 변화 : 5개 -&gt; 7개 (새 실행 분기 생성!)
+  - 도구 누적 실행 기록     : ['check_calendar_weather(토요일)'] (도구 실행 이후 시점부터 재실행되어 조회 도구 중복 호출 없음)
+  - 재실행된 최종 응답      : 이번 주 토요일의 캘린더 빈 시간대는 11:30부터 15:00까지입니다. 날씨는 맑고 기온은 18도로, 야외 브런치에 적합한 날씨입니다.
+✅ [통과] 타임 트래블: 재실행으로 새 체크포인트 분기 생성
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 체크포인트 총 개수가 <strong><code>5개 -&gt; 7개</code></strong>로 늘어나 새 실행 분기가 생성되었으면서도, <code>도구 누적 실행 기록</code>은 여전히 <code>['check_calendar_weather(토요일)']</code> 1회로 유지되었습니다. 비용이 크거나 부작용이 있는 앞 단계를 건너뛰고 원하는 지점부터만 재실행하는 타임 트래블의 위력을 확인하세요!
+      </div>
+
+      <p>
+        이제 두 가지 직접 실험을 차례로 진행합니다. 먼저 기존 스레드 2개(<code>thread-alice</code>, <code>thread-bob</code>)와 처음 등장하는 신규 스레드(<code>thread-charlie</code>)에 같은 질문을 던져 기억 격리를 비교합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [직접 실험 1] 기존 스레드(alice · bob) vs 신규 스레드(charlie) 기억 격리 비교 (셀 23)</span></div>
+      <pre data-cell="u0507-code-08"><code># 1) 기존 스레드 2개(alice, bob)와 처음 등장하는 신규 스레드(charlie)의 기억 격리를 비교합니다.
+TEST_THREADS = ["thread-alice", "thread-bob", "thread-charlie"]
+
+for tid in TEST_THREADS:
+    ans = stateful_graph.invoke(
+        {"messages": [HumanMessage(content="지금까지 대화에서 제 이름과 제가 물어본 모임 장소가 어디였나요?")]},
+        config={"configurable": {"thread_id": tid}},
+    )
+    print(f"[{tid:15s}] -&gt; {ans['messages'][-1].content}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 23 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-08"><code>[thread-alice   ] -&gt; 앨리스님, 지금까지 대화에서 말씀하신 모임 장소는 성수동 브런치 키친입니다.
+[thread-bob     ] -&gt; 밥(Bob)님, 지금까지 대화에서 말씀하신 모임 장소는 여의도 한강 러닝 크루입니다.
+[thread-charlie ] -&gt; 죄송하지만, 이전 대화에서 사용자의 이름이나 구체적인 모임 장소에 대한 정보는 기억하지 못합니다. 하지만 성수동 브런치 키친과 여의도 한강 러닝 크루에 대한 정보를 제공해 드릴 수 있습니다. 추가로 궁금한 점이 있으시면 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 기존 스레드 <code>alice</code>(성수동 브런치 키친)와 <code>bob</code>(여의도 한강 러닝 크루)은 각자의 1~2턴 기록을 정확히 대답한 반면, 처음 등장한 <code>thread-charlie</code>는 타인의 대화를 전혀 엿보지 못하고 빈 기억 상태로 응답했습니다.
+      </div>
+
+      <p>
+        마지막으로 <code>APPROVE_DEPOSIT_TOOL</code> 스위치를 <code>False</code>(거절 주입 후 종료) 또는 <code>True</code>(승인 후 실제 결제 실행)로 바꿔 보며 정적 HITL 분기를 직접 실험합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [직접 실험 2] APPROVE_DEPOSIT_TOOL 스위치로 예약금 결제 승인·거절 실험 (셀 24)</span></div>
+      <pre data-cell="u0507-code-08b"><code># 2) [직접 실험] APPROVE_DEPOSIT_TOOL 값을 True / False로 바꿔 예약금 결제 전 정적 중단 후 재개 여부를 시험해 보세요!
+APPROVE_DEPOSIT_TOOL = False
+lab_hitl_cfg = {"configurable": {"thread_id": "thread-hitl-lab"}}
+for _ in hitl_graph.stream(
+    {"messages": [HumanMessage(content="예약자 김민지 이름으로 4명 성수동 브런치 키친 예약금 결제를 도구로 진행해 주세요.")]},
+    lab_hitl_cfg,
+    stream_mode="values",
+):
+    pass
+
+if APPROVE_DEPOSIT_TOOL:  # 승인 → 그대로 재개
+    for _ in hitl_graph.stream(None, lab_hitl_cfg, stream_mode="values"):
+        pass
+else:  # 거절 → 5-1절처럼 거절 결과를 끼워 넣고 재개(스레드가 멈춘 채 방치되지 않게!)
+    calls = hitl_graph.get_state(lab_hitl_cfg).values["messages"][-1].tool_calls
+    hitl_graph.update_state(lab_hitl_cfg, {"messages": [ToolMessage(content="사용자 거절", tool_call_id=c["id"]) for c in calls]}, as_node="tools")
+    for _ in hitl_graph.stream(None, lab_hitl_cfg, stream_mode="values"):
+        pass
+
+lab_snap = hitl_graph.get_state(lab_hitl_cfg)
+print(f"[정적 HITL 실험] APPROVE_DEPOSIT_TOOL={APPROVE_DEPOSIT_TOOL} | 현재 대기 노드={lab_snap.next} | 실행 로그={TOOL_EXECUTION_LOG}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 24 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u0507-code-08b"><code>[정적 HITL 실험] APPROVE_DEPOSIT_TOOL=False | 현재 대기 노드=() | 실행 로그=['check_calendar_weather(토요일)']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>APPROVE_DEPOSIT_TOOL=False</code>일 때 거절 <code>ToolMessage</code>가 주입되어 스레드가 <code>현재 대기 노드=()</code>로 깔끔히 마감되었고, <code>실행 로그</code>에는 결제 기록 없이 기존 날씨 조회 1건만 남아 있습니다. 스위치를 <code>True</code>로 바꾸고 다시 실행하면 결제 로그가 추가되는 것을 바로 확인할 수 있습니다.
+      </div>
+
+      <h2>6. 체크포인터 종류와 상태·기억·세션 역할 경계표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>체크포인터 · 구성요소</th>
+              <th>핵심 역할과 유지 범위</th>
+              <th>전반부 vs 후반부 학습 연결</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>InMemorySaver</code></strong></td>
+              <td>현재 Python 프로세스 RAM에 스레드별 스냅샷 체인 저장 (재시작 시 초기화)</td>
+              <td><span class="hl-green">전반부 본 강의 실습</span> (스레드 격리 · 정적 중단 · 타임 트래블)</td>
+            </tr>
+            <tr>
+              <td><strong><code>HumanInTheLoopMiddleware</code></strong></td>
+              <td>조회(Read)는 자동 실행하고 예약금 결제 등 고위험 변경(Write) 도구·인자만 선택적으로 중단해 4대 결정 처리</td>
+              <td><span class="hl-blue">후반부 <code>Unit 07-13</code> 정본 마스터</span> (무-DB 문법 완주)</td>
+            </tr>
+            <tr>
+              <td><strong><code>PostgresSaver</code> &amp; <code>Store</code></strong></td>
+              <td>서버 재시작에도 유지되는 PostgreSQL 영속 체크포인터 + 교차 스레드 사용자 장기 기억</td>
+              <td><span class="hl-blue">후반부 <code>Unit 07-07</code> · <code>Unit 09-02~08</code> 풀스택 연동</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 실무 보안 &amp; 운영 단골 실수 3가지</div>
+        <ul>
+          <li><span class="hl-red"><code>interrupt_before</code>나 타임 트래블 재개 시 <code>None</code> 대신 새 메시지를 넣기</span>: 중단 지점이나 과거 <code>checkpoint_id</code>에서 그대로 이어 달리려면 첫 번째 입력 인자에 반드시 <code>None</code>을 전달해야 합니다.</li>
+          <li><span class="hl-red"><code>thread_id</code>만으로 사용자 인증(Authentication)을 대신하기</span>: 실제 웹 서비스(<code>Unit 09-05</code>)에서는 로그인 사용자(<code>user_id</code>)가 본인 소유 <code>thread_id</code>만 열람하도록 서버 권한 검증을 결합해야 합니다.</li>
+          <li><span class="hl-red">매 호출마다 새 <code>InMemorySaver()</code> 생성하기</span>: 체크포인터 인스턴스를 매번 새로 만들면 이전 스텝 기록과 중단 상태가 모두 사라집니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/07_checkpointer_and_threads.ipynb</code>의 마지막 실험 셀(셀 24)에서 <code>APPROVE_DEPOSIT_TOOL</code>을 <code>False</code>에서 <code>True</code>로 바꿔 성수동 브런치 키친 예약금 결제 도구(<code>book_restaurant_deposit</code>)가 일시 중단 대기 상태에서 실제 결제 완료로 전환되는 과정을 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔭 다음 강 미리보기 — 07b. Functional API(<code>@entrypoint</code> · <code>@task</code>)와 내구 실행</div>
+        <p style="margin-bottom:0;">
+          오늘 배운 <code>InMemorySaver</code> + <code>thread_id</code> + <code>invoke(None, cfg)</code> 3종 세트는 노드·간선 없이 <strong>평범한 함수</strong>에도 붙일 수 있습니다. 이어지는 <a href="./07b-functional-api-entrypoint-and-task.html">07b</a>에서는 <code>@task</code> · <code>@entrypoint</code> 데코레이터로 공지 발송 워크플로를 짜고, 발송 단계에 장애를 낸 뒤 같은 <code>thread_id</code>로 재개해 <strong>이미 끝난 비싼 LLM 초안 단계는 다시 실행되지 않는</strong> 내구 실행(Durable Execution)을 확인합니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

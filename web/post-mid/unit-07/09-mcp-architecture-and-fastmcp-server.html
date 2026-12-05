@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>09. [컨텍스트 축 ③] MCP 프로토콜 구조와 로컬 FastMCP 서버 구축·스키마 검사 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/09-mcp-architecture-and-fastmcp-server.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 58~59일차</span>
+        <span class="badge badge-time">6시간 · 09강</span>
+        <span class="badge badge-nb">notebooks/unit-07/09_mcp_architecture_and_fastmcp_server.ipynb</span>
+      </div>
+
+      <h1>09. [컨텍스트 축 ③ 표준 연결] MCP 프로토콜 구조와 로컬 <code>FastMCP</code> 서버 구축·스키마 검사</h1>
+      <p class="lesson-lead">
+        04~08강에서 사내 지침(축 ① Skill)과 장·단기 기억(축 ② Memory &amp; Store)을 설계했다면, 이제 외부 업무 시스템을 에이전트와 연결할 차례입니다. 매번 <code>N × M</code>개의 전용 래퍼를 새로 짜는 대신 <mark class="hl-yellow">USB-C 표준 포트처럼 동작하는 MCP(Model Context Protocol)</mark>의 통신 원리를 이해하고, <span class="hl-blue">로컬 <code>FastMCP</code> 서버</span>의 스키마 자동 노출과 정상·오류 인자 처리를 직접 검증해 봅니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 기기마다 달랐던 전용 충전기(커스텀 래퍼)에서 USB-C 표준 포트(MCP)로!</div>
+        <p>
+          예전에는 휴대폰, 카메라, 노트북 제조사마다 충전 단자 모양이 달라서 가방 속에 온갖 전용 젠더를 챙겨 다녀야 했어요. 사내 AI 에이전트 개발도 마찬가지였습니다. <strong>고객센터 웹 에이전트, 상담원 코파일럿, 음성봇(<code>N</code>개 앱)</strong>을 만들 때마다 <strong>회수 수수료 산정기, 다회용 보냉백 호환 시스템, 풀필먼트 물류(<code>M</code>개 도구)</strong>에 맞춘 전용 파이썬 래퍼를 <code>N × M</code>번 중복해서 짜야 했죠.
+        </p>
+        <p>
+          컨텍스트 엔지니어링의 <strong>세 번째 축인 <mark class="hl-yellow">MCP(Model Context Protocol)</mark></strong>는 AI 생태계의 <strong>USB-C 표준 규격</strong>입니다. 백엔드 담당자가 자기 시스템을 표준 MCP 서버(<code>FastMCP</code>)로 한 번만 열어 두면, LangChain 에이전트든 사내 코파일럿이든 <span class="hl-blue">표준 클라이언트(<code>MultiServerMCPClient</code>)</span>를 꽂기만 하면 즉시 도구 스키마를 읽고 호출할 수 있어요!
+        </p>
+      </div>
+
+      <h2>1. 왜 <code>N × M</code> 커스텀 래퍼는 유지보수가 무너질까? — MCP 3계층 구조</h2>
+      <p>
+        외부 API의 파라미터 이름 하나(<code>model_name</code> → <code>product_model</code>)만 바뀌어도 커스텀 래퍼 구조에서는 4개 에이전트 저장소의 도구 코드를 전부 찾아 고쳐야 합니다.
+        반면 MCP는 역할을 <span class="hl-blue">Host(에이전트 앱)</span> · <span class="hl-blue">Client(프로토콜 연결 관리자)</span> · <span class="hl-blue">Server(도구·리소스 제공자)</span> 3계층으로 깔끔하게 분리하여, 서버 측 수정 사항이 `tools/list` 핸드셰이크를 통해 모든 에이전트에 즉시 반영되도록 만듭니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>기존 커스텀 래퍼 방식 (<code>N × M</code>)</th>
+              <th>MCP 표준 연결 방식 (<code>N + M</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>연동 코드 수</strong></td>
+              <td>에이전트 <code>N</code>개 × 시스템 <code>M</code>개 = <strong><code>N × M</code>개 어댑터</strong></td>
+              <td><span class="hl-green">에이전트 클라이언트 <code>N</code>개 + MCP 서버 <code>M</code>개 (선형 확장)</span></td>
+            </tr>
+            <tr>
+              <td><strong>스키마 동기화</strong></td>
+              <td>API 변경 시 각 에이전트의 <code>@tool</code> 정의를 수동 수정</td>
+              <td>서버의 <code>@mcp.tool()</code> 타입 힌트에서 실행 시점 자동 조회(<code>list_tools</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>전송 방식 (Transport)</strong></td>
+              <td>프레임워크별 제각각인 인메모리 함수·REST 호출</td>
+              <td>로컬 서브프로세스 <span class="hl-blue"><code>stdio</code></span> 또는 원격 <span class="hl-blue"><code>streamable_http</code></span> 표준</td>
+            </tr>
+            <tr>
+              <td><strong>장애·보안 경계</strong></td>
+              <td>도구 예외가 에이전트 메인 프로세스로 직접 전파됨</td>
+              <td>별도 프로세스·서버 경계로 분리되어 권한 통제 및 재시작이 용이함</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!--nb:1:begin-->
+      <p>프로젝트 설정에서 실행할 서버 경로를 만들고 파일 존재 여부를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 로컬 MCP 서버 파일 확인 (셀 1)</span></div>
+      <pre><code>import os
+import warnings
+warnings.filterwarnings("ignore")
+
+from langchain_lecture import load_course_env, get_data_dir
+
+# 1) 환경변수 로드 및 로컬 FastMCP 도메인 서버 스크립트(apps/unit-07/mcp_care_server.py) 경로 확인
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+MCP_SERVER_PATH = ROOT / "apps" / "unit-07" / "mcp_care_server.py"
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더  :", get_data_dir())
+print("MCP 서버 파일 존재 여부:", MCP_SERVER_PATH.exists())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [1] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더  : /Users/mhso/working/lecture/langchain-lecture/data
+MCP 서버 파일 존재 여부: True
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 마지막 값 True는 실행하려는 서버 파일을 해당 경로에서 찾았다는 뜻입니다.</div>
+      <!--nb:1:end-->
+      <!--nb:2:begin-->
+      <p>앱 네 개와 시스템 여섯 개에 필요한 전용 조합 수와 MCP 접점 수를 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 연동 개수 계산 (셀 2)</span></div>
+      <pre><code>import importlib.metadata
+
+# 1) N개 에이전트 앱 × M개 사내 시스템 연동 시 커스텀 어댑터(N×M) vs MCP 표준(N+M) 복잡도 대조
+agent_apps = ["고객행복센터 웹 에이전트", "상담원 코파일럿", "모바일 주문봇", "사내 QA 자동화봇"]
+backend_systems = ["회수비 산정기", "보냉백 호환 DB", "고객행복센터 안내", "주문 원장", "콜드체인 물류", "결제 정산"]
+
+n_agents, m_systems = len(agent_apps), len(backend_systems)
+custom_wrappers = n_agents * m_systems
+<span class="code-hl" data-tip="에이전트 앱 `N`개와 백엔드 시스템 `M`개를 연결할 때 기존의 전용 래퍼 방식(`N × M = 24개`)을 **표준 MCP 클라이언트·서버 접점(`N + M = 10개`)**으로 줄이는 구조적 이점을 계산합니다.">mcp_endpoints = n_agents + m_systems</span>
+
+print(f"[연동 복잡도 비교] 에이전트 N={n_agents}개 × 외부 시스템 M={m_systems}개")
+print(f"  - 기존 커스텀 래퍼 방식 (N × M) : {custom_wrappers}개 전용 어댑터 개발·유지보수 필요")
+print(f"  - MCP 표준 프로토콜 방식 (N + M): 클라이언트 {n_agents}개 + MCP 서버 {m_systems}개 = 총 {mcp_endpoints}개 표준 접점")
+print(f"  - 설치된 mcp 패키지 버전        : {importlib.metadata.version('mcp')}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [2] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[연동 복잡도 비교] 에이전트 N=4개 × 외부 시스템 M=6개
+  - 기존 커스텀 래퍼 방식 (N × M) : 24개 전용 어댑터 개발·유지보수 필요
+  - MCP 표준 프로토콜 방식 (N + M): 클라이언트 4개 + MCP 서버 6개 = 총 10개 표준 접점
+  - 설치된 mcp 패키지 버전        : 1.30.0
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 4×6은 전용 어댑터 24개이고 4+6은 표준을 구현하는 클라이언트와 서버 10개입니다.</div>
+      <!--nb:2:end-->
+      <!--nb:3:begin-->
+      <p>서버 파일의 앞부분에서 FastMCP 인스턴스와 도구 정의를 찾아봅니다.</p>
+      <div class="code-block-header"><span>Python · 서버의 도구 선언 읽기 (셀 3)</span></div>
+      <pre><code># 2) 실제 구현된 FastMCP 도메인 서버(mcp_care_server.py)의 핵심 도구 시그니처 발췌 확인
+server_lines = MCP_SERVER_PATH.read_text(encoding="utf-8").splitlines()
+print("\n[mcp_care_server.py 핵심 선언부 미리보기]")
+for line in server_lines[:43]:
+    <span class="code-hl" data-tip="실제 로컬 MCP 서버 파일(`apps/unit-07/mcp_care_server.py`)에서 `FastMCP` 인스턴스 생성과 `@mcp.tool()` 데코레이터 선언부만 추려 구조를 확인합니다.">if line.startswith(("mcp =", "@mcp.tool", "def ", "        return")):</span>
+        print(" ", line)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [3] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[mcp_care_server.py 핵심 선언부 미리보기]
+  mcp = FastMCP("FreshMarketCareMCP")
+  @mcp.tool()
+  def estimate_pickup_fee(product_model: str, issue_code: str) -&gt; dict:
+          return {
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · FastMCP의 서버 이름, @mcp.tool(), estimate_pickup_fee의 인자 두 개가 어디에 선언됐는지 보세요.</div>
+      <!--nb:3:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 에이전트 앱이 4개, 외부 시스템이 6개일 때 전용 래퍼 방식은 <code>24개</code>의 연동 코드를 각각 유지보수해야 하지만, MCP 표준을 채택하면 클라이언트 4개와 서버 6개를 합쳐 <strong>총 <code>10개</code> 표준 접점</strong>만 관리하면 됩니다. 또한 <code>FastMCP("FreshMarketCareMCP")</code>에 <code>@mcp.tool()</code>만 붙이면 별도 수동 JSON 작성 없이 서버 도구가 등록됩니다.
+      </div>
+
+      <h2>2. 로컬 <code>FastMCP</code> 서버와 <code>stdio</code> 프로토콜 핸드셰이크 해부</h2>
+      <p>
+        실습 저장소의 <code>apps/unit-07/mcp_care_server.py</code>는 공식 <code>mcp</code> SDK의 <span class="hl-blue"><code>FastMCP("FreshMarketCareMCP")</code></span>로 작성된 프레시마켓 고객행복센터 로컬 서버입니다.
+        <mark class="hl-yellow"><code>stdio</code> 전송 방식</mark>에서는 우리가 별도 터미널에서 서버를 미리 켜 둘 필요가 없어요! 클라이언트가 지정된 파이썬 실행 파일(<code>sys.executable</code>)로 서버 스크립트를 자식 프로세스로 띄우고, 표준 입출력 파이프(<code>stdin/stdout</code>)로 JSON-RPC 메시지를 주고받습니다.
+      </p>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🔍 핵심 용어 &amp; 주의사항 — <code>JSON-RPC 2.0</code>과 <code>STDIO</code>의 <code>stderr</code> 로깅 원칙</div>
+        <p>
+          <strong><code>JSON-RPC 2.0</code></strong>은 호출할 함수명(<code>method</code>), 인자(<code>params</code>), 요청 고유 번호(<code>id</code>)를 약속된 JSON 봉투에 담아 주고받는 가벼운 원격 호출 규격입니다(요청 번호 <code>id: 1</code>로 물으면 응답도 <code>id: 1</code>로 돌아와 짝을 맞춥니다).
+        </p>
+        <p>
+          <span class="hl-red"><strong>주의: <code>stdio</code> 서버 내부에서 일반 <code>print("로그...")</code>를 절대 찍지 마세요!</strong></span> 로컬 <code>stdio</code> 전송은 자식 프로세스의 <strong>표준 출력(<code>stdout</code>) 통로 전체를 JSON-RPC 패킷 전용 통신선</strong>으로 사용합니다. 그 통로에 <code>{</code>로 시작하지 않는 일반 문자열이 한 줄이라도 섞이면 클라이언트의 JSON 파서가 즉시 깨지므로, 서버 디버그 로그는 반드시 표준 에러(<code>print(..., file=sys.stderr)</code>)나 <code>logging</code> 모듈로만 내보내야 합니다.
+        </p>
+      </div>
+
+      <!--nb:4:begin-->
+      <p>현재 인터프리터로 로컬 서버 파일을 시작하도록 설정합니다.</p>
+      <div class="code-block-header"><span>Python · 표준 입출력 서버 실행 인자 설정 (셀 4)</span></div>
+      <pre><code>import json
+import os
+import sys
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+# 1) 현재 파이썬 인터프리터(sys.executable)로 로컬 FastMCP 서버를 실행할 stdio 파라미터 구성
+server_params = StdioServerParameters(
+    command=sys.executable,
+    args=[str(MCP_SERVER_PATH)],
+    env={**os.environ, "FASTMCP_LOG_LEVEL": "ERROR"},
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘핸드셰이크와 목록 조회 함수 정의’입니다.</p>
+      <!--nb:4:end-->
+      <!--nb:5:begin-->
+      <p>동일한 세션에서 초기화와 도구 목록 조회를 마치고 그 결과를 돌려주는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 핸드셰이크와 목록 조회 함수 정의 (셀 5)</span></div>
+      <pre><code># stdio 서브프로세스로 MCP 서버를 연결해 initialize 핸드셰이크 → list_tools 스키마 목록 조회 수행
+async def inspect_mcp_server_schema():
+    with open(os.devnull, "w") as err_sink:
+        <span class="code-hl" data-tip="`stdio_client`로 로컬 `mcp_care_server.py` 자식 프로세스를 띄우고 표준 입출력 기반 양방향 JSON-RPC 스트림(`read_stream`, `write_stream`)을 엽니다.">async with stdio_client(server_params, errlog=err_sink) as (read_stream, write_stream):</span>
+            async with ClientSession(read_stream, write_stream) as session:
+                <span class="code-hl" data-tip="MCP 프로토콜의 필수 첫 단계인 `session.initialize()` 핸드셰이크를 수행해 클라이언트·서버 간 프로토콜 버전과 지원 기능을 협상합니다.">init_result = await session.initialize()</span>
+                <span class="code-hl" data-tip="`session.list_tools()`로 MCP 서버가 노출하는 모든 도구의 이름, 설명, JSON `inputSchema` 명세를 동적으로 조회합니다.">tools_result = await session.list_tools()</span>
+                return init_result, tools_result</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘협상한 서버 이름과 도구 수 확인’입니다.</p>
+      <!--nb:5:end-->
+      <!--nb:6:begin-->
+      <p>준비한 함수를 한 번 호출해 협상한 서버 이름과 프로토콜 버전, 도구 수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 협상한 서버 이름과 도구 수 확인 (셀 6)</span></div>
+      <pre><code># 2) 저수준 MCP 세션 핸드셰이크 및 노출 도구 3종의 스키마 메타데이터 실측 실행
+init_result, tools_result = await inspect_mcp_server_schema()
+print(f"[MCP 서버 핸드셰이크 완료] 서버명={init_result.serverInfo.name} | 프로토콜={init_result.protocolVersion}")
+print(f"[노출된 도구 수] 총 {len(tools_result.tools)}개\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [6] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[MCP 서버 핸드셰이크 완료] 서버명=FreshMarketCareMCP | 프로토콜=2025-11-25
+[노출된 도구 수] 총 3개
+
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · FreshMarketCareMCP와 버전 2025-11-25는 이 실행의 협상 결과입니다. 도구 수 3을 다음 명세 목록과 대조하세요.</div>
+      <!--nb:6:end-->
+      <!--nb:7:begin-->
+      <p>받아 둔 도구 목록을 순회해 설명과 입력 필드를 하나씩 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 도구별 필수 인자 읽기 (셀 7)</span></div>
+      <pre><code># 각 MCP 도구가 자기기술(Self-Describing) 방식으로 노출한 설명과 필수/선택 인자 명세 출력
+for idx, t in enumerate(tools_result.tools, 1):
+    props = list(t.inputSchema.get("properties", {}).keys())
+    req = t.inputSchema.get("required", [])
+    print(f"  {idx}. {t.name}")
+    print(f"     - 설명     : {t.description}")
+    print(f"     - 인자 목록: {props} (필수={req})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [7] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  1. estimate_pickup_fee
+     - 설명     : 배송 등급(P100/B200)과 사유 코드(thawed_food/repack_cold/ecobag_lost/return_shipping)별 표준 회수·재포장 수수료를 조회합니다.
+     - 인자 목록: ['product_model', 'issue_code'] (필수=['product_model', 'issue_code'])
+  2. check_ecobag_compatibility
+     - 설명     : 배송 등급(P100/B200)과 다회용 보냉백 규격 버전(v2.4/v2.0/v1.0)의 호환 및 자동 회수 지원 여부를 반환합니다.
+     - 인자 목록: ['product_model', 'bag_version'] (필수=['product_model', 'bag_version'])
+  3. get_customer_center_hours
+     - 설명     : 권역별 풀필먼트 고객행복센터 운영 시간과 대표 상담 번호(1588-0100)를 안내합니다.
+     - 인자 목록: ['region'] (필수=[])
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 수수료와 호환성 도구에는 필수 인자 두 개가 있습니다. 센터 도구의 region은 목록에 있지만 필수 목록은 비어 있습니다.</div>
+      <!--nb:7:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>session.initialize()</code>가 완료되면 서버명(<code>FreshMarketCareMCP</code>)과 프로토콜 버전(<code>2025-11-25</code>)이 교환되고, 이어서 <code>session.list_tools()</code>가 파이썬 함수의 타입 힌트와 독스트링에서 자동 생성된 3개 도구의 <code>inputSchema</code>를 반환합니다. 기본값이 없는 <code>product_model</code>, <code>issue_code</code>는 <code>필수(required)</code>로, 기본값 <code>"서울"</code>이 지정된 <code>region</code>은 선택 인자로 정확히 분류된 점을 확인하세요.
+      </div>
+
+      <h2>3. 도구 단위 검증: 정상 응답(<code>6,000원</code>)과 미지원 인자(<code>broken_zipper</code>)의 구조화된 오류 설계</h2>
+      <p>
+        에이전트에 연결하기 전에 먼저 <code>langchain_mcp_adapters</code>의 <span class="hl-blue"><code>MultiServerMCPClient</code></span>로 도구를 가져와 단위 테스트를 수행합니다.
+        실무 MCP 서버를 설계할 때 가장 중요한 품질 기준은 <span class="hl-green">모델이 잘못된 인자(예: 회수 요금표에 없는 지퍼 수선 코드 <code>issue_code="broken_zipper"</code>)를 넣었을 때 파이썬 <code>KeyError</code>로 죽지 않고, 허용 코드 목록(<code>supported_issue_codes</code>)을 포함한 구조화된 오류 JSON을 반환하는 것</span>입니다.
+      </p>
+
+      <!--nb:8:begin-->
+      <p>stdio 설정으로 클라이언트를 만들고 받은 도구를 이름으로 찾는 사전을 구성합니다.</p>
+      <div class="code-block-header"><span>Python · 서버 도구를 클라이언트에 로드 (셀 8)</span></div>
+      <pre><code>from langchain_mcp_adapters.client import MultiServerMCPClient
+
+# 1) MultiServerMCPClient용 stdio 서버 연결 설정 정의 및 LangChain 도구 객체 변환
+care_mcp_config = {
+    "freshmarket_care": {
+        "command": sys.executable,
+        "args": [str(MCP_SERVER_PATH)],
+        "transport": "stdio",
+        "env": {**os.environ, "FASTMCP_LOG_LEVEL": "ERROR"},
+    }
+}
+
+<span class="code-hl" data-tip="`MultiServerMCPClient`로 로컬 `FastMCP` 서버 설정을 등록하고 `get_tools()`를 호출해 원격 MCP 도구를 LangChain 표준 `StructuredTool` 리스트로 변환합니다.">mcp_client = MultiServerMCPClient(care_mcp_config)</span>
+mcp_tools = await mcp_client.get_tools()
+tool_by_name = {t.name: t for t in mcp_tools}
+print("불러온 MCP 도구:", list(tool_by_name))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [8] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>불러온 MCP 도구: ['estimate_pickup_fee', 'check_ecobag_compatibility', 'get_customer_center_hours']
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 저수준 세션에서 본 세 이름이 클라이언트 도구 목록에도 들어 있는지 확인하세요.</div>
+      <!--nb:8:end-->
+      <!--nb:9:begin-->
+      <p>MCP 텍스트 콘텐츠 블록에서 파이썬 사전을 꺼내는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 도구 응답 본문 변환 함수 정의 (셀 9)</span></div>
+      <pre><code># 2) MCP 텍스트 콘텐츠 블록 리스트([{'type': 'text', 'text': ...}])를 파이썬 dict로 정규화
+def parse_mcp_payload(raw_result) -&gt; dict:
+    """LangChain MCP 어댑터의 텍스트 블록 응답에서 JSON 딕셔너리를 추출합니다."""
+    if isinstance(raw_result, list) and raw_result and "text" in raw_result[0]:
+        return json.loads(raw_result[0]["text"])
+    if isinstance(raw_result, str):
+        return json.loads(raw_result)
+    return raw_result</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘정상 해동 수수료 단위 호출’입니다.</p>
+      <!--nb:9:end-->
+      <!--nb:10:begin-->
+      <p>P100과 thawed_food를 전달해 응답 계약을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 해동 수수료 단위 호출 (셀 10)</span></div>
+      <pre><code># 2-A) 정상 인자(P100 + thawed_food) 비동기 단위 호출 → 6,000원 회수·폐기 수수료 확인
+ok_payload = parse_mcp_payload(
+    await tool_by_name["estimate_pickup_fee"].ainvoke(
+        <span class="code-hl" data-tip="변환된 MCP 도구 `estimate_pickup_fee`에 유효한 인자(`P100`, `thawed_food`)를 비동기 호출(`ainvoke`)해 정상 회수·폐기 수수료(`ok=True`, `6,000원`) 반환을 검증합니다.">{"product_model": "P100", "issue_code": "thawed_food"}</span>
+    )
+)
+assert ok_payload["ok"] is True and ok_payload["estimated_fee_krw"] == 6000
+print("[1] 정상 인자 호출 (P100 + thawed_food):")
+print(" ", json.dumps(ok_payload, ensure_ascii=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [10] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1] 정상 인자 호출 (P100 + thawed_food):
+  {"ok": true, "product_model": "P100", "issue_code": "thawed_food", "estimated_fee_krw": 6000, "currency": "KRW"}
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · ok가 true이고 estimated_fee_krw가 6000인지 확인하세요.</div>
+      <!--nb:10:end-->
+      <!--nb:11:begin-->
+      <p>동일 등급에 미지원 사유 broken_zipper를 넣어 구조화된 오류를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 미지원 수수료 단위 호출 (셀 11)</span></div>
+      <pre><code># 2-B) 미지원 사유 코드(broken_zipper) 호출 → 예외 크래시 대신 ok=False + 지원 코드 목록 반환 확인
+err_payload = parse_mcp_payload(
+    await tool_by_name["estimate_pickup_fee"].ainvoke(
+        <span class="code-hl" data-tip="미지원 사유 코드(`broken_zipper`)를 넣었을 때 서버가 프로세스 크래시 대신 `ok=False`와 허용 코드 목록(`supported_issue_codes`)을 담은 구조화 JSON을 반환하는지 확인합니다.">{"product_model": "P100", "issue_code": "broken_zipper"}</span>
+    )
+)
+assert err_payload["ok"] is False and "thawed_food" in err_payload["supported_issue_codes"]
+print("\n[2] 미지원 인자 호출 (P100 + broken_zipper -&gt; 구조화된 오류 반환):")
+print(" ", json.dumps(err_payload, ensure_ascii=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [11] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[2] 미지원 인자 호출 (P100 + broken_zipper -&gt; 구조화된 오류 반환):
+  {"ok": false, "error": "지원하지 않는 조합입니다: model=P100, issue_code=broken_zipper", "supported_issue_codes": ["thawed_food", "repack_cold", "ecobag_lost", "return_shipping"]}
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · ok가 false이고 지원 코드 목록이 돌아옵니다. 정상 응답에 있던 금액 대신 어떤 필드가 있는지 보세요.</div>
+      <!--nb:11:end-->
+      <!--nb:12:begin-->
+      <p>P100과 v2.4 조합에 대한 호환성 도구를 호출합니다.</p>
+      <div class="code-block-header"><span>Python · 보냉백 규격 단위 호출 (셀 12)</span></div>
+      <pre><code># 2-C) 다회용 알루미늄 보냉백 호환성 도구(P100 + v2.4) 단위 호출 점검
+bag_payload = parse_mcp_payload(
+    await tool_by_name["check_ecobag_compatibility"].ainvoke(
+        {"product_model": "P100", "bag_version": "v2.4"}
+    )
+)
+assert bag_payload["compatible"] is True
+print("\n[3] 다회용 보냉백 호환성 조회 (P100 + v2.4):")
+print(" ", json.dumps(bag_payload, ensure_ascii=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [12] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[3] 다회용 보냉백 호환성 조회 (P100 + v2.4):
+  {"compatible": true, "product_model": "P100", "bag_version": "v2.4", "detail": "에코백 v2.4 다회용 알루미늄 보냉백 호환 (다음 주문 시 문 앞 자동 무료 회수 지원)"}
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · compatible이 true인지 보고 응답의 등급과 버전을 호출 인자와 대조하세요.</div>
+      <!--nb:12:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 정상 조합(<code>P100</code> + <code>thawed_food</code>)에서는 <code>estimated_fee_krw: 6000</code>원이 정확히 반환됩니다. 반면 지원하지 않는 <code>issue_code="broken_zipper"</code>를 넣었을 때도 서버 프로세스가 죽지 않고 <code>{"ok": false, "supported_issue_codes": ["thawed_food", "repack_cold", "ecobag_lost", "return_shipping"]}</code>을 돌려주어, 에이전트가 스스로 오류 원인을 파악하고 안전하게 안내할 수 있게 해 줍니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 정상 인자 호출 (<code>product_model="P100", issue_code="thawed_food"</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>반환 상태: <code>"ok": true</code></li>
+              <li>유상 회수 수수료: <strong><code>6,000원 (KRW)</code></strong> 즉시 반환</li>
+              <li>에이전트 동작: 정확한 수수료와 고객행복센터 운영시간을 결합해 최종 답변 생성</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 미지원 인자 호출 (<code>product_model="P100", issue_code="broken_zipper"</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>반환 상태: <code>"ok": false</code> (프로세스 중단 없음!)</li>
+              <li>자가 교정 힌트: <code>"supported_issue_codes": ["thawed_food", "repack_cold", "ecobag_lost", "return_shipping"]</code> 동봉</li>
+              <li>에이전트 동작: 임의 가격 환각 없이 미지원 품목임을 알리고 가능 항목·대표번호 안내</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>4. LangChain <code>create_agent</code>와 MCP 도구 통합 실행</h2>
+      <p>
+        <code>MultiServerMCPClient.get_tools()</code>로 변환된 도구 리스트는 LangChain의 <code>create_agent</code>에 그대로 꽂아 넣을 수 있습니다.
+        다만 MCP 세션 통신은 비동기 I/O 위에서 동작하므로 동기 <code>agent.invoke(...)</code> 대신 반드시 <span class="hl-blue"><code>await agent.ainvoke(...)</code></span>를 사용해야 합니다.
+      </p>
+
+      <!--nb:13:begin-->
+      <p>MCP 도구 세 개를 연결하고 미지원 코드의 금액을 추측하지 않도록 지시합니다.</p>
+      <div class="code-block-header"><span>Python · 고객지원 에이전트 구성 (셀 13)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage
+from langchain_openai import ChatOpenAI
+
+# 1) MCP 진단·안내 도구 3종을 결합한 프레시마켓 고객지원 에이전트 생성 (미지원 항목 추측 금지 지침 포함)
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+<span class="code-hl" data-tip="`MultiServerMCPClient`로 로드한 표준 MCP 도구들을 로컬 `@tool`과 완전히 동일한 방식으로 `create_agent`에 장착합니다.">care_mcp_agent = create_agent(</span>
+    model=llm,
+    <span class="code-hl" data-tip="`mcp_care_server.py`에서 동적으로 가져온 3종 도구(`estimate_pickup_fee`, `check_ecobag_compatibility`, `get_customer_center_hours`)를 모델에 바인딩합니다.">tools=mcp_tools,</span>
+    system_prompt=(
+        "당신은 프레시마켓 공식 고객행복센터 상담 에이전트입니다. "
+        "반드시 제공된 MCP 진단·안내 도구를 호출해 정확한 수수료와 운영시간으로 답하고, "
+        "도구가 ok=False(미지원 사유 코드)를 반환하면 임의로 금액을 지어내지 말고 지원 가능한 사유 코드 목록과 대표번호(1588-0100)를 안내하세요."
+    ),
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘문의별 호출 경로 표시 함수 정의’입니다.</p>
+      <!--nb:13:end-->
+      <!--nb:14:begin-->
+      <p>한 질문을 실행해 사용한 도구와 인자, 최종 안내를 표시하는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 문의별 호출 경로 표시 함수 정의 (셀 14)</span></div>
+      <pre><code>async def show_care_inquiry(idx, question):
+    <span class="code-hl" data-tip="MCP 어댑터 도구는 비동기 전용 코루틴으로 동작하므로 에이전트 실행 역시 동기 `invoke`가 아닌 비동기 **`ainvoke`**로 호출합니다.">res = await care_mcp_agent.ainvoke({"messages": [HumanMessage(content=question)]})</span>
+    # 메시지 이력의 tool_calls에서 에이전트가 자율 선택한 MCP 도구명·인자 시퀀스 추출
+    called = [
+        f"{tc['name']}({tc['args']})"
+        for m in res["messages"]
+        for tc in getattr(m, "tool_calls", []) or []
+    ]
+    # 질문별 MCP 도구 호출 경로와 최종 고객 안내문 출력
+    print(f"=== [질문 {idx}] {question} ===")
+    print("  호출된 MCP 도구:", " -&gt; ".join(called))
+    print("  최종 답변 요약 :", res["messages"][-1].content.strip())
+    print()</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘해동 회수비와 센터 시간 질문’입니다.</p>
+      <!--nb:14:end-->
+      <!--nb:15:begin-->
+      <p>정상 문의를 보내 회수 수수료와 서울 센터 운영시간을 함께 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 해동 회수비와 센터 시간 질문 (셀 15)</span></div>
+      <pre><code>question = "프레시패스 P100 냉동 식품을 방치해 해동됐어요(thawed_food). 유상 회수 수수료와 서울 고객행복센터 운영시간을 알려주세요."
+await show_care_inquiry(1, question)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [15] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [질문 1] 프레시패스 P100 냉동 식품을 방치해 해동됐어요(thawed_food). 유상 회수 수수료와 서울 고객행복센터 운영시간을 알려주세요. ===
+  호출된 MCP 도구: estimate_pickup_fee({'product_model': 'P100', 'issue_code': 'thawed_food'}) -&gt; get_customer_center_hours({'region': '서울'})
+  최종 답변 요약 : 프레시패스 P100 냉동 식품의 유상 회수 수수료는 6,000원입니다.
+
+서울 고객행복센터 운영시간은 다음과 같습니다:
+- **서울 성수·강남 풀필먼트 센터**: 평일 09:00~18:00
+- **토요일**: 새벽배송 긴급상담 07:00~13:00
+
+대표 상담 번호는 **1588-0100**입니다. 추가 문의사항이 있으시면 언제든지 연락주세요!
+
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 서로 다른 두 도구의 결과가 6,000원 수수료와 운영시간으로 답변에 반영되는지 보세요.</div>
+      <!--nb:15:end-->
+      <!--nb:16:begin-->
+      <p>지퍼 수선 코드를 넣고 에이전트가 오류를 어떻게 안내하는지 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 미지원 수선 사유 질문 (셀 16)</span></div>
+      <pre><code>question = "프레시패스 P100 보냉백 지퍼 수선(broken_zipper) 수수료는 얼마인가요?"
+await show_care_inquiry(2, question)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [16] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [질문 2] 프레시패스 P100 보냉백 지퍼 수선(broken_zipper) 수수료는 얼마인가요? ===
+  호출된 MCP 도구: estimate_pickup_fee({'product_model': 'P100', 'issue_code': 'broken_zipper'})
+  최종 답변 요약 : 죄송하지만, 프레시패스 P100 보냉백의 지퍼 수선(broken_zipper)에 대한 수수료는 지원되지 않는 조합입니다. 지원 가능한 사유 코드는 다음과 같습니다:
+
+- thawed_food
+- repack_cold
+- ecobag_lost
+- return_shipping
+
+추가적인 문의가 필요하시면 고객센터 대표번호 1588-0100으로 연락해 주시기 바랍니다.
+
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 새 수수료를 만들어내는 대신 지원하는 사유 코드와 상담 번호를 안내하는지 확인하세요.</div>
+      <!--nb:16:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 질문 1에서는 에이전트가 스스로 <code>estimate_pickup_fee</code>와 <code>get_customer_center_hours</code> 두 개의 MCP 도구를 연달아 호출해 <strong>6,000원</strong>과 <strong>서울 성수·강남 풀필먼트 센터 운영시간</strong>을 정확히 결합해 안내했습니다. 질문 2에서는 <code>broken_zipper</code> 코드에 대해 <code>ok: false</code>를 받은 뒤 가짜 수선비를 지어내지(환각) 않고 지원 가능한 4가지 사유 코드와 대표번호(<code>1588-0100</code>)를 정직하게 안내합니다.
+      </div>
+
+      <h2>5. 운영 표준 <code>Streamable HTTP</code> 원격 연결과 <code>@mcp.resource</code> 이용가이드 조회</h2>
+      <p>
+        로컬 PC 안에서 자식 프로세스를 띄우는 <code>stdio</code>와 달리, 여러 에이전트 컨테이너가 사내 공용 MCP 서버를 함께 호출하는 운영 환경에서는 구형 이중 엔드포인트 SSE 방식을 개선해 단일 <code>/mcp</code> 주소로 요청·스트리밍을 통합한 <mark class="hl-yellow"><code>Streamable HTTP</code>(<code>transport="streamable_http"</code>)</mark>가 표준 전송 계층입니다.
+        <code>MultiServerMCPClient</code> 설정에 원격 엔드포인트(<code>/mcp</code>)와 <code>headers={"Authorization": "Bearer ..."}</code> 인증 토큰을 전달하면 <code>@mcp.tool()</code> 실행 도구는 물론, <code>@mcp.resource("care://guides/{product_model}/{version}")</code>로 노출된 정형 이용가이드 리소스까지 일관되게 읽어 올 수 있습니다.
+      </p>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ <code>Bearer</code> 헤더 = "보내는 문법"일 뿐, 실습 서버는 검사하지 않습니다</div>
+        <p>아래 코드의 <code>headers={"Authorization": "Bearer ..."}</code>는 클라이언트가 <strong>토큰을 동봉해 보내는</strong> 방법입니다. 실습용 <code>mcp_care_server.py</code>는 이 토큰을 <strong>검증하지 않으므로</strong> 아무 값을 보내도 연결됩니다. 실제 서비스에서는 서버 쪽 인증 미들웨어나 API 게이트웨이가 토큰을 검증해야 "인가된 에이전트만 접근"이 완성됩니다(Unit 09 세션 인증에서 이어집니다).</p>
+      </div>
+      <p>서버를 띄우고 기다리고 끄는 인프라 코드는 과정 공용 도우미 <code>astart_http_mcp_server()</code>가 대신합니다. 내부적으로 ① 빈 포트 선택 → ② <code>subprocess</code>로 서버 기동 → ③ 포트가 열릴 때까지 대기 → ④ 블록이 끝나면 프로세스 종료를 수행합니다.</p>
+      <!--nb:17:begin-->
+      <p>임시 서버가 살아 있는 동안 도구와 리소스를 조회하고 컨텍스트 종료 후 프로세스를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · HTTP 세션과 서버 수명 확인 (셀 17)</span></div>
+      <pre><code>from langchain_lecture.nb_helpers import astart_http_mcp_server
+
+# 1) 과정 공용 도우미가 빈 포트에 Streamable HTTP 서버를 띄우고, 블록이 끝나면 자동 종료합니다.
+async with astart_http_mcp_server(str(MCP_SERVER_PATH)) as srv:
+    # 2) /mcp 엔드포인트와 Bearer 헤더를 지정해 원격 MCP 클라이언트 구성 (⚠️ 실습 서버는 토큰을 검사하지 않음)
+    remote_mcp_client = MultiServerMCPClient({
+        "freshmarket_http": {
+            <span class="code-hl" data-tip="로컬 자식 프로세스(`stdio`) 대신 운영 환경의 원격 컨테이너·사내 API 서버 연동 표준인 **`streamable_http` 전송 프로토콜**로 MCP 클라이언트를 연결합니다.">"transport": "streamable_http",</span>
+            "url": srv.url,
+            <span class="code-hl" data-tip="원격 HTTP MCP 서버로 보내는 모든 요청에 `Authorization: Bearer ...` 헤더를 붙이는 **클라이언트 쪽 문법**입니다. ⚠️ 실습 서버(`mcp_care_server.py`)는 이 토큰을 검사하지 않으므로, 실제 보호는 서버나 API 게이트웨이가 토큰을 검증해야 완성됩니다.">"headers": {"Authorization": "Bearer care-internal-token-2026"},</span>
+        }
+    })
+    # 3) 원격 도구 목록 · URI 기반 이용가이드 Resource 2종 · 원격 회수비 계산을 서버가 살아 있는 동안 실행
+    remote_tools = await remote_mcp_client.get_tools()
+    <span class="code-hl" data-tip="MCP의 또 다른 핵심 축인 **Resource(`care://guides/...`)**를 `get_resources`로 직접 읽어 판본별 정형 이용가이드 데이터를 가져옵니다.">guide_blobs = await remote_mcp_client.get_resources(</span>
+        "freshmarket_http", uris=["care://guides/P100/v2.0", "care://guides/P100/v1.0"]
+    )
+    remote_fee = parse_mcp_payload(
+        await {t.name: t for t in remote_tools}["estimate_pickup_fee"].ainvoke({"product_model": "B200", "issue_code": "thawed_food"})
+    )
+print("서버 URL:", srv.url, "| 블록 종료 후 서버 프로세스 종료됨:", srv.proc.poll() is not None)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [17] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>서버 URL: http://127.0.0.1:51028/mcp | 블록 종료 후 서버 프로세스 종료됨: True
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · URL의 포트는 실행마다 달라질 수 있습니다. 종료 상태가 True인지 보세요.</div>
+      <!--nb:17:end-->
+      <!--nb:18:begin-->
+      <p>저장한 응답에서 원격 도구 수와 B200의 수수료를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 원격 도구와 회수비 확인 (셀 18)</span></div>
+      <pre><code>assert len(remote_tools) == 3 and remote_fee["estimated_fee_krw"] == 9000
+print(f"[Streamable HTTP 연결 성공] 원격 도구({len(remote_tools)}개): {[t.name for t in remote_tools]}")
+print(f"[원격 도구 호출] B200 상온 방치 해동 회수비 = {remote_fee['estimated_fee_krw']:,}원")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [18] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[Streamable HTTP 연결 성공] 원격 도구(3개): ['estimate_pickup_fee', 'check_ecobag_compatibility', 'get_customer_center_hours']
+[원격 도구 호출] B200 상온 방치 해동 회수비 = 9,000원
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 도구 3개와 B200의 9,000원을 확인하세요. 앞의 P100 단위 시험과 등급이 다릅니다.</div>
+      <!--nb:18:end-->
+      <!--nb:19:begin-->
+      <p>두 리소스를 파싱한 뒤 URI별 반품 기한을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 판본별 원격 리소스 대조 (셀 19)</span></div>
+      <pre><code>parsed_resources = [json.loads(b.as_string()) for b in guide_blobs]
+assert [r["return_window_days"] for r in parsed_resources] == [14, 7]
+for res_item in parsed_resources:
+    print(f"  - {res_item['uri']} -&gt; 반품 기한 {res_item['return_window_days']}일 | {res_item['opened_box_return']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [19] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  - care://guides/P100/v2.0 -&gt; 반품 기한 14일 | 외포장 박스만 개봉한 미사용 일반 상품은 수령 14일 이내 반품 가능 (1쪽)
+  - care://guides/P100/v1.0 -&gt; 반품 기한 7일 | 구약관상 밀봉 포장 개봉 시 초기 불량 확인서 없이는 단순 변심 반품 불가 (1쪽)
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · URI의 v2.0은 14일, v1.0은 7일에 대응합니다. 개봉 조건도 같은 줄에서 확인하세요.</div>
+      <!--nb:19:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>mcp_care_server.py --transport streamable-http</code>로 띄운 원격 서버에 <code>Bearer</code> 헤더를 붙여 접속해 3개 도구 로드 및 <code>B200</code> 상온 방치 해동 회수비(<code>9,000원</code>) 조회를 성공적으로 마쳤고, <code>care://guides/P100/v2.0</code>(14일)과 <code>v1.0</code>(7일) 두 개의 리소스까지 가져왔으며, <code>async with</code> 블록이 끝나자 서버 프로세스가 자동 종료되었습니다(<code>True</code>).
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong><code>stdio</code> MCP 서버 내부에서 <code>print()</code> 사용</strong>: <span class="hl-red"><code>stdio</code> 전송은 <code>stdout</code> 통로 전체를 JSON-RPC 메시지 프레임으로 사용하므로 일반 문자열이 섞이면 즉시 프로토콜 오류가 납니다.</span> 서버 디버그 로그는 반드시 <code>sys.stderr</code>나 로거 레벨로 분리하세요.</li>
+          <li><strong>상대 경로(<code>"apps/unit-07/mcp_care_server.py"</code>) 하드코딩</strong>: 노트북 실행 위치(<code>notebooks/unit-07/</code>)와 프로젝트 루트가 다르면 파일을 찾지 못해 자식 프로세스가 즉시 종료됩니다. 항상 <code>str(ROOT / "apps" / "unit-07" / "mcp_care_server.py")</code>처럼 <strong>절대 경로</strong>와 현재 가상환경의 <code>sys.executable</code>을 함께 지정하세요.</li>
+          <li><strong>MCP 도구가 포함된 에이전트를 동기 <code>.invoke()</code>로 호출하기</strong>: MCP 어댑터 도구는 비동기 전용(<code>ainvoke</code>)이므로 동기 호출 시 <code>NotImplementedError: StructuredTool does not support sync invocation</code> 예외가 발생합니다. 항상 <code>await agent.ainvoke(...)</code>를 사용하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-07/09_mcp_architecture_and_fastmcp_server.ipynb</code>를 열고 실험 셀 20~21에서 다음 조건을 직접 바꿔 실행해 보세요.
+        </p>
+        <ol>
+          <li><code>TEST_MODEL = "B200"</code>, <code>TEST_ISSUE = "ecobag_lost"</code>(B200 보냉백 미지원 조합!)로 바꿨을 때 MCP 서버가 어떤 오류 딕셔너리를 반환하는지 확인해 보세요.</li>
+          <li><code>TEST_REGION = "제주"</code>처럼 센터 목록에 없는 지역을 넣었을 때 기본 택배 접수 및 대표번호(<code>1588-0100</code>) 폴백 안내가 정상 동작하는지 검증해 보세요.</li>
+        </ol>
+      </div>
+
+      <!--nb:20:begin-->
+      <p>배송 등급·사유·지역을 정하고 수수료 도구에 앞의 두 값을 전달합니다.</p>
+      <div class="code-block-header"><span>Python · 직접 정한 등급과 사유로 수수료 조회 (셀 20)</span></div>
+      <pre><code># [실습 미션] 배송 등급(P100/B200), 사유 코드(repack_cold/ecobag_lost/return_shipping), 지역명을 바꿔 실험해 보세요.
+TEST_MODEL = "P100"
+TEST_ISSUE = "repack_cold"
+TEST_REGION = "부산"
+
+custom_fee = parse_mcp_payload(
+    await tool_by_name["estimate_pickup_fee"].ainvoke(
+        {"product_model": TEST_MODEL, "issue_code": TEST_ISSUE}
+    )
+)
+print(f"[직접 실험 결과] 등급={TEST_MODEL}, 사유코드={TEST_ISSUE}, 지역={TEST_REGION}")
+print("  - 수수료 응답:", json.dumps(custom_fee, ensure_ascii=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [20] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[직접 실험 결과] 등급=P100, 사유코드=repack_cold, 지역=부산
+  - 수수료 응답: {"ok": true, "product_model": "P100", "issue_code": "repack_cold", "estimated_fee_krw": 5000, "currency": "KRW"}
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 결과의 product_model과 사유를 입력값 P100·repack_cold와 맞춰 보세요.</div>
+      <!--nb:20:end-->
+      <!--nb:21:begin-->
+      <p>앞에서 정한 지역으로 센터 도구를 호출해 연락처와 운영시간을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 직접 정한 지역의 센터 조회 (셀 21)</span></div>
+      <pre><code>custom_center = parse_mcp_payload(
+    await tool_by_name["get_customer_center_hours"].ainvoke({"region": TEST_REGION})
+)
+print("  - 센터 응답  :", json.dumps(custom_center, ensure_ascii=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [21] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  - 센터 응답  : {"region": "부산", "schedule": "부산 센텀 콜드체인 센터 | 평일 09:00~18:00 (주말 휴무)", "hotline": "1588-0100"}
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · region이 부산인지 확인하고 schedule과 대표번호를 수수료 응답과 구분해 읽으세요.</div>
+      <!--nb:21:end-->
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

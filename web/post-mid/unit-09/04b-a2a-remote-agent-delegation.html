@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-09/04b-a2a-remote-agent-delegation.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 09 · 71일차</span>
+        <span class="badge badge-time">3시간</span>
+        <span class="badge badge-nb">notebooks/unit-09/04b_a2a_remote_agent_delegation.ipynb</span>
+      </div>
+
+      <h1>04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출</h1>
+      <p class="lesson-lead">
+        Unit 07의 서브에이전트·핸드오프는 모두 <strong>같은 파이썬 프로세스 안</strong>의 협업이었습니다. 회사가 커지면 물류팀은 자기 배송 에이전트를, 결제팀은 자기 결제 에이전트를 <strong>따로 배포</strong>합니다.
+        우리 고객행복 에이전트가 그 코드를 <code>import</code>할 수는 없습니다. 이때 쓰는 표준 약속이 <mark class="hl-yellow">A2A(Agent2Agent) 프로토콜 — 서로 다른 팀·서버에 독립 배포된 에이전트끼리 Agent Card로 능력을 발견하고 <code>Task</code>·<code>Artifact</code>로 일을 주고받는 규격</mark>입니다.
+        <a href="03-fastapi-async-lifespan-and-pydantic-contracts.html">09-03</a>~<a href="04-sse-streaming-and-hitl-resume-endpoints.html">04</a>에서 FastAPI·비동기·스트리밍을 배운 지금이 가장 이해하기 좋은 시점입니다. DB와 API 키 없이 실행됩니다(4장 코디네이터만 <code>gpt-4o-mini</code> 사용).
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — MCP가 "공구함 규격"이라면 A2A는 "협력업체 발주 규격"</div>
+        <p>
+          <a href="../unit-07/09-mcp-architecture-and-fastmcp-server.html">07-09 MCP</a>는 에이전트가 <strong>도구와 데이터</strong>를 꽂아 쓰는 표준 콘센트였습니다. 도구는 시키는 대로만 움직이는 "공구"입니다.
+          A2A의 상대는 공구가 아니라 <strong>스스로 판단하는 또 하나의 에이전트</strong>, 즉 협력업체입니다. 협력업체에 일을 맡길 때는 ① 업체 소개서(<strong>Agent Card</strong>)를 보고 ② 발주서(<strong>Message</strong>)를 보내면 ③ 업체가 작업 번호(<strong>Task</strong>)를 붙여 진행 상황을 알려 주고 ④ 완성품(<strong>Artifact</strong>)을 납품합니다. 업체 내부에서 어떤 모델·프롬프트·도구를 쓰는지는 몰라도 됩니다.
+        </p>
+        <p>
+          <span class="hl-green">정직한 현황: A2A는 현업 도입 초기 단계이나 MCP와 짝을 이루는 Linux Foundation 표준 규격으로, 클라이언트 발견·위임 흐름을 이해하는 것이 핵심입니다.</span>
+          그래서 이번 강의는 서버를 강사용 완성본(scaffold)으로 주고, 여러분은 <strong>클라이언트를 먼저</strong> 씁니다.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>구분</th><th>Subagent / Handoff (Unit 07)</th><th>MCP (07-09~10)</th><th><strong>A2A (09-04b)</strong></th></tr></thead>
+          <tbody>
+            <tr><td>연결 대상</td><td>같은 프로세스 안의 에이전트</td><td>에이전트 ↔ <strong>도구·데이터 리소스</strong></td><td>에이전트 ↔ <strong>다른 팀·서버의 독립 에이전트</strong></td></tr>
+            <tr><td>상대를 아는 방법</td><td>파이썬 객체를 직접 import</td><td><code>list_tools()</code> 도구 목록</td><td><code>/.well-known/agent-card.json</code> <strong>Agent Card</strong></td></tr>
+            <tr><td>주고받는 것</td><td>함수 호출 · 메시지 상태</td><td>도구 인자 → 결과</td><td><code>Message</code> → <strong><code>Task</code> 상태</strong> · <strong><code>Artifact</code> 결과물</strong></td></tr>
+            <tr><td>상대 내부</td><td>전부 보임</td><td>도구 구현은 숨김</td><td>프롬프트·모델·도구 모두 숨김(불투명)</td></tr>
+            <tr><td>교재 실습</td><td><a href="../unit-07/12c-multi-agent-handoffs-and-swarm.html">07-12c 핸드오프</a></td><td><a href="../unit-07/10-mcp-client-and-tool-exposure-control.html">07-10 MCP 클라이언트</a></td><td><strong>이번 강의</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>1. 실습 준비 — 물류팀 배송 에이전트 서버 불러오기</h2>
+      <p>
+        서버 scaffold(<code>apps/unit-09/a2a_shipping_server.py</code>, 약 90줄)는 <code>a2a-sdk 1.3.1</code>로 만든 FastAPI 앱입니다. 실제 수업에서는 서버와 클라이언트를 <strong>터미널 2개</strong>로 띄웁니다.
+      </p>
+      <div class="code-block-header"><span>Terminal · 터미널 1 (서버) / 터미널 2 (확인)</span></div>
+      <pre><code># 터미널 1: 물류팀 배송 에이전트 (폴더 이름에 '-'가 있어 --app-dir로 지정)
+uv run uvicorn a2a_shipping_server:app --app-dir apps/unit-09 --port 9999
+# 터미널 2: 카드가 보이는지 확인
+curl http://127.0.0.1:9999/.well-known/agent-card.json</code></pre>
+      <p>
+        노트북에서는 포트 충돌 없이 1초 안에 끝나도록 같은 서버 앱을 <span class="hl-blue"><code>httpx.ASGITransport</code></span>로 <strong>프로세스 안에서</strong> 호출합니다. 주고받는 HTTP 요청·응답은 실제 서버와 똑같습니다.
+      </p>
+      <!--nb:1:begin-->
+      <p>서버 앱을 불러와 카드 조회와 위임 요청을 받는 경로를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 배송 서버가 공개한 경로 (셀 1)</span></div>
+      <pre><code>import os
+
+from langchain_lecture import load_course_app, load_course_env
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+<span class="code-hl" data-tip="`apps/unit-09/a2a_shipping_server.py`를 모듈로 불러옵니다. 이번 장에서는 &#x27;다른 팀 서버&#x27;라고 생각하고, 클라이언트 코드에서는 HTTP로만 접근합니다.">shipping = load_course_app("unit-09", "a2a_shipping_server.py")  # 물류팀이 배포했다고 가정한 서버 코드</span>
+shipping_app = shipping.app
+print("서버 앱:", shipping_app.title)
+for route in shipping_app.routes:
+    if route.path.startswith(("/.well-known", "/a2a")):
+        print(f"  {sorted(route.methods)} {route.path}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>서버 앱: FreshMarket Shipping A2A Agent
+  ['GET'] /.well-known/agent-card.json
+  ['POST'] /a2a
+</code></pre>
+      </div>
+      
+      <!--nb:1:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> A2A 서버가 노출하는 경로는 단 두 개입니다. <code>GET /.well-known/agent-card.json</code>(명함 공개)과 <code>POST /a2a</code>(JSON-RPC로 일 받기). 서버 안에서는 <code>add_a2a_routes_to_fastapi(app, agent_card_routes=..., jsonrpc_routes=...)</code>가 이 두 경로를 붙입니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 강사용 서버 scaffold의 함정 3가지 (a2a-sdk 1.3.1 기준)</div>
+        <ul>
+          <li><span class="hl-red">새 요청의 첫 이벤트는 반드시 <code>Task</code></span>여야 합니다. <code>ShippingExecutor.execute</code>는 <code>context.current_task is None</code>일 때 <code>new_task(context.task_id, context.context_id, TaskState.TASK_STATE_SUBMITTED, history=[context.message])</code>를 먼저 넣고, 그다음에 <code>TaskUpdater</code>로 <code>start_work → add_artifact → complete</code>를 진행합니다. 빠뜨리면 클라이언트가 <code>InvalidAgentResponseError</code>를 냅니다(<code>updater.submit()</code>만으로는 부족).</li>
+          <li><code>create_agent_card_routes</code>·<code>create_jsonrpc_routes</code>는 <code>list[Route]</code>를 돌려줍니다. <code>app.include_router(...)</code>가 아니라 <code>add_a2a_routes_to_fastapi</code>로 붙입니다.</li>
+          <li>인터넷의 0.3 계열 예제(<code>A2AStarletteApplication</code> 등)와 섞지 마세요. 1.x는 protobuf 기반 타입이라 필드 이름과 생성 방식이 다릅니다.</li>
+        </ul>
+      </div>
+
+      <h2>2. Agent Card 해부 — 원격 에이전트의 명함</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>필드</th><th>의미</th></tr></thead>
+          <tbody>
+            <tr><td><code>name</code> · <code>version</code> · <code>description</code></td><td>에이전트 이름·버전·한 줄 설명</td></tr>
+            <tr><td><code>supported_interfaces[].url</code> · <code>protocol_binding</code></td><td>실제 요청을 보낼 주소와 방식(JSON-RPC)</td></tr>
+            <tr><td><code>capabilities.streaming</code></td><td>진행 상황을 스트리밍 이벤트로 보내 줄 수 있는가</td></tr>
+            <tr><td><code>default_input_modes</code> / <code>default_output_modes</code></td><td>주고받는 데이터 형식(<code>text/plain</code> 등)</td></tr>
+            <tr><td><code>skills[]</code> (<code>AgentSkill</code>)</td><td>할 수 있는 일 목록: id · 이름 · 설명 · 태그 · 예시 문장</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:2:begin-->
+      <p>카드 객체에서 접속 주소와 스트리밍 지원 여부, 배송 스킬과 예시를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · AgentCard와 배송 스킬 읽기 (셀 2)</span></div>
+      <pre><code>from google.protobuf.json_format import MessageToDict
+
+<span class="code-hl" data-tip="`AgentCard`는 protobuf 메시지 객체입니다. 파이썬 쪽 필드는 `supported_interfaces`처럼 snake_case, HTTP JSON에서는 `supportedInterfaces`처럼 camelCase로 보입니다.">card = shipping.agent_card</span>
+print("이름:", card.name, "| 버전:", card.version)
+print("설명:", card.description)
+print("접속 주소:", card.supported_interfaces[0].url, "·", card.supported_interfaces[0].protocol_binding)
+print("스트리밍 지원:", card.capabilities.streaming)
+print("입력/출력 모드:", list(card.default_input_modes), "/", list(card.default_output_modes))
+<span class="code-hl" data-tip="`AgentSkill`은 이 에이전트가 할 수 있는 일 한 가지입니다. 코디네이터(또는 사람)는 이 설명과 예시를 보고 &#x27;누구에게 맡길지&#x27; 고릅니다.">for skill in card.skills:</span>
+    print(f"스킬 [{skill.id}] {skill.name}: {skill.description}")
+    print("   예시:", list(skill.examples), "| 태그:", list(skill.tags))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>이름: freshmarket-shipping-agent | 버전: 1.0.0
+설명: 프레시마켓 물류팀 배송 조회 에이전트: 주문번호로 배송 상태와 도착 예정 시각을 알려 줍니다.
+접속 주소: http://127.0.0.1:9999/a2a · JSONRPC
+스트리밍 지원: True
+입력/출력 모드: ['text/plain'] / ['text/plain']
+스킬 [track-shipment] 배송 조회: 주문번호(ORD-YYYY-NNNN)로 택배사·배송 상태·도착 예정 시각을 조회합니다.
+   예시: ['ORD-2026-1001 배송 어디쯤인가요?'] | 태그: ['shipping', 'freshmarket']
+</code></pre>
+      </div>
+      <div class="output-note">streaming은 True이고 스킬 ID는 track-shipment입니다. 스킬 설명에 주문번호가 필요한 이유가 드러납니다.</div>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>같은 카드를 HTTP로 전달할 딕셔너리로 변환합니다.</p>
+      <div class="code-block-header"><span>Python · 전송 형식의 카드 키 확인 (셀 3)</span></div>
+      <pre><code>card_json = MessageToDict(card)  # 실제 HTTP로 오가는 JSON 모양 (필드 이름이 camelCase로 바뀜)
+print("\nJSON 최상위 키:", list(card_json))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+JSON 최상위 키: ['name', 'description', 'supportedInterfaces', 'version', 'capabilities', 'defaultInputModes', 'defaultOutputModes', 'skills']
+</code></pre>
+      </div>
+      
+      <!--nb:3:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 파이썬 객체에서는 <code>supported_interfaces</code>·<code>default_input_modes</code>처럼 snake_case였던 필드가, 실제 HTTP JSON(<code>MessageToDict</code>)에서는 <code>supportedInterfaces</code>·<code>defaultInputModes</code> 같은 camelCase로 바뀝니다. 다른 언어로 만든 에이전트와도 같은 JSON으로 소통하기 위한 규칙입니다.
+      </div>
+
+      <h2>3. 능력 발견 — <code>/.well-known/agent-card.json</code> 읽기</h2>
+      <p>
+        A2A 클라이언트는 상대 서버의 <strong>약속된 주소</strong>에서 카드를 받아 옵니다. <span class="hl-blue"><code>A2ACardResolver(httpx_client, base_url)</code></span>가 이 일을 대신해 주고 JSON을 다시 <code>AgentCard</code> 객체로 바꿔 줍니다.
+        노트북은 <code>ASGITransport</code>, 실제 배포는 그냥 <code>httpx.AsyncClient()</code>를 쓴다는 점만 다르고 나머지 코드는 같습니다.
+      </p>
+      <!--nb:4:begin-->
+      <p>앱 내부 연결을 만들고 공개 주소에서 카드 원문을 요청합니다.</p>
+      <div class="code-block-header"><span>Python · 카드 원문을 HTTP로 읽기 (셀 4)</span></div>
+      <pre><code>import httpx
+from a2a.client import A2ACardResolver
+
+BASE = shipping.PUBLIC_URL  # 카드에 적힌 공개 주소 (http://127.0.0.1:9999)
+
+
+def shipping_http(**kwargs) -&gt; httpx.AsyncClient:
+    """노트북 안의 서버 앱으로 바로 연결되는 httpx 클라이언트 (포트·터미널 불필요)."""
+    <span class="code-hl" data-tip="`ASGITransport`는 HTTP 요청을 네트워크 대신 FastAPI 앱에 직접 전달합니다. 포트 충돌·서버 기동 대기 없이 실제와 같은 요청·응답을 재현합니다.">return httpx.AsyncClient(transport=httpx.ASGITransport(app=shipping_app), base_url=BASE, **kwargs)</span>
+
+
+async with shipping_http() as http:
+    raw = await http.get("/.well-known/agent-card.json")  # (1) 날것의 HTTP 응답
+print("HTTP 상태:", raw.status_code, "| Content-Type:", raw.headers["content-type"])
+print("JSON 앞부분:", raw.text[:80], "…")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>HTTP 상태: 200 | Content-Type: application/json
+JSON 앞부분: {"name":"freshmarket-shipping-agent","description":"프레시마켓 물류팀 배송 조회 에이전트: 주문번호로  …
+</code></pre>
+      </div>
+      <div class="output-note">응답은 200이고 Content-Type은 application/json입니다. 원문 첫 필드에 에이전트 이름이 나옵니다.</div>
+      <!--nb:4:end-->
+
+      <!--nb:5:begin-->
+      <p>같은 서버 주소에서 resolver가 읽은 카드와 서버 원본을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · SDK로 카드 발견 (셀 5)</span></div>
+      <pre><code>async with shipping_http() as http:
+    <span class="code-hl" data-tip="`BASE + /.well-known/agent-card.json`을 GET으로 읽고 검증된 `AgentCard` 객체로 돌려줍니다. 경로를 바꾸려면 `agent_card_path=`를 줍니다.">discovered = await A2ACardResolver(http, BASE).get_agent_card()  # (2) SDK가 AgentCard 객체로 변환</span>
+print("발견한 에이전트:", discovered.name, "| 스킬:", [s.name for s in discovered.skills])
+print("서버 원본 카드와 같은가?", discovered == card)
+# 라이브 서버라면: async with httpx.AsyncClient() as http: await A2ACardResolver(http, "http://127.0.0.1:9999").get_agent_card()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>발견한 에이전트: freshmarket-shipping-agent | 스킬: ['배송 조회']
+서버 원본 카드와 같은가? True
+</code></pre>
+      </div>
+      
+      <!--nb:5:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 날것의 HTTP 응답은 <code>200</code> · <code>application/json</code>이고, SDK가 변환한 카드는 서버 원본과 완전히 같습니다(<code>True</code>). 즉 <span class="hl-green">클라이언트는 서버 코드를 전혀 import하지 않고도 HTTP만으로 상대의 능력을 정확히 알아냈습니다.</span>
+      </div>
+
+      <h2>4. 작업 위임 — <code>Task</code> 상태와 <code>Artifact</code> 결과물 스트림</h2>
+      <p>
+        카드를 얻었으면 <code>ClientFactory(ClientConfig(httpx_client=..., streaming=True)).create(card)</code>로 클라이언트를 만들고 <code>send_message</code>로 일을 맡깁니다. 서버는 일을 <strong><code>Task</code>(작업표)</strong>로 등록하고 진행 상황을 이벤트로 흘려보냅니다.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>순서</th><th>이벤트 종류</th><th>의미</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><code>task</code></td><td>작업표 생성 (<code>TASK_STATE_SUBMITTED</code>)</td></tr>
+            <tr><td>2</td><td><code>status_update</code></td><td>처리 시작 (<code>TASK_STATE_WORKING</code>)</td></tr>
+            <tr><td>3</td><td><code>artifact_update</code></td><td><strong>결과물(Artifact)</strong> 도착 — 실제 답</td></tr>
+            <tr><td>4</td><td><code>status_update</code></td><td>처리 완료 (<code>TASK_STATE_COMPLETED</code>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:6:begin-->
+      <p>클라이언트가 받은 이벤트를 순서대로 기록하고 종류에 맞는 세부 값을 출력하도록 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 위임 이벤트 추적 함수 (셀 6)</span></div>
+      <pre><code>from a2a.client import ClientConfig, ClientFactory
+from a2a.helpers import get_stream_response_text, new_text_message
+from a2a.types import Role, SendMessageRequest, TaskState
+async def trace_delegation(text: str, streaming: bool = True) -&gt; list[str]:
+    """요청 1건을 위임하고, 서버가 보내는 이벤트를 순서대로 출력합니다."""
+    kinds = []
+    async with shipping_http() as http:
+        remote_card = await A2ACardResolver(http, BASE).get_agent_card()
+        <span class="code-hl" data-tip="카드에 적힌 접속 주소·방식(JSON-RPC)으로 말하는 클라이언트를 만듭니다. `a2a-sdk 1.3.1`에서는 `.create(card)`를 씁니다(`.connect` 없음).">client = ClientFactory(ClientConfig(httpx_client=http, streaming=streaming)).create(remote_card)</span>
+        <span class="code-hl" data-tip="보낼 메시지를 `SendMessageRequest`로 감쌉니다. 역할을 `ROLE_USER`로 지정해야 서버가 &#x27;사용자 요청&#x27;으로 처리합니다.">request = SendMessageRequest(message=new_text_message(text, role=Role.ROLE_USER))</span>
+        async for event in client.send_message(request):
+            <span class="code-hl" data-tip="스트림의 각 응답(`StreamResponse`)은 `task · message · status_update · artifact_update` 중 하나만 담습니다. `WhichOneof`로 어떤 종류인지 꺼냅니다.">kind = event.WhichOneof("payload")</span>
+            kinds.append(kind)
+            if kind == "task":
+                detail = f"id={event.task.id[:8]}… · {TaskState.Name(event.task.status.state)}"
+                detail += f" · {get_stream_response_text(event)}" if event.task.artifacts else ""
+            elif kind == "status_update":
+                detail = TaskState.Name(event.status_update.status.state)
+            else:
+                detail = get_stream_response_text(event)
+            print(f"  {len(kinds)}. {kind:&lt;16} {detail}")
+    return kinds</code></pre>
+      <p>다음 셀에서 실제 배송 질문을 위임하면 이 함수가 한 이벤트씩 표시합니다.</p>
+      <!--nb:6:end-->
+
+      <!--nb:7:begin-->
+      <p>배송 요청을 한 번 보내고 이벤트가 도착한 순서를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 스트리밍 위임 실행 (셀 7)</span></div>
+      <pre><code>print("[streaming=True] 고객 배송 문의 위임")
+events = await trace_delegation("고객이 ORD-2026-1001 커피세트 배송 위치를 묻습니다.")
+assert events == ["task", "status_update", "artifact_update", "status_update"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[streaming=True] 고객 배송 문의 위임
+  1. task             id=308b2e6d… · TASK_STATE_SUBMITTED
+  2. status_update    TASK_STATE_WORKING
+  3. artifact_update  ORD-2026-1001 · 콜드브루 커피세트 · 프레시 새벽배송 · 배송중 · 내일 오전 7시 전
+  4. status_update    TASK_STATE_COMPLETED
+</code></pre>
+      </div>
+      
+      <!--nb:7:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 정확히 <code>task → status_update(WORKING) → artifact_update → status_update(COMPLETED)</code> 4개가 도착했습니다. 서버 코드의 <code>new_task(...)</code> · <code>start_work()</code> · <code>add_artifact(...)</code> · <code>complete()</code> 네 줄이 이벤트 네 개와 1:1로 대응합니다.
+        이벤트 순서는 서버 코드가 정하므로 결정론적이라 <code>assert</code>로 검사했습니다.
+      </div>
+      <!--nb:8:begin-->
+      <p>스트리밍 옵션을 끄고 결과 이벤트 수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 비스트리밍 위임 비교 (셀 8)</span></div>
+      <pre><code>print("[streaming=False] 같은 위임을 '완료된 Task 한 번'으로 받기")
+events_once = await trace_delegation("ORD-2026-1002 배송 상태 알려 주세요.", streaming=False)
+print("이벤트 개수:", len(events_once), events_once)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[streaming=False] 같은 위임을 '완료된 Task 한 번'으로 받기
+  1. task             id=94f926ae… · TASK_STATE_COMPLETED · ORD-2026-1002 · 유기농 샐러드 박스 · 프레시 새벽배송 · 배송완료 · 오늘 오전 6시 12분 도착
+이벤트 개수: 1 ['task']
+</code></pre>
+      </div>
+      <div class="output-note">한 건의 task 안에 최종 상태와 결과물이 함께 있습니다. 앞의 네 이벤트와 비교하세요.</div>
+      <!--nb:8:end-->
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 <code>streaming=True</code></div>
+          <div class="io-panel-body">
+            <p>이벤트 4개가 순서대로 도착 → 화면에 "접수 → 처리 중 → 결과 → 완료"를 실시간으로 그릴 수 있음 (<a href="04-sse-streaming-and-hitl-resume-endpoints.html">09-04 SSE</a>와 같은 발상)</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 <code>streaming=False</code></div>
+          <div class="io-panel-body">
+            <p>결과물이 담긴 <strong>완료 Task 1건</strong>(<code>TASK_STATE_COMPLETED</code>)만 도착 → 코드는 단순하지만 오래 걸리는 작업은 사용자가 기다리는 동안 아무것도 볼 수 없음</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>new_text_message</code>의 기본 역할은 <code>ROLE_AGENT</code></div>
+        <p>
+          <span class="hl-red"><code>new_text_message("...")</code>만 쓰면 메시지 역할이 <code>ROLE_AGENT</code>로 만들어집니다.</span> 우리가 상대 에이전트에게 보내는 <strong>요청</strong>이므로 <code>new_text_message(text, role=Role.ROLE_USER)</code>로 역할을 꼭 지정하세요.
+          또 1.3.1의 클라이언트 생성은 <code>ClientFactory(...).create(card)</code>입니다(<code>.connect</code> 없음).
+        </p>
+      </div>
+
+      <h2>5. 원격 A2A 호출을 <code>@tool</code>로 — 코디네이터 에이전트에 연결</h2>
+      <p>
+        이제 우리 팀의 프레시마켓 코디네이터(<code>create_agent</code>)가 배송 질문을 받으면 물류팀 에이전트에게 맡기게 합니다. <a href="../unit-07/11-subagent-delegation-and-context-isolation.html">07-11</a>에서 서브에이전트를 <code>@tool</code>로 감쌌던 모양과 같지만, 이번 상대는 <strong>HTTP 너머의 남의 서버</strong>입니다.
+        그래서 <span class="hl-green">① <code>asyncio.wait_for</code> 시간 상한 ② 예외를 던지지 않고 "호출 실패" 문장을 관찰 결과로 돌려주기</span> 두 가지를 꼭 넣습니다.
+      </p>
+      <!--nb:9:begin-->
+      <p>원격 에이전트의 이벤트 중 결과물에 담긴 텍스트만 모으는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 원격 호출에서 결과물 추출 (셀 9)</span></div>
+      <pre><code>import asyncio
+
+from langchain.tools import tool
+
+REMOTE = {"base_url": BASE, "http_factory": shipping_http, "timeout_sec": 5.0}  # 5장에서 바꿔 끼울 연결 설정
+
+
+async def call_remote_agent(text: str) -&gt; str:
+    """원격 A2A 에이전트에 위임하고 결과물(Artifact) 텍스트만 돌려줍니다."""
+    async with REMOTE["http_factory"]() as http:
+        remote_card = await A2ACardResolver(http, REMOTE["base_url"]).get_agent_card()
+        client = ClientFactory(ClientConfig(httpx_client=http, streaming=True)).create(remote_card)
+        request = SendMessageRequest(message=new_text_message(text, role=Role.ROLE_USER))
+        events = [e async for e in client.send_message(request)]
+    texts = [get_stream_response_text(e) for e in events if e.WhichOneof("payload") == "artifact_update"]
+    return " ".join(texts) or "원격 에이전트가 결과물을 보내지 않았습니다."</code></pre>
+      <p>이 함수를 다음 셀에서 제한 시간과 오류 처리가 있는 도구로 감쌉니다.</p>
+      <!--nb:9:end-->
+
+      <!--nb:10:begin-->
+      <p>원격 호출을 도구로 등록하고 ORD-2026-1003의 배송 상태를 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 배송 도구 단독 호출 (셀 10)</span></div>
+      <pre><code>@tool
+async def ask_remote_shipping_agent(question: str) -&gt; str:
+    """물류팀 원격 배송 에이전트(A2A)에 배송 조회를 위임합니다. 주문번호(ORD-YYYY-NNNN)를 꼭 포함하세요."""
+    try:
+        <span class="code-hl" data-tip="원격 호출 전체(카드 발견 + 위임)에 시간 상한을 겁니다. 상한을 넘으면 `TimeoutError`가 나고 아래 `except`가 받아 줍니다.">return await asyncio.wait_for(call_remote_agent(question), timeout=REMOTE["timeout_sec"])</span>
+    <span class="code-hl" data-tip="도구가 예외를 그대로 던지면 에이전트 실행 전체가 멈춥니다. 실패 사실을 문자열로 돌려주면 모델이 그것을 읽고 고객에게 상황을 안내할 수 있습니다.">except Exception as err:  # 원격 장애가 코디네이터 전체를 멈추지 않게: 오류를 '관찰 결과'로 돌려줌</span>
+        reason = str(err)[:70] or "응답 시간 초과"
+        return f"[원격 배송 에이전트 호출 실패] {type(err).__name__}: {reason} → 고객에게 잠시 후 재시도를 안내하세요."
+
+
+print(await ask_remote_shipping_agent.ainvoke({"question": "ORD-2026-1003 배송 상태"}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>ORD-2026-1003 · 냉동 밀키트 3종 · 제휴 택배 · 출고대기 · 모레 도착 예정
+</code></pre>
+      </div>
+      <div class="output-note">응답의 주문번호가 요청과 같고 상태가 출고대기인지 확인하세요.</div>
+      <!--nb:10:end-->
+      <!--nb:11:begin-->
+      <p>배송 조회 도구와 고객 답변 지침을 모델에 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 위임하는 코디네이터 구성 (셀 11)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain_lecture import soft_check
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+coordinator = create_agent(
+    llm,
+    tools=[ask_remote_shipping_agent],
+    system_prompt="너는 프레시마켓 고객행복 코디네이터다. 배송 질문은 추측하지 말고 ask_remote_shipping_agent로 "
+    "물류팀 에이전트에 위임한 뒤, 결과를 고객에게 2문장 이내로 친절히 전달하라.",
+)</code></pre>
+      <p>다음 셀에서 고객 질문을 입력해 실제 도구 호출 기록을 살펴봅니다.</p>
+      <!--nb:11:end-->
+
+      <!--nb:12:begin-->
+      <p>코디네이터의 메시지에서 도구 인자, 결과물, 최종 답변을 꺼냅니다.</p>
+      <div class="code-block-header"><span>Python · 위임 결과와 고객 답변 대조 (셀 12)</span></div>
+      <pre><code><span class="code-hl" data-tip="도구가 `async def`이므로 에이전트도 `ainvoke`로 실행합니다. 동기 `invoke`로 부르면 비동기 도구를 실행할 수 없다는 오류가 납니다.">result = await coordinator.ainvoke({"messages": [{"role": "user", "content": "ORD-2026-1001 커피세트 언제 와요?"}]})</span>
+
+for m in result["messages"]:
+    if m.type == "ai" and m.tool_calls:
+        print("🧭 코디네이터 → 원격 위임:", m.tool_calls[0]["args"])
+    elif m.type == "tool":
+        print("📦 A2A 결과물:", m.content)
+print("💬 고객 답변:", result["messages"][-1].content)
+delegated = soft_check(any(m.type == "tool" for m in result["messages"]), "배송 질문을 원격 에이전트에 위임함", label="A2A 위임")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>🧭 코디네이터 → 원격 위임: {'question': 'ORD-2026-1001 배송 상태를 확인해 주세요.'}
+📦 A2A 결과물: ORD-2026-1001 · 콜드브루 커피세트 · 프레시 새벽배송 · 배송중 · 내일 오전 7시 전
+💬 고객 답변: 주문하신 커피세트(ORD-2026-1001)는 현재 배송 중이며, 내일 오전 7시 전까지 도착할 예정입니다. 기다려 주셔서 감사합니다!
+✅ [통과] A2A 위임: 배송 질문을 원격 에이전트에 위임함
+</code></pre>
+      </div>
+      
+      <!--nb:12:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 코디네이터는 배송 상태를 추측하지 않고 <code>ask_remote_shipping_agent</code>로 질문을 정리해 위임했고, A2A 결과물(배송중 · 내일 오전 7시 전)을 받아 고객 말투로 바꿔 전달했습니다. 코디네이터 쪽 코드에는 물류팀의 배송 원장이 한 줄도 없습니다.
+      </div>
+
+      <h2>6. 실패·타임아웃 회복력 — 남의 서버는 언제든 멈출 수 있다</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>주입한 장애</th><th>만드는 방법</th><th>기대 결과</th></tr></thead>
+          <tbody>
+            <tr><td>① 서버 꺼짐</td><td>아무도 듣지 않는 포트(<code>127.0.0.1:1</code>)로 진짜 연결</td><td>연결 실패 문장 반환</td></tr>
+            <tr><td>② 응답 지연</td><td>10초 동안 답하지 않는 <code>httpx.MockTransport</code> + 상한 0.5초</td><td><code>TimeoutError</code> → 실패 문장 반환</td></tr>
+            <tr><td>③ 잘못된 카드 주소</td><td>존재하지 않는 경로(<code>/wrong-team</code>)의 카드 요청</td><td>HTTP 404 → 실패 문장 반환</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:13:begin-->
+      <p>연결 실패·지연·잘못된 카드 주소를 설정하고 복구에 쓸 정상 설정을 복사합니다.</p>
+      <div class="code-block-header"><span>Python · 장애 조건 준비 (셀 13)</span></div>
+      <pre><code>def unreachable_http(**kwargs) -&gt; httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=1.0, **kwargs)  # 진짜 네트워크로 아무도 없는 포트에 연결 시도
+
+
+def slow_http(**kwargs) -&gt; httpx.AsyncClient:
+    async def hang(request: httpx.Request) -&gt; httpx.Response:
+        await asyncio.sleep(10)  # 10초 동안 아무 응답도 하지 않는 원격 서버 흉내
+        return httpx.Response(504)
+
+    <span class="code-hl" data-tip="`httpx.MockTransport`는 진짜 네트워크 대신 우리가 정한 함수를 응답으로 씁니다. 느린 서버를 비용 없이, 매번 똑같이 재현할 수 있습니다.">return httpx.AsyncClient(transport=httpx.MockTransport(hang), **kwargs)</span>
+
+
+SCENARIOS = {
+    "① 서버 꺼짐": {"base_url": "http://127.0.0.1:1", "http_factory": unreachable_http},
+    "② 응답 지연(상한 0.5초)": {"base_url": BASE, "http_factory": slow_http, "timeout_sec": 0.5},
+    "③ 잘못된 카드 주소": {"base_url": BASE + "/wrong-team", "http_factory": shipping_http},
+}
+normal = dict(REMOTE)</code></pre>
+      <p>다음 셀은 원래 설정에 한 조건씩 적용합니다.</p>
+      <!--nb:13:end-->
+
+      <!--nb:14:begin-->
+      <p>같은 배송 질문을 장애별로 보내 도구가 돌려주는 문자열을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 세 가지 장애 응답 (셀 14)</span></div>
+      <pre><code>for name, override in SCENARIOS.items():
+    <span class="code-hl" data-tip="도구 코드는 그대로 두고 연결 설정만 바꿔 끼웁니다. 실무에서도 서버 주소·타임아웃은 코드가 아니라 설정값으로 관리합니다.">REMOTE.update(normal | override)</span>
+    print(f"{name} →", await ask_remote_shipping_agent.ainvoke({"question": "ORD-2026-1001 배송"}), "\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>① 서버 꺼짐 → [원격 배송 에이전트 호출 실패] AgentCardResolutionError: Network communication error fetching agent card from http://127.0.0.1: → 고객에게 잠시 후 재시도를 안내하세요. 
+
+② 응답 지연(상한 0.5초) → [원격 배송 에이전트 호출 실패] TimeoutError: 응답 시간 초과 → 고객에게 잠시 후 재시도를 안내하세요. 
+
+③ 잘못된 카드 주소 → [원격 배송 에이전트 호출 실패] AgentCardResolutionError: Failed to fetch agent card from http://127.0.0.1:9999/wrong-team/.well → 고객에게 잠시 후 재시도를 안내하세요. 
+
+</code></pre>
+      </div>
+      <div class="output-note">지연은 TimeoutError이고 나머지는 카드 발견 오류입니다. 각 오류가 고객에게 전할 재시도 안내로 이어집니다.</div>
+      <!--nb:14:end-->
+
+      <!--nb:15:begin-->
+      <p>원래 연결 설정을 복원하고 같은 주문을 다시 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 연결 복구 확인 (셀 15)</span></div>
+      <pre><code>REMOTE.update(normal)  # 정상 연결로 복구
+print("복구 후 →", await ask_remote_shipping_agent.ainvoke({"question": "ORD-2026-1001 배송"}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>복구 후 → ORD-2026-1001 · 콜드브루 커피세트 · 프레시 새벽배송 · 배송중 · 내일 오전 7시 전
+</code></pre>
+      </div>
+      
+      <!--nb:15:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 세 장애 모두 예외가 셀 밖으로 터지지 않고 <code>[원격 배송 에이전트 호출 실패] ...</code> 문장으로 돌아왔습니다. ②는 SDK 오류가 아니라 우리가 건 <code>asyncio.wait_for</code> 상한(0.5초)이 먼저 끊은 <code>TimeoutError</code>입니다. 설정을 되돌리자 정상 결과가 다시 나옵니다.
+      </div>
+      <!--nb:16:begin-->
+      <p>배송 서버가 응답하지 않는 조건에서 도구 결과와 사용자 답변을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 원격 장애 후 코디네이터 답변 (셀 16)</span></div>
+      <pre><code>REMOTE.update(normal | SCENARIOS["① 서버 꺼짐"])  # 물류팀 서버가 내려간 상황
+down = await coordinator.ainvoke({"messages": [{"role": "user", "content": "ORD-2026-1002 샐러드 어디쯤이에요?"}]})
+REMOTE.update(normal)
+
+observed = next((m.content for m in down["messages"] if m.type == "tool"), "(도구 미호출)")
+print("📦 도구 관찰 결과:", observed[:60], "…")
+print("💬 코디네이터 답변:", down["messages"][-1].content)
+recovery_checked = <span class="code-hl" data-tip="도구 응답에 실패가 표시되고 고객 답변이 비어 있지 않으면 통과합니다. 배송 상태를 단정했는지와 재시도 안내가 있는지는 답변 원문에서 따로 확인하세요.">soft_check("실패" in observed and bool(down["messages"][-1].content), "도구 실패 후 답변 생성", label="장애 실험")</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>📦 도구 관찰 결과: [원격 배송 에이전트 호출 실패] AgentCardResolutionError: Network communi …
+💬 코디네이터 답변: 죄송하지만, 현재 배송 상태를 확인하는 데 문제가 발생했습니다. 잠시 후 다시 시도해 주시면 감사하겠습니다.
+✅ [통과] 장애 실험: 도구 실패 후 답변 생성
+</code></pre>
+      </div>
+      <div class="output-note">도구 실패가 기록돼도 마지막 답변은 생성됩니다. 재시도 안내의 표현은 실행마다 달라질 수 있습니다.</div>
+      <!--nb:16:end-->
+
+      <!--nb:17:begin-->
+      <p>데모 실행기의 취소 메서드를 호출해 지원 여부를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 취소 기능의 지원 경계 (셀 17)</span></div>
+      <pre><code># 범위 밖 경계: 이 데모 서버는 작업 취소(cancel)를 지원하지 않습니다
+try:
+    await shipping.ShippingExecutor().cancel(None, None)
+except NotImplementedError as err:
+    print("\n🚧 cancel 경계:", err)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+🚧 cancel 경계: 이 데모 서버는 작업 취소를 지원하지 않습니다.
+</code></pre>
+      </div>
+      
+      <!--nb:17:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 자동 점검의 통과는 도구 실패 후 비어 있지 않은 답변을 생성했다는 뜻입니다. <strong>고객 안내는 답변 원문에서 별도로 확인하세요.</strong> 이번 답변은 배송 상태를 확인할 수 없다고 밝혔고, “잠시 후 다시 시도”해 달라고 안내했습니다. 마지막 줄은 이번 강의의 <strong>범위 밖 경계</strong>입니다. 데모 서버의 <code>cancel</code>은 공식 HelloWorld 샘플처럼 <code>NotImplementedError</code>를 냅니다(취소·인증·재시도 멱등성은 다루지 않음).
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 원격 호출 도구에서 예외를 그대로 던지기</div>
+        <p>
+          같은 프로세스의 함수와 달리 원격 에이전트는 네트워크·다른 팀의 배포 일정 때문에 언제든 응답하지 않을 수 있습니다. <span class="hl-red">도구가 예외를 그대로 던지면 코디네이터의 에이전트 실행 전체가 멈춰 고객은 아무 답도 못 받습니다.</span>
+          시간 상한을 걸고, 실패를 "관찰 결과" 문자열로 돌려주세요. 서버 주소·타임아웃은 코드가 아니라 설정값(<code>REMOTE</code> 딕셔너리, 운영에서는 환경변수)으로 관리합니다.
+        </p>
+      </div>
+
+      <h2>7. 실습 앱 — 사내 A2A 에이전트 디렉터리 &amp; 위임 콘솔</h2>
+      <div class="code-block-header"><span>Terminal · 앱 실행 (라이브 서버 모드는 터미널 1의 uvicorn 서버를 먼저 실행)</span></div>
+      <pre><code>uv run streamlit run apps/unit-09/02_a2a_agent_directory.py</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>화면 요소</th><th>연결된 코드</th></tr></thead>
+          <tbody>
+            <tr><td>카드 패널(이름·버전·입출력 모드·접속 주소·스킬)</td><td><code>A2ACardResolver(...).get_agent_card()</code></td></tr>
+            <tr><td><code>[📡 원격 배송 에이전트에 작업 위임]</code> + 이벤트 타임라인</td><td><code>ClientFactory(...).create(card).send_message(...)</code></td></tr>
+            <tr><td>연결 방식: 인프로세스 ASGI(기본) / 라이브 서버 <code>http://127.0.0.1:9999</code></td><td><code>httpx.ASGITransport</code> ↔ 실제 <code>httpx.AsyncClient</code></td></tr>
+            <tr><td><code>[⚡ 서버 장애 시뮬레이션]</code> 토글</td><td>연결 오류 전송 계층 → 빨간 오류 배너 + 마지막 카드 캐시 (앱은 계속 동작)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:18:begin-->
+      <p>AppTest로 앱을 시작하고 초기 화면의 에이전트와 스킬을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 디렉터리 화면의 카드 (셀 18)</span></div>
+      <pre><code>import logging
+
+from streamlit.testing.v1 import AppTest
+
+# 브라우저 없이 실행할 때 나오는 'missing ScriptRunContext' 안내 경고를 숨깁니다
+logging.getLogger("streamlit.runtime.scriptrunner_utils.script_run_context").setLevel(logging.ERROR)
+at = AppTest.from_file(str(ROOT / "apps" / "unit-09" / "02_a2a_agent_directory.py"), default_timeout=30).run()
+print("카드:", at.subheader[0].value, "|", at.info[0].value[:30], "…")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>카드: 🤖 freshmarket-shipping-agent  ·  v1.0.0 | 스킬 `track-shipment` · 배송 조회 —  …
+</code></pre>
+      </div>
+      <div class="output-note">카드의 이름과 track-shipment가 앞서 살펴본 AgentCard와 같은지 확인하세요.</div>
+      <!--nb:18:end-->
+
+      <!--nb:19:begin-->
+      <p>주문을 선택해 위임 버튼을 누르고 타임라인과 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 디렉터리에서 정상 위임 (셀 19)</span></div>
+      <pre><code>at.selectbox(key="order").select("ORD-2026-1003").run()
+at.button(key="delegate").click().run()
+print("위임 타임라인:", [m.value.split(" · ")[0] for m in at.markdown if m.value[:1] in "📨🔄📦"])
+print("결과:", at.success[0].value)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>위임 타임라인: ['📨 task 생성', '🔄 status_update', '📦 artifact_update', '🔄 status_update']
+결과: 결과물(Artifact): ORD-2026-1003 · 냉동 밀키트 3종 · 제휴 택배 · 출고대기 · 모레 도착 예정
+</code></pre>
+      </div>
+      <div class="output-note">결과를 알리는 artifact_update 뒤에 완료 상태가 옵니다. 결과 문구의 주문번호도 선택값과 같습니다.</div>
+      <!--nb:19:end-->
+
+      <!--nb:20:begin-->
+      <p>장애 토글을 켜고 같은 버튼을 눌러 오류 배너를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 장애 토글의 배너 (셀 20)</span></div>
+      <pre><code><span class="code-hl" data-tip="토글을 켜면 앱이 연결 오류를 내는 가짜 전송 계층으로 바꿉니다. 카드 발견·위임이 모두 실패해도 `st.error` 배너만 뜨고 앱은 계속 동작해야 통과입니다.">at.toggle(key="down").set_value(True).run()  # ⚡ 서버 장애 시뮬레이션</span>
+at.button(key="delegate").click().run()
+print("\n장애 시 배너:")
+for banner in at.error:
+    print("  🚨", banner.value[:42], "…")
+assert not at.exception and len(at.error) == 2</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+장애 시 배너:
+  🚨 에이전트 카드를 가져오지 못했습니다 · AgentCardResolutionE …
+  🚨 위임 실패 · AgentCardResolutionError: Network  …
+</code></pre>
+      </div>
+      
+      <!--nb:20:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 위임 버튼을 누르면 노트북 4장과 같은 이벤트 4개가 타임라인에 그려지고 결과물이 초록 배너로 뜹니다. 장애 토글을 켜면 카드 발견과 위임이 모두 실패하지만, 앱은 <strong>빨간 배너 2개</strong>만 띄우고 계속 동작합니다(마지막으로 발견한 카드는 캐시로 보여 줌). "서버를 끄면 오류 배지가 떠야 통과"라는 실습 기준을 자동으로 확인한 셈입니다.
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <ol>
+          <li>실험 셀 <code>21</code>에서 <code>EXP_REQUEST</code>를 원장에 없는 주문번호·주문번호 없는 문장으로 바꿔, 원격 에이전트가 돌려주는 결과물을 비교해 보세요.</li>
+          <li>터미널 1에서 uvicorn 서버를 띄운 뒤 <code>REMOTE["http_factory"]</code>를 <code>lambda **kw: httpx.AsyncClient(timeout=5.0, **kw)</code>로 바꿔 <strong>진짜 HTTP</strong>로 <code>셀 10</code>의 도구를 호출해 보세요. 서버 터미널에 <code>GET</code>·<code>POST</code> 로그가 찍힙니다.</li>
+          <li>강사용 서버의 <code>lookup_shipment</code> 자리에 Unit 07의 조회 에이전트(<code>create_agent</code>)를 꽂아, 원격 에이전트 내부를 LLM으로 바꿔도 클라이언트 코드는 한 줄도 바뀌지 않는지 확인해 보세요.</li>
+        </ol>
+      </div>
+      <!--nb:21:begin-->
+      <p>실험할 주문번호를 넣고 결과물 이벤트가 어떤 내용을 돌려주는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 등록되지 않은 주문의 위임 이벤트 (셀 21)</span></div>
+      <pre><code># [직접 실험] 주문번호를 바꾸거나(ORD-2026-1002 · ORD-2026-9999) 주문번호 없이 보내 보세요!
+EXP_REQUEST = "ORD-2026-9999 배송 조회 부탁드려요"
+
+exp_events = await trace_delegation(EXP_REQUEST)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  1. task             id=84c8b591… · TASK_STATE_SUBMITTED
+  2. status_update    TASK_STATE_WORKING
+  3. artifact_update  ORD-2026-9999: 배송 원장에 없는 주문번호입니다.
+  4. status_update    TASK_STATE_COMPLETED
+</code></pre>
+      </div>
+      <div class="output-note">없는 주문이라는 안내도 결과물 이벤트로 전달되고 작업은 완료 상태로 끝납니다.</div>
+      <!--nb:21:end-->
+
+      <!--nb:22:begin-->
+      <p>앞에서 쓴 질문을 배송 도구에 전달해 반환 문자열을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 같은 질문의 도구 응답 (셀 22)</span></div>
+      <pre><code>print("\n도구로 호출 →", await ask_remote_shipping_agent.ainvoke({"question": EXP_REQUEST}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 22 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+도구로 호출 → ORD-2026-9999: 배송 원장에 없는 주문번호입니다.
+</code></pre>
+      </div>
+      <div class="output-note">도구가 반환한 한 줄은 앞 셀의 artifact_update에 들어 있던 주문 조회 안내와 같습니다.</div>
+      <!--nb:22:end-->
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

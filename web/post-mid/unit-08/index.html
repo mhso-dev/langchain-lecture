@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>00. 왜 에이전트에 관계형 DB와 트랜잭션이 필요할까? PostgreSQL 전체 지도 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-08/index.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 08 · 66~68일차</span>
+        <span class="badge badge-time">24시간 · 7강</span>
+        <span class="badge badge-nb">notebooks/unit-08/01~06</span>
+      </div>
+
+      <h1>00. 왜 에이전트에 관계형 DB와 트랜잭션이 필요할까? PostgreSQL 전체 지도</h1>
+      <p class="lesson-lead">
+        Unit 07에서 우리는 Function Calling, 컨텍스트 엔지니어링 4대 축, 사람 승인(<code>HumanInTheLoopMiddleware</code>)을 갖춘 자율 에이전트를 파이썬 인메모리 원장(<code>dict</code> · <code>OrderLedger</code> · <code>InMemorySaver</code>) 위에서 완성했습니다. 이어지는 다중 사용자 웹 서비스(Unit 09~11)로 통합하기 직전인 Unit 08에서는 비전공자 눈높이에서 <mark class="hl-yellow">관계형 스키마(PostgreSQL)</mark>, <span class="hl-blue">SQL 조회·변경과 파라미터 바인딩</span>, <mark class="hl-yellow">트랜잭션 원자성(COMMIT · ROLLBACK)</mark>, 그리고 <span class="hl-blue">비동기 커넥션 풀</span>까지 3일(24시간) 만에 탄탄하게 완성합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 책상 위 포스트잇 메모장(<code>dict</code> · <code>OrderLedger</code>) vs 은행 금고 원장(<code>PostgreSQL</code>)</div>
+        <p>
+          지난 Unit 07(53~65일차)에서는 컨텍스트 설계와 <code>HumanInTheLoopMiddleware</code> 승인 거버넌스의 원리에 집중하기 위해 주문 장부와 체크포인트를 파이썬 메모리(<code>dict</code> · <code>@dataclass</code> 원장 · <code>InMemorySaver</code>)에 두고 실험했습니다. 주피터 노트북 안에서 혼자 실행할 때는 이 포스트잇 메모장만으로도 동작을 검증하기에 충분했어요.
+        </p>
+        <p>
+          하지만 바로 다음 날인 <strong>Unit 09(69일차~)부터 이 에이전트를 <code>pgvector</code> · <code>AsyncPostgresSaver</code> · <code>FastAPI</code> 풀스택 웹 서비스(Unit 09~11)로 올리는 순간</strong> 상황이 완전히 달라집니다! 고객의 실제 주문을 <code>REFUND_PENDING</code>으로 바꾸고 환불 티켓을 발행하는 원장을 메모리 변수나 <code>JSON</code> 파일에 두면, 동시 접속 시 데이터가 덮어써지거나 환불 도중 에러가 났을 때 주문만 반쪽 변경된 채 멈춰 버립니다. 그래서 실서비스 통합 직전에 반드시 다져야 할 토대가 바로 <mark class="hl-yellow">관계형 데이터베이스(PostgreSQL)의 무결성 제약 · 트랜잭션 원자성 · 비동기 커넥션 풀</mark>입니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit08-postgres-tx-pool.svg" alt="PostgreSQL 관계형 스키마(PK·FK·CHECK), 트랜잭션 원자성(COMMIT·ROLLBACK), 비동기 커넥션 풀(AsyncConnectionPool) 전체 아키텍처" />
+        <figcaption class="diagram-caption">그림 8-0. 에이전트 도구의 안전한 데이터 접근 3계층: ① 관계형 스키마 무결성(PK·FK·CHECK) → ② 트랜잭션 원자성(COMMIT vs ROLLBACK) → ③ 비동기 커넥션 풀(psycopg3 AsyncConnectionPool · @asynccontextmanager)</figcaption>
+      </figure>
+
+      <h2>1. 인메모리 에이전트(Unit 07)를 다중 사용자 웹 서비스(Unit 09~11)로 올릴 때 터지는 3가지 위기</h2>
+      <p>
+        비전공자(과정 A) 출신 수강생분들이 <em>“Unit 07에서 파이썬 <code>dict</code>와 <code>@dataclass</code> 장부로도 승인 에이전트가 잘 돌아갔는데, 왜 굳이 SQL이라는 새로운 언어를 배워야 하나요?”</em>라고 자주 질문합니다. Unit 07에서 완성한 인메모리 에이전트(<code>dict</code> · <code>OrderLedger</code> · <code>InMemorySaver</code>)를 실제 다중 사용자 웹 서비스(Unit 09~11)로 올리는 순간 다음 세 가지 위기가 동시에 터지기 때문입니다.
+      </p>
+      <ul>
+        <li><strong>오염 데이터 유입 위기</strong>: 파이썬 딕셔너리는 고객 ID 오타(<code>"user_ghost"</code>)나 음수 환불 금액(<code>-50000</code>)을 막지 못합니다. 반면 PostgreSQL은 <span class="hl-blue"><code>PRIMARY KEY</code> · <code>FOREIGN KEY</code> · <code>CHECK</code> 제약</span>으로 잘못된 값을 DB 엔진 입구에서 거부합니다.</li>
+        <li><strong>반쪽 변경(Partial Update) 위기</strong>: <span class="hl-red">주문 상태를 <code>'REFUND_PENDING'</code>으로 바꾼 직후 티켓 생성 코드에서 예외가 나면, 트랜잭션이 없을 때 주문만 영원히 환불 대기 상태로 잠겨 버립니다.</span></li>
+        <li><strong>이벤트 루프 멈춤(Blocking) 위기</strong>: 여러 사용자가 동시에 에이전트를 호출하는 FastAPI 서버에서 매번 느린 동기 TCP DB 연결을 새로 열면, 한 사람의 쿼리가 끝날 때까지 다른 모든 사용자의 스트리밍 응답이 멈춥니다.</li>
+      </ul>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 Unit 07 인메모리 에이전트 (<code>dict</code> · <code>OrderLedger</code> · <code>InMemorySaver</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>데이터 검증</strong>: 코드에서 <code>if</code>문을 하나라도 빼먹으면 유령 고객·음수 금액이 그대로 저장됨</li>
+              <li><strong>중간 실패 시</strong>: 앞 줄에서 수정한 딕셔너리 값이 메모리에 남아 원장 불일치 발생</li>
+              <li><strong>동시 요청 시</strong>: 프로세스 재시작 시 증발 및 동기 I/O 블로킹으로 다중 사용자 운영 불가</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 Unit 08~11 실서비스 운영 표준 (<code>PostgreSQL 16</code> + <code>Transaction</code> + <code>Async Pool</code>)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>데이터 검증</strong>: <span class="hl-green">DB 스키마(<code>PK · FK · CHECK</code>)가 애플리케이션 버그와 무관하게 무결성 강제</span></li>
+              <li><strong>중간 실패 시</strong>: <code>with conn.transaction():</code> 블록이 자동 <code>ROLLBACK</code>으로 100% 원상 복구</li>
+              <li><strong>동시 요청 시</strong>: 비동기 커넥션 풀(<code>psycopg3 AsyncConnectionPool</code> + <code>@asynccontextmanager</code>)이 연결을 재사용하며 논블로킹 처리</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. 후반부 공통 실습 도메인: 프레시마켓 고객행복 데스크(Care Desk) 4대 비즈니스 테이블</h2>
+      <p>
+        전반부와 Unit 07에서 <strong>프레시마켓 프레시패스 P100(v1.0/v2.0) · 베이직 B200(v2.0) 이용가이드 3종</strong>으로 정책 검색과 승인 판단을 연습했다면, 이어지는 실서비스 구간(Unit 08~11) 전체에서는 이 이용가이드 정책을 실제 고객 주문에 영속 반영할 수 있도록 설계된 <mark class="hl-yellow">프레시마켓 고객행복 데스크 관계형 원장(4개 비즈니스 테이블)</mark>을 공통으로 사용합니다. (에이전트의 일시 정지 체크포인트와 장기 기억 테이블은 바로 다음 단원인 Unit 09에서 <code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code> 표준 영속 계층으로 분리 관리합니다.)
+      </p>
+      <p>
+        특히 여러 노트북을 동시에 실행해도 데이터가 절대 서로 섞이지 않도록 <span class="hl-green">공통 헬퍼 <code>init_care_desk_schema("care_u08_XX")</code>가 레슨마다 완전히 독립된 PostgreSQL 스키마(<code>care_u08_01</code> ~ <code>care_u08_06</code>)를 생성·초기화</span>해 줍니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>테이블 이름</th>
+              <th>기본키 (<code>PK</code>)</th>
+              <th>외래키 (<code>FK</code>) · 핵심 <code>CHECK</code> 및 고유 인덱스</th>
+              <th>초기 데이터 및 에이전트 활용 역할</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>customers</code></strong></td>
+              <td><code>user_id</code></td>
+              <td><code>tier IN ('BASIC', 'PLUS', 'VIP')</code></td>
+              <td>고객 3명 (<code>user_alice</code> 김서연 VIP, <code>user_bob</code> 박민준 BASIC, <code>user_chloe</code> 이수빈 PLUS · 마스킹 연락처 포함)</td>
+            </tr>
+            <tr>
+              <td><strong><code>orders</code></strong></td>
+              <td><code>order_id</code></td>
+              <td><code>user_id → customers</code>, <code>amount_krw &gt;= 0</code>, 모델·판본·주문상태 <code>CHECK</code></td>
+              <td>주문 5건 (P100 v2.0 미개봉 9일차 68,000원, 상온 방치 해동 32일차 79,000원, 구약관 v1.0 개봉 5일차 45,000원, B200 간접 인젝션 메모 포함 건 39,000원 등)</td>
+            </tr>
+            <tr>
+              <td><strong><code>service_tickets</code></strong></td>
+              <td><code>ticket_id</code> (<code>SERIAL</code>)</td>
+              <td><code>order_id → orders</code>, <code>user_id → customers</code>, <code>requested_krw &gt;= 0</code>, 부분 고유 인덱스 <code>uq_active_refund_per_order</code></td>
+              <td>접수 티켓 2건 (상온 방치 해동 유상 회수 수수료 문의 <code>OPEN</code> · 승인자 <code>NULL</code> 1건, 구약관 반품 불가 안내 <code>REJECTED</code> 1건 / 동일 주문 활성 <code>REFUND</code> 중복 발행 원천 차단)</td>
+            </tr>
+            <tr>
+              <td><strong><code>thread_sessions</code></strong></td>
+              <td><code>thread_id</code></td>
+              <td><code>user_id → customers</code></td>
+              <td>상담 대화방 2개 (<code>th_alice_001</code>, <code>th_bob_001</code> — Unit 09 스레드 소유권 검증과 직결!)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block-header"><span>Python · Unit 08에서 완성할 안전한 데이터 접근 3단계 핵심 코드 미리보기</span></div>
+      <pre><code>from langchain_lecture.post_mid_db import (
+    init_care_desk_schema,
+    get_schema_conn,
+    open_async_schema_pool,
+)
+
+# 1) 미리보기 전용 스키마에 주문과 고객을 준비합니다.
+SCHEMA = "care_u08_preview"
+init_care_desk_schema(SCHEMA, reset=True)
+order_id, user_id = "ORD-2026-1001", "user_alice"
+amount = 68000  # -1로 바꾸어 처음부터 실행하면 INSERT의 금액 제약에 걸립니다.
+
+# 2) 두 쓰기를 하나의 트랜잭션에 넣습니다.
+with get_schema_conn(SCHEMA) as conn:
+    <span class="code-hl" data-tip="두 쓰기가 모두 성공하면 함께 커밋합니다. 티켓 금액이 음수이면 INSERT에서 예외가 발생하고, 블록을 나가며 주문 상태 변경까지 롤백합니다.">with conn.transaction():</span>
+        changed = conn.execute(
+            "UPDATE orders SET order_status = 'REFUND_PENDING' WHERE order_id = %s AND user_id = %s",
+            (order_id, user_id),
+        ).rowcount
+        if changed != 1:
+            raise ValueError("소유자와 일치하는 주문을 찾을 수 없습니다.")
+        conn.execute(
+            <span class="code-hl" data-tip="앞에서 수정한 주문의 번호와 사용자 ID를 같은 연결로 전달합니다.">"INSERT INTO service_tickets (order_id, user_id, ticket_type, requested_krw, ticket_status, reason) "</span>
+            "VALUES (%s, %s, 'REFUND', %s, 'PENDING_APPROVAL', %s)",
+            (order_id, user_id, amount, "미개봉 반품 요청"),
+        )
+
+# 3) [06강] 비동기 커넥션 풀: FastAPI 및 LangGraph 에이전트 동시 요청을 이벤트 루프 블로킹 없이 처리합니다.
+<span class="code-hl" data-tip="`open_async_schema_pool(..., min_size=2, max_size=4)`는 `psycopg3` 비동기 커넥션 풀을 열어 **최소 2개 연결을 예열하고 최대 4개까지 동시 대여**를 제어합니다. `FastAPI`나 비동기 에이전트 노드 안에서 동기 `psycopg.connect()`를 호출하면 쿼리 대기 동안 **이벤트 루프 전체가 멈춰 동시 요청이 마비**되므로 반드시 비동기 풀을 사용해야 합니다.">async with open_async_schema_pool(SCHEMA, min_size=2, max_size=4) as pool:</span>
+    # 풀에서 비동기 연결 1개를 잠시 대여해 쿼리 실행 후 블록 종료 시 자동 반납합니다.
+    async with pool.connection() as aconn:
+        cur = await aconn.execute(
+            "SELECT o.order_status, t.ticket_status FROM orders o "
+            "JOIN service_tickets t ON t.order_id = o.order_id AND t.user_id = o.user_id "
+            "WHERE o.order_id = %s AND o.user_id = %s",
+            (order_id, user_id),
+        )
+        print(await cur.fetchone())
+</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 미리보기 실행 결과 (정상 금액)</span></div>
+        <pre class="nb-output-pre"><code>{'order_status': 'REFUND_PENDING', 'ticket_status': 'PENDING_APPROVAL'}
+</code></pre>
+      </div>
+      <div class="output-note"><strong>금액을 −1로 바꾸면</strong> 티켓 INSERT에서 <code>CheckViolation</code>이 발생해 3단계에 도달하지 않습니다. 롤백 뒤 같은 주문을 다시 조회하면 상태는 <code>DELIVERED</code>이고 해당 주문의 티켓은 0건입니다.</div>
+
+      <h2>3. Unit 08 실습 6강 학습 로드맵 (개요 포함 7편 · 66~68일차 · 24시간)</h2>
+      <p>
+        SQL을 처음 접하는 비전공자도 하루에 두 단계씩 차근차근 따라오면, 3일(24시간) 뒤에는 <strong>안전한 SQL 작성부터 트랜잭션 복구, FastAPI·LangGraph 운영용 <code>psycopg3</code> 비동기 커넥션 풀 설계</strong>까지 스스로 구현할 수 있도록 구성했습니다. 참고로 <code>@contextmanager</code>·<code>yield</code>·최상위 <code>await</code> 문법 점검이 필요하면 Unit 07 시작 전 워밍업(<code>notebooks/unit-07/00_python_bridge.ipynb</code>, <a href="../reading-guide.html">후반부 학습 가이드</a> 연결)을 가볍게 복습하고 출발하세요.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>일차 · 시수</th>
+              <th>강의 (클릭 시 이동)</th>
+              <th>격리 스키마</th>
+              <th>핵심 학습 내용 및 검증 실험</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>66일차 · 4h</strong></td>
+              <td><a href="./01-postgres-setup-and-relational-schema.html">01. 로컬 PostgreSQL 연결과 관계형 스키마(PK · FK · CHECK) 설계</a></td>
+              <td><code>care_u08_01</code></td>
+              <td><code>CREATE TABLE</code> DDL 원문 해부, <code>DDL vs DML</code> · <code>Connection vs Cursor</code>, 4대 비즈니스 테이블·부분 고유 인덱스 점검, <code>ForeignKeyViolation</code>·<code>CheckViolation</code> 차단 실측, 부분 고유 인덱스 <code>uq_active_refund_per_order</code> 실험(<code>REJECTED</code> 2건 통과 vs 활성 환불 2건째 <code>UniqueViolation</code>)</td>
+            </tr>
+            <tr>
+              <td><strong>66일차 · 3h</strong></td>
+              <td><a href="./02-sql-select-where-order.html">02. SELECT · WHERE · 정렬과 NULL 안전 조건 필터링</a></td>
+              <td><code>care_u08_02</code></td>
+              <td><code>SELECT *</code> 위험, <code>NUMERIC/DECIMAL</code> 금융 정밀도 원칙, <code>AND/OR</code> 괄호 버그, <code>ORDER BY · LIMIT/OFFSET · ILIKE</code>, <code>IS NULL</code> 비교</td>
+            </tr>
+            <tr>
+              <td><strong>66~67일차 · 4h</strong></td>
+              <td><a href="./03-sql-join-and-group-by.html">03. JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계</a></td>
+              <td><code>care_u08_03</code></td>
+              <td><code>1:N</code> 관계와 <code>INNER JOIN</code> vs <code>LEFT JOIN</code>, <code>WHERE vs HAVING</code> 실행 순서와 <code>COALESCE</code>, 고객 360° CTE 요약</td>
+            </tr>
+            <tr>
+              <td><strong>67일차 · 4h</strong></td>
+              <td><a href="./04-dml-parameter-binding-and-sql-injection.html">04. INSERT · UPDATE · DELETE 파라미터 바인딩과 SQL 인젝션 차단</a></td>
+              <td><code>care_u08_04</code></td>
+              <td><code>f-string</code> SQL 인젝션(5건 전체 유출) vs <code>%s</code> 바인딩(0건 격리), <code>INSERT ... RETURNING</code> 즉시 채번 회수, 소유자 이중 검증</td>
+            </tr>
+            <tr>
+              <td><strong>67~68일차 · 4h</strong></td>
+              <td><a href="./05-transactions-commit-rollback-isolation.html">05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구</a></td>
+              <td><code>care_u08_05</code></td>
+              <td><code>autocommit=True</code> 반쪽 변경 참사 재현 vs <code>with conn.transaction():</code> 자동 <code>ROLLBACK</code>, <code>Dirty Read</code>, 두 세션 <code>FOR UPDATE</code> 행 잠금 경합 실측(<code>SET LOCAL lock_timeout='500ms'</code> → <code>LockNotAvailable</code>), "따닥" 중복 클릭 3중 방어(상태 검사 · 행 잠금 · 부분 고유 인덱스)</td>
+            </tr>
+            <tr>
+              <td><strong>68일차 · 5h</strong></td>
+              <td><a href="./06-async-psycopg-pool-and-session-lifecycle.html">06. 비동기 DB 커넥션 풀(psycopg3 AsyncConnectionPool)과 세션 수명주기</a></td>
+              <td><code>care_u08_06</code></td>
+              <td>동기 블로킹 vs <code>AsyncConnectionPool</code>(<code>min_size</code>/<code>max_size</code>/반납 누수 방지) 동시성 비교, "뚜껑 열기" 동기 <code>@contextmanager</code> 워밍업(<code>borrow_umbrella</code> + <code>inspect.getsource(get_schema_conn)</code>) → 동기↔비동기 1:1 대응표 → <code>@asynccontextmanager get_db_conn(pool)</code> 3단계 샌드위치</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — Unit 08 실습을 시작하기 전 꼭 기억할 3가지 원칙</div>
+        <ul>
+          <li><strong>SQL 문자열을 파이썬 <code>f-string</code>으로 조립하지 않기</strong>: <span class="hl-red">사용자 입력이나 LLM이 추출한 인자를 <code>f"... WHERE order_id = '{oid}'"</code>로 넣는 순간 SQL 인젝션 공격에 무방비로 뚫립니다.</span> 스키마 초기화처럼 검증된 내부 식별자를 제외하고 모든 데이터 값은 반드시 <code>%s</code> 파라미터 바인딩으로 전달하세요.</li>
+          <li><strong>여러 노트북에서 하나의 공용 테이블을 같이 수정하지 않기</strong>: 앞 레슨에서 삭제·수정한 행 때문에 뒤 레슨 출력이 달라지지 않도록 각 노트북에 배정된 전용 스키마(<code>care_u08_01</code> ~ <code>care_u08_06</code>)를 그대로 사용하세요.</li>
+          <li><strong>비동기 함수(<code>async def</code>) 안에서 동기 <code>psycopg.connect()</code>를 습관처럼 호출하지 않기</strong>: 01~05강에서는 SQL 문법과 트랜잭션 원리에 집중하기 위해 직관적인 동기 커넥션을 배우고, 06강에서 이를 FastAPI·에이전트 운영용 <strong>비동기 커넥션 풀</strong>로 매끄럽게 승격합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 첫 실습으로 출발하기 전에</div>
+        <p>
+          <code>yield</code> · 클로저 · 데코레이터 · <code>@dataclass</code> · <code>Annotated</code> · 최상위 <code>await</code> 중 다시 점검하고 싶은 것이 있다면, Unit 07 시작 전 워밍업(<code>notebooks/unit-07/00_python_bridge.ipynb</code>)을 먼저 가볍게 복습해 보세요.
+        </p>
+        <p>
+          로컬 PostgreSQL 16 컨테이너(<code>127.0.0.1:15432/tossbank_llm</code>)가 실행 중인지 확인한 뒤, 곧바로 <a href="./01-postgres-setup-and-relational-schema.html">01. 로컬 PostgreSQL 컨테이너 연결과 관계형 스키마(PK · FK · CHECK) 설계</a>로 이동해 <code>notebooks/unit-08/01_postgres_setup_and_relational_schema.ipynb</code> 첫 셀을 실행해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

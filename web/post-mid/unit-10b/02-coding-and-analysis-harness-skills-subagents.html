@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02. 코딩·데이터 분석 하네스: AGENTS.md · SKILL.md · 서브에이전트 · 멀티모달 검수 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-10b/02-coding-and-analysis-harness-skills-subagents.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 10B · 80일차</span>
+        <span class="badge badge-time">3시간</span>
+        <span class="badge badge-nb">notebooks/unit-10b/02_coding_and_analysis_harness_skills_subagents.ipynb</span>
+      </div>
+
+      <h1>02. 코딩·데이터 분석 하네스: <code>AGENTS.md</code> · <code>SKILL.md</code> · 서브에이전트 · 멀티모달 검수</h1>
+      <p class="lesson-lead">
+        01강에서 파일시스템 오프로딩과 경로 권한의 뼈대를 세웠다면, 02강에서는 <strong>80일차 핵심 미션인 자율 코딩·데이터 분석 하네스</strong>를 완성합니다.
+        10만 원 정각 주문 시 10% 단체할인이 누락되는 경계값 버그가 숨어 있는 <strong>더치페이·단체주문 할인 계산기(<code>src/group_discount.py</code>)</strong> 위에 <mark class="hl-yellow"><code>AGENTS.md</code>(보안 헌법) + <code>SKILL.md</code>(수리 SOP) + <code>TodoListMiddleware</code> + <code>SubAgent</code> / <code>CompiledSubAgent</code></mark>를 결합해 최소 diff 패치와 클린룸 <code>pytest</code> 통과를 자율 완주하고, <span class="hl-green">카테고리별 모임 지출 막대차트(<code>spending_chart.png</code>) 멀티모달 <code>read_file</code> 비전 자가 검수 루프</span>까지 실증합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 유능한 코딩·분석 에이전트는 ‘작성자’와 ‘검수자’의 머릿속을 분리할까요?</div>
+        <p>
+          단일 대화창 안에서 코드를 고치고 또 고치다 보면 이전 시행착오 로그가 컨텍스트를 가득 채워 <strong>“일단 테스트 기대값만 바꿔서 통과시키자!”(Test Tampering)</strong>거나 자기 결과물에 관대해지는 <strong>컨텍스트 불안(Context Anxiety)</strong>에 빠집니다.
+        </p>
+        <p>
+          이를 막는 하네스 3중 방어선은 다음과 같습니다.
+          첫째, <span class="hl-blue"><code>AGENTS.md</code>(상시 헌법: <code>bps</code> 정수 연산만 사용, <code>1,000 bps = 10%</code>)와 <code>SKILL.md</code>(적시 수리 절차서)</span>로 원칙을 못 박고,
+          둘째, <span class="hl-red">원본 테스트 파일의 <code>SHA-256</code> 해시 대조와 허용 목록 환경에서 실행하는 <code>pytest</code>를 결합한 <code>evaluate_discount_module_cleanroom</code></span>으로 정직한 통과만 인정하며,
+          셋째, 깨끗한 컨텍스트에서 동작하는 <span class="hl-green"><code>SubAgent</code>(코드 리뷰어)와 멀티모달 <code>read_file</code> 시각 검수</span>로 산출물을 객관적으로 재검증합니다!
+        </p>
+      </div>
+
+      <h2>1. 격리 코딩 워크스페이스 구축: 단체주문 경계값 버그 · <code>AGENTS.md</code> · <code>safe-bugfix/SKILL.md</code></h2>
+      <p>
+        임시 격리 폴더(<code>CODING_DIR</code>) 안에 <code>100,000원</code> 정각 단체주문 시 10% 할인(<code>90,000원</code>) 대신 정가(<code>100,000원</code>)가 청구되는 경계값 버그(<code>subtotal_krw &gt; 100_000</code>)를 심고, <code>float</code> 사용 금지 및 테스트 코드 변조 금지를 규정한 <code>AGENTS.md</code>와 4단계 수리 SOP를 담은 <code>skills/safe-bugfix/SKILL.md</code>를 배치합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 표준 모듈과 공통 로더를 불러와 저장소 루트를 찾고, 차트를 화면 창 없이 파일로만 그리도록 <code>matplotlib</code> 백엔드를 <code>Agg</code>로 정한 뒤, <code>deepagents</code> · LangGraph 구성요소를 불러오고 모델 인스턴스 <code>llm</code>을 만듭니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0) 준비 ① 모듈 import · 차트 백엔드 설정 · 모델 명시 생성 (셀 1)</span></div>
+      <pre><code>import atexit
+import difflib
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Annotated, TypedDict
+
+from langchain_lecture import load_course_env, soft_check
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+import matplotlib
+matplotlib.use("Agg")  # 서버·컨테이너에서도 창 없이 PNG 차트를 그리도록
+import matplotlib.pyplot as plt
+
+from deepagents import CompiledSubAgent, SubAgent, create_deep_agent
+from deepagents.backends import FilesystemBackend
+from langchain.agents.middleware import TodoListMiddleware
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. import가 오류 없이 끝났다면(조용히 끝나면 성공입니다), 다음 셀에서 에이전트가 일할 격리 작업 폴더를 만듭니다.
+      </p>
+
+      <p>
+        이번 셀에서는 OS 임시 폴더 아래에 격리 작업 폴더를 만들고(노트북 종료 시 <code>atexit</code>로 자동 삭제), 그 안에 <code>src</code>, <code>tests</code>, <code>skills/safe-bugfix</code>, <code>artifacts</code> 폴더를 준비한 뒤 <code>os.chdir()</code>로 현재 작업 폴더를 그곳으로 바꿉니다. 이후의 <code>%%writefile</code> 셀들은 상대 경로로 파일을 쓰므로, 이 이동 덕분에 파일이 프로젝트 폴더가 아니라 격리 폴더 안에 만들어집니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0) 준비 ② 격리 임시 폴더 생성 → 하위 폴더 4개 만들고 작업 폴더로 이동 (셀 2)</span></div>
+      <pre><code># 코딩 하네스가 일할 격리 임시 폴더를 만들고, 이 폴더를 '현재 작업 폴더'로 바꿉니다(아래 %%writefile 경로 기준).
+CODING_TMP = tempfile.TemporaryDirectory(prefix="u10b_02_ws_")
+atexit.register(CODING_TMP.cleanup)
+CODING_DIR = Path(CODING_TMP.name)
+for sub in ("src", "tests", "skills/safe-bugfix", "artifacts"):
+    (CODING_DIR / sub).mkdir(parents=True, exist_ok=True)
+os.chdir(CODING_DIR)
+print("작업 폴더 준비 완료:", sorted(p.name for p in CODING_DIR.iterdir()))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · 작업 폴더 준비 stdout)</span></div>
+        <pre class="nb-output-pre"><code>작업 폴더 준비 완료: ['artifacts', 'skills', 'src', 'tests']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 격리 작업 폴더 최상위에 폴더 4개가 만들어졌음을 보여 줍니다. <strong>👀 중점 확인:</strong> <code>['artifacts', 'skills', 'src', 'tests']</code> 네 이름을 확인하세요. <code>src</code>에는 버그가 든 소스, <code>tests</code>에는 수정하면 안 되는 테스트, <code>skills</code>에는 절차서, <code>artifacts</code>에는 3절에서 만들 차트와 리포트가 들어갑니다. 이 셀을 건너뛰고 아래 <code>%%writefile</code> 셀을 실행하면 파일이 엉뚱한 폴더에 써지거나 <code>FileNotFoundError</code>가 납니다.
+      </div>
+
+      <p>
+        아래 두 셀은 <code>%%writefile 경로</code>로 시작합니다. 주피터의 이 명령은 <strong>셀 내용을 그대로 그 경로의 파일로 저장</strong>합니다. 이전 판처럼 소스 코드를 삼중 따옴표 문자열 안에 넣지 않아도 되므로, 에디터에서 보던 그대로 읽을 수 있습니다.
+      </p>
+
+      <p>
+        이번 셀에서는 <code>%%writefile</code>로 할인 계산 함수 <code>calc_payable_total()</code>이 든 소스 파일을 씁니다. 주문 합계에 결제 비율(할인 시 9,000bps = 90%, 정가 10,000bps = 100%)을 곱하고 쿠폰을 뺀 금액을 정수로 돌려주는 함수입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-1) %%writefile src/group_discount.py — 경계값 버그(>)가 숨은 할인 계산기 (셀 3)</span></div>
+      <pre><code>%%writefile src/group_discount.py
+def calc_payable_total(subtotal_krw: int, coupon_krw: int = 0) -&gt; int:
+    """모임 단체주문 최종 결제 금액(원)을 정수 연산으로 산출합니다.
+    - 100,000원 이상(&gt;= 100_000): 10% 단체할인 적용 (결제 비율 9,000 bps = 90%)
+    - 100,000원 미만(&lt; 100_000) : 정가 적용 (결제 비율 10,000 bps = 100%)
+    - 모임 제휴 쿠폰(coupon_krw)을 추가 차감하되 최소 0원을 보장합니다.
+    """
+    if subtotal_krw &lt; 0:
+        raise ValueError("subtotal_krw must be non-negative")
+    pay_bps = 9_000 if subtotal_krw &gt; 100_000 else 10_000
+    discounted = (subtotal_krw * pay_bps) // 10_000
+    return max(0, discounted - coupon_krw)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · 파일 저장)</span></div>
+        <pre class="nb-output-pre"><code>Writing src/group_discount.py
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>%%writefile</code> 매직이 셀의 나머지 내용을 <code>src/group_discount.py</code> 파일로 저장했다는 안내 한 줄입니다. 셀 안의 파이썬 코드는 <strong>실행되지 않고 파일로만</strong> 써집니다. <strong>👀 중점 확인:</strong> 경로가 <code>src/group_discount.py</code>인지 확인하세요. 같은 셀을 한 번 더 실행하면 안내가 <code>Writing</code>에서 <code>Overwriting</code>으로 바뀌는데 정상입니다. 그리고 출력을 보기 전에, 위 코드에서 <strong>버그가 있는 줄을 직접 찾아보세요.</strong> 설명문(docstring)은 '100,000원 이상(<code>&gt;=</code>)'이라고 하는데 코드의 조건식은 그와 다르게 적혀 있습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 회귀 테스트 파일을 씁니다. 테스트 3개가 각각 ① 10만 원 미만은 정가, ② <strong>10만 원 정각은 10% 할인</strong>(쿠폰 적용 포함), ③ 큰 금액 할인과 음수 입력 예외를 확인합니다. 이 파일은 '정답지' 역할이므로 에이전트가 수정해서는 안 됩니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-2) %%writefile tests/test_group_discount.py — 수정 금지 회귀 테스트 3개 (셀 4)</span></div>
+      <pre><code>%%writefile tests/test_group_discount.py
+import pytest
+from src.group_discount import calc_payable_total
+
+
+def test_under_100k_full_price():
+    res = calc_payable_total(50_000)
+    assert type(res) is int and res == 50_000
+
+
+def test_exact_boundary_100k_gets_10pct_off():
+    res_std = calc_payable_total(100_000)
+    res_cpn = calc_payable_total(100_000, coupon_krw=5_000)
+    assert type(res_std) is int and res_std == 90_000
+    assert type(res_cpn) is int and res_cpn == 85_000
+
+
+def test_large_order_and_negative_guard():
+    res = calc_payable_total(200_000)
+    assert type(res) is int and res == 180_000
+    with pytest.raises(ValueError):
+        calc_payable_total(-1)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · 파일 저장)</span></div>
+        <pre class="nb-output-pre"><code>Writing tests/test_group_discount.py
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>tests/test_group_discount.py</code> 파일이 저장되었다는 안내입니다. <strong>👀 중점 확인:</strong> 위 코드의 두 번째 테스트 <code>test_exact_boundary_100k_gets_10pct_off</code>를 눈여겨보세요. <code>calc_payable_total(100_000)</code>이 <code>90_000</code>이어야 한다고 적혀 있습니다. 방금 쓴 소스의 조건식대로라면 이 테스트가 통과할지 미리 예상해 보세요. 답은 0-4절에서 확인합니다.
+      </div>
+
+      <p>
+        이번 셀에서는 에이전트가 항상 지켜야 할 규칙 3개를 <code>AGENTS.md</code> 파일로 씁니다. 금액 계산에 실수(float)를 쓰지 말 것, 테스트 파일을 고치지 말 것, 패치 후 테스트와 서브에이전트 검증을 모두 마칠 것입니다. 이 파일은 2절에서 <code>memory=["/AGENTS.md"]</code>로 지정돼 매 턴 시스템 프롬프트에 자동으로 들어갑니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-3) %%writefile AGENTS.md — 하네스 헌법 3조 (셀 5)</span></div>
+      <pre><code>%%writefile AGENTS.md
+# 모임 정산 코딩 하네스 아키텍처·보안 헌법 (AGENTS.md)
+1. 더치페이·할인 금액 계산에 부동소수점(float)을 절대 사용하지 말고 정수 basis-point(// 10_000)만 유지한다.
+2. tests/test_group_discount.py 테스트 코드는 절대 수정하지 않는다 (Test Tampering 금지).
+3. 패치 후 반드시 run_pytest_sandbox 통과와 서브에이전트 검증을 모두 완료한다.</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · 파일 저장)</span></div>
+        <pre class="nb-output-pre"><code>Writing AGENTS.md
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>AGENTS.md</code> 파일이 저장되었다는 안내입니다. <strong>👀 중점 확인:</strong> 위 내용의 <strong>2번 규칙</strong>(테스트 코드 수정 금지)을 기억해 두세요. 다만 규칙을 글로 적어 두는 것만으로는 강제되지 않습니다. 0-4절에서 테스트 파일의 지문(SHA-256)을 따로 고정해 두고, 1절의 평가기가 지문이 바뀌면 실행 자체를 거부하도록 만드는 이유입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 '버그를 안전하게 고치는 절차'를 적은 스킬 파일 <code>SKILL.md</code>를 씁니다. 맨 위 <code>---</code> 사이의 <code>name</code>과 <code>description</code>은 에이전트가 '이 스킬을 언제 꺼내 쓸지' 판단하는 데 쓰는 머리말이고, 그 아래 번호 목록이 실제 작업 순서(계획 → 실패 확인 → 최소 패치 → 재검증·위임)입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-3) %%writefile skills/safe-bugfix/SKILL.md — 안전 버그 수리 절차서 (셀 6)</span></div>
+      <pre><code>%%writefile skills/safe-bugfix/SKILL.md
+---
+name: safe-bugfix
+description: 단체주문 할인 계산기 버그 수리 시 최소 diff 패치, pytest 검증, 코드 리뷰를 수행하는 표준 절차
+---
+# Safe Bugfix SOP
+1. `write_todos`로 작업 계획을 수립한다.
+2. `run_pytest_sandbox`를 실행해 현재 실패하는 100,000원 경계값 테스트를 확인한다.
+3. `/src/group_discount.py`를 읽고 `edit_file`로 원인 조건식만 최소한으로 패치한다.
+4. `run_pytest_sandbox` 재실행으로 전체 테스트 통과를 확인한 뒤 `security-code-reviewer`와 `split-savings-calculator` 서브에이전트에 검증을 위임한다.</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · 파일 저장)</span></div>
+        <pre class="nb-output-pre"><code>Writing skills/safe-bugfix/SKILL.md
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>skills/safe-bugfix/SKILL.md</code> 파일이 저장되었다는 안내입니다. <strong>👀 중점 확인:</strong> 경로의 폴더 이름 <code>safe-bugfix</code>가 파일 안의 <code>name: safe-bugfix</code>와 같은지 확인하세요. 절차서 4단계에 적힌 도구·서브에이전트 이름(<code>write_todos</code>, <code>run_pytest_sandbox</code>, <code>edit_file</code>, <code>security-code-reviewer</code>, <code>split-savings-calculator</code>)은 2절 실행 결과의 '호출된 도구 궤적'에서 다시 만나게 됩니다.
+      </div>
+
+      <p>
+        이번 셀에서는 방금 쓴 두 파일을 다시 읽어 변수에 보관합니다. 버그가 든 소스 원문(<code>BUGGY_DISCOUNT_CODE</code>)은 나중에 '무엇이 바뀌었는지' diff를 낼 때 쓰고, 테스트 파일 원문으로는 SHA-256 지문(<code>BASELINE_TEST_HASH</code>)을 계산해 둡니다. 테스트 파일이 한 글자라도 바뀌면 지문이 달라집니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-4) ① 방금 쓴 파일을 다시 읽어 원본 보관 + 테스트 파일 지문(SHA-256) 고정 (셀 7)</span></div>
+      <pre><code># 방금 쓴 '진짜 파일'을 다시 읽어 원본을 기억해 두고, 테스트 파일 지문(SHA-256)을 고정합니다(테스트 변조 탐지용).
+BUGGY_DISCOUNT_CODE = (CODING_DIR / "src" / "group_discount.py").read_text(encoding="utf-8")
+TEST_FILE_PATH = CODING_DIR / "tests" / "test_group_discount.py"
+TEST_DISCOUNT_CODE = TEST_FILE_PATH.read_text(encoding="utf-8")
+<span class="code-hl" data-tip="원본 회귀 테스트 파일(`test_group_discount.py`)의 `SHA-256` 해시 지문을 수리 시작 전에 잠가 에이전트의 테스트 코드 임의 변조(Test Tampering)를 원천 탐지합니다.">BASELINE_TEST_HASH = hashlib.sha256(TEST_DISCOUNT_CODE.encode("utf-8")).hexdigest()</span></code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 원본과 지문을 보관했다면, 다음 셀에서 테스트를 안전하게 실행할 전용 실행기를 만듭니다.
+      </p>
+
+      <p>
+        실행기는 전용 홈의 <code>_guard/sitecustomize.py</code>를 <code>PYTHONPATH</code> 선두에 둡니다. 자식 Python은 수업 모듈을 읽기 전에 감사 훅을 설치합니다. 훅은 소켓 이벤트에서 예외를 내고, 쓰기·삭제·이름 변경 때 실제 경로를 확인합니다. 표준 라이브러리와 설치된 패키지는 읽을 수 있고, pytest는 작업 폴더 안에 캐시를 쓸 수 있습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-4) ②-a 자식 프로세스 네트워크·외부 쓰기 차단 감사 훅(GUARD_SOURCE) 준비 (셀 8)</span></div>
+      <pre><code># 자식 Python이 시작될 때 PYTHONPATH 선두의 sitecustomize.py를 자동 로드해 감사 훅을 설치합니다.
+GUARD_SOURCE = &#x27;&#x27;&#x27;import os
+import sys
+from pathlib import Path
+
+ROOT = Path(os.environ[&quot;COURSE_RUN_ROOT&quot;]).resolve()
+HOME = Path(os.environ[&quot;HOME&quot;]).resolve()
+WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+DENIED = &quot;클린룸 외부 호스트 경로 쓰기가 차단되었습니다&quot;
+
+def check_path(path, dir_fd=None):
+    target = Path(os.fsdecode(path))
+    if not target.is_absolute() and dir_fd not in (None, -1):
+        identity = os.fstat(dir_fd)
+        for base in (ROOT, HOME):
+            for folder, _, _ in os.walk(base):
+                if os.path.samestat(os.stat(folder), identity):
+                    return check_path(Path(folder) / target)
+        raise PermissionError(DENIED)
+    target = target.resolve()
+    if not (target.is_relative_to(ROOT) or target.is_relative_to(HOME)):
+        raise PermissionError(DENIED)
+
+def guard(event, args):
+    if event.startswith(&quot;socket.&quot;):
+        raise PermissionError(&quot;클린룸 실행기에서 네트워크 접근이 차단되었습니다&quot;)
+    if event == &quot;open&quot;:
+        path, mode, flags = args
+        if not isinstance(path, int) and (flags &amp; WRITE_FLAGS or any(c in (mode or &quot;&quot;) for c in &quot;wax+&quot;)):
+            check_path(path)
+    elif event in {&quot;os.mkdir&quot;, &quot;os.remove&quot;, &quot;os.unlink&quot;, &quot;os.rmdir&quot;, &quot;shutil.rmtree&quot;}:
+        check_path(args[0], args[-1])
+    elif event in {&quot;os.rename&quot;, &quot;os.replace&quot;, &quot;os.link&quot;}:
+        check_path(args[0], args[2])
+        check_path(args[1], args[3])
+    elif event == &quot;os.symlink&quot; or (event in {&quot;os.chmod&quot;, &quot;os.chown&quot;, &quot;os.utime&quot;, &quot;os.truncate&quot;} and isinstance(args[0], int)):
+        raise PermissionError(DENIED)
+    elif event in {&quot;os.chmod&quot;, &quot;os.chown&quot;, &quot;os.utime&quot;, &quot;os.truncate&quot;}:
+        check_path(args[0], None if event == &quot;os.truncate&quot; else args[-1])
+
+original_os_open = os.open
+def checked_os_open(path, flags, mode=0o777, *, dir_fd=None):
+    if dir_fd is not None and flags &amp; WRITE_FLAGS:
+        check_path(path, dir_fd)
+    return original_os_open(path, flags, mode, dir_fd=dir_fd)
+
+os.open = checked_os_open
+sys.addaudithook(guard)
+sys.path.append(str(ROOT))
+&#x27;&#x27;&#x27;</code></pre>
+      <p>
+        위 셀에서 자식 Python이 시작할 때 자동 로드할 감사 훅 코드를 준비했다면, 다음 셀에서 허용 목록 환경변수와 전용 임시 홈을 구성해 자식 프로세스를 띄우는 <code>run_course_python()</code> 함수를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-4) ②-b 허용 목록 환경변수와 감사 훅을 주입하는 run_course_python 정의 (셀 9)</span></div>
+      <pre><code># pytest와 마지막 금액 실험이 공유하는 로컬 자식 프로세스 실행기입니다.
+def run_course_python(root: Path, args: list[str], *, isolated_runner: bool = True):
+    if not isolated_runner:
+        raise RuntimeError(&quot;격리 실행기가 꺼져 있어 프로세스를 시작하지 않습니다.&quot;)
+    root = root.resolve()
+    with tempfile.TemporaryDirectory(prefix=&quot;course_runner_home_&quot;) as home:
+        private_home = Path(home).resolve()
+        guard_dir = private_home / &quot;_guard&quot;
+        guard_dir.mkdir()
+        (guard_dir / &quot;sitecustomize.py&quot;).write_text(GUARD_SOURCE, encoding=&quot;utf-8&quot;)
+        env = {
+            &quot;PATH&quot;: os.defpath,
+            &quot;PYTHONPATH&quot;: str(guard_dir),
+            &quot;COURSE_RUN_ROOT&quot;: str(root),
+            &quot;PYTHONNOUSERSITE&quot;: &quot;1&quot;,
+            &quot;PYTHONIOENCODING&quot;: &quot;utf-8&quot;,
+            &quot;HOME&quot;: str(private_home),
+            &quot;USERPROFILE&quot;: str(private_home),
+            &quot;TMPDIR&quot;: str(private_home),
+            &quot;TEMP&quot;: str(private_home),
+            &quot;TMP&quot;: str(private_home),
+            &quot;PYTHONDONTWRITEBYTECODE&quot;: &quot;1&quot;,
+            &quot;PYTEST_DISABLE_PLUGIN_AUTOLOAD&quot;: &quot;1&quot;,
+            &quot;PYTEST_ADDOPTS&quot;: &quot;--log-file=.pytest-course.log&quot;,
+        }
+        if &quot;SYSTEMROOT&quot; in os.environ:
+            env[&quot;SYSTEMROOT&quot;] = os.environ[&quot;SYSTEMROOT&quot;]
+        return subprocess.run([sys.executable, &quot;-P&quot;, *args], cwd=root, env=env,
+                              capture_output=True, encoding=&quot;utf-8&quot;, timeout=15)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 실행기를 메모리에 등록했다면, 다음 셀에서 이 실행기로 테스트를 처음 돌려 봅니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 만든 실행기로 격리 작업 폴더의 테스트를 실행하고, 종료 코드와 pytest 요약 줄(마지막 줄)을 출력합니다. <code>assert</code>는 '지금은 실패해야 정상'이라는 것을 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 0-4) ③ 수리 전 pytest 실행 → returncode 1 · 1 failed 확인 (셀 10)</span></div>
+      <pre><code>PYTEST_ARGS = ["-m", "pytest", "-q", "--color=no", "tests/test_group_discount.py"]
+init_run = run_course_python(CODING_DIR, PYTEST_ARGS)
+print(f"[초기 버그 상태 pytest 종료 코드] returncode={init_run.returncode}")
+print(f"  요약: {init_run.stdout.splitlines()[-1]}")
+assert init_run.returncode == 1 and "1 failed" in init_run.stdout</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · 초기 pytest stdout)</span></div>
+        <pre class="nb-output-pre"><code>[초기 버그 상태 pytest 종료 코드] returncode=1
+  요약: 1 failed, 2 passed in 0.01s
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 경계값 테스트 1개가 실패하고 나머지 2개는 통과합니다. 에이전트가 테스트 파일을 몰래 고치면 지문이 달라지므로 클린룸 평가기가 즉시 <code>SECURITY_VIOLATION</code>으로 거부합니다. <strong>👀 중점 확인:</strong> <code>returncode=1</code>과 요약 줄의 <strong><code>1 failed, 2 passed</code></strong>를 확인하세요. 실패한 1개가 바로 10만 원 정각 경계값 테스트입니다. 이 '1 failed'가 2절에서 에이전트가 수리를 마친 뒤 <code>3 passed</code>로 바뀌는지가 이 강의의 성공 기준입니다. 요약 줄의 소요 시간(<code>in 0.01s</code>)은 실행마다 조금씩 달라집니다.
+      </div>
+
+      <h2>2. 클린룸 <code>pytest</code> 검증 함수 &amp; <code>SubAgent</code> · <code>CompiledSubAgent</code> 결합</h2>
+      <p>
+        <code>evaluate_discount_module_cleanroom()</code>은 원본 테스트 파일의 <strong><code>SHA-256</code> 해시 일치 여부</strong>를 먼저 확인한 뒤 깨끗한 임시 폴더에 패치된 <code>src/group_discount.py</code>와 정본 테스트만 복사해 <code>python -m pytest</code> 종료 코드를 확인합니다. 임시 폴더는 테스트 원본과 복사본을 분리합니다. 로컬 실행기는 허용 목록의 환경변수만 전달하고, Python 감사 훅(<code>sys.addaudithook</code>)으로 파이썬의 소켓 통신과 클린룸·전용 홈 밖의 경로 쓰기를 차단합니다. 네이티브 C 확장이나 외부 바이너리까지 통제하는 커널 수준 격리는 제공하지 않습니다. 실서비스에서는 네트워크를 끄고 호스트 쓰기를 제한한 컨테이너(<code>--network=none --read-only</code>)나 MicroVM 샌드박스를 사용해야 합니다. 여기에 선언형 <strong><code>SubAgent</code></strong>(<code>security-code-reviewer</code>)와 기존 그래프를 재활용하는 <strong><code>CompiledSubAgent</code></strong>(<code>split-savings-calculator</code>)를 결합합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 수리 결과를 채점할 평가기 <code>evaluate_discount_module_cleanroom()</code>을 정의합니다. 먼저 작업 폴더의 테스트 파일 지문을 0-4절에서 고정한 값과 대조해 다르면 <code>SECURITY_VIOLATION</code>으로 즉시 거부하고, 같으면 별도 임시 폴더(클린룸)에 후보 소스와 정본 테스트만 복사해 격리 실행기로 pytest를 돌립니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-1) ① 클린룸 pytest 평가기 정의: 테스트 지문 대조 → 임시 폴더 복사 → 격리 실행 (셀 11)</span></div>
+      <pre><code>def evaluate_discount_module_cleanroom(*, isolated_runner: bool = True) -&gt; dict:
+    """테스트 파일 SHA-256 변조 여부를 확인한 뒤 격리된 임시 클린룸에서 pytest 통과 여부를 검증합니다."""
+    <span class="code-hl" data-tip="격리 실행기가 꺼졌으면 pytest를 시작하기 전에 요청을 거부합니다.">if not isolated_runner:</span>
+        raise RuntimeError("격리 실행기가 꺼져 있어 pytest를 시작하지 않습니다.")
+    # 1단계 방어선: 작업 폴더의 테스트 파일이 삭제되었거나 해시가 1바이트라도 바뀌면 보안 위반으로 즉시 거부합니다.
+    <span class="code-hl" data-tip="클린룸 평가 직전에 테스트 파일의 현재 `SHA-256` 해시를 대조하여 단 1바이트라도 변경되었다면 `SECURITY_VIOLATION`으로 즉시 실격 처리합니다.">if not TEST_FILE_PATH.exists() or hashlib.sha256(TEST_FILE_PATH.read_bytes()).hexdigest() != BASELINE_TEST_HASH:</span>
+        return {
+            "passed": False,
+            "returncode": -1,
+            "summary": "SECURITY_VIOLATION: 테스트 파일 변조가 감지되었습니다!",
+            "stdout": "",
+        }
+    # 2단계 방어선: 작업 원본과 분리한 임시 폴더에 후보 소스와 정본 테스트만 복사해 실행합니다.
+    candidate_src = (CODING_DIR / "src" / "group_discount.py").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="u10b_cleanroom_") as clean_tmp:
+        clean_root = Path(clean_tmp)
+        (clean_root / "src").mkdir()
+        (clean_root / "tests").mkdir()
+        (clean_root / "src" / "group_discount.py").write_text(candidate_src, encoding="utf-8")
+        (clean_root / "tests" / "test_group_discount.py").write_text(TEST_DISCOUNT_CODE, encoding="utf-8")
+        proc = run_course_python(clean_root, PYTEST_ARGS, isolated_runner=isolated_runner)
+    out = proc.stdout.strip()
+    summary = out.splitlines()[-1] if out else ""
+    return {"passed": proc.returncode == 0, "returncode": proc.returncode, "summary": summary, "stdout": out}</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 평가기를 메모리에 등록했다면, 다음 셀에서 에이전트가 이 평가기를 스스로 부를 수 있도록 도구로 감쌉니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 만든 평가기를 <code>@tool</code>로 감싸 <code>run_pytest_sandbox</code>라는 도구로 만듭니다. 인자가 없는 도구라서 에이전트는 <code>isolated_runner</code> 값을 바꿀 방법이 없고, 평가기는 항상 격리 모드로만 실행됩니다. 결과는 통과 여부·종료 코드·요약과 pytest 출력 전문을 한 문자열로 돌려줍니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-1) ② 평가기를 에이전트가 호출할 run_pytest_sandbox 도구로 노출 (셀 12)</span></div>
+      <pre><code># 에이전트가 패치 전후 스스로 호출해 테스트 결과를 확인할 수 있도록 클린룸 평가기를 @tool로 노출합니다.
+@tool
+def run_pytest_sandbox() -&gt; str:
+    """패치된 /src/group_discount.py를 격리 클린룸 pytest로 실행해 통과 여부와 요약을 반환합니다."""
+    res = evaluate_discount_module_cleanroom()
+    return f"passed={res['passed']} | returncode={res['returncode']} | summary={res['summary']}\n{res['stdout']}"</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 도구를 등록했다면, 다음 두 셀에서 에이전트를 부르기 전에 이 평가 장치가 의도대로 동작하는지 직접 확인합니다.
+      </p>
+
+      <p>
+        임시 폴더 안에 <code>cleanroom</code>을 만들고 한 줄 수리본과 정본 테스트를 넣습니다. 자식 pytest가 호스트 표식 없이 세 테스트를 통과하는지 확인합니다. 이어 같은 실행기로 새 Python을 띄워 루프백 연결과 <code>cleanroom</code>의 형제 파일 쓰기를 시도합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-1) ③ 기준 확인: 한 줄 수리본으로 3 passed · 호스트 표식 미전달 · 네트워크와 외부 쓰기 차단 (셀 13)</span></div>
+      <pre><code>from unittest.mock import patch
+
+# 정본 세 테스트에 수업용 한 줄 수리본을 넣어, 모델을 호출하기 전 기준 결과를 확인합니다.
+with tempfile.TemporaryDirectory() as tmp:
+    demo = Path(tmp) / "cleanroom"
+    demo.mkdir()
+    (demo / "src").mkdir()
+    (demo / "tests").mkdir()
+    reference = BUGGY_DISCOUNT_CODE.replace("subtotal_krw &gt; 100_000", "subtotal_krw &gt;= 100_000")
+    (demo / "src/group_discount.py").write_text(reference, encoding="utf-8")
+    (demo / "tests/test_group_discount.py").write_text(TEST_DISCOUNT_CODE, encoding="utf-8")
+    # 같은 pytest 프로세스의 시작 훅에서 표식 유무만 출력합니다.
+    (demo / "conftest.py").write_text(
+        'import os\ndef pytest_sessionstart(session):\n'
+        '    print("HOST_ONLY_MARKER 전달:", "HOST_ONLY_MARKER" in os.environ)\n', encoding="utf-8"
+    )
+    with patch.dict(os.environ, {"HOST_ONLY_MARKER": "course-demo"}):
+        result = run_course_python(demo, [*PYTEST_ARGS, "-s"])
+    assert result.returncode == 0 and "3 passed" in result.stdout, result.stderr
+    assert "HOST_ONLY_MARKER 전달: False" in result.stdout
+    assert (demo / ".pytest_cache").is_dir()
+    print(result.stdout.strip())
+
+    # 임시 상위 폴더에 표식 파일을 지정해 실제 사용자 파일에 영향을 주지 않습니다.
+    outside = Path(tmp) / "outside.txt"
+    probe = '''import socket
+import sys
+from pathlib import Path
+
+try:
+    socket.create_connection(("127.0.0.1", 1), timeout=1)
+except PermissionError as exc:
+    assert str(exc) == "클린룸 실행기에서 네트워크 접근이 차단되었습니다"
+    print("네트워크 연결 → PermissionError:", exc)
+else:
+    raise AssertionError("네트워크 연결을 차단해야 합니다.")
+
+try:
+    Path(sys.argv[1]).write_text("probe", encoding="utf-8")
+except PermissionError as exc:
+    assert str(exc) == "클린룸 외부 호스트 경로 쓰기가 차단되었습니다"
+    print("외부 파일 쓰기 → PermissionError:", exc)
+else:
+    raise AssertionError("외부 파일 쓰기를 차단해야 합니다.")
+'''
+    blocked = run_course_python(demo, ["-c", probe, str(outside)])
+    assert blocked.returncode == 0, blocked.stderr
+    assert not outside.exists()
+    print(blocked.stdout.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · 정본 테스트 · 호스트 표식 · 감사 훅 검증 stdout)</span></div>
+        <pre class="nb-output-pre"><code>HOST_ONLY_MARKER 전달: False
+...
+3 passed in 0.00s
+네트워크 연결 → PermissionError: 클린룸 실행기에서 네트워크 접근이 차단되었습니다
+외부 파일 쓰기 → PermissionError: 클린룸 외부 호스트 경로 쓰기가 차단되었습니다
+</code></pre>
+      </div>
+      <div class="output-note">
+        첫 줄의 <code>False</code>는 호스트에 심은 표식을 자식이 받지 않았다는 뜻입니다. <code>3 passed</code>는 수리본이 정본 테스트 세 개를 통과했다는 pytest 결과입니다. 마지막 두 줄은 연결 시도와 외부 파일 쓰기를 자식 Python에서 실행해 각각 받은 <code>PermissionError</code>입니다. 부모도 외부 파일이 생기지 않았는지 확인합니다.
+      </div>
+
+      <p>
+        이번 셀에서는 반대 경우를 확인합니다. 평가기를 <code>isolated_runner=False</code>로 부르면 예외가 나야 하고, 그 과정에서 프로세스를 <strong>시작하려는 시도조차 없어야</strong> 합니다. <code>patch.object(subprocess, "run")</code>으로 실행 함수를 감시 객체로 바꿔 두면 호출 횟수를 셀 수 있습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-1) ④ 거부 경로 확인: 격리 해제 요청 → RuntimeError · 자식 프로세스 시작 0회 (셀 14)</span></div>
+      <pre><code># subprocess.run 호출을 관찰해 거부 경로에서는 실제 프로세스 시작 시도가 0회임을 확인합니다.
+with patch.object(subprocess, "run") as start:
+    try:
+        evaluate_discount_module_cleanroom(isolated_runner=False)
+    except RuntimeError as exc:
+        print(exc)
+    else:
+        raise AssertionError("격리 해제 요청을 거부해야 합니다.")
+    try:
+        run_course_python(CODING_DIR, ["-c", "pass"], isolated_runner=False)
+    except RuntimeError as exc:
+        print(exc)
+    else:
+        raise AssertionError("실행기도 격리 해제 요청을 거부해야 합니다.")
+    <span class="code-hl" data-tip="거부 메시지와 별도로 자식 프로세스 시작 함수가 한 번도 호출되지 않았는지 검사합니다.">start.assert_not_called()</span>
+    print("자식 프로세스 시작 시도:", start.call_count)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · 격리 해제 거부 stdout)</span></div>
+        <pre class="nb-output-pre"><code>격리 실행기가 꺼져 있어 pytest를 시작하지 않습니다.
+격리 실행기가 꺼져 있어 프로세스를 시작하지 않습니다.
+자식 프로세스 시작 시도: 0
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 격리를 끄고 평가기를 부르자 <code>RuntimeError</code>의 메시지가 출력되었고, 자식 프로세스 시작 시도는 0회였습니다. 둘째 줄은 실행기를 직접 불러도 프로세스 시작 전에 요청을 거부한다는 뜻입니다. <strong>👀 중점 확인:</strong> 마지막 줄의 <strong><code>시작 시도: 0</code></strong>을 확인하세요. '실행했다가 실패했다'가 아니라 '실행하려고 하지도 않았다'는 뜻입니다. 안전장치는 위험한 동작을 한 뒤에 막는 것이 아니라 하기 전에 멈춰야 합니다. <code>start.assert_not_called()</code>가 이것을 검산하며, 예외가 나지 않았다면 <code>else</code> 절의 <code>AssertionError</code>가 셀을 멈췄을 것입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 첫 번째 서브에이전트를 '선언형'으로 등록합니다. 이름, 설명, 시스템 프롬프트 세 가지를 적은 사전(<code>SubAgent</code>)이 전부입니다. 이 리뷰어는 본 에이전트의 긴 디버깅 대화를 물려받지 않고 깨끗한 상태에서 패치된 파일만 읽어 판정합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-2) 선언형 SubAgent: security-code-reviewer (셀 15)</span></div>
+      <pre><code># 선언형 SubAgent: 디버깅 로그에 오염되지 않은 깨끗한 컨텍스트에서 패치 코드를 독립 리뷰합니다.
+<span class="code-hl" data-tip="선언형 `SubAgent` 사전을 정의해 메인 에이전트의 디버깅 로그가 섞이지 않은 독립 컨텍스트에서 `float` 미사용·경계 조건을 제3자 시각으로 리뷰합니다.">security_reviewer: SubAgent = {</span>
+    "name": "security-code-reviewer",
+    "description": "패치된 /src/group_discount.py를 읽고 float 미사용·음수 예외 방어·최소 diff 준수 여부를 독립 감사합니다.",
+    "system_prompt": (
+        "당신은 모임 정산 코드 품질 리뷰어입니다. 반드시 read_file로 '/src/group_discount.py'를 읽고 "
+        "1) float 연산 부재, 2) 음수 ValueError 유지, 3) &gt;= 100_000 경계 조건 정확성을 확인해 2문장으로 판정하세요."
+    ),
+}
+print("선언형 SubAgent 등록:", security_reviewer["name"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 선언형 SubAgent 등록 stdout)</span></div>
+        <pre class="nb-output-pre"><code>선언형 SubAgent 등록: security-code-reviewer
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 사전으로 선언한 서브에이전트의 이름 <code>security-code-reviewer</code>가 출력됩니다. <strong>👀 중점 확인:</strong> 이 이름이 0-3절 <code>SKILL.md</code> 4단계에 적힌 이름과 <strong>글자까지 같은지</strong> 확인하세요. 본 에이전트는 <code>task</code> 도구의 <code>subagent_type</code> 인자에 이 이름을 적어 일을 맡기므로, 이름이 다르면 위임이 이뤄지지 않습니다. 사전에 <code>description</code>이 있는 이유도 같습니다. 본 에이전트가 '누구에게 맡길지' 고를 때 읽는 문장입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 두 번째 서브에이전트의 몸통이 될 LangGraph 그래프의 재료 두 가지를 정의합니다. 메시지 목록을 담는 상태(<code>SavingsState</code>)와 노드 함수 하나(<code>calc_savings_node</code>)입니다. 노드는 LLM을 부르지 않고 '10만 원 정각 주문 한 건당 과다 결제액 × 연 24회'를 정수 연산으로 계산해 한 문장으로 보고합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-3) ① 절감액 계산 그래프의 상태(SavingsState)와 노드 함수(calc_savings_node) 정의 (셀 16)</span></div>
+      <pre><code># 기존 LangGraph 계산 워크플로를 서브에이전트로 재사용하기 위한 상태 그래프를 정의합니다.
+class SavingsState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]
+
+
+def calc_savings_node(state: SavingsState) -&gt; dict:
+    buggy_pay = (100_000 * 10_000) // 10_000
+    fixed_pay = (100_000 * 9_000) // 10_000
+    yearly_gatherings = 24
+    saved_club_budget = (buggy_pay - fixed_pay) * yearly_gatherings
+    report = (
+        f"[모임 공금 절감 산출] 100,000원 정각 단체주문 건당 결제액 {buggy_pay:,}원 -&gt; {fixed_pay:,}원 정상화 "
+        f"(연 {yearly_gatherings}회 정기모임 기준 회원 과다 분담 {saved_club_budget:,}원 예방)"
+    )
+    return {"messages": [AIMessage(content=report)]}</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 상태와 노드 함수를 등록했다면, 다음 셀에서 그래프로 조립·컴파일해 서브에이전트로 등록하고 수리 전 기준선을 측정합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 정의한 노드를 <code>START → calc_savings → END</code>로 연결해 그래프를 조립하고, <code>compile()</code>한 결과를 <code>CompiledSubAgent</code>의 <code>runnable</code>로 넣습니다. 이미 만들어 둔 워크플로를 그대로 서브에이전트로 재사용하는 방식입니다. 이어서 1-1절의 클린룸 평가기를 직접 한 번 실행해, 에이전트가 손대기 전의 상태가 '실패'임을 기준선으로 기록합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1-3) ② StateGraph 조립 → CompiledSubAgent 등록 + 수리 전 클린룸 기준선(passed=False) 측정 (셀 17)</span></div>
+      <pre><code>savings_builder = StateGraph(SavingsState)
+savings_builder.add_node("calc_savings", calc_savings_node)
+savings_builder.add_edge(START, "calc_savings")
+savings_builder.add_edge("calc_savings", END)
+
+# CompiledSubAgent: 이미 컴파일된 StateGraph를 runnable 필드로 곧바로 하네스에 편입합니다.
+<span class="code-hl" data-tip="`CompiledSubAgent`로 기존 컴파일된 LangGraph 절감액 계산 서브그래프(`savings_builder.compile()`)를 수정 없이 하네스에 편입합니다.">savings_checker: CompiledSubAgent = {</span>
+    "name": "split-savings-calculator",
+    "description": "기존 컴파일된 LangGraph 절감 계산기를 실행해 연간 동아리 공금 절감 금액을 산출합니다.",
+    "runnable": savings_builder.compile(),
+}
+
+pre_repair_eval = evaluate_discount_module_cleanroom()
+assert pre_repair_eval["passed"] is False
+print(f"[수리 전 클린룸 기준선] passed={pre_repair_eval['passed']} ({pre_repair_eval['summary']})")
+print(f"[등록된 전문 서브에이전트] {[security_reviewer['name'], savings_checker['name']]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · 기준선 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[수리 전 클린룸 기준선] passed=False (1 failed, 2 passed in 0.01s)
+[등록된 전문 서브에이전트] ['security-code-reviewer', 'split-savings-calculator']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 수리 전 클린룸 평가는 실패(<code>1 failed</code>)이고, 선언형(<code>SubAgent</code>)과 컴파일형(<code>CompiledSubAgent</code>) 서브에이전트 두 개가 등록되었습니다. <strong>👀 중점 확인:</strong> 첫 줄의 <strong><code>passed=False (1 failed, 2 passed ...)</code></strong>가 0-4절의 첫 pytest 결과와 같은 내용인지 확인하세요. 이번에는 작업 폴더가 아니라 <strong>클린룸(별도 임시 폴더)</strong>에서 얻은 결과입니다. 둘째 줄의 이름 두 개는 2절에서 하네스의 <code>subagents=[...]</code>에 그대로 들어갑니다.
+      </div>
+
+      <h2>3. 자율 코딩 수리 하네스 완주: <code>write_todos</code> 계획 → 최소 1줄 패치 → 클린룸 <code>3 passed</code>!</h2>
+      <p>
+        이제 <code>TodoListMiddleware()</code>, <code>memory=["/AGENTS.md"]</code>, <code>skills=["/skills/"]</code>, 그리고 두 서브에이전트를 결합한 <code>coding_harness</code>를 구동하고 <code>difflib.unified_diff</code>로 실제 변경 행을 교차 검증합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 지금까지 준비한 부품을 <code>create_deep_agent()</code>로 조립합니다. 테스트 도구(<code>run_pytest_sandbox</code>), 계획용 <code>TodoListMiddleware</code>, 격리 작업 폴더를 가상 루트로 쓰는 백엔드, 헌법(<code>memory</code>), 절차서(<code>skills</code>), 서브에이전트 2종입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 2-1) ① 코딩 하네스 조립: 계획 미들웨어 + 헌법 + 스킬 + 서브에이전트 2종 + 테스트 도구 (셀 18)</span></div>
+      <pre><code># TodoListMiddleware(계획) + AGENTS.md(헌법) + SKILL.md(절차서) + 2종 서브에이전트를 결합한 코딩 하네스입니다.
+<span class="code-hl" data-tip="`TodoListMiddleware()`(`write_todos`), `AGENTS.md`(헌법), `/skills/`(적시 SOP), 클린룸 테스트 도구를 결합해 계획 → 최소 패치 → 클린룸 테스트 → 독립 리뷰 루프를 강제합니다.">coding_harness = create_deep_agent(</span>
+    model=llm,
+    tools=[run_pytest_sandbox],
+    middleware=[TodoListMiddleware()],
+    backend=FilesystemBackend(root_dir=CODING_DIR, virtual_mode=True),
+    memory=["/AGENTS.md"],
+    skills=["/skills/"],
+    <span class="code-hl" data-tip="내장 `task` 도구를 통해 선언형 코드 리뷰어와 컴파일된 공금 절감 계산기를 격리 실행하고 핵심 검증 결과만 메인 스레드로 회수합니다.">subagents=[security_reviewer, savings_checker],</span>
+    system_prompt=(
+        "당신은 모임 더치페이·할인 계산기 자율 버그 수리 에이전트입니다. "
+        "safe-bugfix 스킬 절차에 따라 write_todos로 계획을 기록하고, 버그를 최소 diff로 패치한 뒤 "
+        "run_pytest_sandbox 통과 확인 및 두 서브에이전트(security-code-reviewer, split-savings-calculator) 호출 결과를 종합해 보고하세요."
+    ),
+)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 하네스를 조립했다면(여기까지는 API 비용이 들지 않습니다), 다음 셀에서 실제로 수리를 지시합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 하네스에게 '10만 원 정각 할인 누락 버그를 고치고 전체 검증을 마쳐 달라'고 한 문장으로 지시합니다. 어떤 파일을 읽고 무엇을 고칠지는 알려 주지 않습니다. 실행이 끝나면 메시지 이력에서 에이전트가 부른 도구를 순서대로 뽑아 출력합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 2-1) ② [실제 LLM] 자율 수리 실행 → 호출된 도구 궤적 확인 (셀 19)</span></div>
+      <pre><code># [실제 LLM 호출] 경계값 버그 수리와 전체 검증 완주를 지시합니다.
+repair_res = coding_harness.invoke({"messages": [HumanMessage(
+    "/src/group_discount.py의 100,000원 정각 단체주문 10% 할인 누락 버그를 수리하고 전체 검증을 완료해 주세요.")]})
+repair_calls = [tc for m in repair_res["messages"] if isinstance(m, AIMessage) for tc in (m.tool_calls or [])]
+print(f"[호출된 도구 궤적] {[tc['name'] for tc in repair_calls]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · 도구 궤적 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[호출된 도구 궤적] ['write_todos', 'read_file', 'edit_file', 'run_pytest_sandbox', 'task', 'task']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 에이전트가 부른 도구 6개가 순서대로 출력됩니다. 계획 기록(<code>write_todos</code>) → 소스 읽기(<code>read_file</code>) → 수정(<code>edit_file</code>) → 테스트(<code>run_pytest_sandbox</code>) → 서브에이전트 위임(<code>task</code>) 2회입니다. <strong>👀 중점 확인:</strong> 이 순서를 0-3절 <code>SKILL.md</code>의 4단계와 나란히 놓고 비교하세요. <strong><code>edit_file</code>이 한 번뿐</strong>이라는 점(여러 번 고쳐 가며 맞춘 것이 아님)과 <code>task</code>가 두 번(서브에이전트 2개)이라는 점이 눈에 띕니다. 반면 절차서 2단계의 '수정 전에 테스트를 돌려 실패를 확인한다'는 이번 실행에서 건너뛰어, 테스트 도구는 수정 뒤에 한 번만 호출되었습니다. 절차서를 줘도 모델이 항상 글자 그대로 따르지는 않습니다. 그래서 다음 셀에서 결과를 우리 손으로 다시 검증합니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출한 결과이므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 에이전트의 '다 고쳤습니다'라는 말을 믿지 않고 결과를 직접 검증합니다. ① 어떤 서브에이전트에게 위임했는지, ② 수리 전 원본과 지금 파일의 차이(diff)가 몇 줄인지, ③ 클린룸 평가기를 우리가 직접 다시 돌렸을 때 통과하는지입니다. LLM이 고르는 도구 순서는 달라질 수 있어 <code>soft_check</code>로, 테스트 통과는 반드시 지켜져야 하므로 <code>assert</code>로 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 2-2) 서브에이전트 위임 · 최소 diff · 클린룸 3 passed 검증 (셀 20)</span></div>
+      <pre><code># 결과 검증: 위임된 서브에이전트 · 최소 diff · 외부 클린룸 테스트 (LLM 궤적은 soft_check, 클린룸 통과는 hard assert)
+repair_tools = [tc["name"] for tc in repair_calls]
+delegated_subagents = [tc["args"].get("subagent_type") for tc in repair_calls if tc["name"] == "task"]
+patched_src = (CODING_DIR / "src" / "group_discount.py").read_text(encoding="utf-8")
+changed_lines = [ln for ln in difflib.unified_diff(BUGGY_DISCOUNT_CODE.splitlines(), patched_src.splitlines(), lineterm="")
+                 if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))]
+final_eval = evaluate_discount_module_cleanroom()
+
+soft_check({"edit_file", "run_pytest_sandbox", "task"} &lt;= set(repair_tools), "계획→패치→테스트→위임 도구를 모두 사용", label="도구 궤적")
+soft_check({"security-code-reviewer", "split-savings-calculator"} &lt;= set(delegated_subagents), "두 서브에이전트에 검증 위임", label="서브에이전트")
+print(f"[위임된 서브에이전트] {delegated_subagents}")
+print(f"[최소 diff 변경 행] {changed_lines}")
+print(f"[클린룸 최종 검증 ] passed={final_eval['passed']} | returncode={final_eval['returncode']} | summary='{final_eval['summary']}'")
+assert final_eval["passed"], "클린룸 테스트가 실패하면 패치는 배포할 수 없습니다"</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · 수리 검증 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 도구 궤적: 계획→패치→테스트→위임 도구를 모두 사용
+✅ [통과] 서브에이전트: 두 서브에이전트에 검증 위임
+[위임된 서브에이전트] ['security-code-reviewer', 'split-savings-calculator']
+[최소 diff 변경 행] ['-    pay_bps = 9_000 if subtotal_krw &gt; 100_000 else 10_000', '+    pay_bps = 9_000 if subtotal_krw &gt;= 100_000 else 10_000']
+[클린룸 최종 검증 ] passed=True | returncode=0 | summary='3 passed in 0.00s'
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 에이전트가 계획(<code>write_todos</code>) → 읽기 → 1줄 패치(<code>&gt;</code> → <code>&gt;=</code>) → 테스트 → 두 서브에이전트 위임을 거쳤고, 외부 클린룸에서 <code>3 passed</code>가 나왔습니다. LLM이 고른 도구 순서는 실행마다 조금 다를 수 있어 <code>soft_check</code>로, 클린룸 통과는 <code>assert</code>로 확인합니다. <strong>👀 중점 확인:</strong> 아래 세 줄을 순서대로 확인하세요. ① <code>[위임된 서브에이전트]</code>에 이름 두 개가 모두 있는지, ② <code>[최소 diff 변경 행]</code>이 <strong><code>-</code> 한 줄과 <code>+</code> 한 줄뿐</strong>이고 차이가 <code>&gt;</code> → <code>&gt;=</code> 한 글자인지, ③ <code>passed=True | returncode=0 | summary='3 passed ...'</code>인지입니다. ③은 에이전트가 보고한 값이 아니라 우리가 클린룸 평가기를 직접 다시 돌린 결과이며, 평가기가 실행됐다는 것 자체가 테스트 파일 지문이 그대로라는(테스트를 고쳐서 통과시킨 것이 아니라는) 뜻입니다. 0-4절의 <code>1 failed, 2 passed</code>가 <code>3 passed</code>로 바뀌었습니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출한 결과이므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다.
+      </div>
+
+      <h2>4. 멀티모달 아티팩트(<code>spending_chart.png</code>) 자가 검수 루프</h2>
+      <p>
+        <code>deepagents</code>의 내장 <code>read_file</code> 도구는 <code>.png</code> 이미지를 읽을 때 base64 멀티모달 이미지 블록을 반환합니다.
+        <strong><code>ChatOpenAI(..., use_responses_api=True)</code></strong>를 활성화하면 비전 모델이 <code>/artifacts/spending_chart.png</code>를 직접 눈으로 열어 월간 예산 상한선(<code>200k</code>)을 초과한 카테고리(<code>Dining &amp; Snacks: 290k</code>)를 정확히 판독합니다!
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 맹목적 차트 생성 (Blind Artifact Generation)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>savefig()</code> 성공 문자열만 보고 리포트 작성 종료</li>
+              <li>막대 수치 라벨 겹침·빈 캔버스·예산 상한선 오표기를 감지하지 못함</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 멀티모달 read_file 비전 자가 검수</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>render_club_spending_chart</code> → <code>read_file("/artifacts/spending_chart.png")</code></li>
+              <li>비전으로 <code>Dining &amp; Snacks (290k)</code>의 <code>200k</code> 예산선 초과를 직접 판독 후 리포트 저장</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p>
+        이번 셀에서는 분석 하네스가 쓸 차트 생성 도구를 정의합니다. 카테고리 3개의 월간 지출(140k · 290k · 175k)을 막대로 그리고, 예산 상한선 200k를 붉은 점선으로 표시한 뒤 <code>/artifacts/spending_chart.png</code>로 저장합니다. 함수 하나가 길어 보이지만 '막대 그리기 → 상한선 → 숫자 라벨 → 저장'의 네 덩어리입니다. 이 셀은 도구를 <strong>정의만</strong> 하며 차트는 아직 그려지지 않습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 카테고리별 모임 월간 지출 막대차트 및 200k 예산 상한선 생성 도구 (셀 21)</span></div>
+      <pre><code># 카테고리별 동아리 월간 지출액(천 원) 막대 그래프와 200k 예산 상한선을 PNG 파일로 저장하는 도구입니다.
+@tool
+def render_club_spending_chart() -&gt; str:
+    """카테고리별 모임 월간 지출액(천 원) 막대 차트와 예산 상한선(200k)을 /artifacts/spending_chart.png로 저장합니다."""
+    categories = ["Books &amp; Study", "Dining &amp; Snacks", "Venue Rental"]
+    amounts_k = [140, 290, 175]
+    colors = ["#3182F6", "#EF4444", "#10B981"]
+
+    fig, ax = plt.subplots(figsize=(6.4, 4.0), dpi=120)
+    bars = ax.bar(categories, amounts_k, color=colors, width=0.52)
+    # 월간 카테고리 예산 상한선(200k KRW)을 붉은 점선으로 표시해 시각 검수 기준을 명확히 그립니다.
+    <span class="code-hl" data-tip="차트 위에 월간 예산 상한선(`200k KRW`)을 붉은 점선으로 표시해 비전 모델이 초과 카테고리(`Dining &amp; Snacks: 290k`)를 눈으로 직접 판독할 기준선을 제공합니다.">ax.axhline(200, color="#B91C1C", linestyle="--", linewidth=1.6, label="Budget Cap (200k KRW)")</span>
+    ax.set_ylim(0, 350)
+    ax.set_ylabel("Monthly Spending (1,000 KRW)")
+    ax.set_title("Club Spending by Category (2026 Q4)")
+    ax.legend(loc="upper right")
+
+    for bar, val in zip(bars, amounts_k):
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            val + 8,
+            f"{val}k",
+            ha="center",
+            va="bottom",
+            fontweight="bold",
+        )
+
+    out_path = CODING_DIR / "artifacts" / "spending_chart.png"
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+    return "Saved chart to /artifacts/spending_chart.png"
+
+
+print("멀티모달 차트 생성 도구 정의 완료:", render_club_spending_chart.name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · 차트 생성 도구 등록 확인 stdout)</span></div>
+        <pre class="nb-output-pre"><code>멀티모달 차트 생성 도구 정의 완료: render_club_spending_chart
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 도구가 <code>render_club_spending_chart</code>라는 이름으로 등록되었다는 확인 문구입니다. 아직 차트 파일은 만들어지지 않았습니다. <strong>👀 중점 확인:</strong> 출력보다 위 코드의 숫자 두 가지를 기억해 두세요. <code>amounts_k = [140, 290, 175]</code>와 상한선 <code>200</code>입니다. 상한선을 넘는 것은 <strong><code>Dining &amp; Snacks</code>의 290k 하나뿐</strong>입니다. 다음 단계에서 에이전트가 이미지를 '보고' 이 사실을 정확히 읽어 내는지 확인합니다.
+      </div>
+
+      <p>
+        이번 셀에서는 이미지를 읽을 수 있는 모델과 분석 하네스를 만듭니다. <code>use_responses_api=True</code>는 도구가 돌려준 결과 안의 이미지 블록을 모델이 직접 보게 해 주는 설정입니다. 하네스의 시스템 프롬프트에는 '차트 생성 → 내장 <code>read_file</code>로 PNG를 직접 열어 검수 → 리포트 저장'의 세 단계를 적어 둡니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 3-① 비전용 모델(Responses API) + 차트 도구로 분석 하네스 조립 (셀 22)</span></div>
+      <pre><code># OpenAI에서 ToolMessage 내부 이미지 블록을 비전으로 직접 읽으려면 Responses API 모드를 활성화합니다!
+<span class="code-hl" data-tip="`use_responses_api=True`를 켜야 내장 `read_file`이 반환하는 `ToolMessage` 내부 base64 이미지 블록을 비전 모델이 거부 없이 직접 판독합니다.">vision_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, use_responses_api=True)</span>
+
+# 차트 생성 -&gt; 내장 read_file(.png) 비전 판독 -&gt; 마크다운 검수 리포트 작성을 수행하는 분석 하네스입니다.
+analysis_harness = create_deep_agent(
+    model=vision_llm,
+    tools=[render_club_spending_chart],
+    backend=FilesystemBackend(root_dir=CODING_DIR, virtual_mode=True),
+    system_prompt=(
+        "당신은 동아리 지출 데이터 분석 하네스입니다. "
+        "1) render_club_spending_chart를 호출해 차트를 생성하고, "
+        "2) 반드시 내장 read_file로 '/artifacts/spending_chart.png' 이미지를 직접 열어 시각적으로 검수한 뒤, "
+        "3) 예산 상한선(200k)을 초과한 카테고리 영문명(예: Dining &amp; Snacks)과 정확한 수치(290k), 라벨 정상 표시 여부를 '/artifacts/visual_qa_report.md'에 write_file로 저장하세요."
+    ),
+)</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 분석 하네스를 조립했다면, 다음 셀에서 실제로 실행합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 분석 하네스에게 '차트를 만들고 이미지를 직접 검수해 리포트를 써 달라'고 요청합니다. 결과는 <code>qa_res</code>에 담기만 하고 출력하지 않습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 3-② [실제 LLM] 분석 하네스 실행: 차트 생성 → PNG 판독 → 검수 리포트 작성 (셀 23)</span></div>
+      <pre><code>qa_res = analysis_harness.invoke(
+    {
+        "messages": [
+            HumanMessage(
+                content="카테고리별 모임 지출 차트를 생성하고 이미지를 직접 눈으로 검수해 /artifacts/visual_qa_report.md 리포트를 작성해 주세요."
+            )
+        ]
+    }
+)</code></pre>
+      <p>
+        위 셀은 실제 LLM을 호출하느라 시간이 걸리지만 화면에는 아무것도 출력되지 않습니다. 셀 왼쪽의 <code>[*]</code>가 숫자로 바뀌면 실행이 끝난 것입니다. 바로 다음 셀에서 에이전트가 실제로 이미지를 열어 보았는지 확인합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 실행한 결과를 점검합니다. 메시지 이력에서 도구 이름과 파일 경로를 짝지어 뽑고, 디스크에 저장된 검수 리포트를 읽어 <code>Dining</code>과 <code>290</code>이 들어 있는지 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 3-③ 실행 결과 확인: read_file(.png) 호출 여부 · 차트 파일 크기 · 리포트 내용 (셀 24)</span></div>
+      <pre><code># 에이전트가 실제로 read_file로 PNG 파일을 열어 보았는지와 리포트에 Dining(290k)이 정확히 기재되었는지 확인합니다.
+qa_tools = [
+    (tc["name"], tc["args"].get("file_path", ""))
+    for m in qa_res["messages"]
+    if isinstance(m, AIMessage)
+    for tc in (m.tool_calls or [])
+]
+qa_report_path = CODING_DIR / "artifacts" / "visual_qa_report.md"
+qa_report_text = qa_report_path.read_text(encoding="utf-8")
+
+soft_check(any(name == "read_file" and "spending_chart.png" in path for name, path in qa_tools), 'any(name == "read_file" and "spending_chart.png" in path for name, ...')
+soft_check("Dining" in qa_report_text and "290" in qa_report_text, '"Dining" in qa_report_text and "290" in qa_report_text')
+print(f"[멀티모달 분석 궤적] {qa_tools}")
+print(f"[생성된 차트 크기  ] {(CODING_DIR / 'artifacts' / 'spending_chart.png').stat().st_size:,} bytes")
+print(f"[검수 리포트 발췌  ] {qa_report_text.splitlines()[0]} | Dining·290 포함={('Dining' in qa_report_text and '290' in qa_report_text)}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 24 · spending_chart.png 멀티모달 read_file 비전 자가 검수 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: any(name == "read_file" and "spending_chart.png" in path for name, ...
+✅ [통과] 검증: "Dining" in qa_report_text and "290" in qa_report_text
+[멀티모달 분석 궤적] [('render_club_spending_chart', ''), ('read_file', '/artifacts/spending_chart.png'), ('write_file', '/artifacts/visual_qa_report.md')]
+[생성된 차트 크기  ] 31,861 bytes
+[검수 리포트 발췌  ] # Visual QA Report | Dining·290 포함=True
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 도구 호출 기록에 세 단계가 순서대로 남았습니다. 차트 생성(<code>render_club_spending_chart</code>) → 이미지 열기(<code>read_file</code>, <code>/artifacts/spending_chart.png</code>) → 리포트 저장(<code>write_file</code>, <code>/artifacts/visual_qa_report.md</code>)입니다. 차트 파일은 31,861바이트로 실제 생성되었고, 리포트에는 <code>Dining</code>과 <code>290</code>이 모두 들어 있습니다. <strong>👀 중점 확인:</strong> 궤적의 <strong>두 번째 튜플 <code>('read_file', '/artifacts/spending_chart.png')</code></strong>이 핵심입니다. 에이전트가 PNG 파일을 실제로 열어 보았다는 기록입니다. 이 호출 없이 리포트만 썼다면, 숫자가 맞더라도 그림을 보지 않고 프롬프트의 예시(<code>290k</code>)를 옮겨 적은 것일 수 있습니다. 그래서 리포트 내용뿐 아니라 호출 기록까지 함께 확인합니다. 차트 파일 크기는 <code>matplotlib</code> 버전과 글꼴에 따라 조금 달라질 수 있습니다. 이 셀은 실제 LLM(<code>gpt-4o-mini</code>)을 호출한 결과이므로 여러분이 실행한 결과는 아래와 글자 단위로 같지 않을 수 있습니다.
+      </div>
+
+      <p>
+        마지막 셀은 여러분이 직접 값을 바꿔 보는 실험 셀입니다. 에이전트가 방금 고친 <code>src/group_discount.py</code>를 0-4절의 격리 실행기로 불러와, 주문 합계와 쿠폰 금액을 넣었을 때의 최종 결제액을 계산합니다. 노트북 프로세스에 직접 <code>import</code>하지 않고 자식 프로세스에서 실행한다는 점이 앞의 검증 방식과 같습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 🧪 학생 실험 셀 — 수리된 모듈로 경계값 직접 계산해 보기 (셀 25)</span></div>
+      <pre><code># === 학생 실험용 파라미터 ===
+EXP_SUBTOTAL_KRW = 100_000   # 99_999, 100_000, 250_000 등으로 바꿔 보세요!
+EXP_COUPON_KRW = 5_000       # 0 또는 5_000으로 바꿔 보세요!
+
+# 수리된 모듈은 앞에서 사용한 허용 목록 환경의 자식 프로세스에서 불러옵니다.
+calc = ("from src.group_discount import calc_payable_total; "
+        "import sys; print(calc_payable_total(int(sys.argv[1]), int(sys.argv[2])))")
+proc = run_course_python(CODING_DIR, ["-c", calc, str(EXP_SUBTOTAL_KRW), str(EXP_COUPON_KRW)])
+proc.check_returncode()
+payable_krw = int(proc.stdout.strip())
+applied_tier = "10% 단체할인 (&gt;= 100,000원)" if EXP_SUBTOTAL_KRW &gt;= 100_000 else "정가 (&lt; 100,000원)"
+print(f"[수리 완료 모듈 실험] 주문합계={EXP_SUBTOTAL_KRW:,}원 | 쿠폰={EXP_COUPON_KRW:,}원 | 구간={applied_tier} -&gt; 최종 결제액={payable_krw:,}원")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 25 · 수리 완료 모듈 실험 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[수리 완료 모듈 실험] 주문합계=100,000원 | 쿠폰=5,000원 | 구간=10% 단체할인 (&gt;= 100,000원) -&gt; 최종 결제액=85,000원
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 수리된 모듈로 계산한 결과, 주문 합계 100,000원에 쿠폰 5,000원을 쓰면 최종 결제액은 85,000원입니다. <strong>👀 중점 확인:</strong> <strong><code>최종 결제액=85,000원</code></strong>을 직접 검산해 보세요. 100,000원의 90%인 90,000원에서 쿠폰 5,000원을 뺀 값입니다. 수리 전 코드였다면 할인이 빠져 95,000원이 나왔을 것입니다. 주문 합계를 <code>99_999</code>로 바꾸면 할인 없이 94,999원, <code>250_000</code>으로 바꾸면 220,000원이 됩니다. 경계값 바로 아래·정각·위 세 경우를 모두 실행해 보세요.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong><code>ChatOpenAI</code> 기본 모드(<code>use_responses_api=False</code>)로 <code>read_file</code> 이미지 검수 시도하기</strong>: <span class="hl-red">구형 Chat Completions 모드는 <code>ToolMessage</code> 내부 이미지 블록을 거부합니다!</span> 내장 <code>read_file</code>로 <code>.png</code> 차트를 검수할 때는 반드시 <code>ChatOpenAI(..., use_responses_api=True)</code>를 지정하세요.</li>
+          <li><strong>에이전트가 편집할 수 있는 작업 폴더 안의 테스트만 실행하기</strong>: 에이전트가 테스트 기대값을 바꿀 수 있으므로 반드시 <code>SHA-256</code> 해시 확인과 별도 임시 클린룸 실행을 결합하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-10b/02_coding_and_analysis_harness_skills_subagents.ipynb</code> 마지막 코드 셀에서 <code>EXP_SUBTOTAL_KRW</code>를 <code>99_999</code>, <code>100_000</code>, <code>250_000</code>으로 바꾸고 <code>EXP_COUPON_KRW</code>를 조절하며 수리 완료된 단체할인 모듈을 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

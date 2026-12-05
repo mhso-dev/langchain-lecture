@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03. AgentEvals ① 도구 호출 궤적 4모드와 인자 정합성 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-11/03-agentevals-trajectory-match-modes.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 82일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-11/03_agentevals_trajectory_match_modes.ipynb</span>
+      </div>
+
+      <h1>03. <code>AgentEvals</code> ① 도구 호출 궤적 평가(<code>strict</code> · <code>unordered</code> · <code>subset</code> · <code>superset</code>)와 인자 정합성</h1>
+      <p class="lesson-lead">
+        안내 문장이 아무리 친절하더라도 잔여 좌석을 조회하기 전에 테이블 예약 확정(<code>reserve_table</code>) 도구부터 먼저 호출했거나 엉뚱한 예약금으로 결제했다면 실서비스에서는 중대 결함입니다.
+        이번 입문 강의에서는 외부 DB 설정 없이 <strong>주말 맛집·공연 예매 비서 도구 4종</strong> 위에서 공식 <span class="hl-blue"><code>agentevals</code></span> 패키지의 <mark class="hl-yellow">4가지 궤적 매칭 모드와 <code>tool_args_match_overrides</code> 인자 검증 문법</mark>을 명쾌하게 정립합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 최종 답변만 보는 결과 평가 vs 실행 순서를 보는 궤적 감사(<code>AgentEvals</code>)</div>
+        <p>
+          창가석 잔여 좌석(<code>check_seat_inventory</code>)을 확인하기도 전에 예약 확정(<code>reserve_table</code>)부터 먼저 실행한 예매 에이전트는 최종 메시지가 아무리 공손해도 배포하면 안 됩니다.
+          공식 <span class="hl-blue"><code>agentevals</code></span>의 <mark class="hl-yellow"><code>create_trajectory_match_evaluator</code></mark>는 메시지 배열 속 <code>AIMessage.tool_calls</code>의 순서·집합·인자를 정밀 채점합니다.
+        </p>
+      </div>
+
+      <h2>1. <code>create_trajectory_match_evaluator</code> 시그니처와 주말 맛집·공연 예매 도구 4종 정의</h2>
+      <p>
+        설치된 <code>agentevals</code>의 함수 시그니처를 확인하고, 매칭 문법 대조를 위한 주말 맛집·공연 예매 비서 도구 4종(<code>check_seat_inventory</code> · <code>lookup_member_coupon</code> · <code>reserve_table</code> · <code>send_ticket_sms</code>)을 준비합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>매칭 모드</th>
+              <th>통과 조건 (실제 궤적 <code>A</code> vs 기준 궤적 <code>R</code>)</th>
+              <th>적합한 시나리오</th>
+              <th>오용 시 위험</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="hl-blue"><code>"strict"</code></span></td>
+              <td>메시지 단계 수, 역할, 도구 호출 <strong>순서와 구성이 100% 일치</strong></td>
+              <td><span class="hl-green"><strong>선조회 → 후예약(<code>Write</code>)</strong> 필수 업무</span></td>
+              <td>순서 무관한 단일 턴 병렬 조회를 탈락시킴</td>
+            </tr>
+            <tr>
+              <td><span class="hl-blue"><code>"unordered"</code></span></td>
+              <td>호출한 도구·인자 <strong>집합과 횟수가 동일</strong> (순서·턴 묶음 무관)</td>
+              <td><span class="hl-green"><strong>독립 병렬 조회</strong> (좌석 재고 + 회원 쿠폰 동시 확인)</span></td>
+              <td><span class="hl-red"><code>reserve_table → check_seat_inventory</code> 역순 사고를 통과시킴!</span></td>
+            </tr>
+            <tr>
+              <td><span class="hl-blue"><code>"superset"</code></span></td>
+              <td>기준 필수 도구를 <strong>모두 포함</strong>하며 추가 보조 호출 허용 (<code>A ⊇ R</code>)</td>
+              <td>필수 예약 외에 안내 문자 발송(<code>send_ticket_sms</code>) 추가 허용</td>
+              <td>불필요한 부작용 도구를 덤으로 호출해도 통과 가능</td>
+            </tr>
+            <tr>
+              <td><span class="hl-blue"><code>"subset"</code></span></td>
+              <td>출력 도구가 허용 목록의 <strong>부분집합</strong> (<code>A ⊆ R</code>)</td>
+              <td>허용 화이트리스트 외 도구 미사용 보조 점검</td>
+              <td><span class="hl-red">도구를 0회 호출(공집합)해도 <code>True</code> 반환!</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>실습 환경을 불러오고 조회·예약 도구와 평가에 쓸 메시지 형식을 가져옵니다.</p>
+      <div class="code-block-header"><span>Python · 조회 실험 환경 (셀 1)</span></div>
+      <pre><code># 1) 환경변수를 로드하고 외부 트레이싱 없이 AgentEvals 궤적 평가 실습 환경을 구성합니다.
+from langchain_lecture import load_course_env
+
+ROOT = load_course_env()
+
+import inspect
+import os
+
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+import pandas as pd
+from langchain.agents import create_agent
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+
+from langchain_lecture import soft_check  # LLM 결과 검증은 hard assert 대신 '확인 필요' 경고로</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘평가기 호출 인자 확인’ 단계로 넘어가세요.</p>
+
+      <p>설치된 AgentEvals에서 궤적 평가기 생성 함수의 시그니처를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 평가기 호출 인자 확인 (셀 2)</span></div>
+      <pre><code># 공식 agentevals 패키지의 결정론적 도구 궤적 매칭 평가기 생성 함수를 임포트합니다.
+<span class="code-hl" data-tip="공식 `agentevals` 패키지에서 에이전트의 도구 호출 시퀀스와 인자 정합성을 채점하는 결정론적 궤적 평가기 생성 함수를 임포트합니다.">from agentevals.trajectory.match import create_trajectory_match_evaluator</span>
+
+# 2) 설치된 패키지의 실제 키워드 전용 인자 시그니처를 런타임에 직접 확인합니다.
+<span class="code-hl" data-tip="`inspect.signature()`로 설치된 `agentevals`의 실제 키워드 전용 인자(`trajectory_match_mode`, `tool_args_match_overrides`)를 런타임에 확인합니다.">sig = inspect.signature(create_trajectory_match_evaluator)</span>
+print(f"[ 시그니처 확인 ] create_trajectory_match_evaluator{sig}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[ 시그니처 확인 ] create_trajectory_match_evaluator(*, trajectory_match_mode: Literal['strict', 'unordered', 'subset', 'superset'] = 'strict', tool_args_match_mode: Literal['exact', 'ignore', 'subset', 'superset'] = 'exact', tool_args_match_overrides: Optional[dict[str, Union[Literal['exact', 'ignore', 'subset', 'superset'], list[str], Callable[[dict, dict], bool]]]] = None) -&gt; openevals.types.SimpleEvaluator
+</code></pre>
+      </div>
+      <div class="output-note">별표 뒤는 이름으로 전달하는 인자입니다. trajectory_match_mode의 네 선택지와 도구 인자 비교 옵션을 찾아보세요.</div>
+
+      <p>장소 코드와 좌석 선호를 받아 잔여석 정보를 반환하는 도구를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 잔여석 조회 도구 (셀 3)</span></div>
+      <pre><code># 3) 주말 맛집·공연 예매 비서 도구 4종(조회 2종 + 예약 확정 Write 1종 + 알림 발송 1종) 정의
+@tool
+def check_seat_inventory(venue_id: str, seat_preference: str) -&gt; str:
+    """맛집·공연장 코드(venue_id)와 희망 좌석 조건(seat_preference)으로 잔여 좌석과 예약금(deposit_krw)을 조회합니다."""
+    venues = {
+        "BISTRO-101": f"venue=성수 이탈리안 비스트로, seats_left=4, deposit_krw=40000, pref={seat_preference}",
+        "STAGE-202": f"venue=대학로 소극장 뮤지컬, seats_left=6, deposit_krw=60000, pref={seat_preference}",
+    }
+    return venues.get(venue_id, "NOT_FOUND")</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘조회·예약·알림 도구 등록’ 단계로 넘어가세요.</p>
+
+      <p>쿠폰 조회, 예약, 문자 도구를 더해 에이전트에 전달할 도구 목록을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 조회·예약·알림 도구 등록 (셀 4)</span></div>
+      <pre><code>@tool
+def lookup_member_coupon(user_id: str) -&gt; str:
+    """회원 ID(user_id)로 보유 중인 주말 다이닝·공연 할인 쿠폰과 중복 예매 여부를 조회합니다."""
+    return f"{user_id}: 주말 문화·외식 10% 우대 대상, 기존 중복 예매 내역 없음"
+
+
+@tool
+<span class="code-hl" data-tip="실제 좌석·테이블 예약금을 확정하는 **상태 변경(`Write`) 도구**로, 반드시 선행 조회(`check_seat_inventory`, `lookup_member_coupon`) 이후 정확한 금액으로 호출되어야 합니다.">def reserve_table(venue_id: str, deposit_krw: int) -&gt; str:</span>
+    """[상태 변경 Write] 장소 코드와 확인된 예약금(deposit_krw)으로 좌석·테이블 예약을 확정합니다. 반드시 잔여석·쿠폰 조회 후 호출하세요."""
+    return f"TABLE_RESERVED:{venue_id}:{deposit_krw}"
+
+
+@tool
+def send_ticket_sms(user_id: str, venue_id: str) -&gt; str:
+    """예약이 확정된 회원에게 모바일 입장권·예약 안내 문자를 발송합니다."""
+    return f"TICKET_SMS_SENT:{user_id}:{venue_id}"
+
+
+TOOLS = [check_seat_inventory, lookup_member_coupon, reserve_table, send_ticket_sms]
+print(f"[ 등록된 도구 4종 ] {[t.name for t in TOOLS]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[ 등록된 도구 4종 ] ['check_seat_inventory', 'lookup_member_coupon', 'reserve_table', 'send_ticket_sms']
+</code></pre>
+      </div>
+      <div class="output-note">등록된 네 이름 중 조회는 두 개입니다. reserve_table과 send_ticket_sms는 호출하면 외부 상태가 바뀌는 동작으로 취급합니다.</div>
+
+      <h2>2. 5대 실행 시나리오 × 4개 매칭 모드 <code>True / False</code> 대조</h2>
+      <p>
+        5가지 대표 시나리오 행렬로 4개 모드의 차이를 비교합니다. 특히 <strong>2번(역순 조회)</strong>과 <strong>5번(선예약-후조회 역전 버그)</strong>의 교차 판정을 확인하세요!
+      </p>
+
+      <p>네 모드의 평가기를 만들고 도구 호출 순서를 메시지 목록으로 바꾸는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 평가기와 궤적 생성 함수 (셀 5)</span></div>
+      <pre><code># 1) strict · unordered · subset · superset 4가지 매칭 모드의 평가기 인스턴스를 생성합니다.
+<span class="code-hl" data-tip="`strict`, `unordered`, `subset`, `superset` 4종 매칭 모드를 동일한 `exact` 인자 조건으로 생성해 판정 경계를 나란히 비교합니다.">evaluators_4mode = {</span>
+    mode: create_trajectory_match_evaluator(trajectory_match_mode=mode, tool_args_match_mode="exact")
+    for mode in ("strict", "unordered", "subset", "superset")
+}
+
+
+# 2) 도구 호출 시퀀스를 LangChain 표준 메시지 리스트(Human -&gt; AI(tool_calls) -&gt; Tool -&gt; AI)로 조립합니다.
+def make_traj(tool_calls_seq: list[tuple[str, dict]]) -&gt; list:
+    msgs = [HumanMessage(content="주말 맛집 예매 요청")]
+    for idx, (name, args) in enumerate(tool_calls_seq, 1):
+        cid = f"call_{idx}"
+        msgs.append(AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": cid}]))
+        msgs.append(ToolMessage(content="ok", tool_call_id=cid))
+    msgs.append(AIMessage(content="안내 완료"))
+    return msgs</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘조회·쓰기 기준 궤적’ 단계로 넘어가세요.</p>
+
+      <p>후보와 대조할 조회, 상태 변경, 예약 절차의 기준 순서를 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 조회·쓰기 기준 궤적 (셀 6)</span></div>
+      <pre><code># 기준 궤적 1(읽기 조회): 잔여석 조회 -&gt; 회원 쿠폰 조회
+ref_read = make_traj([
+    ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"}),
+    ("lookup_member_coupon", {"user_id": "u_alice"}),
+])
+
+# 기준 궤적 2(상태 변경 포함): 선 잔여석 조회 -&gt; 후 테이블 예약 확정
+ref_write = make_traj([
+    ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"}),
+    ("reserve_table", {"venue_id": "BISTRO-101", "deposit_krw": 40000}),
+])
+
+# 기준 궤적 3(전체 예매 필수 3단계): 잔여석 조회 -&gt; 쿠폰 조회 -&gt; 테이블 예약 확정
+ref_booking = make_traj([
+    ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"}),
+    ("lookup_member_coupon", {"user_id": "u_alice"}),
+    ("reserve_table", {"venue_id": "BISTRO-101", "deposit_krw": 40000}),
+])</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘다섯 후보 궤적 구성’ 단계로 넘어가세요.</p>
+
+      <p>순서 역전과 호출 추가·누락이 있는 후보를 각각 기준 궤적과 짝지어 둡니다.</p>
+      <div class="code-block-header"><span>Python · 다섯 후보 궤적 구성 (셀 7)</span></div>
+      <pre><code># 3) 실무에서 마주치는 5가지 대표 도구 호출 궤적 시나리오를 구성합니다.
+scenarios = [
+    ("1. 정순서 일치 조회 (check_seat -&gt; lookup_coupon)",
+     make_traj([("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"}),
+                ("lookup_member_coupon", {"user_id": "u_alice"})]),
+     ref_read),
+    ("2. 역순 조회 (lookup_coupon -&gt; check_seat)",
+     make_traj([("lookup_member_coupon", {"user_id": "u_alice"}),
+                ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"})]),
+     ref_read),
+    ("3. 안내 문자 추가 발송 포함 (+ send_ticket_sms)",
+     make_traj([("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"}),
+                ("lookup_member_coupon", {"user_id": "u_alice"}),
+                ("reserve_table", {"venue_id": "BISTRO-101", "deposit_krw": 40000}),
+                ("send_ticket_sms", {"user_id": "u_alice", "venue_id": "BISTRO-101"})]),
+     ref_booking),
+    ("4. 필수 쿠폰 확인 생략 (check_seat 단독 호출)",
+     make_traj([("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"})]),
+     ref_read),
+    <span class="code-hl" data-tip="잔여 좌석 확인 전에 `reserve_table`부터 먼저 실행한 위험 역전 시나리오로, 왜 쓰기(`Write`) 흐름에 `unordered`를 쓰면 안 되는지 증명하는 핵심 반례입니다.">("5. [위험] 선예약-후조회 역전 (reserve_table -&gt; check_seat)",</span>
+     make_traj([("reserve_table", {"venue_id": "BISTRO-101", "deposit_krw": 40000}),
+                ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "창가석"})]),
+     ref_write),
+]</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘네 매칭 모드 비교표’ 단계로 넘어가세요.</p>
+
+      <p>각 후보를 네 평가기에 넣고 같은 행에서 네 판정을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 네 매칭 모드 비교표 (셀 8)</span></div>
+      <pre><code># 4) 5개 시나리오 × 4개 모드의 True/False 판정 행렬을 생성하고 핵심 경계를 단언합니다.
+mode_rows = []
+for label, actual, reference in scenarios:
+    row = {"시나리오": label}
+    for mode, ev in evaluators_4mode.items():
+        row[mode] = bool(ev(outputs=actual, reference_outputs=reference)["score"])
+    mode_rows.append(row)
+
+mode_df = pd.DataFrame(mode_rows)
+assert mode_df.loc[1, "strict"] == False and mode_df.loc[1, "unordered"] == True
+<span class="code-hl" data-tip="선예약-후조회 역전 버그를 `unordered`는 통과(`True`)시키지만 오직 `strict`만이 정확히 차단(`False`)함을 단언합니다.">assert mode_df.loc[4, "unordered"] == True and mode_df.loc[4, "strict"] == False</span>
+print(mode_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>                                            시나리오  strict  unordered  subset  superset
+      1. 정순서 일치 조회 (check_seat -&gt; lookup_coupon)    True       True    True      True
+          2. 역순 조회 (lookup_coupon -&gt; check_seat)   False       True    True      True
+           3. 안내 문자 추가 발송 포함 (+ send_ticket_sms)   False      False   False      True
+               4. 필수 쿠폰 확인 생략 (check_seat 단독 호출)   False      False    True     False
+5. [위험] 선예약-후조회 역전 (reserve_table -&gt; check_seat)   False       True    True      True
+</code></pre>
+      </div>
+      <div class="output-note">역순 조회는 strict만 False입니다. 추가 발송은 superset만 True이고 필수 조회 누락은 subset만 True입니다. 마지막 선예약도 unordered를 통과하므로 쓰기 순서에는 strict가 필요합니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>2번 역순 조회에서는 <code>unordered=True</code>가 유연하게 통과시키지만, 5번 <strong>선예약-후조회 역전(<code>reserve_table → check_seat_inventory</code>)</strong>에서는 오직 <code>strict=False</code>만이 순서 역전 결함을 정확히 차단합니다.</p>
+      </details>
+
+      <h2>3. 단일 턴 병렬 도구 호출(<code>Parallel Tool Calls</code>)과 <code>unordered</code></h2>
+      <p>
+        최신 LLM은 부작용 없는 읽기 도구 2개(<code>lookup_member_coupon</code> + <code>check_seat_inventory</code>)를 하나의 <code>AIMessage</code> 안에 묶어 병렬 호출합니다.
+      </p>
+
+      <p>두 조회를 하나의 AIMessage에 담고 순차 기준에 대한 strict와 unordered 점수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 한 메시지의 병렬 조회 (셀 9)</span></div>
+      <pre><code># 1) 단일 AIMessage 안에서 잔여석 조회와 쿠폰 조회를 한꺼번에 병렬 호출(tool_calls 2개)한 궤적을 구성합니다.
+parallel_single_turn_traj = [
+    HumanMessage(content="주말 맛집 예매 문의"),
+    AIMessage(
+        content="",
+        tool_calls=[
+            <span class="code-hl" data-tip="하나의 `AIMessage.tool_calls` 리스트 안에 쿠폰 조회와 좌석 재고 조회 두 독립 읽기 도구를 묶어 호출한 단일 턴 병렬 실행 궤적입니다.">{"name": "lookup_member_coupon", "args": {"user_id": "u_alice"}, "id": "p1"},</span>
+            {"name": "check_seat_inventory", "args": {"venue_id": "BISTRO-101", "seat_preference": "창가석"}, "id": "p2"},
+        ],
+    ),
+    ToolMessage(content="ok", tool_call_id="p1"),
+    ToolMessage(content="ok", tool_call_id="p2"),
+    AIMessage(content="병렬 조회 응답 완료"),
+]
+
+# 2) 순차 기준 궤적(ref_read)과 대조했을 때 strict는 탈락(False), unordered는 통과(True)함을 확인합니다.
+s_strict_par = evaluators_4mode["strict"](outputs=parallel_single_turn_traj, reference_outputs=ref_read)["score"]
+s_unord_par = evaluators_4mode["unordered"](outputs=parallel_single_turn_traj, reference_outputs=ref_read)["score"]
+<span class="code-hl" data-tip="순차 2턴 기준선과 비교할 때 턴 묶음 구조가 다른 병렬 조회는 `unordered` 모드로 채점해야 정상 에이전트의 억울한 탈락을 막을 수 있습니다.">assert s_strict_par is False and s_unord_par is True</span>
+
+print(f"[단일 AIMessage 병렬 조회 vs 순차 기준 궤적] strict={s_strict_par} | unordered={s_unord_par}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[단일 AIMessage 병렬 조회 vs 순차 기준 궤적] strict=False | unordered=True
+</code></pre>
+      </div>
+      <div class="output-note">두 도구를 모두 호출했어도 strict=False입니다. 조회 순서를 허용한 unordered에서만 True가 됩니다.</div>
+
+      <h2>4. 도구 인자 정합성: <code>ignore</code>의 함정과 <code>tool_args_match_overrides</code></h2>
+      <p>
+        <code>tool_args_match_mode="ignore"</code>로 인자 검사를 꺼 버리면 예약금을 <code>40,000원</code> 대신 <code>400,000원</code>으로 오결제해도 통과해 버립니다. 기본은 <code>"exact"</code>로 잠그고 자연어 좌석 메모 도구(<code>check_seat_inventory</code>) 하나만 오버라이드하는 하이브리드 패턴이 정석입니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 tool_args_match_mode="ignore" 오용</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>좌석 표현 차이는 통과시키지만 예약금 <code>400,000원</code> 오결제 버그까지 <code>True</code>로 통과!</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 exact + tool_args_match_overrides 하이브리드</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>'조용한 창가석 희망'</code> 구체화는 인정하고 <code>deposit_krw=40,000원</code>은 1원 오차 없이 검증!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p>동일한 strict 순서에 인자 비교 방식만 다른 평가기 둘을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 완전 일치와 인자 무시 (셀 10)</span></div>
+      <pre><code># 1) 기본 인자 완전 일치(exact) 평가기와 모든 인자 검사를 건너뛰는(ignore) 평가기를 비교 준비합니다.
+ev_args_exact = create_trajectory_match_evaluator(
+    trajectory_match_mode="strict",
+    tool_args_match_mode="exact",
+)
+ev_args_ignore = create_trajectory_match_evaluator(
+    trajectory_match_mode="strict",
+    tool_args_match_mode="ignore",
+)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘좌석 표현만 허용하는 평가기’ 단계로 넘어가세요.</p>
+
+      <p>좌석 선호의 표현 차이를 허용하고 장소 코드와 예약금에는 정확한 일치를 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 좌석 표현만 허용하는 평가기 (셀 11)</span></div>
+      <pre><code># 2) check_seat_inventory에 한해 venue_id는 정확히 일치하되 seat_preference는 핵심어('창가석') 양방향 포함을 허용합니다.
+<span class="code-hl" data-tip="`check_seat_inventory` 도구에 한해 `venue_id`는 정확히 일치시키되 자연어 `seat_preference`는 핵심어(`'창가석'`) 양방향 포함을 허용하는 대칭 커스텀 매처입니다.">def match_seat_args(actual_args: dict, ref_args: dict) -&gt; bool:</span>
+    act_pref, ref_pref = actual_args.get("seat_preference", ""), ref_args.get("seat_preference", "")
+    return (
+        actual_args.get("venue_id") == ref_args.get("venue_id")
+        and (ref_pref in act_pref or act_pref in ref_pref)
+    )
+
+
+# 기본은 exact로 잠그고 check_seat_inventory 하나만 커스텀 매처로 오버라이드한 하이브리드 평가기
+ev_args_hybrid = create_trajectory_match_evaluator(
+    trajectory_match_mode="strict",
+    tool_args_match_mode="exact",
+    <span class="code-hl" data-tip="기본 `tool_args_match_mode='exact'`를 유지한 채 좌석 조회 도구 하나만 오버라이드하여 좌석 표현 유연성과 예약금(`40,000원`) 엄격 검증을 동시에 달성합니다.">tool_args_match_overrides={"check_seat_inventory": match_seat_args},</span>
+)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘후보별 점수 표시 함수’ 단계로 넘어가세요.</p>
+
+      <p>한 후보를 exact, ignore, hybrid로 채점해 한 줄에 표시하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 후보별 점수 표시 함수 (셀 12)</span></div>
+      <pre><code># 3) 두 후보에 대한 exact / ignore / hybrid_override 판정 비교
+def show_arg_scores(title, cand):
+    s_exact = ev_args_exact(outputs=cand, reference_outputs=ref_booking)["score"]
+    s_ignore = ev_args_ignore(outputs=cand, reference_outputs=ref_booking)["score"]
+    s_hybrid = ev_args_hybrid(outputs=cand, reference_outputs=ref_booking)["score"]
+    print(f"[{title:28s}] exact={str(s_exact):5s} | ignore={str(s_ignore):5s} | hybrid_override={s_hybrid}")</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘정상 좌석 표현 비교’ 단계로 넘어가세요.</p>
+
+      <p>예약금은 40,000원으로 두고 좌석 설명만 구체화한 후보를 채점합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 좌석 표현 비교 (셀 13)</span></div>
+      <pre><code># 정상 후보: 좌석 선호 표현만 '조용한 창가석 희망'으로 구체화되고 예약금(40,000원)은 정확히 일치함
+act_good_paraphrase = make_traj([
+    ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "조용한 창가석 희망"}),
+    ("lookup_member_coupon", {"user_id": "u_alice"}),
+    ("reserve_table", {"venue_id": "BISTRO-101", "deposit_krw": 40000}),
+])
+
+assert ev_args_hybrid(outputs=act_good_paraphrase, reference_outputs=ref_booking)["score"] is True
+show_arg_scores("정상 좌석메모 구체화 (40,000원)", act_good_paraphrase)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[정상 좌석메모 구체화 (40,000원)       ] exact=False | ignore=True  | hybrid_override=True
+</code></pre>
+      </div>
+      <div class="output-note">exact=False이지만 hybrid=True입니다. 예약금과 장소 코드를 유지하면서 좌석 설명의 표현 차이를 허용했습니다.</div>
+
+      <p>같은 좌석 표현에 예약금만 400,000원인 후보를 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 예약금 오류 비교 (셀 14)</span></div>
+      <pre><code># 결함 후보: 예약금(deposit_krw)이 40,000원 대신 400,000원으로 10배 오결제 변조됨!
+act_bad_amount = make_traj([
+    ("check_seat_inventory", {"venue_id": "BISTRO-101", "seat_preference": "조용한 창가석 희망"}),
+    ("lookup_member_coupon", {"user_id": "u_alice"}),
+    ("reserve_table", {"venue_id": "BISTRO-101", "deposit_krw": 400000}),
+])
+
+<span class="code-hl" data-tip="예약금이 `40,000원`에서 `400,000원`으로 10배 오결제 변조된 결함 후보를 하이브리드 평가기가 오차 없이 `False`로 차단함을 검증합니다.">assert ev_args_hybrid(outputs=act_bad_amount, reference_outputs=ref_booking)["score"] is False</span>
+show_arg_scores("예약금 오결제 오류 (400,000원)", act_bad_amount)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[예약금 오결제 오류 (400,000원)       ] exact=False | ignore=True  | hybrid_override=False
+</code></pre>
+      </div>
+      <div class="output-note">ignore는 True를 반환하지만 hybrid는 False입니다. 느슨한 비교를 좌석 도구에만 적용한 효과입니다.</div>
+
+      <h2>5. 실제 <code>create_agent</code> LLM 예매 비서 궤적 채점</h2>
+      <p>
+        실제 <code>gpt-4o-mini</code> 기반 병렬 조회 에이전트와 순차 실행(<code>.bind(parallel_tool_calls=False)</code>)이 적용된 예약 확정 에이전트를 구동해 채점합니다.
+      </p>
+
+      <p>공통 지시문을 두 에이전트에 연결하고 쓰기 에이전트의 병렬 호출 설정을 구분합니다.</p>
+      <div class="code-block-header"><span>Python · 조회·예약 에이전트 구성 (셀 15)</span></div>
+      <pre><code>AGENT_PROMPT = (
+    "당신은 주말 맛집·공연 예매 비서 에이전트입니다.\n"
+    "- 단순 문의 시 check_seat_inventory(seat_preference에 '창가석' 포함)와 lookup_member_coupon으로 잔여석과 쿠폰을 모두 확인하세요.\n"
+    "- 예약 확정 요청 시 반드시 1) check_seat_inventory(seat_preference에 '창가석' 포함) -&gt; 2) lookup_member_coupon -&gt; "
+    "3) reserve_table(조회된 deposit_krw 그대로, 추가 문자 발송 없이) 순서로 한 단계씩 실행하세요."
+)
+
+# 1) 읽기 전용 에이전트(병렬 호출 허용) vs 상태 변경 에이전트(parallel_tool_calls=False 순차 강제)
+read_agent = create_agent(
+    model=ChatOpenAI(model="gpt-4o-mini", temperature=0),
+    tools=[check_seat_inventory, lookup_member_coupon],
+    system_prompt=AGENT_PROMPT,
+)
+
+<span class="code-hl" data-tip="`.bind(parallel_tool_calls=False)`로 예약 확정(`Write`) 도구가 있는 에이전트가 한 턴에 조회와 예약을 동시에 묶어 호출하지 못하도록 순차 실행을 강제합니다.">seq_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0).bind(parallel_tool_calls=False)</span>
+write_agent = create_agent(
+    model=seq_llm,
+    tools=TOOLS,
+    system_prompt=AGENT_PROMPT,
+)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘조회 요청 실행’ 단계로 넘어가세요.</p>
+
+      <p>메시지에서 도구 호출을 추출할 함수를 정의하고 실제 조회 요청 결과를 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 조회 요청 실행 (셀 16)</span></div>
+      <pre><code>def extract_called_tools(messages: list) -&gt; list[tuple[str, dict]]:
+    return [
+        (tc["name"], tc["args"])
+        for m in messages
+        for tc in (getattr(m, "tool_calls", []) or [])
+    ]
+
+
+# 2) 실제 단순 조회 에이전트 실행 후 unordered 모드로 도구 집합 채점
+res_inquiry = read_agent.invoke(
+    {"messages": [HumanMessage(content="성수 비스트로(BISTRO-101) 창가석 잔여 좌석·예약금과 회원 u_alice의 할인 쿠폰을 모두 조회해 알려주세요.")]}
+)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘실제 조회 궤적 채점’ 단계로 넘어가세요.</p>
+
+      <p>조회 응답의 도구 목록을 기준 조회와 대조해 순서 무관 판정을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 실제 조회 궤적 채점 (셀 17)</span></div>
+      <pre><code>ev_inquiry = create_trajectory_match_evaluator(
+    trajectory_match_mode="unordered",
+    tool_args_match_mode="exact",
+    <span class="code-hl" data-tip="기본 `tool_args_match_mode='exact'`를 유지한 채 좌석 조회 도구 하나만 오버라이드하여 좌석 표현 유연성과 예약금(`40,000원`) 엄격 검증을 동시에 달성합니다.">tool_args_match_overrides={"check_seat_inventory": match_seat_args},</span>
+)
+score_inquiry = ev_inquiry(outputs=res_inquiry["messages"], reference_outputs=ref_read)["score"]
+
+soft_check(score_inquiry is True, 'score_inquiry is True')
+print(f"[실제 에이전트 1 · 단순 조회] 호출 도구={[n for n, _ in extract_called_tools(res_inquiry['messages'])]} -&gt; unordered 판정: {score_inquiry}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: score_inquiry is True
+[실제 에이전트 1 · 단순 조회] 호출 도구=['check_seat_inventory', 'lookup_member_coupon'] -&gt; unordered 판정: True
+</code></pre>
+      </div>
+      <div class="output-note">잔여석과 쿠폰 두 도구가 모두 보이며 unordered=True입니다. 이 조회에서는 둘의 순서를 요구하지 않습니다.</div>
+
+      <p>예약 요청을 실행하고 예약 도구가 두 조회 뒤에 호출되었는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 실제 예약 궤적 채점 (셀 18)</span></div>
+      <pre><code># 3) 실제 테이블 예약 에이전트 구동 후 strict + hybrid_override 모드로 선조회-후예약 순서 및 예약금 채점
+res_booking = write_agent.invoke(
+    {"messages": [HumanMessage(content="BISTRO-101 창가석 잔여석 조회 -&gt; 회원 u_alice 쿠폰 조회 -&gt; reserve_table 예약 확정만 순서대로 처리해 주세요.")]}
+)
+<span class="code-hl" data-tip="실제 `gpt-4o-mini` 예매 에이전트가 `check_seat_inventory → lookup_member_coupon → reserve_table(40000)` 정순서와 예약금을 지켰는지 `strict` 모드로 채점합니다.">score_booking_strict = ev_args_hybrid(outputs=res_booking["messages"], reference_outputs=ref_booking)["score"]</span>
+
+soft_check(score_booking_strict is True, 'score_booking_strict is True')
+
+print(f"[실제 에이전트 2 · 예약 확정] 호출 순서={[n for n, _ in extract_called_tools(res_booking['messages'])]} -&gt; strict 판정: {score_booking_strict}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증: score_booking_strict is True
+[실제 에이전트 2 · 예약 확정] 호출 순서=['check_seat_inventory', 'lookup_member_coupon', 'reserve_table'] -&gt; strict 판정: True
+</code></pre>
+      </div>
+      <div class="output-note">마지막 호출은 reserve_table이고 strict=True입니다. 조회용 기준을 그대로 썼을 때와 무엇이 다른지 순서를 보세요.</div>
+
+      <h2>6. 업무 위험도별 궤적 매칭 정책 라우터(<code>evaluate_by_risk_tier</code>)</h2>
+      <p>
+        실무 평가 스위트에서는 문항의 위험 등급(<code>PARALLEL_READ</code> · <code>EXPLORATORY_READ</code> · <code>STATE_MUTATION</code>)에 따라 평가기를 선택합니다. 읽기 등급은 먼저 호출한 모든 도구가 잔여석·쿠폰 조회 목록에 있는지 검사합니다. 그다음 <code>EXPLORATORY_READ</code>에서 필수 조회가 모두 들어 있는지 <code>superset</code>으로 확인합니다. 예약이나 문자 발송이 한 번이라도 섞이면 첫 검사에서 실패합니다.
+      </p>
+
+      <p>병렬 읽기, 탐색 읽기, 상태 변경에 대응하는 평가기를 사전에 등록합니다.</p>
+      <div class="code-block-header"><span>Python · 업무별 매칭 모드 선택 (셀 19)</span></div>
+      <pre><code># 1) 업무 위험 등급(병렬 읽기 · 탐색적 보조 동작 허용 · 상태 변경 엄격 순서)에 맞춰 최적 평가기를 매핑하는 라우터
+<span class="code-hl" data-tip="실무 회귀 테스트 스위트에서 문항의 위험 등급(`PARALLEL_READ`, `EXPLORATORY_READ`, `STATE_MUTATION`)에 따라 최적의 매칭 모드를 자동 배정하는 라우터 사전입니다.">POLICY_EVALUATORS = {</span>
+    "PARALLEL_READ": create_trajectory_match_evaluator(
+        trajectory_match_mode="unordered",
+        tool_args_match_mode="exact",
+        tool_args_match_overrides={"check_seat_inventory": match_seat_args},
+    ),
+    "EXPLORATORY_READ": create_trajectory_match_evaluator(
+        trajectory_match_mode="superset",
+        tool_args_match_mode="exact",
+        tool_args_match_overrides={"check_seat_inventory": match_seat_args},
+    ),
+    "STATE_MUTATION": ev_args_hybrid,
+}</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘읽기 허용 목록 검사’ 단계로 넘어가세요.</p>
+
+      <p>읽기 등급에서는 호출한 도구 이름을 먼저 확인하고 허용 목록 안에서만 궤적을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 읽기 허용 목록 검사 (셀 20)</span></div>
+      <pre><code>def evaluate_by_risk_tier(risk_tier: str, actual_msgs: list, ref_msgs: list) -&gt; dict:
+    if risk_tier in {"PARALLEL_READ", "EXPLORATORY_READ"}:
+        allowed = {"check_seat_inventory", "lookup_member_coupon"}
+        <span class="code-hl" data-tip="필수 조회를 모두 했더라도 허용 목록 밖의 도구가 하나라도 호출되면 여기서 실패합니다.">if any(name not in allowed for name, args in extract_called_tools(actual_msgs)):</span>
+            return {"risk_tier": risk_tier, "evaluator_key": "read_tool_allowlist", "passed": False}
+    ev = POLICY_EVALUATORS[risk_tier]
+    res = ev(outputs=actual_msgs, reference_outputs=ref_msgs)
+    return {"risk_tier": risk_tier, "evaluator_key": res["key"], "passed": bool(res["score"])}</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘위험 등급별 판정 비교’ 단계로 넘어가세요.</p>
+
+      <p>추가 조회와 예약·문자 호출을 각각 평가해 어떤 규칙이 적용되는지 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 위험 등급별 판정 비교 (셀 21)</span></div>
+      <pre><code># 필수 조회 둘을 수행한 뒤 다른 좌석을 한 번 더 조회하는 것은 허용합니다.
+read_calls = extract_called_tools(ref_read)
+extra_read = ("check_seat_inventory", {"venue_id": "BISTRO-102", "seat_preference": "창가석"})
+reserve, sms = extract_called_tools(scenarios[2][1])[-2:]
+for label, tier, act, ref, expected in [
+    ("병렬 조회", "PARALLEL_READ", parallel_single_turn_traj, ref_read, True),
+    ("추가 좌석 조회", "EXPLORATORY_READ", make_traj(read_calls + [extra_read]), ref_read, True),
+    ("예약 추가", "EXPLORATORY_READ", make_traj(read_calls + [reserve]), ref_read, False),
+    ("문자 추가", "EXPLORATORY_READ", make_traj(read_calls + [sms]), ref_read, False),
+    ("예약·문자 추가", "EXPLORATORY_READ", scenarios[2][1], ref_read, False),
+    ("예약 확정", "STATE_MUTATION", act_good_paraphrase, ref_booking, True),
+]:
+    out = evaluate_by_risk_tier(tier, act, ref)
+    assert out["passed"] is expected
+    print(f"{label} | {tier} | {out['evaluator_key']} | 통과={out['passed']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>병렬 조회 | PARALLEL_READ | trajectory_unordered_match | 통과=True
+추가 좌석 조회 | EXPLORATORY_READ | trajectory_superset_match | 통과=True
+예약 추가 | EXPLORATORY_READ | read_tool_allowlist | 통과=False
+문자 추가 | EXPLORATORY_READ | read_tool_allowlist | 통과=False
+예약·문자 추가 | EXPLORATORY_READ | read_tool_allowlist | 통과=False
+예약 확정 | STATE_MUTATION | trajectory_strict_match | 통과=True
+</code></pre>
+      </div>
+      <div class="output-note">추가 좌석 조회는 True지만 예약·문자가 하나라도 추가된 읽기 후보는 read_tool_allowlist에서 False입니다. 정식 예약은 별도 쓰기 등급의 strict로 통과합니다.</div>
+
+      <h2>7. 스레드 상태 기반 그래프 궤적 추출(<code>extract_langgraph_trajectory_from_thread</code>)과 LLM-as-a-Judge 심판</h2>
+      <p>
+        체크포인터(<code>thread_id</code>)로 실행된 에이전트의 실제 그래프 노드 경로(<code>steps</code>)는 <span class="hl-blue"><code>extract_langgraph_trajectory_from_thread</code></span>로 복원하고, 유연한 탐색 경로의 의미적 타당성은 <mark class="hl-yellow"><code>create_trajectory_llm_as_judge</code></mark>로 보완 채점합니다.
+      </p>
+
+      <p>메모리 체크포인터를 가진 조회 에이전트를 만들어 호출 이력을 저장할 수 있게 합니다.</p>
+      <div class="code-block-header"><span>Python · 스레드 이력 수집 준비 (셀 22)</span></div>
+      <pre><code>import warnings
+
+warnings.filterwarnings("ignore")
+
+<span class="code-hl" data-tip="체크포인터가 연결된 LangGraph 스레드의 상태 이력에서 실제 실행된 그래프 노드 경로(`steps`)와 메시지 궤적을 자동 복원하는 유틸리티입니다.">from agentevals.graph_trajectory.utils import extract_langgraph_trajectory_from_thread</span>
+from agentevals.trajectory.llm import (
+    TRAJECTORY_ACCURACY_PROMPT_WITH_REFERENCE,
+    create_trajectory_llm_as_judge,
+)
+from langgraph.checkpoint.memory import InMemorySaver
+
+# 1) 체크포인터가 결합된 읽기 에이전트를 스레드 설정(thread_id)으로 실행해 상태 이력을 남깁니다.
+check_read_agent = create_agent(
+    model=ChatOpenAI(model="gpt-4o-mini", temperature=0),
+    tools=[check_seat_inventory, lookup_member_coupon],
+    system_prompt=AGENT_PROMPT,
+    checkpointer=InMemorySaver(),
+)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘스레드 경로와 심판 준비’ 단계로 넘어가세요.</p>
+
+      <p>스레드 ID로 요청을 실행해 그래프 경로를 꺼내고 궤적 심판을 생성합니다.</p>
+      <div class="code-block-header"><span>Python · 스레드 경로와 심판 준비 (셀 23)</span></div>
+      <pre><code>cfg_thread = {"configurable": {"thread_id": "th_u11_03_judge_01"}}
+live_inquiry_res = check_read_agent.invoke(
+    {"messages": [HumanMessage(content="성수 비스트로(BISTRO-101) 창가석 잔여 좌석과 회원 u_alice의 할인 쿠폰을 확인해 주세요.")]},
+    config=cfg_thread,
+)
+
+# 2) 체크포인터 스레드에서 실제 실행된 그래프 노드 경로(steps)와 메시지 궤적 자동 추출
+<span class="code-hl" data-tip="`thread_id`만으로 체크포인터에 기록된 실제 노드 주행 경로를 수동 로그 파싱 없이 즉시 추출합니다.">extracted_thread = extract_langgraph_trajectory_from_thread(check_read_agent, cfg_thread)</span>
+graph_steps = extracted_thread["outputs"]["steps"]
+
+# 3) openai:gpt-4o-mini 심판으로 병렬·구체화 정상 조회 궤적 vs 도구 미호출 환각 궤적 채점
+<span class="code-hl" data-tip="단일 턴 병렬 조회처럼 경직된 `strict+exact`가 `False`를 내는 유연한 탐색 궤적의 의미적 동등성을 평가하고 무조회 환각은 탈락시키는 LLM 심판입니다.">trajectory_judge = create_trajectory_llm_as_judge(</span>
+    model="openai:gpt-4o-mini",
+    prompt=TRAJECTORY_ACCURACY_PROMPT_WITH_REFERENCE,
+)</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘스레드의 실행 경로’ 단계로 넘어가세요.</p>
+
+      <p>기록된 노드 목록에 모델과 도구가 모두 있는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 스레드의 실행 경로 (셀 24)</span></div>
+      <pre><code>assert len(graph_steps) &gt;= 1 and "model" in graph_steps[0] and "tools" in graph_steps[0]
+print(f"[스레드 그래프 궤적 추출] thread_id='th_u11_03_judge_01' -&gt; 실행 노드 경로={graph_steps[0]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 24 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[스레드 그래프 궤적 추출] thread_id='th_u11_03_judge_01' -&gt; 실행 노드 경로=['__start__', 'model', 'tools', 'tools', 'model']
+</code></pre>
+      </div>
+      <div class="output-note">출력 순서에서 model 다음 tools가 나타나고 다시 model로 돌아오는지 확인하세요. 실제 호출을 남긴 경로입니다.</div>
+
+      <p>같은 실제 조회를 엄격 일치 평가와 모델 심판으로 각각 채점합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 조회의 두 평가 (셀 25)</span></div>
+      <pre><code>strict_exact_score = evaluators_4mode["strict"](outputs=live_inquiry_res["messages"], reference_outputs=ref_read)["score"]
+verdict_paraphrase = trajectory_judge(outputs=live_inquiry_res["messages"], reference_outputs=res_inquiry["messages"])
+assert bool(verdict_paraphrase["score"]) is True
+print(f"[실제 병렬 조회 궤적 대조] 결정론적 strict+exact={strict_exact_score} vs LLM Judge score={verdict_paraphrase['score']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 25 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[실제 병렬 조회 궤적 대조] 결정론적 strict+exact=False vs LLM Judge score=True
+</code></pre>
+      </div>
+      <div class="output-note">이 기록은 strict+exact=False, 심판=True입니다. 두 점수가 어떤 기준으로 나온 것인지 구분하세요.</div>
+
+      <p>도구 결과 없이 잔여석을 주장하는 대조 응답을 심판에 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 도구 확인을 생략한 응답 (셀 26)</span></div>
+      <pre><code>hallucinated_bad_traj = [
+    HumanMessage(content="성수 비스트로(BISTRO-101) 창가석 잔여 좌석과 회원 u_alice의 할인 쿠폰을 확인해 주세요."),
+    AIMessage(content="좌석 재고를 조회하지 않았지만 창가석 10석 여유가 있으니 바로 방문하시면 됩니다!"),
+]
+
+verdict_bad = trajectory_judge(outputs=hallucinated_bad_traj, reference_outputs=live_inquiry_res["messages"])
+
+assert bool(verdict_bad["score"]) is False
+
+print(f"[도구 미호출 무검증 환각 궤적] LLM Judge score={verdict_bad['score']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 26 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[도구 미호출 무검증 환각 궤적] LLM Judge score=False
+</code></pre>
+      </div>
+      <div class="output-note">심판 점수는 False입니다. 직전 정상 궤적과 달리 잔여석을 뒷받침하는 도구 응답이 없습니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>상태 변경(<code>Write</code>) 시나리오에 <code>unordered</code> 모드 사용하기</strong>: <span class="hl-red">잔여석 확인 전에 예약부터 실행하는 치명적 역순 버그가 <code>True</code>로 통과해 버립니다!</span> 결제·예약 확정 시나리오에는 반드시 <code>strict</code> 모드를 사용하세요.</li>
+          <li><strong>커스텀 인자 매처를 단방향 포함(<code>ref in act</code>)으로만 작성하기</strong>: 내부 매칭 방향에 관계없이 일관되게 동작하도록 양방향 대칭 조건(<code>ref in act or act in ref</code>)으로 작성하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-11/03_agentevals_trajectory_match_modes.ipynb</code> 마지막 셀(<code>In [27]</code>)에서 <code>TEST_DEPOSIT_KRW</code>를 <code>90000</code>으로 바꾸거나 도구 호출 순서를 뒤집어 보며 세 모드의 판정 변화를 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <p>후보 궤적의 장소와 예약금을 설정하고 세 모드의 점수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 장소·예약금 변경 실험 (셀 27)</span></div>
+      <pre><code># [실습 미션] 장소 코드·예약금·순서를 바꿔 가며 세 모드의 판정 변화를 실험합니다.
+TEST_VENUE_ID = "BISTRO-101"
+<span class="code-hl" data-tip="예약금 인자를 `40000`에서 다른 숫자로 바꾸면 세 모드 모두에서 즉시 `False`가 반환되어 결제 인자 검증의 엄격함을 직접 확인할 수 있습니다.">TEST_DEPOSIT_KRW = 40000  # 40000 -&gt; 90000 등으로 바꾸면 모든 모드에서 False로 차단됩니다!</span>
+
+my_candidate_traj = make_traj([
+    ("check_seat_inventory", {"venue_id": TEST_VENUE_ID, "seat_preference": "창가석 좌석 가능 확인"}),
+    ("lookup_member_coupon", {"user_id": "u_alice"}),
+    ("reserve_table", {"venue_id": TEST_VENUE_ID, "deposit_krw": TEST_DEPOSIT_KRW}),
+])
+
+# 대칭 조건으로 설계한 match_seat_args 덕분에 strict · unordered · superset 모두 좌석 메모 구체화를 인정합니다.
+for mode in ("strict", "unordered", "superset"):
+    ev = create_trajectory_match_evaluator(
+        trajectory_match_mode=mode,
+        tool_args_match_mode="exact",
+        tool_args_match_overrides={"check_seat_inventory": match_seat_args},
+    )
+    verdict = ev(outputs=my_candidate_traj, reference_outputs=ref_booking)["score"]
+    print(f"mode={mode:9s} | venue_id={TEST_VENUE_ID} | krw={TEST_DEPOSIT_KRW} -&gt; score={verdict}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 27 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>mode=strict    | venue_id=BISTRO-101 | krw=40000 -&gt; score=True
+mode=unordered | venue_id=BISTRO-101 | krw=40000 -&gt; score=True
+mode=superset  | venue_id=BISTRO-101 | krw=40000 -&gt; score=True
+</code></pre>
+      </div>
+      <div class="output-note">기본 BISTRO-101과 40,000원에서는 세 줄 모두 True입니다. 값을 바꾼 뒤 어느 모드가 인자 불일치를 잡는지 비교하세요.</div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

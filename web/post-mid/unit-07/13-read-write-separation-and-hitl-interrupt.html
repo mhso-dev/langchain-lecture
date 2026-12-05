@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>13. [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 HumanInTheLoopMiddleware — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/13-read-write-separation-and-hitl-interrupt.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 61~62일차</span>
+        <span class="badge badge-time">7시간 · 13강</span>
+        <span class="badge badge-nb">notebooks/unit-07/13_read_write_separation_and_hitl_interrupt.ipynb</span>
+      </div>
+
+      <h1>13. [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 <code>HumanInTheLoopMiddleware</code></h1>
+      <p class="lesson-lead">
+        모임 총무·동아리 운영 비서 에이전트가 공지 파일 덮어쓰기, 출석부 대량 <code>DELETE</code> SQL, 고액 기념품 공동구매 발주까지 사람 확인 없이 혼자 실행하면 되돌릴 수 없는 사고로 이어집니다.
+        무거운 DB 설정 없이 <strong>순수 파이썬 도구와 <code>InMemorySaver</code>만으로</strong> <mark class="hl-yellow">왜 HITL(Human-in-the-Loop)이 필요한지</mark>부터 <span class="hl-blue"><code>HumanInTheLoopMiddleware</code>의 4대 결정(<code>approve · edit · reject · respond</code>)</span>, 다중 도구 1:1 매핑, <code>when</code> 금액 임계치 정책, 저수준 <code>interrupt()</code> 3원칙까지 정본 문법을 마스터합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 우리 과정의 3단계 HITL 진화 지도 (Tier 1 → Tier 2 → Tier 3)</div>
+        <ul>
+          <li><strong>Tier 1 (<code>Unit 05-07</code> · 정적 노드 중단)</strong>: <code>compile(interrupt_before=["tools"])</code> — 메커니즘 이해와 디버깅에는 좋지만, 안전한 조회 도구까지 <code>"tools"</code> 노드 앞에서 무조건 멈추는 한계가 있었습니다.</li>
+          <li><strong>Tier 2 (<code>Unit 07-13</code> · 본 단원 정본 미들웨어)</strong>: <span class="hl-blue"><code>create_agent(..., middleware=[HumanInTheLoopMiddleware(interrupt_on=...)])</code></span> — 조회(<code>Read</code>)는 즉시 통과시키고 고위험 변경(<code>Write</code>)만 도구·인자 조건별로 멈춰 <strong>4대 결정(<code>approve · edit · reject · respond</code>)</strong>을 처리합니다!</li>
+          <li><strong>Tier 3 (<code>Unit 10B-03</code> · Deep Agents 하네스 수렴)</strong>: <code>create_deep_agent(..., interrupt_on=...)</code> — 오늘 배우는 똑같은 <code>HumanInTheLoopMiddleware</code>를 메인 에이전트와 서브에이전트에 자동 장착해 장기 코딩·분석 하네스를 통제합니다.</li>
+        </ul>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit07-mcp-subagent-hitl.svg" alt="Read 자동 통과와 Write 도구별 HumanInTheLoopMiddleware 일시 정지 및 Command(resume) 분기 아키텍처" />
+        <figcaption class="diagram-caption">그림 7-13. 부작용 없는 Read 도구는 자동 실행하고, 고위험 Write 호출만 HumanInTheLoopMiddleware로 가로채 4대 결정을 수행하는 HITL 구조</figcaption>
+      </figure>
+
+      <h2>1. 왜 자율 에이전트에 HITL 거버넌스가 필요한가?</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 기준</th>
+              <th><code>Unit 05-07</code> 정적 중단 (<code>interrupt_before=["tools"]</code>)</th>
+              <th><code>Unit 07-13</code> 미들웨어 HITL (<code>HumanInTheLoopMiddleware</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>중단 단위</strong></td>
+              <td><code>"tools"</code> 그래프 노드 전체 (읽기·쓰기 구분 불가)</td>
+              <td><span class="hl-blue">개별 도구 이름 + 런타임 호출 인자 조건(<code>when</code>)</span></td>
+            </tr>
+            <tr>
+              <td><strong>요청 페이로드</strong></td>
+              <td>직접 마지막 <code>AIMessage.tool_calls</code>를 수동 파싱</td>
+              <td>표준 <code>HITLRequest</code> (<code>action_requests</code> + <code>review_configs</code>) 자동 생성</td>
+            </tr>
+            <tr>
+              <td><strong>재개 인터페이스</strong></td>
+              <td><code>graph.stream(None, config)</code></td>
+              <td><span class="hl-green"><code>Command(resume={"decisions": [...]})</code> (<code>approve / edit / reject / respond</code>)</span></td>
+            </tr>
+            <tr>
+              <td><strong>위험도별 권한 제한</strong></td>
+              <td>미지원</td>
+              <td><code>allowed_decisions</code>로 출석부 SQL·공금 집행 시 위험한 수동 <code>edit</code> 금지 가능</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+
+      <div class="callout callout-key">
+        <div class="callout-title">🧭 이번 강의 진행 방식 — 한 셀에 한 개념, 결과는 <code>print()</code>로 눈으로 확인</div>
+        <p>
+          셀을 하나씩 실행하며 승인 전후의 상태를 비교합니다. 실습 폴더는 <code>Path("./tmp_hitl_lab")</code> 하나만 쓰고, 재개는 정식 문법 <code>Command(resume={"decisions": [...]})</code>와
+          같은 값을 1줄로 만드는 과정 공용 도우미 <code>decide("approve")</code>를 나란히 보여 줍니다. 결과 확인은 긴 <code>assert</code> 대신 <code>print()</code>와 <code>soft_check()</code>로 합니다.
+        </p>
+      </div>
+
+      <h2>2. 실습 준비 — 실습 폴더·도구 3종·HITL 에이전트</h2>
+      <p>
+        노트북 옆에 <code>tmp_hitl_lab</code> 폴더를 만들고 독서모임 환불 규정 파일 하나를 넣어 둡니다. <code>tempfile</code>·<code>atexit</code> 없이 마지막 셀에서 <code>shutil.rmtree</code>로 지웁니다.
+      </p>
+      <!--nb:1:begin-->
+      <p>실습용 폴더를 초기화하고 조회에 사용할 규정 파일을 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 폴더와 모델 준비 (셀 1)</span></div>
+      <pre><code># 0) 환경변수(.env)를 읽고, 노트북 옆에 실습 폴더 하나를 만듭니다 (외부 DB 불필요!).
+import os
+import shutil
+from pathlib import Path
+
+from langchain.chat_models import init_chat_model
+from langchain_lecture import load_course_env
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+<span class="code-hl" data-tip="노트북 파일 옆에 실습 폴더 하나만 만듭니다. `tempfile`·`atexit` 없이도 마지막 셀에서 `shutil.rmtree`로 깔끔하게 지울 수 있어 초보자가 경로를 눈으로 확인하기 쉽습니다.">WORKSPACE_DIR = Path("./tmp_hitl_lab")</span>
+shutil.rmtree(WORKSPACE_DIR, ignore_errors=True)  # 지난 실행 흔적을 지우고 새로 시작
+WORKSPACE_DIR.mkdir(exist_ok=True)
+(WORKSPACE_DIR / "club_fee_rule.txt").write_text(
+    "독서모임 참가비 규정: 모임 24시간 전까지 취소하면 참가비 100% 환불.", encoding="utf-8"
+)
+
+model = init_chat_model("openai:gpt-4o-mini", temperature=0)
+print("실습 폴더:", WORKSPACE_DIR.resolve().name, "| 파일:", [p.name for p in WORKSPACE_DIR.iterdir()])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>실습 폴더: tmp_hitl_lab | 파일: ['club_fee_rule.txt']
+</code></pre>
+      </div>
+      <div class="output-note"><p>tmp_hitl_lab에 club_fee_rule.txt 하나가 있어야 이후 파일 생성 여부를 비교할 수 있습니다.</p></div>
+      <!--nb:1:end-->
+
+      <p>
+        <code>read_file</code>은 아무것도 바꾸지 않는 <strong>조회(Read)</strong>, <code>write_file</code>·<code>delete_file</code>은 디스크를 바꾸는 <strong>변경(Write)</strong> 도구입니다.
+      </p>
+      <!--nb:2:begin-->
+      <p>파일 내용을 읽거나 파일이 없다는 결과를 반환하는 도구를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 파일 조회 도구 (셀 2)</span></div>
+      <pre><code>from langchain_core.tools import tool
+
+
+@tool
+def read_file(filename: str) -&gt; str:
+    """실습 폴더의 파일 내용을 읽습니다 (부작용 없는 조회)."""
+    target = WORKSPACE_DIR / filename
+    if not target.exists():
+        return f"파일 없음: {filename}"
+    return target.read_text(encoding="utf-8")</code></pre>
+      <p>실행을 마치면 셀 3의 ‘파일 변경 도구’ 단계로 넘어가세요.</p>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>실습 폴더에 쓰기·삭제 도구를 추가하고 등록할 이름을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 파일 변경 도구 (셀 3)</span></div>
+      <pre><code>@tool
+def write_file(filename: str, content: str) -&gt; str:
+    """실습 폴더의 파일에 내용을 씁니다 (기존 내용을 덮어쓰는 변경)."""
+    (WORKSPACE_DIR / filename).write_text(content, encoding="utf-8")
+    return f"저장 완료: {filename} ({len(content)}자)"
+
+
+@tool
+def delete_file(filename: str) -&gt; str:
+    """실습 폴더의 파일을 영구 삭제합니다 (되돌릴 수 없는 고위험 변경)."""
+    target = WORKSPACE_DIR / filename
+    if not target.exists():
+        return f"삭제할 파일 없음: {filename}"
+    target.unlink()
+    return f"삭제 완료: {filename}"
+
+
+print("도구 준비 완료:", [t.name for t in (read_file, write_file, delete_file)])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>도구 준비 완료: ['read_file', 'write_file', 'delete_file']
+</code></pre>
+      </div>
+      <div class="output-note"><p>read_file은 조회하고 write_file과 delete_file은 디스크를 변경합니다. 다음 셀에서 각 이름에 승인 정책을 지정합니다.</p></div>
+      <!--nb:3:end-->
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th><code>interrupt_on</code> 값</th><th>뜻</th><th>이번 실습 도구</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>False</code></td><td>멈추지 않고 즉시 실행</td><td><code>read_file</code></td></tr>
+            <tr><td><code>True</code></td><td>실행 직전에 멈추고 4대 결정 모두 허용</td><td><code>write_file</code>, <code>delete_file</code></td></tr>
+            <tr><td><code>{"allowed_decisions": [...]}</code></td><td>멈추되 허용 결정을 제한 (<code>edit</code> 금지 등)</td><td><code>delete_attendance</code> (7절)</td></tr>
+            <tr><td><code>InterruptOnConfig(when=...)</code></td><td>인자 조건이 참일 때만 멈춤</td><td><code>place_group_order</code> (10절)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:4:begin-->
+      <p>조회는 즉시 진행하고 쓰기와 삭제는 멈추도록 정책과 체크포인터를 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 파일별 승인 정책 (셀 4)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langgraph.checkpoint.memory import InMemorySaver
+
+file_agent = create_agent(
+    model=model,
+    tools=[read_file, write_file, delete_file],
+    middleware=[
+        <span class="code-hl" data-tip="`interrupt_on`에 도구 이름별 정책을 적습니다. `False`인 조회 도구는 그대로 통과하고, `True`인 변경 도구는 모델이 호출을 제안한 직후(도구 실행 직전) 멈춥니다.">HumanInTheLoopMiddleware(</span>
+            interrupt_on={
+                "read_file": False,   # 조회: 멈추지 않고 즉시 실행
+                "write_file": True,   # 덮어쓰기: 사람 승인 필요
+                "delete_file": True,  # 삭제: 사람 승인 필요
+            },
+            description_prefix="모임 문서 작업 승인 대기",
+        ),
+    ],
+    <span class="code-hl" data-tip="멈춘 지점의 대화 상태를 `thread_id`별로 저장하는 체크포인터입니다. 이것이 없으면 `Command(resume=...)`로 이어서 실행할 수 없습니다.">checkpointer=InMemorySaver(),</span>
+)
+print("HITL 에이전트 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>HITL 에이전트 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>준비 완료 뒤에 실제 요청으로 정책을 시험합니다. 읽기와 쓰기의 interrupt 여부를 비교하세요.</p></div>
+      <!--nb:4:end-->
+
+      <h2>3. 검증 A · B — 조회는 통과, 쓰기는 실행 직전에 멈춘다</h2>
+      <p>같은 대화를 이어 가려면 매번 같은 <code>thread_id</code>를 <code>config</code>로 넘깁니다. 먼저 조회 도구가 멈추지 않는지 확인합니다.</p>
+      <!--nb:5:begin-->
+      <p>읽기 도구로 규정을 요청하고 반환된 상태와 답변을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 규정 파일 즉시 조회 (셀 5)</span></div>
+      <pre><code>cfg_read = {"configurable": {"thread_id": "file-read"}}
+res_read = file_agent.invoke(
+    {"messages": [{"role": "user", "content": "club_fee_rule.txt 내용을 한 줄로 알려 주세요."}]},
+    config=cfg_read,
+)
+
+print("멈췄나요? (__interrupt__ 키 존재):", "__interrupt__" in res_read)
+print("에이전트 답변:", res_read["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>멈췄나요? (__interrupt__ 키 존재): False
+에이전트 답변: club_fee_rule.txt의 내용은 다음과 같습니다: "독서모임 참가비 규정: 모임 24시간 전까지 취소하면 참가비 100% 환불."
+</code></pre>
+      </div>
+      <div class="output-note"><p>멈춤 값 False와 24시간 전 취소 시 100% 환불이라는 파일 내용이 함께 보입니다.</p></div>
+      <!--nb:5:end-->
+
+      <p>
+        쓰기 도구는 멈추고 결과 딕셔너리에 <code>__interrupt__</code>가 생깁니다. 그 안의 <code>.value</code>가 <strong>승인 요청서(<code>HITLRequest</code>)</strong>이고,
+        <code>action_requests</code>(무엇을·어떤 인자로)와 <code>review_configs</code>(어떤 결정이 허용되는지) 두 목록이 들어 있습니다. 앞으로 계속 쓸 출력 도우미 <code>show_pending()</code>도 여기서 만듭니다.
+      </p>
+      <!--nb:6:begin-->
+      <p>대기 상태에서 도구 이름과 인자, 허용된 결정을 꺼내는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 승인 요청 읽기 함수 (셀 6)</span></div>
+      <pre><code>def show_pending(result: dict) -&gt; None:
+    """멈춘 결과에서 '무엇을, 어떤 인자로, 어떤 결정이 허용되는지'만 골라 출력합니다."""
+    <span class="code-hl" data-tip="멈춘 결과의 `__interrupt__[0].value`가 표준 승인 요청서(`HITLRequest`)입니다. 다음 강의(13b)에서는 이 값을 그대로 Streamlit 승인 카드에 그립니다.">request = result["__interrupt__"][0].value</span>
+    for action, review in zip(request["action_requests"], request["review_configs"]):
+        print(f"  · 도구: {action['name']} | 인자: {action['args']}")
+        print(f"    허용 결정: {review['allowed_decisions']}")</code></pre>
+      <p>실행을 마치면 셀 7의 ‘쓰기 요청에서 멈춤 확인’ 단계로 넘어가세요.</p>
+      <!--nb:6:end-->
+
+      <!--nb:7:begin-->
+      <p>새 파일 작성을 요청하고 결과에 인터럽트가 있는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 쓰기 요청에서 멈춤 확인 (셀 7)</span></div>
+      <pre><code>cfg_write = {"configurable": {"thread_id": "file-approve"}}
+res_paused = file_agent.invoke(
+    {"messages": [{"role": "user", "content": "hello_hitl.txt 파일에 'Hello, HITL!'이라고 저장해 주세요."}]},
+    config=cfg_write,
+)
+
+print("멈췄나요?:", "__interrupt__" in res_paused)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>멈췄나요?: True
+</code></pre>
+      </div>
+      <div class="output-note"><p>True는 쓰기 요청이 승인 단계에 도착했다는 뜻입니다.</p></div>
+      <!--nb:7:end-->
+
+      <!--nb:8:begin-->
+      <p>실제 파일 존재 여부를 검사하고 멈춰 있는 요청의 인자와 허용 결정을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 승인 전 파일과 요청서 확인 (셀 8)</span></div>
+      <pre><code>print("멈춘 동안 파일이 생겼나요?:", (WORKSPACE_DIR / "hello_hitl.txt").exists())
+show_pending(res_paused)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>멈춘 동안 파일이 생겼나요?: False
+  · 도구: write_file | 인자: {'filename': 'hello_hitl.txt', 'content': 'Hello, HITL!'}
+    허용 결정: ['approve', 'edit', 'reject', 'respond']
+</code></pre>
+      </div>
+      <div class="output-note"><p>파일 존재 여부는 False입니다. 요청서의 hello_hitl.txt와 Hello, HITL!은 아직 실행을 기다리는 값입니다.</p><p>조회는 <code>False</code>(멈추지 않음)로 바로 답했고, <code>write_file</code>은 파일이 아직 없는 상태(<code>False</code>)에서 멈춘 뒤 허용 결정 4가지 <code>['approve', 'edit', 'reject', 'respond']</code>를 알려 줍니다.</p></div>
+      <!--nb:8:end-->
+      
+
+      <h2>4. 결정 ① <code>approve</code> — 원안 그대로 실행</h2>
+      <p>
+        재개는 <strong>같은 <code>thread_id</code></strong>로 <code>Command(resume={"decisions": [...]})</code>를 넘기면 됩니다. 아래 셀은 정식 문법과 <code>decide("approve")</code>가 <strong>똑같은 값</strong>을 만든다는 것을 먼저 보여 준 뒤 승인합니다.
+      </p>
+      <!--nb:9:begin-->
+      <p>재개 명령을 직접 만든 값과 도우미가 생성한 값을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 명령 형식 비교 (셀 9)</span></div>
+      <pre><code>from langgraph.types import Command
+from langchain_lecture.nb_helpers import decide
+
+# 정식 문법과 도우미가 만드는 값이 같은지 먼저 눈으로 확인합니다.
+<span class="code-hl" data-tip="멈춘 스레드를 재개하는 정식 문법입니다. `decisions` 리스트의 각 항목이 멈춘 도구 호출 1건에 대한 사람의 결정입니다.">print("정식 문법:", Command(resume={"decisions": [{"type": "approve"}]}).resume)</span>
+print("decide() :", decide("approve").resume)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>정식 문법: {'decisions': [{'type': 'approve'}]}
+decide() : {'decisions': [{'type': 'approve'}]}
+</code></pre>
+      </div>
+      <div class="output-note"><p>양쪽 모두 decisions 안에 type이 approve인 항목 하나가 있습니다. 이 셀은 결정의 내용만 표시합니다.</p></div>
+      <!--nb:9:end-->
+
+      <!--nb:10:begin-->
+      <p>같은 스레드로 승인을 전달하고 디스크에 저장된 내용을 다시 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 승인 후 파일 읽기 (셀 10)</span></div>
+      <pre><code># 멈춰 있던 'file-approve' 스레드를 원안 그대로 승인합니다.
+res_approved = file_agent.invoke(decide("approve"), config=cfg_write)
+
+print("\n[approve 완료]")
+print("  저장된 내용 :", repr((WORKSPACE_DIR / "hello_hitl.txt").read_text(encoding="utf-8")))
+print("  에이전트 안내:", res_approved["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[approve 완료]
+  저장된 내용 : 'Hello, HITL!'
+  에이전트 안내: 'Hello, HITL!'이 hello_hitl.txt 파일에 저장되었습니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>파일에서 읽은 Hello, HITL!을 승인 전의 False와 연결하세요. 에이전트 안내와 별도로 디스크에 쓰였다는 증거입니다.</p></div>
+      <!--nb:10:end-->
+
+      <h2>5. 결정 ② <code>edit</code> — 인자를 고쳐서 실행</h2>
+      <p>
+        모델이 잘못된 공지 문구를 쓰려 하면 총무가 <strong>도구 이름은 그대로 두고 인자(<code>args</code>)만 고쳐</strong> 실행합니다. 원래 제안한 <code>draft_notice.txt</code>는 만들어지지 않습니다.
+        마지막 도구 결과를 꺼내는 도우미 <code>last_tool_message()</code>는 복잡한 리스트 컴프리헨션 대신 뒤에서부터 훑는 짧은 <code>for</code> 루프로 씁니다.
+      </p>
+      <!--nb:11:begin-->
+      <p>공지 초안 작성을 요청하고 승인을 기다리는 원래 파일명과 문구를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 초안 쓰기 요청 대기 (셀 11)</span></div>
+      <pre><code>def last_tool_message(result: dict):
+    """결과 메시지를 뒤에서부터 훑어 마지막 도구 실행 결과(ToolMessage)를 돌려줍니다."""
+    for msg in reversed(result["messages"]):
+        if msg.type == "tool":
+            return msg
+
+
+cfg_edit = {"configurable": {"thread_id": "file-edit"}}
+paused_edit = file_agent.invoke(
+    {"messages": [{"role": "user", "content": "draft_notice.txt에 '당일 노쇼도 100% 환불'이라고 써 주세요."}]},
+    config=cfg_edit,
+)
+show_pending(paused_edit)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  · 도구: write_file | 인자: {'filename': 'draft_notice.txt', 'content': '당일 노쇼도 100% 환불'}
+    허용 결정: ['approve', 'edit', 'reject', 'respond']
+</code></pre>
+      </div>
+      <div class="output-note"><p>요청은 draft_notice.txt와 당일 노쇼도 100% 환불이라는 내용입니다. edit가 허용된 결정인지 확인하세요.</p></div>
+      <!--nb:11:end-->
+
+      <!--nb:12:begin-->
+      <p>파일명과 규정 문구를 고친 edit로 재개하고 두 경로를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 수정 승인 후 파일 대조 (셀 12)</span></div>
+      <pre><code>res_edited = file_agent.invoke(
+    <span class="code-hl" data-tip="`edit`은 도구 이름(`edited_name`)과 실제로 실행할 인자(`edited_args`)를 함께 넘깁니다. 모델의 원래 제안은 실행되지 않고, 고친 인자로 한 번만 실행됩니다.">decide("edit", edited_name="write_file", edited_args={</span>
+        "filename": "official_notice.txt",
+        "content": "모임 24시간 전까지 취소한 경우에만 참가비 100% 환불",
+    }),
+    config=cfg_edit,
+)
+print("\n[edit 완료]")
+print("  draft_notice.txt 생성?   :", (WORKSPACE_DIR / "draft_notice.txt").exists())
+print("  official_notice.txt 내용 :", (WORKSPACE_DIR / "official_notice.txt").read_text(encoding="utf-8"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[edit 완료]
+  draft_notice.txt 생성?   : False
+  official_notice.txt 내용 : 모임 24시간 전까지 취소한 경우에만 참가비 100% 환불
+</code></pre>
+      </div>
+      <div class="output-note"><p>원래 draft_notice.txt는 False입니다. official_notice.txt에는 24시간 전 취소 조건이 들어 있습니다.</p></div>
+      <!--nb:12:end-->
+
+      <!--nb:13:begin-->
+      <p>마지막 도구 메시지에서 사람이 수정했다는 메모와 실제 저장 결과를 꺼냅니다.</p>
+      <div class="code-block-header"><span>Python · 수정 실행의 도구 메시지 (셀 13)</span></div>
+      <pre><code>note = last_tool_message(res_edited).content
+print("  도구 결과(자동 메모 앞부분):", note.splitlines()[0][:40], "...")
+print("  도구 결과(실제 실행 결과) :", note.splitlines()[-1])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  도구 결과(자동 메모 앞부분): Note: a human reviewer replaced this too ...
+  도구 결과(실제 실행 결과) : 저장 완료: official_notice.txt (32자)
+</code></pre>
+      </div>
+      <div class="output-note"><p>첫 줄은 수정 기록이며 마지막 줄은 official_notice.txt 32자 저장 결과입니다.</p><p><code>edit</code>로 실행된 도구 결과 앞에는 "사람이 호출을 바꿨다"는 자동 메모(<code>Note: a human reviewer replaced ...</code>)가 붙어, 모델이 원래 호출을 다시 시도하지 않게 막습니다.</p></div>
+      <!--nb:13:end-->
+      
+
+      <h2>6. 결정 ③ <code>reject</code> — 출석부 삭제·발주에서 <code>edit</code> 금지, 반려 사유로 자가 교정</h2>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🚨 왜 SQL·송금 도구에서는 <code>edit</code>를 막을까?</div>
+        <p>
+          사람이 급하게 SQL을 손으로 고치다 <code>WHERE</code>를 빠뜨리면 더 큰 사고가 납니다. 그래서 위험 도구는 <code>allowed_decisions=["approve", "reject"]</code>로
+          <strong>수정 버튼 자체를 없애고</strong>, 고치는 일은 반려 사유를 읽은 에이전트가 직접 하게 합니다.
+        </p>
+      </div>
+      <p>
+        출석부에는 오래된 기록 250건과 최근 기록 20건이 있습니다. 도구는 삭제 대상을 경과일과 최대 건수로 받습니다. 아래 모의 모델은 처음에 250건, 반려 뒤에는 100건을 제안합니다.
+      </p>
+      <!--nb:14:begin-->
+      <p>출석부 270건을 만들고 기간·건수 조건을 적용하는 삭제 도구를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 출석부와 삭제 범위 준비 (셀 14)</span></div>
+      <pre><code>from langchain_lecture.fakes import scripted
+
+ATTENDANCE_LOGS = [{"id": i, "days_old": 45 if i &lt;= 250 else 5} for i in range(1, 271)]
+REVIEW_SCOPE = {"min_days": 30, "limit": 100}
+
+
+@tool
+def delete_attendance(min_days: int, limit: int) -&gt; str:
+    """출석부에서 지정 일수 이상 지난 기록을 최대 limit건 삭제합니다."""
+    if {"min_days": min_days, "limit": limit} != REVIEW_SCOPE:
+        return "실행 거부: 승인 대상 범위를 벗어났습니다."
+    rows = [r for r in ATTENDANCE_LOGS if r["days_old"] &gt;= min_days][:limit]
+    for row in rows:
+        ATTENDANCE_LOGS.remove(row)
+    return f"삭제 {len(rows)}건 | 남은 기록 {len(ATTENDANCE_LOGS)}건"
+
+
+# 모델 제안을 고정해 반려 전후에도 같은 승인 경계를 반복 실험합니다.</code></pre>
+      <p>실행을 마치면 셀 15의 ‘삭제 제안 에이전트 구성’ 단계로 넘어가세요.</p>
+      <!--nb:14:end-->
+
+      <!--nb:15:begin-->
+      <p>삭제 제안을 재현할 대본과 승인·반려 정책을 연결한 뒤 초기 기록 수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 삭제 제안 에이전트 구성 (셀 15)</span></div>
+      <pre><code>sql_agent = create_agent(
+    model=scripted(("delete_attendance", {"min_days": 30, "limit": 250}),
+                   ("delete_attendance", {"min_days": 30, "limit": 100}), "출석부 정리 완료"),
+    tools=[delete_attendance],
+    middleware=[HumanInTheLoopMiddleware(
+        interrupt_on={"delete_attendance": {"allowed_decisions": ["approve", "reject"]}},
+    )],
+    checkpointer=InMemorySaver(),
+)
+print("출석부 기록:", len(ATTENDANCE_LOGS), "건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>출석부 기록: 270 건
+</code></pre>
+      </div>
+      <div class="output-note"><p>기준은 270건입니다. 이후 승인까지 이 수가 유지되는지 추적하세요.</p></div>
+      <!--nb:15:end-->
+
+      <p>1차 제안의 최대 250건은 검토 범위를 벗어납니다. 허용 결정은 승인과 반려입니다.</p>
+      <!--nb:16:begin-->
+      <p>범위가 큰 삭제를 요청해 인자와 중단 시점의 출석부를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 첫 삭제 제안 검토 (셀 16)</span></div>
+      <pre><code>cfg_sql = {"configurable": {"thread_id": "sql-self-correct"}}
+sql_paused_1 = sql_agent.invoke(
+    {"messages": [{"role": "user", "content": "30일 지난 출석 기록(days_old &gt;= 30)을 정리해 주세요."}]},
+    config=cfg_sql,
+)
+
+print("[1차 제안 · 범위 초과]")
+show_pending(sql_paused_1)
+print("아직 아무것도 지워지지 않았나요?:", len(ATTENDANCE_LOGS) == 270)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1차 제안 · 범위 초과]
+  · 도구: delete_attendance | 인자: {'min_days': 30, 'limit': 250}
+    허용 결정: ['approve', 'reject']
+아직 아무것도 지워지지 않았나요?: True
+</code></pre>
+      </div>
+      <div class="output-note"><p>제안 250건은 검토 기준 100건을 넘습니다. 이 시점에는 출석부 270건이 그대로입니다.</p></div>
+      <!--nb:16:end-->
+
+      <p>
+        <code>reject</code>의 <code>message</code>는 상태가 <code>error</code>인 <code>ToolMessage</code>로 대화에 들어갑니다. 모의 에이전트가 두 번째 제안을 보내면 요청 수, 도구명, 경과일, 최대 건수를 확인한 뒤에만 재개합니다.
+      </p>
+      <!--nb:17:begin-->
+      <p>검토 범위와 정확히 일치할 때만 승인하는 함수를 적용해 첫 제안을 보류합니다.</p>
+      <div class="code-block-header"><span>Python · 범위 초과 요청 대기 유지 (셀 17)</span></div>
+      <pre><code>def review_scope(result):
+    pending = result["__interrupt__"][0].value["action_requests"]
+    return len(pending) == 1 and pending[0]["name"] == "delete_attendance" and pending[0]["args"] == REVIEW_SCOPE
+
+
+def approve_reviewed(result):
+    if not review_scope(result):
+        print("검토 대기 | 출석부", len(ATTENDANCE_LOGS), "건")
+        return result  # 재개 명령을 보내지 않아 체크포인터의 대기도 유지됩니다.
+    return sql_agent.invoke(decide("approve"), config=cfg_sql)
+
+
+still_pending = approve_reviewed(sql_paused_1)
+assert sql_agent.get_state(cfg_sql).interrupts and len(ATTENDANCE_LOGS) == 270</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>검토 대기 | 출석부 270 건
+</code></pre>
+      </div>
+      <div class="output-note"><p>검토 대기와 270건을 함께 보세요. 체크포인터에도 요청이 남아 있어 다음 셀에서 반려할 수 있습니다.</p></div>
+      <!--nb:17:end-->
+
+      <!--nb:18:begin-->
+      <p>반려 사유로 삭제 한도를 알려 주고 다시 도착한 요청서를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 반려 후 재제안 확인 (셀 18)</span></div>
+      <pre><code>sql_paused_2 = sql_agent.invoke(decide("reject", message="30일 이상, 최대 100건으로 다시 제안하세요."), config=cfg_sql)
+print("[반려 후 2차 제안]")
+show_pending(sql_paused_2)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[반려 후 2차 제안]
+  · 도구: delete_attendance | 인자: {'min_days': 30, 'limit': 100}
+    허용 결정: ['approve', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note"><p>limit가 250에서 100으로 바뀌었습니다. 새로 제안된 삭제도 승인을 기다립니다.</p></div>
+      <!--nb:18:end-->
+
+      <!--nb:19:begin-->
+      <p>새 제안의 도구 이름과 범위를 검사한 뒤 승인해 삭제 결과를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 후 남은 출석부 (셀 19)</span></div>
+      <pre><code>sql_final = approve_reviewed(sql_paused_2)
+if "__interrupt__" not in sql_final:
+    print("[최종 승인 후]", last_tool_message(sql_final).content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[최종 승인 후] 삭제 100건 | 남은 기록 170건
+</code></pre>
+      </div>
+      <div class="output-note"><p>초기 270건에서 승인한 100건만 삭제돼 170건이 남습니다.</p><p>최대 250건을 제안한 시점에는 대기 상태와 270건이 유지됩니다. 반려 후 30일 이상·최대 100건이라는 검토 범위와 일치한 제안만 실행되어 170건이 남습니다.</p></div>
+      <!--nb:19:end-->
+      
+
+      <h2>7. 결정 ④ <code>respond</code> — 도구 대신 사람이 직접 답한다</h2>
+      <p>
+        <code>ask_user</code>처럼 "사람에게 묻는" 도구는 본문을 실행할 필요가 없습니다. <code>respond</code>의 <code>message</code>가 <strong>성공 <code>ToolMessage</code></strong>로 들어가고 도구 본문은 0회 실행됩니다.
+        전역 변수(<code>global</code>) 대신 딕셔너리 카운터로 실행 횟수를 셉니다.
+      </p>
+      <!--nb:20:begin-->
+      <p>실행 횟수를 세는 질문 도구와 도구 실행 전에 멈추는 에이전트를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 사람의 답을 받을 도구 준비 (셀 20)</span></div>
+      <pre><code>ASK_USER_CALLS = {"count": 0}  # 도구 본문이 실행되면 1씩 늘어납니다.
+
+
+@tool
+def ask_user(question: str) -&gt; str:
+    """모임 운영진에게 선호 시간대를 묻습니다."""
+    ASK_USER_CALLS["count"] += 1
+    return f"자동 응답: {question}"
+
+
+respond_agent = create_agent(
+    model=model,
+    tools=[ask_user],
+    middleware=[HumanInTheLoopMiddleware(interrupt_on={"ask_user": {"allowed_decisions": ["approve", "respond"]}})],
+    checkpointer=InMemorySaver(),
+)</code></pre>
+      <p>실행을 마치면 셀 21의 ‘사람의 답으로 재개’ 단계로 넘어가세요.</p>
+      <!--nb:20:end-->
+
+      <!--nb:21:begin-->
+      <p>질문 요청을 멈춘 뒤 respond로 답변을 직접 주입하고 도구 메시지를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 사람의 답으로 재개 (셀 21)</span></div>
+      <pre><code>cfg_resp = {"configurable": {"thread_id": "respond-01"}}
+respond_agent.invoke(
+    {"messages": [{"role": "user", "content": "모임 시간을 정하기 전에 ask_user로 제 선호 시간대를 먼저 물어봐 주세요."}]},
+    config=cfg_resp,
+)
+res_responded = respond_agent.invoke(decide("respond", message="토요일 오전 11시가 좋아요."), config=cfg_resp)
+
+tool_msg = last_tool_message(res_responded)
+print("ask_user 본문 실행 횟수:", ASK_USER_CALLS["count"], "회")
+print("주입된 도구 결과       :", tool_msg.status, "|", tool_msg.content)
+print("에이전트 후속 답변     :", res_responded["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>ask_user 본문 실행 횟수: 0 회
+주입된 도구 결과       : success | 토요일 오전 11시가 좋아요.
+에이전트 후속 답변     : 토요일 오전 11시가 선호 시간대라고 하셨군요. 이제 다른 운영진에게도 선호 시간대를 물어보겠습니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>도구 본문 실행은 0회지만 결과 상태는 success입니다. 사람이 준 토요일 오전 11시가 후속 답변으로 이어집니다.</p></div>
+      <!--nb:21:end-->
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>결정</th><th>도구 본문 실행</th><th>대화에 남는 <code>ToolMessage</code></th><th><code>decide()</code> 1줄 문법</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>approve</code></td><td>원안 인자로 1회</td><td>실제 도구 결과 (<code>success</code>)</td><td><code>decide("approve")</code></td></tr>
+            <tr><td><code>edit</code></td><td>고친 인자로 1회</td><td>자동 메모 + 실제 도구 결과</td><td><code>decide("edit", edited_name=..., edited_args=...)</code></td></tr>
+            <tr><td><code>reject</code></td><td>0회</td><td>반려 사유 (<code>error</code>)</td><td><code>decide("reject", message=...)</code></td></tr>
+            <tr><td><code>respond</code></td><td>0회</td><td>사람의 답변 (<code>success</code>)</td><td><code>decide("respond", message=...)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>8. 병렬 도구 호출 — 결정 목록은 요청 순서와 1:1</h2>
+      <p>모델이 한 턴에 도구 2개를 동시에 호출하면 <code>action_requests</code>에 2건이 들어옵니다. <code>decisions</code>도 <strong>같은 순서로 2건</strong>을 보내야 합니다.</p>
+      <!--nb:22:begin-->
+      <p>메일 발송과 모임 예약 요청을 각각 처리할 실습 도구를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 메일과 일정 도구 정의 (셀 22)</span></div>
+      <pre><code>@tool
+def send_email(recipient: str, subject: str, body: str) -&gt; str:
+    """모임 회원에게 안내 메일을 보냅니다."""
+    return f"메일 발송 완료 -&gt; {recipient} (제목: {subject})"
+
+
+@tool
+def schedule_meeting(participants: list[str], meeting_time: str, room: str = "온라인") -&gt; str:
+    """정기 모임 일정을 예약합니다."""
+    return f"모임 예약 완료 -&gt; {meeting_time}, {', '.join(participants)}, {room}"</code></pre>
+      <p>실행을 마치면 셀 23의 ‘두 요청을 한 번에 검토’ 단계로 넘어가세요.</p>
+      <!--nb:22:end-->
+
+      <!--nb:23:begin-->
+      <p>두 작업을 제안하도록 요청하고 병렬 호출의 승인 요청서를 순서대로 펼칩니다.</p>
+      <div class="code-block-header"><span>Python · 두 요청을 한 번에 검토 (셀 23)</span></div>
+      <pre><code>multi_agent = create_agent(
+    model=model,
+    tools=[send_email, schedule_meeting],
+    system_prompt="메일 발송과 모임 예약이 함께 요청되면 한 턴에 두 도구를 동시에 호출하세요.",
+    middleware=[HumanInTheLoopMiddleware(interrupt_on={"send_email": True, "schedule_meeting": True})],
+    checkpointer=InMemorySaver(),
+)
+cfg_multi = {"configurable": {"thread_id": "multi-01"}}
+paused_multi = multi_agent.invoke(
+    {"messages": [{"role": "user", "content": "김민수(minsu@bookclub.kr)에게 '이번 주 선정 도서' 메일을 보내고, 내일 오후 2시 온라인 독서모임도 잡아 주세요."}]},
+    config=cfg_multi,
+)
+show_pending(paused_multi)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 23 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  · 도구: send_email | 인자: {'recipient': 'minsu@bookclub.kr', 'subject': '이번 주 선정 도서', 'body': '안녕하세요, 김민수님.\n\n이번 주 독서모임에서 선정된 도서는 다음과 같습니다. 많은 참여 부탁드립니다!\n\n감사합니다.'}
+    허용 결정: ['approve', 'edit', 'reject', 'respond']
+  · 도구: schedule_meeting | 인자: {'participants': ['minsu@bookclub.kr'], 'meeting_time': '2023-10-04T14:00:00', 'room': '온라인'}
+    허용 결정: ['approve', 'edit', 'reject', 'respond']
+</code></pre>
+      </div>
+      <div class="output-note"><p>send_email과 schedule_meeting 각각에 허용 결정이 붙습니다. 이어서 결정을 만들 때 이 순서를 사용합니다.</p></div>
+      <!--nb:23:end-->
+
+      <p><code>make_decision_dict()</code>로 결정 1건짜리 dict를 만들고, 요청 순서대로 리스트에 담아 정식 문법 <code>Command(resume={"decisions": decisions})</code>로 보냅니다.</p>
+      <!--nb:24:begin-->
+      <p>메일은 승인, 일정은 수정하도록 요청 목록을 순회하며 결정을 쌓습니다.</p>
+      <div class="code-block-header"><span>Python · 요청별 결정 목록 준비 (셀 24)</span></div>
+      <pre><code>from langchain_lecture.nb_helpers import make_decision_dict
+
+decisions = []
+for action in paused_multi["__interrupt__"][0].value["action_requests"]:
+    if action["name"] == "send_email":
+        <span class="code-hl" data-tip="결정 dict 1건을 만드는 도우미입니다. `action_requests`를 순서대로 돌면서 도구마다 알맞은 결정을 같은 순서로 쌓아야 합니다.">decisions.append(make_decision_dict("approve"))</span>
+    else:  # schedule_meeting: 시간과 장소를 총무가 고칩니다.
+        decisions.append(make_decision_dict("edit", edited_name="schedule_meeting", edited_args={
+            "participants": ["김민수", "박총무"], "meeting_time": "내일 오후 3시", "room": "합정 스터디룸 B",
+        }))
+
+print("보낼 결정 순서:", [d["type"] for d in decisions])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 24 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>보낼 결정 순서: ['approve', 'edit']
+</code></pre>
+      </div>
+      <div class="output-note"><p>예시 순서는 approve, edit입니다. 아직 두 도구의 결과가 생성되기 전입니다.</p></div>
+      <!--nb:24:end-->
+
+      <!--nb:25:begin-->
+      <p>완성한 결정 목록을 같은 스레드에 전달하고 실행된 각 도구의 메시지를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 병렬 요청 재개 (셀 25)</span></div>
+      <pre><code>res_multi = multi_agent.invoke(Command(resume={"decisions": decisions}), config=cfg_multi)
+for msg in res_multi["messages"]:
+    if msg.type == "tool":
+        print("  도구 결과:", msg.content.splitlines()[-1])  # edit 결과는 앞에 자동 메모가 붙어 마지막 줄만 출력</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 25 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>  도구 결과: 메일 발송 완료 -&gt; minsu@bookclub.kr (제목: 이번 주 선정 도서)
+  도구 결과: 모임 예약 완료 -&gt; 내일 오후 3시, 김민수, 박총무, 합정 스터디룸 B
+</code></pre>
+      </div>
+      <div class="output-note"><p>메일의 수신자와 일정의 변경된 회의실 B를 확인하세요.</p></div>
+      <!--nb:25:end-->
+
+      <h2>9. 조건부 정책 <code>InterruptOnConfig(when=...)</code> — 5만 원 넘을 때만 멈춤</h2>
+      <p>
+        공동구매 발주는 <strong>50,000원 이하이면 자동 실행</strong>, <strong>초과하면 총무 승인</strong>이 필요합니다. 돈이 걸린 도구라 <code>edit</code>도 금지합니다.
+        <code>when</code>에는 도구 호출 요청(<code>req</code>)을 받아 <code>True</code>(멈춤)/<code>False</code>(통과)를 돌려주는 함수를 넣습니다.
+      </p>
+      <!--nb:26:begin-->
+      <p>빈 원장을 만들고 물품명과 금액을 추가하는 공동구매 도구를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 발주 원장과 쓰기 도구 (셀 26)</span></div>
+      <pre><code>from langchain.agents.middleware import InterruptOnConfig
+
+GROUP_ORDERS: list[dict] = []  # 실제로 발주된 내역
+
+
+@tool
+def place_group_order(item_name: str, amount_krw: int) -&gt; str:
+    """모임 간식·기념품 공동구매를 발주합니다."""
+    GROUP_ORDERS.append({"item": item_name, "amount_krw": amount_krw})
+    return f"발주 완료: {item_name} ({amount_krw:,}원)"</code></pre>
+      <p>실행을 마치면 셀 27의 ‘금액 기준 승인 정책’ 단계로 넘어가세요.</p>
+      <!--nb:26:end-->
+
+      <!--nb:27:begin-->
+      <p>금액이 기준을 넘을 때만 멈추도록 발주 도구에 조건부 정책을 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 금액 기준 승인 정책 (셀 27)</span></div>
+      <pre><code>policy_agent = create_agent(
+    model=model,
+    tools=[place_group_order],
+    middleware=[HumanInTheLoopMiddleware(interrupt_on={
+        "place_group_order": InterruptOnConfig(
+            allowed_decisions=["approve", "reject"],  # 돈이 걸린 도구: edit 금지
+            <span class="code-hl" data-tip="도구 호출 인자를 보고 멈출지 정합니다. 50,000원 이하는 `False`라서 바로 실행되고, 초과하면 `True`라서 승인 요청서가 만들어집니다.">when=lambda req: req.tool_call["args"]["amount_krw"] &gt; 50000,</span>
+        ),
+    })],
+    checkpointer=InMemorySaver(),
+)
+print("공동구매 정책 에이전트 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 27 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>공동구매 정책 에이전트 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><p>정책 에이전트가 준비되었습니다. 다음 두 요청의 금액을 바꾸어 중단 여부를 비교합니다.</p></div>
+      <!--nb:27:end-->
+
+      <!--nb:28:begin-->
+      <p>30,000원 다과 발주를 요청하고 실행 직후의 원장을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 소액 발주 자동 기록 (셀 28)</span></div>
+      <pre><code>def order(text: str, thread_id: str) -&gt; dict:
+    """공동구매 요청 1건을 보내고 결과를 돌려줍니다."""
+    return policy_agent.invoke(
+        {"messages": [{"role": "user", "content": text}]},
+        config={"configurable": {"thread_id": thread_id}},
+    )
+
+
+res_30k = order("모임 다과 쿠키 세트를 30000원에 발주해 주세요.", "order-30k")
+print("30,000원  멈췄나요?:", "__interrupt__" in res_30k, "| 발주 내역:", GROUP_ORDERS)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 28 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>30,000원  멈췄나요?: False | 발주 내역: [{'item': '다과 쿠키 세트', 'amount_krw': 30000}]
+</code></pre>
+      </div>
+      <div class="output-note"><p>멈춤은 False이며 30,000원 쿠키 한 건이 이미 원장에 있습니다.</p></div>
+      <!--nb:28:end-->
+
+      <!--nb:29:begin-->
+      <p>120,000원 텀블러를 요청해 멈춤 여부와 승인 요청서를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 고액 발주 대기 (셀 29)</span></div>
+      <pre><code>res_120k = order("동아리 단체 텀블러를 120000원에 발주해 주세요.", "order-120k")
+print("120,000원 멈췄나요?:", "__interrupt__" in res_120k)
+show_pending(res_120k)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 29 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>120,000원 멈췄나요?: True
+  · 도구: place_group_order | 인자: {'item_name': '단체 텀블러', 'amount_krw': 120000}
+    허용 결정: ['approve', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note"><p>멈춤은 True이며 허용되는 결정은 approve와 reject입니다. 아직 금액을 바꾸거나 집행하지 않았습니다.</p></div>
+      <!--nb:29:end-->
+
+      <!--nb:30:begin-->
+      <p>대기 중인 발주를 승인하고 발주 원장을 다시 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 고액 승인 후 원장 대조 (셀 30)</span></div>
+      <pre><code>policy_agent.invoke(decide("approve"), config={"configurable": {"thread_id": "order-120k"}})
+print("\n총무 승인 후 발주 내역:", GROUP_ORDERS)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 30 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+총무 승인 후 발주 내역: [{'item': '다과 쿠키 세트', 'amount_krw': 30000}, {'item': '단체 텀블러', 'amount_krw': 120000}]
+</code></pre>
+      </div>
+      <div class="output-note"><p>기존 30,000원 쿠키 옆에 승인한 120,000원 텀블러가 한 건 추가됩니다.</p><p><code>30,000원</code> 다과는 멈추지 않고 바로 발주되었고, <code>120,000원</code> 텀블러만 승인 요청서(허용 결정 <code>['approve', 'reject']</code>)를 만든 뒤 총무 승인으로 확정되었습니다.</p></div>
+      <!--nb:30:end-->
+      
+
+      <h2>10. [심화 15%] 저수준 <code>langgraph.types.interrupt()</code>와 3대 필수 규칙</h2>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🚨 저수준 <code>interrupt()</code> 직접 사용 시 반드시 지켜야 할 3대 규칙</div>
+        <ol>
+          <li><strong>노드 상단에 배치할 것</strong>: <code>Command(resume=...)</code>로 재개하면 LangGraph는 노드 함수를 <strong>맨 첫 줄부터 다시 실행</strong>합니다.</li>
+          <li><strong>맨몸 <code>try ... except Exception:</code>으로 감싸지 말 것</strong>: 내부 중단 신호가 삼켜지면 멈춤이 고장 납니다.</li>
+          <li><strong>되돌릴 수 없는 부작용은 <code>interrupt()</code> 아래쪽에 둘 것</strong>: 위쪽에 두면 멈출 때 1번, 재개할 때 1번 총 2번 실행됩니다!</li>
+        </ol>
+      </div>
+      <!--nb:31:begin-->
+      <p>interrupt 앞뒤에 카운터를 둔 결재 노드를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 결재 노드와 실행 카운터 (셀 31)</span></div>
+      <pre><code>from typing import TypedDict
+from langgraph.graph import START, END, StateGraph
+from langgraph.types import interrupt
+
+RUNS = {"top": 0, "bottom": 0}
+
+
+class SignOffState(TypedDict):
+    agenda: str
+    approved_by: str
+
+
+def signoff_node(state: SignOffState) -&gt; dict:
+    RUNS["top"] += 1  # interrupt 위쪽: 멈출 때 1번 + 재개할 때 1번
+    <span class="code-hl" data-tip="도구 없이 커스텀 노드 중간에서 멈추는 저수준 함수입니다. 재개하면 노드 함수가 맨 첫 줄부터 다시 실행되므로 위쪽 코드는 2회, 아래쪽 부작용은 1회 실행됩니다.">reply = interrupt({"agenda": state["agenda"], "guide": "총무 이름을 입력해 승인하세요."})</span>
+    RUNS["bottom"] += 1  # interrupt 아래쪽: 재개 후 단 1번 (부작용은 여기에!)
+    return {"approved_by": reply["reviewer"]}</code></pre>
+      <p>실행을 마치면 셀 32의 ‘저수준 인터럽트 재개’ 단계로 넘어가세요.</p>
+      <!--nb:31:end-->
+
+      <!--nb:32:begin-->
+      <p>그래프를 컴파일하고 같은 스레드에서 결재자를 전달해 재개합니다.</p>
+      <div class="code-block-header"><span>Python · 저수준 인터럽트 재개 (셀 32)</span></div>
+      <pre><code>builder = StateGraph(SignOffState)
+builder.add_node("signoff", signoff_node)
+builder.add_edge(START, "signoff")
+builder.add_edge("signoff", END)
+signoff_graph = builder.compile(checkpointer=InMemorySaver())
+
+cfg_low = {"configurable": {"thread_id": "low-level-01"}}
+signoff_graph.invoke({"agenda": "분기 회비 정산안", "approved_by": ""}, config=cfg_low)
+done = signoff_graph.invoke(Command(resume={"reviewer": "총무 최유진"}), config=cfg_low)
+print("위쪽 실행 횟수:", RUNS["top"], "| 아래쪽 실행 횟수:", RUNS["bottom"])
+print("최종 상태:", done)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 32 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>위쪽 실행 횟수: 2 | 아래쪽 실행 횟수: 1
+최종 상태: {'agenda': '분기 회비 정산안', 'approved_by': '총무 최유진'}
+</code></pre>
+      </div>
+      <div class="output-note"><p>노드가 처음부터 다시 시작해 위쪽은 두 번, 아래쪽은 한 번 실행됩니다. approved_by에는 전달한 이름이 들어갑니다.</p></div>
+      <!--nb:32:end-->
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-07/13_read_write_separation_and_hitl_interrupt.ipynb</code>의 <code>셀 33</code>에서 <code>EXP_THRESHOLD_KRW</code>, <code>EXP_REQUEST_KRW</code>, <code>EXP_DECISION</code>(<code>"approve"</code> / <code>"reject"</code>)을 바꿔 가며 자동 실행 구간과 총무 승인 구간의 경계를 실험해 보세요!
+        </p>
+      </div>
+      <!--nb:33:begin-->
+      <p>승인 한도와 요청 금액, 결정을 정하고 이 실험만의 원장과 도구를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 발주 실험값 설정 (셀 33)</span></div>
+      <pre><code># [직접 실험] 아래 세 값을 바꿔 실행해 보세요!
+EXP_THRESHOLD_KRW = 50000
+EXP_REQUEST_KRW = 85000
+EXP_DECISION = "approve"  # "approve" 또는 "reject"
+
+exp_orders: list[dict] = []
+
+
+@tool
+def exp_place_order(item_name: str, amount_krw: int) -&gt; str:
+    """실험용 공동구매 발주 도구입니다."""
+    exp_orders.append({"item": item_name, "amount_krw": amount_krw})
+    return f"실험 발주 완료: {item_name} ({amount_krw:,}원)"</code></pre>
+      <p>실행을 마치면 셀 34의 ‘실험 한도 적용’ 단계로 넘어가세요.</p>
+      <!--nb:33:end-->
+
+      <!--nb:34:begin-->
+      <p>지정한 금액 한도로 멈춤 조건을 구성해 실험용 에이전트를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 실험 한도 적용 (셀 34)</span></div>
+      <pre><code>exp_agent = create_agent(
+    model=model,
+    tools=[exp_place_order],
+    middleware=[HumanInTheLoopMiddleware(interrupt_on={"exp_place_order": InterruptOnConfig(
+        allowed_decisions=["approve", "reject"],
+        when=lambda req: req.tool_call["args"]["amount_krw"] &gt; EXP_THRESHOLD_KRW,
+    )})],
+    checkpointer=InMemorySaver(),
+)</code></pre>
+      <p>실행을 마치면 셀 35의 ‘발주 결과 검산’ 단계로 넘어가세요.</p>
+      <!--nb:34:end-->
+
+      <!--nb:35:begin-->
+      <p>발주를 요청하고 멈췄으면 선택한 결정으로 재개한 뒤 원장을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 발주 결과 검산 (셀 35)</span></div>
+      <pre><code>exp_cfg = {"configurable": {"thread_id": f"exp-{EXP_REQUEST_KRW}-{EXP_DECISION}"}}
+exp_res = exp_agent.invoke(
+    {"messages": [{"role": "user", "content": f"보드게임 세트를 {EXP_REQUEST_KRW}원에 발주해 주세요."}]}, config=exp_cfg
+)
+paused = "__interrupt__" in exp_res
+if paused:
+    exp_res = exp_agent.invoke(decide(EXP_DECISION, message="이번 달 예산 초과로 보류합니다."), config=exp_cfg)
+
+print(f"한도={EXP_THRESHOLD_KRW:,}원 | 요청={EXP_REQUEST_KRW:,}원 | 멈춤={paused} | 결정={EXP_DECISION if paused else '-'}")
+print("발주 내역 :", exp_orders)
+print("최종 답변 :", exp_res["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 35 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>한도=50,000원 | 요청=85,000원 | 멈춤=True | 결정=approve
+발주 내역 : [{'item': '보드게임 세트', 'amount_krw': 85000}]
+최종 답변 : 보드게임 세트를 85,000원에 발주 완료했습니다.
+</code></pre>
+      </div>
+      <div class="output-note"><p>예시에서는 85,000원이 한도 50,000원을 넘어 멈춥니다. 승인 뒤 원장에 85,000원 한 건이 남는지 보세요.</p></div>
+      <!--nb:35:end-->
+
+      <p>실습이 끝나면 실습 폴더를 지웁니다.</p>
+      <!--nb:36:begin-->
+      <p>임시 폴더를 삭제하고 경로가 사라졌는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 폴더 정리 (셀 36)</span></div>
+      <pre><code>shutil.rmtree(WORKSPACE_DIR, ignore_errors=True)
+print("실습 폴더 삭제 완료:", not WORKSPACE_DIR.exists())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 36 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>실습 폴더 삭제 완료: True
+</code></pre>
+      </div>
+      <div class="output-note"><p>삭제 완료가 True이면 이번 실습에서 만든 파일까지 정리된 상태입니다.</p></div>
+      <!--nb:36:end-->
+
+      <div class="callout callout-key">
+        <div class="callout-title">🚀 다음 강의 예고 — <a href="13b-hitl-streamlit-approval-chatbot.html">13b. Streamlit 승인·수정·거절 버튼형 HITL 챗봇</a></div>
+        <p>
+          <strong>터미널 <code>print</code>로 배운 승인·수정·거절을 이제 다음 강의(<code>13b</code>)에서 직접 클릭 가능한 Streamlit 챗봇 버튼으로 만들어 봅시다!</strong>
+          오늘 만든 <code>show_pending()</code>이 출력하던 "도구 이름 · 인자 · 허용 결정"이 그대로 <strong>승인 카드</strong>가 되고,
+          <code>decide("approve")</code> · <code>decide("edit", ...)</code> · <code>decide("reject", message=...)</code> 세 줄이 각각
+          <code>[✅ 승인]</code> · <code>[✏️ 인자 수정 후 승인]</code> · <code>[❌ 거절 및 재지시]</code> 버튼의 클릭 핸들러가 됩니다.
+        </p>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🧭 거버넌스 3대장 미리 보기 — HITL(13) · GEV(15) · TypeSafe <code>Jev</code>(15b·15c)</div>
+        <p>
+          <code>HumanInTheLoopMiddleware</code>는 되돌리기 어려운 Write 도구 앞에서 <strong>사람</strong>이 승인합니다. 하지만 모든 호출을 사람에게 보내면 상담원이 병목이 됩니다.
+          그래서 실무에서는 세 장치를 겹칩니다 — <a href="15b-typesafe-jev-basics-and-langchain-decisions.html">07-15b</a>·<a href="15c-typesafe-jev-langgraph-and-agent-middleware.html">15c</a>의 TypeSafe <code>Jev</code>가 생성·실행 <strong>전에</strong> 0.2초 만에 경로를 고르고 명백한 인젝션은 <code>AutoModeMiddleware</code>로 미리 막은 뒤,
+          애매하거나 고위험인 호출만 오늘 배운 <strong>HITL 승인</strong>으로 보내고, 생성된 답변은 <a href="15-gev-verification-and-typesafe-contracts.html">07-15</a>의 <strong>GEV</strong>로 사후 검증합니다. 돈이 움직이는 마지막 단계는 언제나 원장 대조 같은 결정론적 코드가 지킵니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

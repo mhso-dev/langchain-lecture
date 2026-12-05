@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05. AWS EC2 배포 선행 가드레일: IAM 최소 권한 · 보안 그룹 · 과금 알림 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-10/05-aws-iam-security-group-and-billing-alarm.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 10 · 76~77일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-10/05_aws_iam_security_group_and_billing_alarm.ipynb</span>
+      </div>
+
+      <h1>05. AWS EC2 배포 선행 가드레일: IAM 최소 권한 · 보안 그룹 · 과금 알림(AWS Budgets)</h1>
+      <p class="lesson-lead">
+        클라우드 콘솔에 로그인하자마자 급하게 EC2 인스턴스부터 생성하는 것은 안전벨트도 매지 않고 고속도로에 진입하는 것과 같습니다.
+        이번 강의에서는 초보자의 클라우드 해킹·요금 폭탄 사고를 원천 차단하는 3대 선행 안전장치인 <mark class="hl-yellow">① IAM 최소 권한 정책 · ② 보안 그룹(Security Group) 인바운드 방화벽 · ③ AWS Budgets 월 예산 임계치(20%·80%·100%) 알림</mark>을 코드 감사기로 직접 구현하고 검증합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 사원 출입증(IAM), 건물 정문 경비실(보안 그룹), 법인카드 문자 알림(Budgets)</div>
+        <p>
+          클라우드 보안을 처음 접하면 용어가 낯설지만, 회사 사옥 운영에 비유하면 아주 명쾌해요!
+          첫째, <mark class="hl-yellow">IAM(Identity and Access Management)</mark>은 직원이나 서버에게 발급하는 <strong>권한 출입증</strong>입니다. 인턴 사원에게 대표이사 마스터키(<code>AdministratorAccess</code>)를 주면 안 되듯, EC2 서버에는 이미지 다운로드와 로그 기록 권한만 딱 맞춰 줘야 합니다.
+        </p>
+        <p>
+          둘째, <span class="hl-blue">보안 그룹(Security Group)</span>은 서버 앞을 지키는 <strong>출입문 경비실</strong>입니다. 손님용 웹 창구(<code>80/443</code>)는 모두에게 열되, 관리자 뒷문(<code>22</code> SSH)은 내 자리 IP에만 열고, 금고실 문(<span class="hl-red"><code>5432</code> PostgreSQL</span>)은 외부에 절대 열어 두면 안 됩니다.
+          셋째, <span class="hl-green">AWS Budgets</span>는 비용 데이터 갱신 주기마다 설정한 실발생액(<code>ACTUAL</code>) 임계치 초과 여부를 이메일로 경고해 주는 <strong>법인카드 한도 알림</strong>이에요!
+        </p>
+      </div>
+
+      <h2>1. 가드레일 ① IAM 최소 권한(Least Privilege) 정책 JSON 감사기</h2>
+      <div class="callout callout-primer">
+        <div class="callout-title">🔍 핵심 용어 먼저 정리 — <code>IAM User / Role / Policy</code>와 <code>CIDR(/0 vs /32)</code> 표기법</div>
+        <ul>
+          <li><strong><code>IAM User</code> vs <code>IAM Role(역할)</code> vs <code>IAM Policy(정책 문서)</code></strong>: <code>Policy</code>가 <em>“어느 금고(Resource)에서 무엇(Action)을 할 수 있는가”</em>를 적은 JSON 권한 명세서라면, <code>User</code>는 사람 개발자 계정이고, <strong><code>Role</code>은 EC2 서버에 걸어 주는 자동 갱신 임시 출입증</strong>입니다(서버 디스크에 영구 비밀키 파일을 남기지 않아 유출 위험이 원천 제거됩니다!).</li>
+          <li><strong>인바운드(Inbound) vs 아웃바운드(Outbound)</strong>: 외부에서 내 서버로 들어오는 요청이 <strong>인바운드</strong>, 내 서버가 외부(예: OpenAI API, GitHub)로 내보내는 요청이 <strong>아웃바운드</strong>입니다. AWS 보안 그룹은 상태 추적형(Stateful)이어서 허용된 인바운드 요청의 응답이나 아웃바운드 API 응답은 자동으로 통과됩니다.</li>
+          <li><strong>CIDR 주소 범위 — <code>0.0.0.0/0</code> vs 내 공인 IP <code>/32</code></strong>: 슬래시 뒤 숫자는 32비트 IPv4 주소 중 앞에서부터 고정할 비트 수입니다. <code>0.0.0.0/0</code>은 고정 비트가 0개이므로 <strong>전 세계 모든 IP(약 43억 개)에 완전 개방</strong>을 뜻하고, <code>203.0.113.42/32</code>는 32비트를 전부 고정해 <strong>오직 내 PC 공인 IP 딱 1대만 허용</strong>한다는 뜻입니다!</li>
+        </ul>
+      </div>
+      <p>
+        AWS 루트 계정은 MFA(다중 인증)를 걸어 금고에 넣어 두고, 실제 운영 작업과 서버 역할(IAM Role)에는 필요한 작업(<code>Action</code>)과 대상 리소스 ARN(<code>Resource</code>)만 핀셋처럼 허용해야 합니다.
+        <span class="hl-red"><code>"Action": "*"</code> 또는 <code>"Resource": "*"</code>가 무분별하게 들어간 정책</span>을 자동 적발하는 감사기를 실행해 봅시다.
+      </p>
+
+      <p>
+        이번 셀에서는 저장소 루트를 찾고 표준 모듈 세 개(<code>copy</code>, <code>ipaddress</code>, <code>json</code>)를 불러온 뒤, 이번 강의에서 차례로 만들 3대 가드레일의 이름을 목록으로 출력합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 준비: 공통 환경 로더 · 표준 모듈 · 3대 가드레일 목록 (셀 1)</span></div>
+      <pre><code># 강의 공통 환경 로더로 프로젝트 루트 경로(ROOT)를 설정합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+# 깊은 복사(copy), CIDR 네트워크 계산(ipaddress), JSON 처리 표준 모듈을 임포트합니다.
+import copy
+import ipaddress
+import json
+
+# EC2 인스턴스 생성 전 반드시 설정해야 할 3대 클라우드 선행 가드레일입니다.
+GUARDRAIL_PILLARS = [
+    "1. IAM 최소 권한 (AdministratorAccess 금지 · 리소스 ARN 범위 제한)",
+    "2. Security Group 인바운드 통제 (80/443 공개 · 22 내 IP /32 · 5432 외부 개방 금지)",
+    "3. AWS Budgets 과금 알림 (소액 ACTUAL 조기 알림 + 80%·100% 임계치 + 실습 종료 즉시 자원 정리)",
+]
+print("[AWS EC2 배포 전 필수 3대 가드레일]")
+for item in GUARDRAIL_PILLARS:
+    print(f"  - {item}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · 3대 가드레일 목록 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[AWS EC2 배포 전 필수 3대 가드레일]
+  - 1. IAM 최소 권한 (AdministratorAccess 금지 · 리소스 ARN 범위 제한)
+  - 2. Security Group 인바운드 통제 (80/443 공개 · 22 내 IP /32 · 5432 외부 개방 금지)
+  - 3. AWS Budgets 과금 알림 (소액 ACTUAL 조기 알림 + 80%·100% 임계치 + 실습 종료 즉시 자원 정리)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 이번 강의에서 차례로 만들 세 가지 점검 항목(IAM 최소 권한 · 보안 그룹 인바운드 통제 · AWS Budgets 과금 알림)이 목록으로 출력됩니다. 이 강의의 모든 셀은 AWS에 실제로 접속하지 않고, 정책 문서를 파이썬 사전으로 만들어 규칙만 검사합니다. <strong>👀 중점 확인:</strong> 세 줄의 괄호 안 키워드를 미리 읽어 두세요. <code>AdministratorAccess 금지</code>, <code>22 내 IP /32</code>·<code>5432 외부 개방 금지</code>, <code>80%·100% 임계치</code>가 각각 1절·2절·3절 감사 함수가 잡아내는 규칙입니다. 4절에서는 이 셋을 하나의 승인 게이트로 묶습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 비교할 IAM 정책 문서 두 개를 파이썬 사전으로 만듭니다. <code>OVERPRIVILEGED_IAM_POLICY</code>는 모든 작업·모든 리소스를 허용하는 위험한 예이고, <code>LEAST_PRIVILEGE_IAM_POLICY</code>는 이미지 내려받기와 로그 기록만 지정한 리소스에 한해 허용하는 예입니다. 계정 번호 <code>123456789012</code>는 AWS 문서에서 쓰는 예시 번호입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 과도한 관리자 정책 vs 최소 권한 정책(IAM 문서) 데이터 (셀 2)</span></div>
+      <pre><code># 모든 AWS 작업과 리소스를 무제한 허용하는 위험한 관리자(AdministratorAccess급) 정책 예시입니다.
+OVERPRIVILEGED_IAM_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}],
+}
+
+# ECR 이미지 Pull과 지정된 CloudWatch 로그 그룹 기록만 핀셋 허용한 최소 권한 정책입니다.
+LEAST_PRIVILEGE_IAM_POLICY = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "EcrAuthTokenOnly",
+            "Effect": "Allow",
+            "Action": ["ecr:GetAuthorizationToken"],
+            "Resource": "*",
+        },
+        {
+            "Sid": "PullCareAgentImageOnly",
+            "Effect": "Allow",
+            "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
+            "Resource": "arn:aws:ecr:ap-northeast-2:123456789012:repository/care-agent-api",
+        },
+        {
+            "Sid": "WriteAppLogsOnly",
+            "Effect": "Allow",
+            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": "arn:aws:logs:ap-northeast-2:123456789012:log-group:/care-agent/prod:*",
+        },
+    ],
+}
+print(f"과도한 정책 Statement {len(OVERPRIVILEGED_IAM_POLICY['Statement'])}개 · 최소 권한 정책 Statement {len(LEAST_PRIVILEGE_IAM_POLICY['Statement'])}개")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · 두 정책 문서 준비 stdout)</span></div>
+        <pre class="nb-output-pre"><code>과도한 정책 Statement 1개 · 최소 권한 정책 Statement 3개
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 두 정책의 <code>Statement</code>(허용 규칙) 개수가 출력됩니다. 과도한 정책은 1개, 최소 권한 정책은 3개입니다. <strong>👀 중점 확인:</strong> <strong>규칙 개수가 적다고 안전한 것이 아니라는 점</strong>을 보세요. 과도한 정책은 단 1줄(<code>"Action": "*", "Resource": "*"</code>)로 전부를 허용하고, 최소 권한 정책은 필요한 작업을 하나씩 이름으로 적느라 3개가 됩니다. 정책이 길어지는 것은 권한을 좁혔다는 신호일 수 있습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 정책 문서의 <code>Statement</code>를 하나씩 돌며 두 가지를 검사하는 <code>audit_iam_policy()</code>를 정의합니다. ① <code>Action</code>에 <code>*</code> 또는 <code>ec2:*</code> 같은 와일드카드가 있는지, ② <code>Resource</code>가 <code>*</code>로 무제한인지입니다. 단, ECR 로그인 토큰 발급(<code>ecr:GetAuthorizationToken</code>)은 AWS 규격상 리소스를 지정할 수 없어 예외로 둡니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · IAM 정책 감사 함수 audit_iam_policy 정의 (셀 3)</span></div>
+      <pre><code>def audit_iam_policy(policy_doc: dict) -&gt; list[str]:
+    """IAM 정책 JSON에서 전체 와일드카드 권한 및 무제한 리소스 지정을 탐지합니다."""
+    issues: list[str] = []
+    for idx, stmt in enumerate(policy_doc.get("Statement", []), start=1):
+        if stmt.get("Effect") != "Allow":
+            continue
+        actions = stmt.get("Action", [])
+        actions = [actions] if isinstance(actions, str) else list(actions)
+        resource = stmt.get("Resource", "")
+
+        # 1) '*' 또는 'ec2:*' 같은 서비스 전체 와일드카드 Action 허용을 차단합니다.
+        <span class="code-hl" data-tip="`Action`에 `*`나 서비스 전체 와일드카드(`ec2:*` 등)가 들어간 과도한 권한 부여를 탐지합니다. 자격증명 탈취 시 공격자가 **고성능 GPU 인스턴스를 대량 생성해 수천만 원 과금 폭탄을 유발하는 사고**를 사전 차단합니다.">if any(a == "*" or a.endswith(":*") for a in actions):</span>
+            <span class="code-hl" data-tip="`Action`에 `*`나 서비스 전체 와일드카드(`ec2:*` 등)가 들어간 과도한 권한 부여를 탐지합니다. 자격증명 탈취 시 공격자가 **고성능 GPU 인스턴스를 대량 생성해 수천만 원 과금 폭탄을 유발하는 사고**를 사전 차단합니다.">issues.append(f"Statement#{idx}: 와일드카드 Action 허용 금지 ({actions})")</span>
+        # 2) ECR 토큰 발급 예외를 제외한 모든 작업에서 Resource '*' 무제한 지정을 차단합니다.
+        <span class="code-hl" data-tip="AWS 규격상 전체 리소스가 필수인 `ecr:GetAuthorizationToken` 외에는 `Resource: '*'` 지정을 금지하고 특정 저장소·로그 그룹 ARN만 허용합니다. 한 서비스의 역할이 **계정 내 다른 운영 DB나 S3 버킷까지 침범하는 수평 이동(Lateral Movement) 위험**을 봉쇄합니다.">if resource == "*" and actions != ["ecr:GetAuthorizationToken"]:</span>
+            <span class="code-hl" data-tip="AWS 규격상 전체 리소스가 필수인 `ecr:GetAuthorizationToken` 외에는 `Resource: '*'` 지정을 금지하고 특정 저장소·로그 그룹 ARN만 허용합니다. 한 서비스의 역할이 **계정 내 다른 운영 DB나 S3 버킷까지 침범하는 수평 이동(Lateral Movement) 위험**을 봉쇄합니다.">issues.append(f"Statement#{idx}: Resource '*' 전체 범위 허용 금지 ({actions})")</span>
+    return issues</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 감사 함수를 메모리에 등록했다면, 다음 셀에서 위의 두 정책을 차례로 넣어 결과를 비교합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 방금 정의한 감사 함수에 두 정책을 넣고 위반 건수와 내용을 나란히 출력합니다. 마지막 <code>assert</code>가 2건·0건을 검산합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · 과도한 권한 정책(위반 2건) vs 최소 권한 정책(위반 0건) 대조 (셀 4)</span></div>
+      <pre><code>bad_iam_issues = audit_iam_policy(OVERPRIVILEGED_IAM_POLICY)
+good_iam_issues = audit_iam_policy(LEAST_PRIVILEGE_IAM_POLICY)
+print(f"[과도한 권한 정책 감사] 위반 {len(bad_iam_issues)}건 -&gt; {bad_iam_issues}")
+print(f"[최소 권한 정책 감사  ] 위반 {len(good_iam_issues)}건 -&gt; 통과 여부={len(good_iam_issues) == 0}")
+assert len(bad_iam_issues) == 2 and len(good_iam_issues) == 0</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · IAM 정책 감사 비교 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[과도한 권한 정책 감사] 위반 2건 -&gt; ["Statement#1: 와일드카드 Action 허용 금지 (['*'])", "Statement#1: Resource '*' 전체 범위 허용 금지 (['*'])"]
+[최소 권한 정책 감사  ] 위반 0건 -&gt; 통과 여부=True
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 와일드카드(<code>*</code>) 정책은 Action·Resource 두 가지 위반으로 적발되고, 최소 권한 정책은 위반 0건입니다. <strong>👀 중점 확인:</strong> 첫 줄의 위반 2건이 <strong>둘 다 <code>Statement#1</code></strong>에서 나왔다는 점을 보세요. 규칙 한 줄이 Action 위반과 Resource 위반을 동시에 일으킨 것입니다. 둘째 줄이 0건인 이유도 확인하세요. 최소 권한 정책에도 <code>"Resource": "*"</code>가 한 번 있지만(토큰 발급), 예외 조건에 해당해 위반으로 세지 않았습니다.
+      </div>
+
+      <h2>2. 가드레일 ② 보안 그룹(Security Group) 인바운드 규칙 감사기</h2>
+      <p>
+        EC2 보안 그룹은 기본값이 <strong>“명시적으로 허용하지 않은 모든 인바운드 트래픽 차단(Deny by Default)”</strong>입니다.
+        포트별로 허용해야 할 정확한 소스 CIDR 기준을 표로 확인하고 Python <code>ipaddress</code> 모듈로 검증해 봅시다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>포트 / 프로토콜</th>
+              <th>용도</th>
+              <th>허용 인바운드 소스(CIDR)</th>
+              <th>보안 판단 근거</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>80</code> · <code>443</code> (TCP)</td>
+              <td>HTTP / HTTPS 웹 접속</td>
+              <td><code>0.0.0.0/0</code> (공개)</td>
+              <td>외부 사용자 브라우저가 Nginx 리버스 프록시에 접속하는 유일한 정문</td>
+            </tr>
+            <tr>
+              <td><code>22</code> (TCP)</td>
+              <td>SSH 원격 관리</td>
+              <td><span class="hl-blue">내 공인 IP <code>/32</code></span> (또는 미개방 후 SSM 사용)</td>
+              <td><code>0.0.0.0/0</code> 개방 시 전 세계 자동화 봇의 무차별 접속 시도 집중</td>
+            </tr>
+            <tr>
+              <td><code>5432</code> · <code>15432</code> · <code>8000</code></td>
+              <td>PostgreSQL DB · 내부 Uvicorn</td>
+              <td><span class="hl-red">인바운드 추가 절대 금지!</span></td>
+              <td>호스트 내부 루프백·컨테이너 브리지 네트워크로만 통신하여 외부 접근 원천 봉쇄</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 위험한 보안 그룹 규칙 (사고 유발)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>22 (SSH)</code> ← <code>0.0.0.0/0</code> (전 세계 SSH 개방)</li>
+              <li><code>5432 (PostgreSQL)</code> ← <code>0.0.0.0/0</code> (DB 외부 직결 노출!)</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 안전한 보안 그룹 규칙 (프로덕션 표준)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>80 / 443</code> ← <code>0.0.0.0/0</code> (Nginx 웹 진입점만 공개)</li>
+              <li><code>22 (SSH)</code> ← <code>203.0.113.42/32</code> (단일 관리자 IP만 허용, <code>5432</code> 규칙 없음)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <p>
+        이번 셀에서는 외부에 절대 열면 안 되는 내부 전용 포트 집합(<code>FORBIDDEN_PUBLIC_PORTS</code>)을 정하고, 인바운드 규칙 목록을 검사하는 <code>audit_security_group()</code>을 정의합니다. 규칙마다 <code>ipaddress.ip_network()</code>로 CIDR을 해석해 ① 금지 포트면 <code>CRITICAL</code>, ② SSH(22)가 <code>/32</code>보다 넓으면 <code>HIGH</code>, ③ 그 밖의 비표준 포트가 전 세계에 열려 있으면 <code>HIGH</code>로 기록합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · 금지 포트 집합과 보안 그룹 인바운드 감사 함수 audit_security_group 정의 (셀 5)</span></div>
+      <pre><code># 외부 인터넷 인바운드 규칙에 절대 등장하면 안 되는 내부 전용 포트(DB·캐시·내부 Uvicorn) 집합입니다.
+FORBIDDEN_PUBLIC_PORTS = {5432, 15432, 6379, 8000}
+
+def audit_security_group(inbound_rules: list[dict]) -&gt; list[str]:
+    """EC2 보안 그룹 인바운드 규칙의 포트·CIDR 안전성을 검사합니다."""
+    findings: list[str] = []
+    for rule in inbound_rules:
+        port = int(rule["port"])
+        # 문자열 CIDR을 IPv4Network 객체로 파싱하여 프리픽스 길이(/0 ~ /32)를 정밀 계산합니다.
+        net = ipaddress.ip_network(rule["cidr"], strict=False)
+        is_world_open = net.prefixlen == 0
+
+        # 1) DB·내부 앱 포트는 대역과 무관하게 외부 인바운드 노출 자체를 CRITICAL로 차단합니다.
+        <span class="code-hl" data-tip="PostgreSQL(`5432`, `15432`), Redis(`6379`), 내부 Uvicorn(`8000`) 포트가 보안 그룹 인바운드에 열려 있으면 즉시 `CRITICAL`로 차단합니다. 백엔드와 DB는 호스트 내부 루프백·컨테이너 브리지 망으로만 통신하게 격리하여 **외부 DB 직결 해킹과 랜섬웨어 감염**을 원천 예방합니다.">if port in FORBIDDEN_PUBLIC_PORTS:</span>
+            <span class="code-hl" data-tip="PostgreSQL(`5432`, `15432`), Redis(`6379`), 내부 Uvicorn(`8000`) 포트가 보안 그룹 인바운드에 열려 있으면 즉시 `CRITICAL`로 차단합니다. 백엔드와 DB는 호스트 내부 루프백·컨테이너 브리지 망으로만 통신하게 격리하여 **외부 DB 직결 해킹과 랜섬웨어 감염**을 원천 예방합니다.">findings.append(f"CRITICAL: 내부 전용 포트({port}) 인바운드 노출 금지 (cidr={net})")</span>
+        # 2) SSH(22) 관리 포트는 반드시 단일 공인 IP(/32)로만 열어야 무차별 대입 공격을 막습니다.
+        <span class="code-hl" data-tip="`ipaddress.ip_network`의 `prefixlen`이 `32` 미만이면 단일 IP가 아닌 대역 개방(`0.0.0.0/0`, `/24` 등)으로 판단해 경고합니다. SSH `22`번 포트를 운영자 고정 공인 IP `/32` 딱 1대로만 좁혀 **전 세계 봇넷의 무차별 대입 공격**을 방어합니다.">elif port == 22 and net.prefixlen &lt; 32:</span>
+            <span class="code-hl" data-tip="`ipaddress.ip_network`의 `prefixlen`이 `32` 미만이면 단일 IP가 아닌 대역 개방(`0.0.0.0/0`, `/24` 등)으로 판단해 경고합니다. SSH `22`번 포트를 운영자 고정 공인 IP `/32` 딱 1대로만 좁혀 **전 세계 봇넷의 무차별 대입 공격**을 방어합니다.">findings.append(f"HIGH: SSH(22) 포트는 단일 운영자 IP(/32)만 허용해야 함 (현재={net})")</span>
+        elif port not in (22, 80, 443) and is_world_open:
+            findings.append(f"HIGH: 비표준 포트({port}) 전 세계(0.0.0.0/0) 개방 금지")
+    return findings</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 감사 함수를 메모리에 등록했다면, 다음 두 셀에서 위험한 설정과 안전한 설정을 하나씩 넣어 봅니다.
+      </p>
+
+      <p>
+        이번 셀에서는 80·22·5432 세 포트를 모두 <code>0.0.0.0/0</code>으로 열어 둔 초보자형 설정 <code>UNSAFE_SG</code>를 만들고 감사 함수에 넣어 적발 내용을 한 줄씩 출력합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · 위험 보안 그룹 감사 → SSH 전체 개방(HIGH) · DB 포트 노출(CRITICAL) 적발 (셀 6)</span></div>
+      <pre><code># SSH와 PostgreSQL을 0.0.0.0/0으로 열어 둔 위험 설정과 프로덕션 표준 설정을 대조합니다.
+UNSAFE_SG = [
+    {"port": 80, "cidr": "0.0.0.0/0"},
+    {"port": 22, "cidr": "0.0.0.0/0"},
+    {"port": 5432, "cidr": "0.0.0.0/0"},
+]
+
+unsafe_sg_findings = audit_security_group(UNSAFE_SG)
+print(f"[위험 보안 그룹 감사] 적발 {len(unsafe_sg_findings)}건:")
+for f in unsafe_sg_findings:
+    print(f"  - {f}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · 위험 보안 그룹 감사 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[위험 보안 그룹 감사] 적발 2건:
+  - HIGH: SSH(22) 포트는 단일 운영자 IP(/32)만 허용해야 함 (현재=0.0.0.0/0)
+  - CRITICAL: 내부 전용 포트(5432) 인바운드 노출 금지 (cidr=0.0.0.0/0)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 규칙 3개 중 2개가 적발되었습니다. SSH(22)는 <code>HIGH</code>, PostgreSQL(5432)은 <code>CRITICAL</code>입니다. 웹 포트 80은 공개가 정상이라 적발되지 않았습니다. CIDR 표기에서 <code>/0</code>(<code>0.0.0.0/0</code>)은 전 세계 약 43억 개 모든 IPv4 주소를 뜻합니다. <strong>👀 중점 확인:</strong> 두 줄의 <strong>등급이 다른 이유</strong>를 보세요. SSH는 '범위를 좁히면 열어도 되는 포트'라서 <code>HIGH</code>이고, 5432는 '범위와 무관하게 목록에 있으면 안 되는 포트'라서 <code>CRITICAL</code>입니다. <code>audit_security_group()</code>은 <code>5432</code> DB 포트가 보안 그룹 목록에 등장하는 것 자체를 <code>CRITICAL</code>로 차단합니다.
+      </div>
+
+      <p>
+        이번 셀에서는 프로덕션 표준 설정 <code>SAFE_SG</code>를 만들고 같은 함수로 감사합니다. 웹 포트 80·443만 전 세계에 열고, SSH는 운영자 IP 한 개(<code>203.0.113.42/32</code>, 문서용 예시 주소)로 제한하며, DB 포트는 목록에 아예 없습니다. 마지막 <code>assert</code>가 앞 셀의 2건과 이 셀의 0건을 함께 검산합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 3 · 안전 보안 그룹 감사 → 적발 0건 확인 (셀 7)</span></div>
+      <pre><code>SAFE_SG = [
+    {"port": 80, "cidr": "0.0.0.0/0"},
+    {"port": 443, "cidr": "0.0.0.0/0"},
+    {"port": 22, "cidr": "203.0.113.42/32"},
+]
+
+safe_sg_findings = audit_security_group(SAFE_SG)
+print(f"[안전 보안 그룹 감사] 적발 {len(safe_sg_findings)}건 -&gt; 통과 여부={len(safe_sg_findings) == 0}")
+assert len(unsafe_sg_findings) == 2 and len(safe_sg_findings) == 0</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · 안전 보안 그룹 감사 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[안전 보안 그룹 감사] 적발 0건 -&gt; 통과 여부=True
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 안전 설정은 적발 0건으로 통과했습니다. <strong><code>/32</code>(<code>203.0.113.42/32</code>)는 오직 딱 1개의 고정 IP만 지정</strong>한다는 뜻입니다. <strong>👀 중점 확인:</strong> 앞 셀과 비교해 <strong>무엇이 바뀌었는지</strong> 세 가지를 짚어 보세요. ① 22번의 CIDR이 <code>/0</code> → <code>/32</code>, ② 5432 규칙이 목록에서 사라짐, ③ HTTPS용 443 추가입니다. 80번은 두 설정에서 똑같이 <code>0.0.0.0/0</code>인데도 문제가 되지 않습니다. '전 세계 개방'이 항상 나쁜 것이 아니라 포트의 역할에 따라 다르다는 뜻입니다.
+      </div>
+
+      <h2>3. 가드레일 ③ AWS Budgets <code>ACTUAL</code> · <code>FORECASTED</code> 한계와 통합 승인 게이트</h2>
+      <p>
+        마지막 안전장치는 예기치 못한 과금 누적을 알려 주는 <mark class="hl-yellow">AWS Budgets 비용 알림</mark>입니다.
+        이때 <code>FORECASTED</code>(예측) 알림은 약 5주 사용 이력이 쌓여야 작동하고 비용 데이터도 8~12시간 간격(일 최대 약 3회)으로 갱신되므로, 신규 실습 계정에서는 반드시 <strong>소액 <code>ACTUAL</code>(실제 발생액, 예: <code>$5</code>·<code>$10</code> 또는 월 <code>$30</code>의 <code>20%=$6</code>) 조기 알림과 <code>80%</code>·<code>100%</code> <code>ACTUAL</code> 알림</strong>을 수신자 이메일과 연결하고 실습 종료 즉시 자원을 정리해야 합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 권장 예산 명세를 파이썬 사전 <code>RECOMMENDED_BUDGET_JSON</code>으로 만듭니다. 월 한도 $30에 알림 4개(실제 발생액 기준 20% · 80% · 100%와 예측 기준 80%)를 달고, 각 알림에 수신 이메일을 연결합니다. 이메일 주소는 예시용입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 권장 AWS Budgets 명세(월 $30 · ACTUAL 20%/80%/100% 알림) 데이터 (셀 8)</span></div>
+      <pre><code># 월 $30 한도에 소액 조기 알림(20%=$6)과 필수 80%·100% ACTUAL 알림을 결합한 권장 AWS Budgets 명세입니다.
+RECOMMENDED_BUDGET_JSON = {
+    "BudgetName": "care-agent-monthly-guardrail",
+    "BudgetType": "COST",
+    "TimeUnit": "MONTHLY",
+    "BudgetLimit": {"Amount": "30.0", "Unit": "USD"},
+    "NotificationsWithSubscribers": [
+        {
+            # 신규 실습 계정(약 5주 예측 이력 미보유) 대비 소액($6.0 = 20%) 실제 발생액(ACTUAL) 조기 알림
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 20},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops-alert@example.com"}],
+        },
+        {
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 80},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops-alert@example.com"}],
+        },
+        {
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": 100},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops-alert@example.com"}],
+        },
+        {
+            # 참고: FORECASTED 알림은 약 5주 사용 이력이 쌓인 뒤부터 활성화됨
+            "Notification": {"NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN", "Threshold": 80},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops-alert@example.com"}],
+        },
+    ],
+}
+print(f"권장 예산: 한도 ${RECOMMENDED_BUDGET_JSON['BudgetLimit']['Amount']} · 알림 {len(RECOMMENDED_BUDGET_JSON['NotificationsWithSubscribers'])}개")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · 권장 예산 명세 준비 stdout)</span></div>
+        <pre class="nb-output-pre"><code>권장 예산: 한도 $30.0 · 알림 4개
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 권장 예산 명세의 월 한도(<code>$30.0</code>)와 알림 개수(4개)가 출력됩니다. <strong>👀 중점 확인:</strong> 알림 4개의 구성을 위 코드에서 확인하세요. <code>ACTUAL</code>(실제 발생액) 기준이 <strong>20% · 80% · 100% 세 개</strong>, <code>FORECASTED</code>(예측) 기준이 80% 한 개입니다. 신규 계정은 예측 알림이 약 5주 뒤에야 작동하므로, 실제 발생액 기준의 소액 알림(20% = $6)을 반드시 함께 둔다는 것이 이 명세의 요점입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 예산 문서를 검사하는 <code>audit_aws_budget()</code>을 정의합니다. 먼저 월 단위 비용 예산인지와 한도가 0보다 큰지를 보고, 이어서 알림 목록에서 '<code>ACTUAL</code> · 퍼센트 기준 · 초과 시 · 이메일 수신자 있음'을 모두 만족하는 임계치만 모읍니다. 그 집합에 20, 80, 100이 하나라도 빠져 있으면 오류로 기록합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · Budgets 감사 함수 audit_aws_budget 정의 (ACTUAL 20% · 80% · 100% 필수) (셀 9)</span></div>
+      <pre><code>def audit_aws_budget(budget_doc: dict) -&gt; list[str]:
+    """AWS Budgets 월 비용 예산과 ACTUAL 기준 필수 임계치(20%·80%·100%) 알림 구독자 설정을 검증합니다."""
+    errors: list[str] = []
+    if budget_doc.get("BudgetType") != "COST" or budget_doc.get("TimeUnit") != "MONTHLY":
+        errors.append("월 단위 비용(COST / MONTHLY) 예산이어야 합니다.")
+    amount = float(budget_doc.get("BudgetLimit", {}).get("Amount", 0))
+    if amount &lt;= 0:
+        errors.append("예산 한도(Amount)는 0보다 커야 합니다.")
+
+    # 이메일 구독 주소가 명세에 작성된 ACTUAL 알림 임계치(%)만 수집합니다.
+    actual_thresholds_with_sub: set[int] = set()
+    for entry in budget_doc.get("NotificationsWithSubscribers", []):
+        notif = entry.get("Notification", {})
+        subs = entry.get("Subscribers", [])
+        is_actual_percent = (notif.get("NotificationType") == "ACTUAL"
+                             and notif.get("ThresholdType", "PERCENTAGE") == "PERCENTAGE"
+                             and notif.get("ComparisonOperator") == "GREATER_THAN")
+        if is_actual_percent and any(s.get("SubscriptionType") == "EMAIL" and s.get("Address") for s in subs):
+            actual_thresholds_with_sub.add(notif["Threshold"])
+
+    # 월 $30의 20%($6), 80%($24), 100%($30) 알림 구성이 모두 필요합니다.
+    <span class="code-hl" data-tip="월 예산 30달러에서는 20·80·100%가 각각 6·24·30달러입니다. 세 구간을 모두 확인합니다.">for req_th in (20, 80, 100):</span>
+        <span class="code-hl" data-tip="필수 구간 하나라도 누락되면 통합 게이트가 BLOCKED를 반환합니다.">if req_th not in actual_thresholds_with_sub:</span>
+            errors.append(f"필수 ACTUAL 임계치 {req_th}% 알림 또는 수신자 이메일이 누락되었습니다.")
+    return errors</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 감사 함수를 메모리에 등록했다면, 다음 셀에서 알림 하나가 빠진 예산과 권장 예산을 넣어 비교합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 권장 명세를 <code>copy.deepcopy()</code>로 복사해 알림을 앞의 2개(20%·80%)만 남긴 반례 <code>incomplete_budget</code>을 만들고, 두 예산을 차례로 감사합니다. 함께 계산하는 <code>actual_usd_steps</code>는 한도 $30에 각 <code>ACTUAL</code> 임계치를 곱해 '몇 달러에서 알림이 오는지'를 구한 값입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · 100% 알림 누락 반례(오류 1건) vs 권장 명세(오류 0건) · 알림 금액 구간 검산 (셀 10)</span></div>
+      <pre><code>incomplete_budget = copy.deepcopy(RECOMMENDED_BUDGET_JSON)
+incomplete_budget["NotificationsWithSubscribers"] = incomplete_budget["NotificationsWithSubscribers"][:2]  # 100% ACTUAL 누락
+
+actual_usd_steps = sorted(
+    round(float(RECOMMENDED_BUDGET_JSON["BudgetLimit"]["Amount"]) * e["Notification"]["Threshold"] / 100, 1)
+    for e in RECOMMENDED_BUDGET_JSON["NotificationsWithSubscribers"]
+    if e["Notification"]["NotificationType"] == "ACTUAL"
+)
+print(f"[불완전 예산 설정 감사] 오류: {audit_aws_budget(incomplete_budget)}")
+print(f"[표준 예산 설정 감사  ] 오류: {audit_aws_budget(RECOMMENDED_BUDGET_JSON)} (한도=$30.0/월 | ACTUAL 알림 구간=${actual_usd_steps})")
+assert len(audit_aws_budget(incomplete_budget)) == 1 and len(audit_aws_budget(RECOMMENDED_BUDGET_JSON)) == 0</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · Budgets 감사 비교 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[불완전 예산 설정 감사] 오류: ['필수 ACTUAL 임계치 100% 알림 또는 수신자 이메일이 누락되었습니다.']
+[표준 예산 설정 감사  ] 오류: [] (한도=$30.0/월 | ACTUAL 알림 구간=$[6.0, 24.0, 30.0])
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 100% ACTUAL 알림이 빠진 예산은 오류 1건으로 적발되고, 권장 명세는 통과합니다. 월 $30에서 세 임계치는 $6 · $24 · $30입니다. 통과는 로컬 JSON에 세 규칙과 이메일 주소가 작성됐다는 뜻입니다. 실제 메일 수신은 별도 확인해야 합니다. <strong>👀 중점 확인:</strong> 둘째 줄 끝의 <strong><code>ACTUAL 알림 구간=$[6.0, 24.0, 30.0]</code></strong>을 직접 검산해 보세요. 30 × 20% = 6, 30 × 80% = 24, 30 × 100% = 30입니다. 첫 줄의 오류 문구에 적힌 숫자가 <code>100%</code>인지도 확인합니다. 잘라낸 알림이 바로 그것이기 때문입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 앞의 세 감사 함수를 한 번에 부르는 통합 게이트를 정의합니다. 세 감사의 위반 건수를 더해 <strong>0건일 때만</strong> <code>SHIP_ALLOWED</code>, 한 건이라도 있으면 <code>BLOCKED</code>를 돌려주고, 어느 영역에서 무엇이 걸렸는지도 함께 담습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 1 · 3대 가드레일 통합 승인 게이트 evaluate_cloud_guardrails 정의 (셀 11)</span></div>
+      <pre><code># IAM·보안 그룹·예산 알림 3대 감사기를 하나로 묶어 위반이 0건일 때만 EC2 프로비저닝을 승인합니다.
+def evaluate_cloud_guardrails(iam_doc: dict, sg_rules: list[dict], budget_doc: dict) -&gt; dict:
+    iam_err = audit_iam_policy(iam_doc)
+    sg_err = audit_security_group(sg_rules)
+    budget_err = audit_aws_budget(budget_doc)
+    total_issues = len(iam_err) + len(sg_err) + len(budget_err)
+    return {
+        <span class="code-hl" data-tip="IAM 최소 권한, 보안 그룹 인바운드, AWS Budgets 알림 세 영역의 위반 건수 합계가 정확히 `0`일 때만 `SHIP_ALLOWED`를 부여합니다. 인스턴스부터 먼저 띄우는 습관 대신 **선행 보안·과금 가드레일 통과를 배포 전제 조건으로 코드화**합니다.">"decision": "SHIP_ALLOWED" if total_issues == 0 else "BLOCKED",</span>
+        "total_issues": total_issues,
+        "iam_issues": iam_err,
+        "sg_issues": sg_err,
+        "budget_issues": budget_err,
+    }</code></pre>
+      <p>
+        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 통합 게이트를 메모리에 등록했다면, 다음 셀에서 무방비 구성과 준수 구성을 넣어 판정을 비교합니다.
+      </p>
+
+      <p>
+        이번 셀에서는 1~3절에서 만든 위험한 문서 세 개(과도한 IAM 정책 · <code>UNSAFE_SG</code> · <code>incomplete_budget</code>)와 안전한 문서 세 개를 각각 게이트에 넣어 판정과 총 위반 건수를 출력합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 2 · 무방비 구성(BLOCKED · 5건) vs 준수 구성(SHIP_ALLOWED · 0건) 판정 (셀 12)</span></div>
+      <pre><code>naive_verdict = evaluate_cloud_guardrails(OVERPRIVILEGED_IAM_POLICY, UNSAFE_SG, incomplete_budget)
+safe_verdict = evaluate_cloud_guardrails(LEAST_PRIVILEGE_IAM_POLICY, SAFE_SG, RECOMMENDED_BUDGET_JSON)
+
+print(f"[초보자 무방비 구성] 판정={naive_verdict['decision']} (총 위반 {naive_verdict['total_issues']}건)")
+print(f"[가드레일 준수 구성] 판정={safe_verdict['decision']} (총 위반 {safe_verdict['total_issues']}건)")
+assert naive_verdict["decision"] == "BLOCKED" and safe_verdict["decision"] == "SHIP_ALLOWED"</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · 통합 게이트 판정 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[초보자 무방비 구성] 판정=BLOCKED (총 위반 5건)
+[가드레일 준수 구성] 판정=SHIP_ALLOWED (총 위반 0건)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 무방비 구성에서는 IAM 과다 권한(2건), 보안 그룹 <code>22</code>·<code>5432</code> 노출(2건), 예산 100% 알림 누락(1건) 총 5건이 한꺼번에 적발되어 배포가 차단(<code>BLOCKED</code>)되었고, 3대 가드레일을 모두 충족한 구성만 <strong><code>SHIP_ALLOWED</code></strong> 승인을 받았습니다. <strong>👀 중점 확인:</strong> 첫 줄의 <strong><code>총 위반 5건</code></strong>이 앞 절들의 결과를 합친 숫자인지 직접 더해 보세요. IAM 2건 + 보안 그룹 2건 + 예산 1건 = 5건입니다. 판정 문자열은 <code>BLOCKED</code>와 <code>SHIP_ALLOWED</code> 두 가지뿐이며 '조금 위험하니 일단 통과' 같은 중간 판정은 없습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 '나머지는 다 안전한데 딱 하나만 빠진' 경우를 실험합니다. 권장 예산에서 <code>ACTUAL</code> 20% 알림 한 건만 걸러 낸 <code>missing_early</code>를 만들고, 안전한 IAM 정책·안전한 보안 그룹과 함께 게이트에 넣습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Step 3 · 대조군: 20% 조기 알림 한 건만 누락 → BLOCKED · 위반 1건 (셀 13)</span></div>
+      <pre><code># IAM·보안 그룹·다른 알림은 그대로 두고 20% ACTUAL 한 건만 뺀 대조군입니다.
+missing_early = copy.deepcopy(RECOMMENDED_BUDGET_JSON)
+missing_early["NotificationsWithSubscribers"] = [
+    entry for entry in missing_early["NotificationsWithSubscribers"]
+    if (entry["Notification"]["NotificationType"], entry["Notification"]["Threshold"]) != ("ACTUAL", 20)
+]
+early_gate = evaluate_cloud_guardrails(LEAST_PRIVILEGE_IAM_POLICY, SAFE_SG, missing_early)
+print(f"[20% 조기 알림만 누락] 판정={early_gate['decision']} | {early_gate['budget_issues']}")
+assert early_gate["decision"] == "BLOCKED" and early_gate["total_issues"] == 1</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · 20% 조기 알림 누락 대조군 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[20% 조기 알림만 누락] 판정=BLOCKED | ['필수 ACTUAL 임계치 20% 알림 또는 수신자 이메일이 누락되었습니다.']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> IAM과 보안 그룹이 모두 안전한데도 판정은 <code>BLOCKED</code>이고, 원인으로 20% 알림 누락 한 건이 표시됩니다. <strong>👀 중점 확인:</strong> 판정 옆 목록에 적힌 숫자가 <strong><code>20%</code></strong>인지 확인하세요. 80%·100% 알림이 다 있어도 가장 먼저 울려야 할 소액 조기 알림이 없으면 통과하지 못합니다. 마지막 <code>assert</code>는 판정이 <code>BLOCKED</code>이고 총 위반이 정확히 1건인지를 검산합니다. 3절의 반례(100% 누락)와 짝을 이루는 반대쪽 경계 실험입니다.
+      </div>
+
+      <p>
+        이번 셀에서는 소규모 서버 한 대를 한 달(730시간) 내내 켜 둘 때의 예상 비용을 계산합니다. 시간당 단가는 설명을 위한 <strong>근사 예시값</strong>이며, 실제 요금은 리전과 시점에 따라 다릅니다. 인스턴스를 중지한 뒤 탄력적 IP를 그대로 두었을 때 붙는 요금도 함께 구합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 월 730시간 상시 가동 예상 비용(t3.small + gp3 20GB)과 방치된 탄력적 IP 요금 계산 (셀 14)</span></div>
+      <pre><code># 한 달(730시간) 상시 가동 기준 t3.small + gp3 20GB 예상 요금과 방치된 탄력적 IP 비용을 산출합니다.
+HOURS_PER_MONTH = 730
+ec2_t3_small_usd = round(0.026 * HOURS_PER_MONTH, 2)   # 서울 리전 근사 시간당 단가 예시
+ebs_gp3_20gb_usd = round(0.08 * 20, 2)
+idle_eip_usd = round(0.005 * HOURS_PER_MONTH, 2)       # 미연결/중지 인스턴스 탄력적 IP 요금
+
+active_total = round(ec2_t3_small_usd + ebs_gp3_20gb_usd, 2)
+budget_limit = float(RECOMMENDED_BUDGET_JSON["BudgetLimit"]["Amount"])
+print(f"상시 가동 월 예상 비용: EC2(${ec2_t3_small_usd}) + EBS 20GB(${ebs_gp3_20gb_usd}) = ${active_total} (예산의 {active_total / budget_limit * 100:.1f}%)")
+print(f"주의: 인스턴스 중지 후 방치된 탄력적 IP 추가 요금 = 월 ${idle_eip_usd} (실습 종료 시 반드시 릴리스!)")
+assert active_total &lt; budget_limit * 0.8</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · 월 예상 비용 계산 stdout)</span></div>
+        <pre class="nb-output-pre"><code>상시 가동 월 예상 비용: EC2($18.98) + EBS 20GB($1.6) = $20.58 (예산의 68.6%)
+주의: 인스턴스 중지 후 방치된 탄력적 IP 추가 요금 = 월 $3.65 (실습 종료 시 반드시 릴리스!)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 상시 가동 비용은 EC2 $18.98 + EBS $1.6 = <code>$20.58</code>로 월 예산 $30의 68.6%이고, 방치된 탄력적 IP에는 월 $3.65가 추가로 붙습니다. <strong>👀 중점 확인:</strong> <strong><code>예산의 68.6%</code></strong>가 첫 번째 경보선인 80%($24)보다 낮다는 점을 확인하세요(<code>assert</code>가 이것을 검산합니다). 한 달 내내 켜 두어도 80% 알림이 울리지 않는 규모라는 뜻입니다. 둘째 줄의 $3.65는 '서버를 껐으니 안심'이라고 생각했을 때 조용히 쌓이는 비용입니다. 숫자는 예시 단가로 계산한 값이므로 실제 청구액과는 다를 수 있습니다.
+      </div>
+
+      <p>
+        마지막 셀은 여러분이 직접 값을 바꿔 보는 실험 셀입니다. 맨 위 세 줄로 SSH 허용 범위, DB 포트 개방 여부, 예산 알림 임계치 목록을 정하면 그 값으로 보안 그룹과 예산 문서를 조립해 통합 게이트에 넣습니다. 지금은 SSH 범위를 <code>/24</code>로 넓히고 DB 포트를 열어 둔 상태입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 🧪 학생 실험 셀 — 값을 바꿔 다시 실행해 보세요 (셀 15)</span></div>
+      <pre><code># === 학생 실험용 파라미터 ===
+EXP_SSH_CIDR = "203.0.113.42/24"     # "/32" 단일 IP(예: "203.0.113.42/32")로 좁혀 보세요!
+EXP_EXPOSE_POSTGRES = True           # False 로 바꿔 5432 외부 개방을 제거해 보세요!
+EXP_BUDGET_THRESHOLDS = [20, 80, 100]    # [20, 80] 으로 바꾸면 100% 알림 누락이 적발됩니다.
+
+# 위 실험 파라미터로 보안 그룹과 예산 문서를 조립해 통합 가드레일 판정을 실행합니다.
+exp_sg = [{"port": 80, "cidr": "0.0.0.0/0"}, {"port": 443, "cidr": "0.0.0.0/0"}, {"port": 22, "cidr": EXP_SSH_CIDR}]
+if EXP_EXPOSE_POSTGRES:
+    exp_sg.append({"port": 5432, "cidr": "0.0.0.0/0"})
+
+exp_budget = {
+    "BudgetName": "student-exp",
+    "BudgetType": "COST",
+    "TimeUnit": "MONTHLY",
+    "BudgetLimit": {"Amount": "30.0", "Unit": "USD"},
+    "NotificationsWithSubscribers": [
+        {
+            "Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN", "Threshold": th},
+            "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "me@example.com"}],
+        }
+        for th in EXP_BUDGET_THRESHOLDS
+    ],
+}
+
+exp_gate = evaluate_cloud_guardrails(LEAST_PRIVILEGE_IAM_POLICY, exp_sg, exp_budget)
+print(f"[실험 판정] {exp_gate['decision']} (위반 {exp_gate['total_issues']}건)")
+for err in exp_gate["sg_issues"] + exp_gate["budget_issues"]:
+    print(f"  - {err}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 실험 판정 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[실험 판정] BLOCKED (위반 2건)
+  - HIGH: SSH(22) 포트는 단일 운영자 IP(/32)만 허용해야 함 (현재=203.0.113.0/24)
+  - CRITICAL: 내부 전용 포트(5432) 인바운드 노출 금지 (cidr=0.0.0.0/0)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 판정은 <code>BLOCKED</code>이고 위반 2건이 표시됩니다. SSH가 <code>/24</code>(주소 256개 범위)로 열려 있다는 <code>HIGH</code>와, 5432 포트가 노출됐다는 <code>CRITICAL</code>입니다. <strong>👀 중점 확인:</strong> 첫 번째 위반 줄의 <strong><code>현재=203.0.113.0/24</code></strong>를 보세요. 입력은 <code>203.0.113.42/24</code>였는데 끝자리가 <code>.0</code>으로 바뀌어 출력됩니다. <code>/24</code>는 '앞 세 자리가 같은 주소 전부'를 뜻하므로 끝자리 42는 의미가 없어진 것입니다. 주석대로 <code>/32</code>로 좁히고 <code>EXP_EXPOSE_POSTGRES = False</code>로 바꿔 <code>SHIP_ALLOWED</code>가 나오는지 확인해 보세요.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>DB 툴(DBeaver, pgAdmin)로 보겠다며 보안 그룹에 <code>5432</code> 포트를 잠깐 열었다가 잊어버리기</strong>: <span class="hl-red">공개된 <code>5432</code> 포트는 수 분 내에 랜섬웨어 봇의 공격 대상이 됩니다.</span> 원격에서 DB를 점검해야 할 때는 보안 그룹에서 <code>5432</code>를 열지 말고 SSH 로컬 포트포워딩(<code>ssh -L 25432:127.0.0.1:15432 ubuntu@...</code>) 터널을 사용하세요!</li>
+          <li><strong>EC2 인스턴스만 <code>중지(Stop)</code>하면 요금이 0원이라고 생각하기</strong>: 인스턴스가 중지되어도 연결된 <strong>EBS 디스크 볼륨(<code>gp3</code>)</strong>과 중지된 인스턴스에 묶인 <strong>탄력적 IP(Elastic IP)</strong> 요금은 매시간 계속 부과됩니다. 더 이상 쓰지 않는 실습 자원은 인스턴스 종료(<code>Terminate</code>)와 탄력적 IP 릴리스까지 확인하세요.</li>
+          <li><strong>AWS Budgets 알림이 실시간으로 울리거나 서버를 자동으로 꺼 준다고 오해하기</strong>: 기본 Budgets 알림은 하루 최대 약 3회(8~12시간 지연) 집계 후 이메일/SNS 경고만 보낼 뿐 인스턴스를 자동 정지하지 않으며(별도 Budget Actions 설정 필요), <code>FORECASTED</code> 알림은 신규 계정 초기 약 5주 동안 비활성 상태일 수 있습니다. 소액 <code>ACTUAL</code> 알림과 실습 직후 인스턴스 중지/종료 체크리스트를 반드시 함께 지키세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-10/05_aws_iam_security_group_and_billing_alarm.ipynb</code>를 열고 마지막 실험 셀에서 보안 설정을 직접 교정해 보세요.
+        </p>
+        <ol>
+          <li>초기값 <code>EXP_SSH_CIDR = "203.0.113.42/24"</code>(256개 IP 대역 허용)와 <code>EXP_EXPOSE_POSTGRES = True</code> 때문에 왜 <code>BLOCKED</code>가 나는지 확인한 뒤, 각각 <code>"203.0.113.42/32"</code>와 <code>False</code>로 고쳐 <code>SHIP_ALLOWED</code>를 달성해 보세요.</li>
+          <li><code>EXP_BUDGET_THRESHOLDS = [20, 80]</code>으로 바꿔 100% 임계치 누락 경고가 정확히 동작하는지 테스트해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

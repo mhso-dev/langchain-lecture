@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02. 프롬프트 체이닝 ② 중간 출력 검사와 누락 추적 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-04/02-chaining-intermediate-debugging.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 04 · 25일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-04/02_chaining_intermediate_debugging.ipynb</span>
+      </div>
+
+      <h1>02. 프롬프트 체이닝 ② 중간 출력 검사와 누락 추적</h1>
+      <p class="lesson-lead">
+        모임 공지문에서 할인 코드나 우천 대안이 사라졌을 때, <mark class="hl-yellow">Step 1 중간 JSON과 Step 2·3 산출물을 나란히 검사</mark>해 <strong>추출 누락인지 작성·압축 누락인지 정확히 짚어내는 디버깅 기법</strong>과, 단순 <code>in</code> 검색의 거짓 양성을 막는 <span class="hl-blue"><code>ExpectedAuditSpec</code></span> 경량 신호 감사기를 구현합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 공장의 "중간 검수대"가 왜 중요할까요?</div>
+        <p>
+          도시락 준비팀에서 최종 포장된 피크닉 박스에 음료수가 빠져 있다고 해 봅시다. 완성된 상자만 쳐다보면서 포장 담당자를 탓할 수는 없습니다. <strong>주문 정리표(Step 1) 기록</strong>을 열어 애초에 주문표에 음료수가 적히지 않았는지, 아니면 포장 단계(Step 2)에서 누락됐는지를 먼저 가려야 정확한 곳을 고칠 수 있습니다.
+        </p>
+        <p>
+          프롬프트 체이닝의 중간 JSON이 바로 이 <strong>중간 검수 기록</strong>입니다. 최종 결과에서 조건이 사라졌을 때 <mark class="hl-yellow">원인 단계를 100% 분리할 수 있다는 점</mark>이 단일 호출에는 없는 체이닝의 결정적 장점입니다.
+        </p>
+      </div>
+
+      <h2>1. 단순 <code>in</code> 문자열 검색의 두 가지 거짓 양성(False Positive) 함정</h2>
+      <p>
+        불량 공지문인데 검수기가 '합격(<code>True</code>)!'이라고 잘못 통과시키는 사고를 <strong>거짓 양성(False Positive, 오탐 통과)</strong>이라 부릅니다. 자동 검수 코드를 처음 짤 때 흔히 쓰는 단순 <code>"SPRING" in draft</code> 검색이 얼마나 위험한지 아래 반례 하나로 확인해 봅시다.
+      </p>
+
+      <p>과정 환경을 불러오고 프로젝트 루트와 데이터 폴더 위치를 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 경로 확인 (셀 1)</span></div>
+      <pre data-cell="e953181b"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 경로를 확인합니다
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="e953181b"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+</code></pre>
+      </div>
+      <div class="output-note">첫 줄의 프로젝트 폴더 아래에 두 번째 줄의 data 폴더가 있는지 확인하세요. 경로 앞부분은 컴퓨터마다 달라집니다.</div>
+      <p>의도적으로 잘못 쓴 문장에 단순 포함 검사를 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 부분 문자열 검사의 오탐 (셀 2)</span></div>
+      <pre data-cell="0d26381a"><code># 반례 문장: 모임명 'SPRING'은 없고 할인 코드 'SPRING10'만 있으며, 우천 대안도 정반대("그대로 강행")로 잘못 씀!
+BAD_COUNTEREXAMPLE = "- 얼리버드 코드 SPRING10 등록 시 25,000원! 우천 시 야외 피크닉 그대로 강행합니다."
+
+# ❌ 함정 1: 부분 문자열(in) 연산자는 'SPRING10' 안의 'SPRING'을 보고 모임명이 있다고 착각합니다
+<span class="code-hl" data-tip="파이썬 기본 부분 문자열 연산자(`in`)만 썼을 때 **할인 코드 `&#x27;SPRING10&#x27;` 내부의 `&#x27;SPRING&#x27;` 때문에 모임명이 있는 것처럼 통과되는 거짓 양성(False Positive) 재현 줄**입니다. 코드명·숫자처럼 접두어가 겹치는 토큰을 단어 경계 없이 검사하면 모임명이 통째로 누락된 불량 공지문이 그대로 발송될 수 있습니다.">naive_spring = "SPRING" in BAD_COUNTEREXAMPLE</span>
+# ❌ 함정 2: 단어 등장 여부만 확인하면 결론이 '실내 볼링장 전환'인지 '그대로 강행'인지 극성 역전을 놓칩니다
+<span class="code-hl" data-tip="주제어(`&#x27;우천&#x27;`, `&#x27;야외 피크닉&#x27;`)의 등장 유무만 볼 뿐 **결론 방향(극성)을 확인하지 않아 정반대 오안내(`&#x27;그대로 강행합니다&#x27;`)가 통과되는 치명적 반례**입니다. 우천 대안이나 취소·전환 안내를 검수할 때는 주제어와 함께 행동을 나타내는 방향어(`전환`, `변경`) 포함 여부 및 반대 강행 표현 부재 여부를 반드시 쌍으로 검증해야 합니다.">naive_rain_plan = ("우천" in BAD_COUNTEREXAMPLE) and ("야외 피크닉" in BAD_COUNTEREXAMPLE)</span>
+
+print("반례 문장:", BAD_COUNTEREXAMPLE)
+print("단순 검색 결과 -&gt; 'SPRING' 통과?:", naive_spring, "(오탐! SPRING10 때문에 True)")
+print("단순 검색 결과 -&gt; '우천·야외 피크닉' 통과?:", naive_rain_plan, "(오탐! '그대로 강행'인데 True)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="0d26381a"><code>반례 문장: - 얼리버드 코드 SPRING10 등록 시 25,000원! 우천 시 야외 피크닉 그대로 강행합니다.
+단순 검색 결과 -&gt; 'SPRING' 통과?: True (오탐! SPRING10 때문에 True)
+단순 검색 결과 -&gt; '우천·야외 피크닉' 통과?: True (오탐! '그대로 강행'인데 True)
+</code></pre>
+      </div>
+      <div class="output-note">두 결과가 모두 True입니다. SPRING10 속 SPRING과 야외 행사를 강행한다는 반대 표현이 왜 통과했는지 읽어 보세요.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 문장에 모임 코드명 <code>SPRING</code>은 빠져 있는데도 할인 코드 <code>SPRING10</code> 앞글자에 걸려 <code>True</code>가 나왔고, 우천 대안을 <strong>정반대("우천 시 야외 피크닉 그대로 강행합니다")</strong>로 적었는데도 단어만 들어 있다는 이유로 <code>True</code>가 나왔습니다. 실무 자동 검수에서 단순 <code>in</code> 연산자만 믿으면 이런 치명적 오안내가 그대로 단톡방에 올라갑니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 위험한 반례 문장 (실제로는 완전 불합격!)</div>
+          <div class="io-panel-body">
+            <pre>- 얼리버드 코드 SPRING10 등록 시 25,000원!
+  우천 시 야외 피크닉 그대로 강행합니다.</pre>
+            <p style="margin-top:8px;">모임명 <code>SPRING</code>은 없고, 우천 대안은 <strong>정반대(실내 볼링장 전환 → 야외 강행)</strong>로 잘못 적혀 있습니다.</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 단순 <code>in</code> 검색 vs 경량 신호 감사기 대조</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>단순 <code>in</code> 검색</strong>: <span class="hl-red"><code>"SPRING" in text</code> → <code>True</code> (<code>SPRING10</code> 때문!), <code>"우천" in text</code> → <code>True</code> (오탐!)</span></li>
+              <li><strong>경량 신호 감사기</strong>: <span class="hl-green"><code>모임 코드명(SPRING)</code> 차단 + <code>우천 대안 방향(우천 시 취소 → 실내 볼링장 전환)</code> 차단!</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. 단어 경계 + 우천 대안 극성 + <code>ExpectedAuditSpec</code> 파라미터화</h2>
+      <p>
+        오탐을 막으면서도 어떤 동아리·모임 공지에나 재사용할 수 있도록, 세 가지 장치를 결합한 <strong>경량 신호 감사기(Lightweight Signal Check)</strong>를 설계합니다.
+        (단, 규칙 기반 감사는 <span class="hl-red">완전한 의미 검증이 아니라 빠른 1차 신호 점검</span>임을 항상 기억하세요.)
+      </p>
+      <ul>
+        <li><span class="hl-blue"><code>contains_exact_token(text, token)</code></span>: 정규식 경계 기호 <code>(?&lt;![A-Za-z0-9])</code>와 <code>(?![A-Za-z0-9])</code>로 <code>SPRING10</code>이 <code>SPRING</code>을 속이지 못하게 막습니다.</li>
+        <li><span class="hl-blue"><code>check_policy_direction(...)</code></span>: 누구나 10초 만에 읽히는 직관적 조건 함수로 주제어(<code>우천</code>, <code>볼링장</code>)와 행동 단서(<code>전환</code> 또는 <code>변경</code>)가 함께 있고 <code>이용 불가</code> 등 반대 표현이 없는지 검사합니다.</li>
+        <li><span class="hl-blue"><code>ExpectedAuditSpec</code></span>: 모임명·필수 토큰·우천 대안 규칙·불릿/글자 수 한도를 하드코딩하지 않고 Pydantic 스펙 객체로 파라미터화해 <code>SPRING</code> 피크닉뿐 아니라 <code>AUTUMN</code> 독서 모임 실험에도 그대로 재사용합니다.</li>
+      </ul>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🧩 107줄 한 셀 → 워밍업 + 4개의 작은 셀</div>
+        <p>정규식 전후방 탐색 · 극성 감사 · 스펙 스키마 · 메타테스트가 한 셀에 몰려 있던 것을 나눴습니다. 먼저 <code>SPRING</code> vs <code>SPRING(?![0-9])</code> 4줄 워밍업으로 "뒤에 숫자가 오면 안 됨" 조건을 눈으로 확인하고, 표기 변형은 <code>"실내 볼링장|볼링장"</code>처럼 <code>split("|")</code>하던 문자열 대신 <code>[["우천"], ["실내 볼링장", "볼링장", "야외 피크닉"]]</code> <strong>리스트의 리스트</strong>로 적습니다.</p>
+      </div>
+      <p>같은 코드명에 숫자가 뒤따를 때와 공백이 뒤따를 때 검색 결과를 비교하고 특수문자를 이스케이프합니다.</p>
+      <div class="code-block-header"><span>Python · 정규식 경계 확인 (셀 3)</span></div>
+      <pre data-cell="76d1b602"><code>import re
+
+# 정규식 워밍업: (?![0-9]) = "바로 뒤에 숫자가 오면 안 됨"이라는 '조건만 확인하는' 표식(글자를 소비하지 않음)
+print(re.search(r"SPRING", "코드 SPRING10"))              # 부분 일치 → SPRING10 안의 SPRING을 찾아 버림
+print(re.search(r"SPRING(?![0-9])", "코드 SPRING10"))      # 뒤가 숫자라 None
+print(re.search(r"SPRING(?![0-9])", "서울숲 SPRING 피크닉"))  # 뒤가 공백이라 찾음
+print(re.escape("25,000원"), "|", re.escape("a+b"))        # 특수문자(+ 등)를 '글자 그대로' 찾도록 \ 처리</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="76d1b602"><code>&lt;re.Match object; span=(3, 9), match='SPRING'&gt;
+None
+&lt;re.Match object; span=(4, 10), match='SPRING'&gt;
+25,000원 | a\+b
+</code></pre>
+      </div>
+      <div class="output-note">두 번째 검색은 None이고 세 번째는 Match입니다. 마지막 줄의 역슬래시는 +를 문자 그대로 찾게 합니다.</div>
+      <p>앞뒤 영숫자 경계를 검사하는 함수를 작성해 같은 문장에서 두 토큰을 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 독립된 토큰 찾기 (셀 4)</span></div>
+      <pre data-cell="3562de5c"><code>import re
+from typing import Dict, List, Optional
+from pydantic import BaseModel, Field
+
+
+# 1) 정규식 전후방 탐색(Lookaround)으로 영문·숫자 단어 경계가 일치할 때만 True를 반환합니다
+def contains_exact_token(text: str, token: str) -&gt; bool:
+    """영문·숫자 앞뒤 경계를 확인해 'SPRING10' 때문에 'SPRING'이 통과하는 오탐을 막습니다."""
+    if not token:
+        return False
+    # (?&lt;![A-Za-z0-9]): 토큰 바로 앞이 영문/숫자가 아닐 것 | (?![A-Za-z0-9]): 바로 뒤가 영문/숫자가 아닐 것
+    prefix = r"(?&lt;![A-Za-z0-9])" if token[0].isalnum() else ""
+    suffix = r"(?![A-Za-z0-9])" if token[-1].isalnum() else ""
+    return re.search(prefix + re.escape(token) + suffix, text) is not None
+
+
+
+print(contains_exact_token(BAD_COUNTEREXAMPLE, "SPRING"), contains_exact_token(BAD_COUNTEREXAMPLE, "SPRING10"))  # False True</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="3562de5c"><code>False True
+</code></pre>
+      </div>
+      <div class="output-note">False는 독립된 모임명 SPRING의 결과이며 True는 할인 코드 SPRING10의 결과입니다.</div>
+      <p>주제 단서와 행동, 반대 표현을 함께 검사해 강행 문장을 판별합니다.</p>
+      <div class="code-block-header"><span>Python · 우천 정책의 방향 확인 (셀 5)</span></div>
+      <pre data-cell="00b2b5e3"><code># 2) 주제(날씨·장소), 전환 행동, 반대 표현의 세 가지 단서를 검사합니다
+def check_policy_direction(
+    text: str,
+    subject_keywords: List[List[str]],
+    expected_terms: List[str],
+    opposite_terms: List[str],
+) -&gt; bool:
+    """등록한 표현 단서의 조합만 검사합니다. 문장 전체의 의미는 원문과 대조하세요."""
+    # subject_keywords = [["우천"], ["볼링장"]] → 그룹마다 하나 이상 등장해야 통과
+    if not all(any(alt in text for alt in group) for group in subject_keywords):
+        return False
+    has_expected = any(term in text for term in expected_terms)
+    has_opposite = any(bad in text for bad in opposite_terms)
+    return has_expected and not has_opposite
+
+
+print(check_policy_direction(BAD_COUNTEREXAMPLE, [["우천"], ["야외 피크닉"]], ["전환", "취소"], ["그대로 강행"]))  # False</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="00b2b5e3"><code>False
+</code></pre>
+      </div>
+      <div class="output-note">False가 나옵니다. 우천이라는 단어가 들어 있어도 취소·전환 행동이 없고 강행 표현이 있기 때문입니다.</div>
+      <p>행사마다 바꿀 필수 토큰, 글자 수, 정책 표현을 하나의 자료형으로 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 감사 기준 스키마 (셀 6)</span></div>
+      <pre data-cell="e7ffdc22"><code># 3) 모임·행사마다 코드 수정 없이 점검 기준만 갈아끼울 수 있도록 감사 스펙을 스키마화합니다
+class ExpectedAuditSpec(BaseModel):
+    """실험별로 교체해 넣을 수 있는 경량 신호 점검 스펙"""
+    required_tokens: Dict[str, str]
+    policy_label: str = "우천 대안 방향(우천 시 취소 → 실내 볼링장 전환)"
+    subject_keywords: List[List[str]] = Field(default_factory=list)
+    expected_terms: List[str] = Field(default_factory=list)
+    opposite_terms: List[str] = Field(default_factory=list)
+    max_bullets: int = 3
+    max_chars: int = 230
+    forbidden_phrases: List[str] = Field(default_factory=list)</code></pre>
+      <p><code>ExpectedAuditSpec</code> 준비가 끝났습니다. 셀 7에서 이 이름을 사용합니다.</p>
+
+      <p>스키마에 서울숲 공지의 필수 토큰과 허용·반대 표현을 채웁니다.</p>
+      <div class="code-block-header"><span>Python · 서울숲 모임의 기준 (셀 7)</span></div>
+      <pre data-cell="49f9dcd31987"><code># 서울숲 SPRING 피크닉 공지문용 기본 점검 스펙 인스턴스를 정의합니다
+DEFAULT_SPRING_SPEC = ExpectedAuditSpec(
+    required_tokens={"모임 코드명(SPRING)": "SPRING", "참가비(25,000원)": "25,000원", "할인 코드(SPRING10)": "SPRING10"},
+    subject_keywords=[["우천"], ["볼링장"]],
+    expected_terms=["전환", "변경"],
+    opposite_terms=["이용 불가", "전환 불가", "그대로 강행", "야외 강행", "그대로 진행", "취소 없이 진행"],
+    max_bullets=3,
+    max_chars=230,
+    forbidden_phrases=["무조건", "100% 환불 보장"],
+)</code></pre>
+      <p><code>DEFAULT_SPRING_SPEC</code> 준비가 끝났습니다. 셀 8에서 이 이름을 사용합니다.</p>
+
+      <p>실내 볼링장 전환과 이용 불가 문장을 같은 기준으로 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 같은 장소의 상반된 안내 (셀 8)</span></div>
+      <pre data-cell="5077d8262a02"><code># 같은 장소가 나와도 전환 행동과 이용 불가 안내의 결과는 달라야 합니다.
+for sentence, expected in [("우천 시 실내 볼링장으로 전환", True), ("우천 시 볼링장 이용 불가", False)]:
+    observed = check_policy_direction(sentence, DEFAULT_SPRING_SPEC.subject_keywords,
+                                      DEFAULT_SPRING_SPEC.expected_terms, DEFAULT_SPRING_SPEC.opposite_terms)
+    print(f"{sentence} → {observed}")
+    assert observed == expected</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="5077d8262a02"><code>우천 시 실내 볼링장으로 전환 → True
+우천 시 볼링장 이용 불가 → False
+</code></pre>
+      </div>
+      <div class="output-note">두 문장의 장소는 같습니다. 행동 표현이 바뀌자 결과가 True에서 False로 바뀌는지 확인하세요.</div>
+      <p>필수 토큰, 우천 대안, 형식 제약을 검사해 실패 목록을 만드는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 항목별 감사 함수 (셀 9)</span></div>
+      <pre data-cell="8466102a"><code># 4) 필수 토큰·우천 대안 방향·불릿 수·최대 글자 수·금지어를 일괄 점검해 리포트 딕셔너리를 반환합니다
+def audit_draft(draft: str, expected_spec: ExpectedAuditSpec = DEFAULT_SPRING_SPEC) -&gt; dict:
+    bullets = [ln for ln in draft.splitlines() if ln.strip().startswith("-")]
+    checks: Dict[str, bool] = {
+        label: contains_exact_token(draft, token)
+        for label, token in expected_spec.required_tokens.items()
+    }
+    if expected_spec.subject_keywords:
+        checks[expected_spec.policy_label] = check_policy_direction(
+            draft,
+            expected_spec.subject_keywords,
+            expected_spec.expected_terms,
+            expected_spec.opposite_terms,
+        )
+    checks[f"불릿 {expected_spec.max_bullets}개 이하"] = 1 &lt;= len(bullets) &lt;= expected_spec.max_bullets
+    checks[f"길이 {expected_spec.max_chars}자 이하"] = len(draft) &lt;= expected_spec.max_chars
+    checks["금지어 미사용"] = all(p not in draft for p in expected_spec.forbidden_phrases)
+
+    missing = [k for k, ok in checks.items() if not ok]
+    return {
+        "passed": len(missing) == 0,
+        "char_count": len(draft),
+        "bullet_count": len(bullets),
+        "missing": missing,
+        "checks": checks,
+    }</code></pre>
+      <p><code>audit_draft</code> 준비가 끝났습니다. 셀 10에서 이 이름을 사용합니다.</p>
+
+      <p>점검표를 받아 본문과 각 항목의 OK 또는 MISS를 표시하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 감사 결과 표시 함수 (셀 10)</span></div>
+      <pre data-cell="ddc783758a5a"><code>def print_audit(label: str, draft: str, expected_spec: ExpectedAuditSpec = DEFAULT_SPRING_SPEC) -&gt; dict:
+    report = audit_draft(draft, expected_spec=expected_spec)
+    status = "✅ 경량 신호 점검 통과" if report["passed"] else f"❌ 누락/위반 {len(report['missing'])}건"
+    print(f"=== [{label}] {status} (글자 수: {report['char_count']}자, 불릿: {report['bullet_count']}개) ===")
+    print(draft)
+    print("-" * 54)
+    for k, ok in report["checks"].items():
+        print(f"  {'[OK]' if ok else '[MISS]'} {k}")
+    print()
+    return report</code></pre>
+      <p><code>print_audit</code> 준비가 끝났습니다. 셀 16에서 이 이름을 사용합니다.</p>
+
+      <p>거짓 양성을 만들었던 문장에 새 채점기를 적용하고 세 단언을 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 반례로 채점기 검증 (셀 11)</span></div>
+      <pre data-cell="df5e0132a02a"><code># 5) 채점기를 실전에 쓰기 전 앞서 만든 악성 반례(BAD_COUNTEREXAMPLE)를 정확히 잡아내는지 자가 검증합니다
+<span class="code-hl" data-tip="방금 구현한 감사 함수(`audit_draft`)가 **의도된 불량 반례(`BAD_COUNTEREXAMPLE`)를 실제로 불합격 처리하는지 확인하는 평가자 자가 테스트(Meta-Test)**입니다. 검수 코드 자체에 구멍이 있으면 잘못된 공지문이 만점을 받고 나가므로, 정상 샘플보다 반례 차단 `assert`를 먼저 통과시키는 습관이 중요합니다.">ce_report = audit_draft(BAD_COUNTEREXAMPLE, expected_spec=DEFAULT_SPRING_SPEC)</span>
+assert not ce_report["passed"]
+assert ce_report["checks"]["모임 코드명(SPRING)"] is False
+assert ce_report["checks"][DEFAULT_SPRING_SPEC.policy_label] is False
+print("✅ 반례 자가 검증 통과 — 차단된 거짓 양성 항목:", ce_report["missing"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="df5e0132a02a"><code>✅ 반례 자가 검증 통과 — 차단된 거짓 양성 항목: ['모임 코드명(SPRING)', '우천 대안 방향(우천 시 취소 → 실내 볼링장 전환)']
+</code></pre>
+      </div>
+      <div class="output-note">누락 목록에 모임 코드명과 우천 대안 방향이 함께 있어야 두 오탐을 모두 잡은 것입니다.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 정규식 영숫자 경계(<code>contains_exact_token</code>)가 <code>SPRING10</code> 속 <code>SPRING</code>을 걸러냈고, 극성 점검(<code>check_policy_direction</code>)이 <code>"그대로 강행"</code> 금지 패턴을 잡아내 두 가지 거짓 양성을 모두 <code>missing</code> 목록으로 정확히 차단했습니다.
+      </p>
+
+      <div class="callout callout-key">
+        <div class="callout-title">📦 01강 코드를 새 이름으로 다시 쓰지 않습니다</div>
+        <p>예전 버전은 01강의 <code>NoticeRequirements</code>·<code>step1_extract</code>를 <code>ExtractedRequirements</code>·<code>step1_extract_requirements</code>로 <strong>개명해 재선언</strong>(약 70% 복붙)했습니다. 이제 공용 모듈 <code>workflow_lab</code>에서 이름 그대로 가져오고, 이번 강의의 새 코드는 <code>step2_write_draft</code>와 중간 산출물을 보존하는 <code>run_prompt_chain</code>뿐입니다.</p>
+      </div>
+      <p>공용 추출 함수를 가져오고 두 단계가 처리할 원본 메모를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 추출기와 서울숲 메모 (셀 12)</span></div>
+      <pre data-cell="8ecbdd0a"><code># 1) 01강의 요구사항 스키마(NoticeRequirements)와 Step 1 추출기(step1_extract)는 이름 그대로 공용 모듈에서 가져옵니다
+import time
+from openai import OpenAI
+from langchain_lecture.workflow_lab import NoticeRequirements, step1_extract
+
+client = OpenAI()
+MODEL = "gpt-4o-mini"
+
+RAW_REQUEST = """
+이번 주말 '서울숲 SPRING 피크닉' 정기 모임에 참여하는 동아리 회원들에게 보낼 안내 공지를 작성해 주세요.
+1인 참가비는 25,000원(도시락·음료 포함)이라고 정확히 알려 주세요.
+날씨 변수에 대비해 '우천 시 야외 피크닉 취소 후 실내 볼링장 전환'이라는 우천 대안을 본문에 꼭 명시해야 합니다.
+얼리버드 신청 회원용 할인 프로모션 코드 SPRING10 도 반드시 넣어 주세요.
+단톡방에서 읽기 좋게 불릿(-) 3개 이내로 정리하고 전체 길이는 공백 포함 230자 이하로 맞춰 주세요.
+오해를 막기 위해 '무조건'이나 '100% 환불 보장' 같은 표현은 절대 쓰지 마세요.
+""".strip()</code></pre>
+      <p><code>client</code> 준비가 끝났습니다. 셀 13에서 이 이름을 사용합니다.</p>
+      <p>추출된 체크리스트만 입력받아 공지를 작성하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · Step 2 공지 작성 (셀 13)</span></div>
+      <pre data-cell="3c32bcab"><code># 2) Step 2 작성기: Step 1 JSON 체크리스트만 보고 공지문 초안을 씁니다
+def step2_write_draft(reqs: NoticeRequirements) -&gt; str:
+    resp = client.responses.create(
+        model=MODEL,
+        instructions=(
+            "너는 친절하고 명확한 동아리 공지 카피라이터야. 아래 JSON 체크리스트의 모임명(event_name), "
+            "참가비(fee_krw), 우천 대안(rain_plan), 할인 코드(promo_code)와 필수 토큰을 빠짐없이 반영하되, "
+            "불릿(-) 개수와 최대 글자 수(max_chars)를 엄격히 지켜 공지문 초안만 출력해."
+        ),
+        input=f"다음 요구사항 체크리스트에 맞춰 동아리 모임 공지문을 작성하세요:\n{reqs.model_dump_json(indent=2)}",
+        temperature=0.2,
+    )
+    return resp.output_text.strip()</code></pre>
+      <p><code>step2_write_draft</code> 준비가 끝났습니다. 셀 14에서 이 이름을 사용합니다.</p>
+
+      <p>추출 객체와 초안, 두 호출의 소요 시간, 감사 결과를 함께 반환하도록 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 중간 결과를 보관하는 체인 (셀 14)</span></div>
+      <pre data-cell="a973a62ee4e9"><code># 3) 두 단계를 연결하되, 중간 산출물(step1_extracted)과 단계별 시간을 버리지 않고 함께 돌려줍니다
+def run_prompt_chain(raw_request: str, expected_spec: Optional[ExpectedAuditSpec] = DEFAULT_SPRING_SPEC) -&gt; dict:
+    extracted, s1_ms, _usage = step1_extract(raw_request, client=client)
+    t2 = time.perf_counter()
+    draft = step2_write_draft(extracted)
+    s2_ms = round((time.perf_counter() - t2) * 1000, 1)
+    report = audit_draft(draft, expected_spec=expected_spec) if expected_spec else None
+    return {"step1_extracted": extracted, "step1_ms": s1_ms, "step2_draft": draft, "step2_ms": s2_ms, "audit": report}</code></pre>
+      <p><code>run_prompt_chain</code> 준비가 끝났습니다. 셀 26에서 이 이름을 사용합니다.</p>
+      <p>서울숲 메모를 처리하고 원본 조건과 추출된 체크리스트를 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 입력의 추출 결과 (셀 15)</span></div>
+      <pre data-cell="348e3a2f"><code>from langchain_lecture import soft_check
+
+extracted, extract_ms, _ = step1_extract(RAW_REQUEST, client=client)
+print("--- [Step 1 중간 출력 JSON] ---")
+print(extracted.model_dump_json(indent=2))
+print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="348e3a2f"><code>--- [Step 1 중간 출력 JSON] ---
+{
+  "event_name": "서울숲 SPRING 피크닉",
+  "target_members": "동아리 회원",
+  "fee_krw": "25,000원",
+  "rain_plan": "우천 시 야외 피크닉 취소 후 실내 볼링장 전환",
+  "promo_code": "SPRING10",
+  "required_tokens": [
+    "SPRING10",
+    "02-555-0199",
+    "25,000원"
+  ],
+  "max_bullets": 3,
+  "max_chars": 230,
+  "forbidden_phrases": [
+    "무조건",
+    "100% 환불 보장"
+  ]
+}
+
+</code></pre>
+      </div>
+      <div class="output-note">max_bullets는 3입니다. required_tokens의 전화번호가 입력 메모에도 있었는지 함께 점검하세요.</div>
+
+      <p>앞서 얻은 초안을 출력하고 추출 결과에 있던 제약이 지켜졌는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 공지 초안 감사 (셀 16)</span></div>
+      <pre data-cell="ff341da3191a"><code>t2 = time.perf_counter()
+draft = step2_write_draft(extracted)
+write_ms = round((time.perf_counter() - t2) * 1000, 1)
+chain_res = {"step1_extracted": extracted, "step1_ms": extract_ms,
+             "step2_draft": draft, "step2_ms": write_ms,
+             "audit": audit_draft(draft, DEFAULT_SPRING_SPEC)}
+print(f"Step 1: {chain_res['step1_ms']} ms | Step 2: {chain_res['step2_ms']} ms\n")
+print_audit("정상 2단계 체이닝", chain_res["step2_draft"], expected_spec=DEFAULT_SPRING_SPEC)
+_ = soft_check(chain_res["audit"]["passed"], f"정상 체이닝 검수 (누락: {chain_res['audit']['missing']})", label="정상 체이닝")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="ff341da3191a"><code>Step 1: 2972.9 ms | Step 2: 2478.8 ms
+
+=== [정상 2단계 체이닝] ❌ 누락/위반 1건 (글자 수: 175자, 불릿: 4개) ===
+안녕하세요, 동아리 회원 여러분!
+
+- **모임명**: 서울숲 SPRING 피크닉
+- **참가비**: 25,000원
+- **우천 대안**: 우천 시 야외 피크닉 취소 후 실내 볼링장 전환
+- **할인 코드**: SPRING10 (사용 시 10% 할인)
+
+참여를 원하시는 분은 02-555-0199로 문의해 주세요!
+------------------------------------------------------
+  [OK] 모임 코드명(SPRING)
+  [OK] 참가비(25,000원)
+  [OK] 할인 코드(SPRING10)
+  [OK] 우천 대안 방향(우천 시 취소 → 실내 볼링장 전환)
+  [MISS] 불릿 3개 이하
+  [OK] 길이 230자 이하
+  [OK] 금지어 미사용
+
+⚠️ [확인 필요 — LLM 비결정 출력] 정상 체이닝: 정상 체이닝 검수 (누락: ['불릿 3개 이하'])
+</code></pre>
+      </div>
+      <div class="output-note">불릿 4개가 상한 3개를 넘어서 MISS가 표시됩니다. 마지막 경고에서 같은 항목명을 찾으세요.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 이번 실행에서는 체이닝 결과가 불릿을 4개 만들어 <code>⚠️ [확인 필요]</code>가 떴습니다. LLM 출력은 실행마다 달라지므로 <code>assert</code> 대신 <code>soft_check</code>로 확인하고(노트북이 멈추지 않음), <strong>Step 1 JSON이 정상인지 먼저 본 뒤</strong> Step 2 작성 지시를 고치는 순서로 원인을 좁힙니다 — 바로 다음 절의 진단 함수가 이 작업을 자동화합니다.
+      </p>
+      <h2>3. 추출 누락(Step 1) vs 작성 누락(Step 2) 자동 원인 진단</h2>
+      <p>
+        이제 최종 공지문에서 필수 토큰이 빠졌을 때 <strong>Step 1 중간 JSON</strong>과 <strong>Step 2 최종본</strong>을 동시에 대조하는 <span class="hl-blue"><code>diagnose_missing_condition()</code></span> 함수를 만듭니다.
+      </p>
+
+      <p>한 토큰이 중간 체크리스트와 초안에 각각 남았는지 판별하는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 유실 위치 진단 함수 (셀 17)</span></div>
+      <pre data-cell="5cd263a7"><code># 1) Step 1 중간 JSON과 Step 2 초안을 나란히 대조해 조건 유실의 책임 단계를 자동으로 지목합니다
+def diagnose_missing_condition(extracted: NoticeRequirements, draft: str, token: str) -&gt; str:
+    """특정 토큰이 Step 1(추출)과 Step 2(작성) 중 어느 단계에서 유실되었는지 판별합니다."""
+    extracted_blob = extracted.model_dump_json()
+    # 중간 JSON과 최종 초안 각각에서 토큰 생존 여부를 독립적으로 확인합니다
+    <span class="code-hl" data-tip="1단계 직렬화 JSON(`extracted_blob`)에 `contains_exact_token()`을 적용해 **추출 단계에서 토큰이 정상 수집되었는지 확인하는 불리언 판정 줄**입니다. `in_step1=False`면 카피라이터 프롬프트가 아니라 Step 1 스키마 설명(`Field(description=...)`)을 보강해야 합니다.">in_step1 = contains_exact_token(extracted_blob, token)</span>
+    <span class="code-hl" data-tip="2단계 공지문(`draft`)에서 동일 토큰의 생존 여부를 점검해 **Step 1에는 있었으나 글쓰기 중 탈락한 작성 유실(`in_step1 and not in_step2`)을 분리하는 판정 줄**입니다. 이 경우 Step 2의 필수 포함 지시나 `max_chars` 분량 한도를 조정하면 됩니다.">in_step2 = contains_exact_token(draft, token)</span>
+
+    if in_step1 and in_step2:
+        return f"✅ '{token}' 정상 유지 (Step 1 OK → Step 2 OK)"
+    if not in_step1:
+        return f"🔎 [원인: Step 1 추출 누락] 중간 JSON에 '{token}'이 아예 빠짐 → Step 1 프롬프트/스키마 보강 필요"
+    return f"🔎 [원인: Step 2 작성 누락] Step 1에는 '{token}'이 있었으나 초안에서 유실 → Step 2 프롬프트/길이 제약 점검 필요"</code></pre>
+      <p><code>diagnose_missing_condition</code> 준비가 끝났습니다. 셀 18에서 이 이름을 사용합니다.</p>
+
+      <p>추출 객체에서 할인 코드를 지운 뒤 초안을 작성하고 원인을 진단합니다.</p>
+      <div class="code-block-header"><span>Python · 추출 단계 누락 재현 (셀 18)</span></div>
+      <pre data-cell="c44f69dbf836"><code># 2) 시뮬레이션 Case A: Step 1이 할인 코드(SPRING10)를 추출하지 못한 장애를 인위적으로 재현합니다
+broken_step1 = chain_res["step1_extracted"].model_copy(
+    update={
+        "promo_code": "",
+        "required_tokens": [
+            t for t in chain_res["step1_extracted"].required_tokens if "SPRING10" not in t
+        ],
+    }
+)
+draft_from_broken_step1 = step2_write_draft(broken_step1)
+print("[Case A: Step 1 추출 누락 재현]")
+print(" ", diagnose_missing_condition(broken_step1, draft_from_broken_step1, "SPRING10"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="c44f69dbf836"><code>[Case A: Step 1 추출 누락 재현]
+  🔎 [원인: Step 1 추출 누락] 중간 JSON에 'SPRING10'이 아예 빠짐 → Step 1 프롬프트/스키마 보강 필요
+</code></pre>
+      </div>
+      <div class="output-note">중간 자료부터 SPRING10이 없으므로 진단은 Step 1을 가리킵니다.</div>
+
+      <p>정상 추출 결과에 일부 조건이 빠진 초안을 짝지어 진단합니다.</p>
+      <div class="code-block-header"><span>Python · 작성 단계 누락 재현 (셀 19)</span></div>
+      <pre data-cell="695599ee4ded"><code># 3) 시뮬레이션 Case B: Step 1은 완벽했지만 Step 2가 할인 코드와 볼링장 우천 대안을 빼먹은 장애를 재현합니다
+good_step1 = chain_res["step1_extracted"]
+broken_step2_draft = "- 서울숲 SPRING 피크닉 참가비는 25,000원입니다.\n- 자세한 일정은 동아리 총무에게 문의해 주세요."
+print("\n[Case B: Step 2 작성 누락 재현]")
+print(" ", diagnose_missing_condition(good_step1, broken_step2_draft, "SPRING10"))
+print(" ", diagnose_missing_condition(good_step1, broken_step2_draft, "볼링장"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="695599ee4ded"><code>
+[Case B: Step 2 작성 누락 재현]
+  🔎 [원인: Step 2 작성 누락] Step 1에는 'SPRING10'이 있었으나 초안에서 유실 → Step 2 프롬프트/길이 제약 점검 필요
+  🔎 [원인: Step 2 작성 누락] Step 1에는 '볼링장'이 있었으나 초안에서 유실 → Step 2 프롬프트/길이 제약 점검 필요
+</code></pre>
+      </div>
+      <div class="output-note">SPRING10과 볼링장이 중간 자료에는 남아 있어 두 진단 모두 Step 2를 지목합니다.</div>
+
+      <p>원래 실행으로 돌아가 핵심 토큰 네 개를 각각 추적합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 체인의 토큰 추적 (셀 20)</span></div>
+      <pre data-cell="b2a9149f8086"><code># 4) 실제 정상 2단계 체인 산출물에서 핵심 토큰 4종이 전 구간 유지되었는지 확인합니다
+print("\n[정상 체이닝 전체 토큰 추적]")
+for tok in ["SPRING", "25,000원", "볼링장", "SPRING10"]:
+    print(" ", diagnose_missing_condition(chain_res["step1_extracted"], chain_res["step2_draft"], tok))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="b2a9149f8086"><code>
+[정상 체이닝 전체 토큰 추적]
+  ✅ 'SPRING' 정상 유지 (Step 1 OK → Step 2 OK)
+  ✅ '25,000원' 정상 유지 (Step 1 OK → Step 2 OK)
+  ✅ '볼링장' 정상 유지 (Step 1 OK → Step 2 OK)
+  ✅ 'SPRING10' 정상 유지 (Step 1 OK → Step 2 OK)
+</code></pre>
+      </div>
+      <div class="output-note">네 행 모두 양쪽 단계에서 토큰을 찾습니다. 앞서 발견한 불릿 수 위반과 별개로 읽으세요.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 똑같이 최종본에 <code>SPRING10</code>이 없더라도 처방이 완전히 갈립니다! <strong>Case A</strong>처럼 <code>in_step1</code>부터 <code>False</code>라면 백날 Step 2 카피라이팅 프롬프트를 고쳐 봤자 소용없고 Step 1의 스키마 설명을 손봐야 합니다. 반대로 <strong>Case B</strong>는 Step 1 추출기가 제 역할을 다했음을 증명하므로 Step 2의 분량 압박이나 작성 지시만 집중 수정하면 됩니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 두 가지 장애 시뮬레이션 (Case A vs Case B)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>Case A</strong>: Step 1 JSON에서 <code>SPRING10</code>이 추출되지 않은 상태로 Step 2에 전달</li>
+              <li><strong>Case B</strong>: Step 1 JSON은 완벽하지만 Step 2 작성기가 <code>SPRING10</code>과 <code>볼링장</code>을 빼먹고 출력</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 실제 진단 출력 (원인 단계 즉시 분리!)</div>
+          <div class="io-panel-body">
+            <pre>[Case A: Step 1 추출 누락 재현]
+  🔎 [원인: Step 1 추출 누락] 중간 JSON에 'SPRING10'이
+     아예 빠짐 → Step 1 프롬프트/스키마 보강 필요
+
+[Case B: Step 2 작성 누락 재현]
+  🔎 [원인: Step 2 작성 누락] Step 1에는 'SPRING10'이
+     있었으나 초안에서 유실 → Step 2 프롬프트 점검 필요
+  🔎 [원인: Step 2 작성 누락] Step 1에는 '볼링장'이
+     있었으나 초안에서 유실 → Step 2 프롬프트 점검 필요</pre>
+          </div>
+        </div>
+      </div>
+
+      <h2>4. 3단계 확장 추적과 상황별 디버깅 처방표</h2>
+      <p>
+        노트북 5번 섹션에서는 2단계 정중한 공지문 뒤에 <strong>Step 3 (35자 카카오톡 단톡방 상단 요약)</strong>을 붙여 보았습니다. 실제 실행 로그를 단계별로 찍어 보면 어느 호출부터 필수 키워드가 유실되는지 한눈에 읽힙니다.
+      </p>
+
+      <p>공지문 한 편에서 단톡방 배너를 작성하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 요약기 정의 (셀 21)</span></div>
+      <pre data-cell="2d8c1585"><code># 1) 2단계 모임 공지문을 다시 35자 이내 카카오톡 단톡방 한줄 공지로 극단 압축하는 Step 3 함수를 정의합니다
+def step3_compress_kakao(draft: str, max_len: int = 35) -&gt; str:
+    resp = client.responses.create(
+        model=MODEL,
+        instructions=f"아래 모임 공지문을 카카오톡 단톡방 상단 배너 한 줄 요약으로 {max_len}자 이내로 아주 짧게 압축해.",
+        input=draft,
+        temperature=0.2,
+    )
+    return resp.output_text.strip()</code></pre>
+      <p><code>step3_compress_kakao</code> 준비가 끝났습니다. 셀 22에서 이 이름을 사용합니다.</p>
+
+      <p>완성된 공지를 요약하고 문구와 글자 수를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 단톡방 요약 읽기 (셀 22)</span></div>
+      <pre data-cell="0f6f56a9e354"><code># 2) Step 1 -&gt; Step 2 -&gt; Step 3 전 구간의 텍스트 스냅샷을 순서대로 모아 토큰 유실 지점을 추적합니다
+<span class="code-hl" data-tip="230자 이내 정중한 모임 공지문을 **카카오톡 단톡방 상단 배너용 35자 한 줄로 초압축하는 3단계 호출**로, 다단계 체인에서 정보 손실이 어느 지점부터 시작되는지 관찰하기 위한 실험입니다. 글자 수 상한(`max_len=35`)이 물리적으로 좁아지면 모델이 우천 대안(`볼링장`)이나 할인 코드(`SPRING10`)부터 생략합니다.">kakao_summary = step3_compress_kakao(chain_res["step2_draft"], max_len=35)</span>
+print("3단계 단톡방 요약 결과:", kakao_summary, f"({len(kakao_summary)}자)\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 22 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="0f6f56a9e354"><code>3단계 단톡방 요약 결과: 서울숲 피크닉, 25,000원, 우천 시 볼링! (26자)
+
+</code></pre>
+      </div>
+      <div class="output-note">26자 문구의 볼링과 원문의 볼링장은 다른 표기입니다. 정확 일치 검사에서 어떻게 나타날지 예측하세요.</div>
+
+      <p>추출, 작성, 요약 텍스트에 같은 네 토큰이 남았는지 표로 봅니다.</p>
+      <div class="code-block-header"><span>Python · 세 단계의 토큰 생존표 (셀 23)</span></div>
+      <pre data-cell="8eca3567c639"><code>stages = [
+    ("Step 1 (추출 JSON)", chain_res["step1_extracted"].model_dump_json()),
+    ("Step 2 (정중한 공지문)", chain_res["step2_draft"]),
+    ("Step 3 (35자 단톡방 요약)", kakao_summary),
+]
+tracked_tokens = ["SPRING", "25,000원", "볼링장", "SPRING10"]
+for stage_name, text in stages:
+    # 각 단계 산출물마다 추적 토큰 4종의 생존(OK)·탈락(MISS) 매트릭스를 생성합니다
+    <span class="code-hl" data-tip="Step 1부터 Step 3까지 각 단계 산출물에 대해 **추적 대상 토큰 4종의 생존(`OK`)과 유실(`MISS`) 지점을 한눈에 매핑하는 딕셔너리 컴프리헨션**입니다. 이 매트릭스를 찍어 보면 앞 단계까지는 살아 있던 조건이 어느 압축 단계에서 처음 탈락했는지 즉시 특정할 수 있습니다.">hits = {t: ("OK" if contains_exact_token(text, t) else "MISS") for t in tracked_tokens}</span>
+    print(f"  {stage_name:&lt;24} -&gt; {hits}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 23 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="8eca3567c639"><code>  Step 1 (추출 JSON)         -&gt; {'SPRING': 'OK', '25,000원': 'OK', '볼링장': 'OK', 'SPRING10': 'OK'}
+  Step 2 (정중한 공지문)         -&gt; {'SPRING': 'OK', '25,000원': 'OK', '볼링장': 'OK', 'SPRING10': 'OK'}
+  Step 3 (35자 단톡방 요약)      -&gt; {'SPRING': 'MISS', '25,000원': 'OK', '볼링장': 'MISS', 'SPRING10': 'MISS'}
+</code></pre>
+      </div>
+      <div class="output-note">Step 3에서 25,000원만 OK입니다. 어느 단계에서 각 토큰이 처음 MISS로 바뀌는지 읽으세요.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 이 3줄짜리 매트릭스를 위에서 아래로 읽어 보세요. <code>Step 1</code>과 <code>Step 2</code>까지는 4개 토큰이 전부 <code>'OK'</code>로 살아 있다가, <strong>정확히 <code>Step 3 (35자 단톡방 요약)</code>에 진입하는 순간 <code>'25,000원'</code>만 남고 나머지 3개(<code>SPRING</code>, <code>볼링장</code>, <code>SPRING10</code>)가 <code>'MISS'</code>로 떨어졌습니다</strong>(<code>"서울숲 피크닉, 25,000원, 우천 시 볼링!"</code>, 26자 — <code>볼링</code>은 있어도 <code>볼링장</code> 토큰은 사라짐). 즉 앞선 두 단계는 완벽하며, 오직 3단계의 물리적 길이 제약(35자)과 우선 보존 키워드 지시 부재가 유실의 진원지임을 단번에 알 수 있습니다!
+      </p>
+
+      <p>회비와 우천 장소가 달라진 북촌 공지 요청을 입력합니다.</p>
+      <div class="code-block-header"><span>Python · 북촌 모임의 입력 (셀 24)</span></div>
+      <pre data-cell="fa80e74d"><code># [직접 실험] 감사 함수 코드는 수정하지 않고 ExpectedAuditSpec 데이터만 AUTUMN 독서 모임 스펙으로 교체해 검증합니다
+CUSTOM_REQUEST = """
+'북촌 AUTUMN 독서 모임' 회원들에게 이번 주 토요일 모임 안내문을 써 주세요.
+1인 참가비는 15,000원이며, 우천 시 한옥 마당 낭독회를 취소하고 실내 북카페로 전환합니다.
+첫 참가 회원 할인 코드 AUTUMN5 와 현장 문의 번호 02-555-0199 를 꼭 적어 주세요.
+불릿(-) 3개 이내, 전체 210자 이하로 작성하고 '최고'라는 단어는 쓰지 마세요.
+""".strip()</code></pre>
+      <p><code>CUSTOM_REQUEST</code> 준비가 끝났습니다. 셀 26에서 이 이름을 사용합니다.</p>
+
+      <p>새 모임의 코드, 회비, 전화번호, 금지어와 글자 수 상한으로 감사 기준을 채웁니다.</p>
+      <div class="code-block-header"><span>Python · 북촌 모임의 채점 기준 (셀 25)</span></div>
+      <pre data-cell="a403bab7e7fa"><code>CUSTOM_AUTUMN_SPEC = ExpectedAuditSpec(
+    required_tokens={
+        "모임 코드명(AUTUMN)": "AUTUMN",
+        "참가비(15,000원)": "15,000원",
+        "할인 코드(AUTUMN5)": "AUTUMN5",
+        "문의 번호(02-555-0199)": "02-555-0199",
+    },
+    policy_label="우천 대안 방향(우천 시 취소 → 실내 북카페 전환)",
+    subject_keywords=[["우천"], ["북카페"]],
+    expected_terms=["전환", "변경"],
+    opposite_terms=["이용 불가", "전환 불가", "그대로 강행", "야외 강행", "마당 그대로 진행"],
+    max_bullets=3,
+    max_chars=210,
+    forbidden_phrases=["최고"],
+)</code></pre>
+      <p><code>CUSTOM_AUTUMN_SPEC</code> 준비가 끝났습니다. 셀 26에서 이 이름을 사용합니다.</p>
+
+      <p>북촌 모임 요청을 처리해 중간 체크리스트를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 북촌 모임의 추출 결과 (셀 26)</span></div>
+      <pre data-cell="8d088fe57ce3"><code>custom_res = run_prompt_chain(CUSTOM_REQUEST, expected_spec=CUSTOM_AUTUMN_SPEC)
+print("--- [실험 · Step 1 중간 JSON] ---")
+print(custom_res["step1_extracted"].model_dump_json(indent=2))
+print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 26 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="8d088fe57ce3"><code>--- [실험 · Step 1 중간 JSON] ---
+{
+  "event_name": "북촌 AUTUMN 독서 모임",
+  "target_members": "회원들",
+  "fee_krw": "15,000원",
+  "rain_plan": "우천 시 한옥 마당 낭독회를 취소하고 실내 북카페로 전환합니다.",
+  "promo_code": "AUTUMN5",
+  "required_tokens": [
+    "AUTUMN5",
+    "02-555-0199",
+    "15,000원"
+  ],
+  "max_bullets": 3,
+  "max_chars": 210,
+  "forbidden_phrases": [
+    "최고"
+  ]
+}
+
+</code></pre>
+      </div>
+      <div class="output-note">우천 대안의 목적지가 실내 북카페인지, 필수 토큰에 전화번호가 포함되는지 읽으세요.</div>
+
+      <p>북촌 기준으로 초안의 토큰과 형식을 항목별로 점검합니다.</p>
+      <div class="code-block-header"><span>Python · 북촌 공지 감사 (셀 27)</span></div>
+      <pre data-cell="4f76eb380aaf"><code>_ = print_audit("커스텀 실험 (AUTUMN 독서 모임 · ExpectedAuditSpec)", custom_res["step2_draft"], expected_spec=CUSTOM_AUTUMN_SPEC)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 27 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="4f76eb380aaf"><code>=== [커스텀 실험 (AUTUMN 독서 모임 · ExpectedAuditSpec)] ✅ 경량 신호 점검 통과 (글자 수: 178자, 불릿: 3개) ===
+안녕하세요, 회원들!
+
+- **모임명**: 북촌 AUTUMN 독서 모임  
+- **참가비**: 15,000원  
+- **우천 대안**: 우천 시 한옥 마당 낭독회를 취소하고 실내 북카페로 전환합니다.  
+
+할인 코드: **AUTUMN5**를 사용해 주세요!  
+문의: 02-555-0199  
+
+많은 참여 부탁드립니다!
+------------------------------------------------------
+  [OK] 모임 코드명(AUTUMN)
+  [OK] 참가비(15,000원)
+  [OK] 할인 코드(AUTUMN5)
+  [OK] 문의 번호(02-555-0199)
+  [OK] 우천 대안 방향(우천 시 취소 → 실내 북카페 전환)
+  [OK] 불릿 3개 이하
+  [OK] 길이 210자 이하
+  [OK] 금지어 미사용
+
+</code></pre>
+      </div>
+      <div class="output-note">178자, 불릿 3개이며 문의 번호도 OK입니다. 본문과 항목별 판정을 연결해 보세요.</div>
+
+      <p>핵심 토큰 네 개를 추출 결과와 작성 결과에서 추적합니다.</p>
+      <div class="code-block-header"><span>Python · 북촌 토큰의 최초 유실 탐색 (셀 28)</span></div>
+      <pre data-cell="36cf333aeff1"><code>for tok in ["AUTUMN", "15,000원", "AUTUMN5", "02-555-0199"]:
+    print(" ", diagnose_missing_condition(custom_res["step1_extracted"], custom_res["step2_draft"], tok))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 28 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="36cf333aeff1"><code>  ✅ 'AUTUMN' 정상 유지 (Step 1 OK → Step 2 OK)
+  ✅ '15,000원' 정상 유지 (Step 1 OK → Step 2 OK)
+  ✅ 'AUTUMN5' 정상 유지 (Step 1 OK → Step 2 OK)
+  ✅ '02-555-0199' 정상 유지 (Step 1 OK → Step 2 OK)
+</code></pre>
+      </div>
+      <div class="output-note">각 행의 Step 1 OK와 Step 2 OK는 두 산출물에 같은 토큰이 남았다는 뜻입니다.</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Step 1 (추출 JSON)</th>
+              <th>Step 2 (정중한 공지문)</th>
+              <th>Step 3 (35자 단톡방 요약)</th>
+              <th>진단 결과 및 정확한 수정 처방</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="hl-red">MISS</span></td>
+              <td><span class="hl-red">MISS</span></td>
+              <td><span class="hl-red">MISS</span></td>
+              <td><strong>Step 1 추출 누락</strong> → Step 1 <code>instructions</code>나 Pydantic <code>Field(description=...)</code>에 누락 필드 예시를 명시</td>
+            </tr>
+            <tr>
+              <td><span class="hl-green">OK</span></td>
+              <td><span class="hl-red">MISS</span></td>
+              <td><span class="hl-red">MISS</span></td>
+              <td><strong>Step 2 작성 유실</strong> → Step 2 프롬프트의 "모든 항목 포함" 지시 강화 또는 <code>max_chars</code> 여유 확보</td>
+            </tr>
+            <tr>
+              <td><span class="hl-green">OK</span></td>
+              <td><span class="hl-green">OK</span></td>
+              <td><span class="hl-red">MISS</span></td>
+              <td><strong>Step 3 과압축 병목</strong> → 단톡방 배너 길이 한도를 현실적으로 조정하거나 필수 유지 키워드 목록을 Step 3에도 명시</td>
+            </tr>
+            <tr>
+              <td><span class="hl-green">OK</span></td>
+              <td><span class="hl-green">OK</span></td>
+              <td><span class="hl-green">OK</span></td>
+              <td><strong>경량 신호 전 단계 통과</strong> → 최종 의미·톤만 원문과 1회 대조 후 발송</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 감사기의 한계를 잊거나 하드코딩하기</div>
+        <ul>
+          <li><strong>감사기 통과 = 100% 완벽한 문장이라고 착각</strong>: <span class="hl-red">경량 신호 감사기는 토큰 존재·극성·글자 수만 봅니다.</span> "25,000원"이 참가비가 아니라 벌금으로 잘못 쓰인 경우처럼 미묘한 의미 왜곡은 09강에서 배울 LLM 평가자(Evaluator)나 사람 검수가 함께 필요합니다.</li>
+          <li><strong>감사 조건을 함수 안에 하드코딩</strong>: <code>SPRING</code> 피크닉 조건을 <code>audit_draft()</code> 내부에 박아 두면 <code>AUTUMN</code> 독서 모임을 넣었을 때 엉뚱하게 실패합니다. 반드시 <code>ExpectedAuditSpec</code>처럼 외부 파라미터로 주입하세요.</li>
+          <li><strong>반례(Counterexample) 검증 없이 감사기 배포</strong>: 감사기 자체가 거짓 양성을 통과시키면 잘못된 안심을 줍니다. 최소 1개의 반례 <code>assert</code>를 코드에 항상 남겨 두세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-04/02_chaining_intermediate_debugging.ipynb</code>의 <strong>직접 값을 바꿔 실험해 보기</strong>의 셀 24~28에서 <code>CUSTOM_AUTUMN_SPEC</code> 결과를 확인한 뒤 다음을 실험해 보세요.
+        </p>
+        <ol>
+          <li>Step 1의 <code>required_tokens</code>에서 문의 번호를 찾고, Step 2의 본문에도 같은 표기가 남아 있는지 확인해 보세요.</li>
+          <li><code>BAD_COUNTEREXAMPLE</code>와 비슷한 AUTUMN 반례(예: <code>"할인코드 AUTUMN5 적용! 우천 시 마당 그대로 진행합니다."</code>)를 만들어 <code>audit_draft(..., CUSTOM_AUTUMN_SPEC)</code>가 두 거짓 양성을 모두 잡아내는지 확인해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

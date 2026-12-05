@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05. 인증 세션(user_id)↔thread_id 소유권 검증과 타인 스레드 가로채기 차단(403) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 09 · 71일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-09/05_session_auth_and_thread_ownership_guard.ipynb</span>
+      </div>
+
+      <h1>05. 인증 세션(<code>user_id</code>)↔<code>thread_id</code> 소유권 검증과 타인 스레드 가로채기 차단(<code>403</code>)</h1>
+      <p class="lesson-lead">
+        클라이언트가 건네준 <code>thread_id</code> 문자열만 믿고 체크포인터나 <code>/resume</code>를 실행하면 타인의 민감한 상담 내역과 환불 승인 권한이 고스란히 노출됩니다. <mark class="hl-yellow"><code>thread_sessions</code> 원장 소유권 게이트와 도구 내부 <code>RunnableConfig</code> 행 권한 검증</mark>으로 <span class="hl-red">미인증(<code>401</code>) · 타인 상태 열람(<code>403</code>) · 승인 가로채기(<code>403</code>) · 교차 주문 조회</span>를 철저히 막아 내는 심층 방어 가드레일을 구축합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 호텔 로비 통과(<code>401</code> 인증)와 내 객실 카드키 대조(<code>403</code> 소유권 검증)</div>
+        <p>
+          에이전트 웹 서비스를 처음 만드는 개발자가 가장 자주 저지르는 치명적 보안 실수는 <em>“로그인 토큰은 확인했으니 프론트엔드가 보낸 <code>thread_id</code>를 그대로 <code>AsyncPostgresSaver</code>에 넘기면 되겠지!”</em>라고 믿는 것입니다.
+        </p>
+        <p>
+          호텔 투숙객(로그인 통과)이라고 해서 <strong>남의 호수(<code>th_alice_001</code>) 문을 열거나 대기 중인 환불 결재를 대신 승인(<code>POST /api/threads/th_alice_001/resume</code>)할 수 있으면 큰일 나겠죠?</strong>
+          보안 공학에서는 이를 <span class="hl-red">IDOR(Insecure Direct Object Reference, 부적절한 직접 객체 참조)</span> 취약점이라 부릅니다.
+          모든 상태 조회·스트리밍·승인 재개 엔드포인트는 반드시 <mark class="hl-yellow">인증된 세션의 <code>user_id</code>가 DB <code>thread_sessions</code> 및 <code>orders</code> 테이블에 기록된 실제 소유자와 일치하는지</mark> 대조해야 합니다!
+        </p>
+      </div>
+
+      <h2>1. 인증(<code>401</code>) · 인가(<code>403</code>) · 충돌(<code>409</code>) 상태 코드 비교와 다계층 방어표</h2>
+      <p>
+        실습 앱에서는 학습자가 직관적으로 테스트할 수 있도록 <code>X-User-Id</code> 헤더로 세션을 표현했지만, <strong>상용 배포에서는 서버가 서명을 검증한 <code>HttpOnly</code> 세션 쿠키나 <code>JWT</code>에서 <code>user_id</code>를 추출</strong>합니다. 이때 FastAPI의 <span class="hl-blue"><code>Depends(require_user_session)</code></span>과 <code>verify_thread_ownership</code>이 모든 엔드포인트 앞단에서 검문소 역할을 수행합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>검증 단계</th>
+              <th>검사 조건</th>
+              <th>실패 시 동작</th>
+              <th><code>care_agent_api.py</code> 담당 구간</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1단계: 세션 인증(AuthN)</strong></td>
+              <td>유효한 로그인 세션 헤더(<code>X-User-Id</code>) 존재 여부</td>
+              <td><span class="hl-red"><code>401 Unauthorized</code></span></td>
+              <td><code>Depends(require_user_session)</code></td>
+            </tr>
+            <tr>
+              <td><strong>2단계: 스레드 존재 확인</strong></td>
+              <td><code>GET .../state</code> · <code>POST .../resume</code> 시 <code>thread_sessions</code> 존재 여부</td>
+              <td><code>404 Not Found</code></td>
+              <td><code>verify_thread_ownership(..., auto_register=False)</code></td>
+            </tr>
+            <tr>
+              <td><strong>3단계: 스레드 소유권(AuthZ)</strong></td>
+              <td><code>thread_sessions.user_id == 요청자 user_id</code> 인가?</td>
+              <td><span class="hl-red"><code>403 Forbidden</code></span></td>
+              <td><code>verify_thread_ownership(...)</code></td>
+            </tr>
+            <tr>
+              <td><strong>4단계: 도구 내부 행 권한</strong></td>
+              <td>조회·환불하려는 <code>orders.user_id == config.user_id</code> 인가?</td>
+              <td><span class="hl-green"><code>error_code="FORBIDDEN"</code> 반환 (유출·중단 0건)</span></td>
+              <td><code>@tool get_order_detail</code> · <code>execute_refund_ticket</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. 스레드 가로채기 취약점 재현과 4단계 권한 매트릭스 실측</h2>
+      <p>
+        소유권 대조가 빠진 코드의 위험성을 먼저 확인한 뒤, 실제 <code>care_agent_api.py</code>에 ① 미인증 상태 조회(<code>401</code>), ② 타인 상태 열람(<code>403</code>), ③ 타인의 <code>/resume</code> 승인 가로채기 시도(<code>403</code> + <code>AsyncPostgresSaver</code> 대기 인터럽트 무손실 보존 확인), ④ 정당 소유자의 승인 완주(<code>200</code>)를 연속 실행해 검증합니다.
+      </p>
+
+      <p>격리 스키마를 초기화하고 앱과 두 실습 사용자의 요청 헤더를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 소유권 실습 환경 준비 (셀 1)</span></div>
+      <pre><code>import json
+import os
+from contextlib import asynccontextmanager
+
+import httpx
+from langchain_lecture import load_course_env
+from langchain_lecture.nb_helpers import load_course_app
+from langchain_lecture.post_mid_db import get_schema_conn, init_care_desk_schema
+
+ROOT = load_course_env()
+
+# 1) 05강 인가 검증용 스키마(care_u09_05) 초기화 후 실전 API 불러오기
+os.environ.pop("CARE_AGENT_MODE", None)
+SCHEMA_NAME = "care_u09_05"
+os.environ["CARE_API_SCHEMA"] = SCHEMA_NAME
+init_care_desk_schema(SCHEMA_NAME, reset=True)
+care_api = load_course_app("unit-09", alias="care_agent_api_u09_05", reload=True)
+ALICE, BOB = {"X-User-Id": "user_alice"}, {"X-User-Id": "user_bob"}</code></pre>
+      <p>다음 셀에서 이 앱의 수명주기를 여는 연결 함수를 등록합니다.</p>
+
+      <p>실습 앱이 실행 중일 때만 요청을 보내도록 컨텍스트 관리자를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 테스트 클라이언트 등록 (셀 2)</span></div>
+      <pre><code>@asynccontextmanager
+async def api_client():
+    """lifespan(서버 켜기) + 포트 없는 테스트 클라이언트를 한 번에 엽니다."""
+    async with care_api.lifespan(care_api.app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=care_api.app), base_url="http://test") as client:
+            yield client</code></pre>
+      <p>이후 요청은 async with 블록을 벗어나면 클라이언트와 수명주기를 정리합니다.</p>
+
+      <p>원장에서 스레드 ID와 소유자를 읽어 인가 결과를 대조할 기준을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 스레드 소유자 확인 (셀 3)</span></div>
+      <pre><code># 2) 초기 스레드 소유권 원장(thread_sessions) 조회
+with get_schema_conn(SCHEMA_NAME) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT thread_id, user_id, title FROM thread_sessions ORDER BY thread_id;")
+        initial_threads = cur.fetchall()
+print(f"[{SCHEMA_NAME}] 초기 thread_sessions 소유권 원장:")
+for row in initial_threads:
+    print(f"  - {row['thread_id']} -&gt; 소유자={row['user_id']} ({row['title']})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[care_u09_05] 초기 thread_sessions 소유권 원장:
+  - th_alice_001 -&gt; 소유자=user_alice (P100 미개봉 선물세트 반품 상담)
+  - th_bob_001 -&gt; 소유자=user_bob (B200 다회용 보냉백 회수 문의)
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>thread_sessions</code> 테이블이 "어느 스레드가 누구 것인지"를 기록하는 소유권 원장입니다. 모든 요청은 이 표와 <code>X-User-Id</code>를 대조해 401/403을 가릅니다.
+      </div>
+
+      <p>예제 딕셔너리에서 기존 두 조회 함수가 요청자와 소유자를 대조하는 위치를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 소유권 검사 유무 비교 (셀 4)</span></div>
+      <pre><code># [취약 반례] 요청자의 user_id와 thread_id 소유자를 대조하지 않는 위험한 핸들러
+mock_checkpoints = {
+    "th_alice_001": {"owner": "user_alice", "secret_memo": "VIP 드립커피 선물세트 환불 68,000원 승인 대기"}
+}
+
+def insecure_get_thread(requester_user_id: str, thread_id: str) -&gt; dict:
+    # 치명적 결함: requester_user_id가 로그인했는지만 보고 thread_id 소유자를 확인하지 않음!
+    return mock_checkpoints[thread_id]
+
+def secure_get_thread(requester_user_id: str, thread_id: str) -&gt; dict:
+    record = mock_checkpoints[thread_id]
+    <span class="code-hl" data-tip="스레드 레코드의 실제 소유자(`record['owner']`)와 현재 인증된 요청자(`requester_user_id`)를 대조해 불일치 시 즉시 `403` 권한 예외로 차단합니다. 로그인 여부(`401` 인증)만 확인하고 리소스 소유권(`403` 인가) 대조를 빼먹으면 `thread_id` 추측만으로 타인의 환불 내역이 노출되는 **IDOR 취약점**이 발생합니다.">if record["owner"] != requester_user_id:</span>
+        <span class="code-hl" data-tip="스레드 레코드의 실제 소유자(`record['owner']`)와 현재 인증된 요청자(`requester_user_id`)를 대조해 불일치 시 즉시 `403` 권한 예외로 차단합니다. 로그인 여부(`401` 인증)만 확인하고 리소스 소유권(`403` 인가) 대조를 빼먹으면 `thread_id` 추측만으로 타인의 환불 내역이 노출되는 **IDOR 취약점**이 발생합니다.">raise PermissionError(f"403 Forbidden: {requester_user_id} != {record['owner']}")</span>
+    return record</code></pre>
+      <p>다음 두 셀은 같은 예제 데이터로 소유권 검사의 효과를 비교합니다.</p>
+
+      <p>기존 예제의 검사 없는 조회 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 소유권 누락의 결과 (셀 5)</span></div>
+      <pre><code># 취약 구현(타인 비공개 메모 유출) vs 안전 구현(PermissionError 즉시 차단) 실행 대조
+leaked = insecure_get_thread("user_bob", "th_alice_001")
+print(f"[취약 구현] user_bob이 th_alice_001 조회 성공(정보 유출!): {leaked['secret_memo']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[취약 구현] user_bob이 th_alice_001 조회 성공(정보 유출!): VIP 드립커피 선물세트 환불 68,000원 승인 대기
+</code></pre>
+      </div>
+      <div class="output-note">요청자와 메모 소유자가 다른데도 메모가 반환된 것은 권한 검사 결함입니다.</div>
+
+      <p>소유자를 검사하는 예제 함수에 같은 입력을 전달합니다.</p>
+      <div class="code-block-header"><span>Python · 소유자 불일치 거부 (셀 6)</span></div>
+      <pre><code>try:
+    secure_get_thread("user_bob", "th_alice_001")
+except PermissionError as exc:
+    print(f"[안전 구현] 소유권 대조로 즉시 차단: {exc}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[안전 구현] 소유권 대조로 즉시 차단: 403 Forbidden: user_bob != user_alice
+</code></pre>
+      </div>
+      <div class="output-note">PermissionError에는 서로 다른 두 사용자 ID가 표시되고 메모는 반환되지 않습니다.</div>
+
+      <p>헤더가 없는 조회와 다른 사용자 명의의 조회 응답을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 인증과 열람 권한 확인 (셀 7)</span></div>
+      <pre><code>async with api_client() as client:
+    # ① 미인증(X-User-Id 헤더 없음) 상태 조회 → 401
+    r_401 = await client.get("/api/threads/th_alice_001/state")
+    # ② user_bob이 남의 스레드(th_alice_001) 상태 조회 → 403
+    r_403_read = await client.get("/api/threads/th_alice_001/state", headers=BOB)
+print(f"① 미인증 조회 차단        : HTTP {r_401.status_code} | {r_401.json()['detail']}")
+print(f"② user_bob 열람 차단      : HTTP {r_403_read.status_code} | {r_403_read.json()['detail']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>① 미인증 조회 차단        : HTTP 401 | 인증 세션 헤더(X-User-Id)가 필요합니다.
+② user_bob 열람 차단      : HTTP 403 | 권한 거부: user_bob 사용자는 타인 소유의 스레드(th_alice_001)에 접근할 수 없습니다.
+</code></pre>
+      </div>
+      <div class="output-note">미인증은 401이고 소유자가 다른 경우는 403입니다. 두 거부 사유를 detail과 함께 보세요.</div>
+
+      <p>소유자가 만든 승인 대기에 대한 권한 검사 뒤 원래 인터럽트가 남아 있는지 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 승인 대기 보존 확인 (셀 8)</span></div>
+      <pre><code>async with api_client() as client:
+    # (준비) user_alice가 환불을 요청해 승인 대기(interrupt)를 만들어 둡니다.
+    r_alice_stream = await client.post("/api/chat/stream", headers=ALICE, json={
+        "thread_id": "th_alice_001", "message": "ORD-2026-1001 유기농 드립커피 선물세트 미개봉 반품 환불 진행해 주세요."})
+    frames = [json.loads(ln[6:]) for ln in r_alice_stream.text.splitlines() if ln.startswith("data: ")]
+    orig_interrupt_id = next(f for f in frames if f["type"] == "interrupt")["interrupt_id"]
+
+    # ③ user_bob이 alice의 승인 대기를 가로채 승인 시도 → 403
+    r_403_hijack = await client.post("/api/threads/th_alice_001/resume", headers=BOB,
+                                     json={"decisions": [{"type": "approve"}]})
+    # 가로채기 실패 후에도 alice의 승인 대기(AsyncPostgresSaver 체크포인트)가 그대로인지 확인
+    th_check = (await client.get("/api/threads/th_alice_001/state", headers=ALICE)).json()
+
+still_pending = th_check["status"] == "interrupted" and th_check["pending_interrupt"]["interrupt_id"] == orig_interrupt_id
+print(f"③ user_bob 승인 가로채기  : HTTP {r_403_hijack.status_code} | 체크포인트 대기 보존={still_pending}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>③ user_bob 승인 가로채기  : HTTP 403 | 체크포인트 대기 보존=True
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 헤더가 없으면 <code>401</code>(누구인지 모름), 남의 스레드를 열람하거나 승인하려 하면 <code>403</code>(주인이 아님)입니다. 가로채기가 막힌 뒤에도 alice의 승인 대기는 같은 <code>interrupt_id</code>로 그대로 남아 있습니다.
+      </div>
+
+      <p>소유자의 정상 승인을 제출하고 앞의 거부 사례를 포함한 상태 코드 목록을 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 소유자의 승인과 응답 행렬 (셀 9)</span></div>
+      <pre><code># ④ 정당한 소유자 user_alice가 승인 재개 → 200 OK
+async with api_client() as client:
+    r_200_owner = await client.post("/api/threads/th_alice_001/resume", headers=ALICE,
+                                    json={"decisions": [{"type": "approve"}]})
+
+owner_json = r_200_owner.json()
+owner_summary = {k: owner_json[k] for k in ("thread_id", "decision", "order_id", "order_status", "ticket_id", "ticket_status")}
+codes = (r_401.status_code, r_403_read.status_code, r_403_hijack.status_code, r_200_owner.status_code)
+
+# 4단계 권한 매트릭스(401, 403, 403, 200) · 대기 체크포인트 보존 · 정당 승인 완료 단언
+assert codes == (401, 403, 403, 200) and still_pending and owner_summary["order_status"] == "REFUNDED"
+print(f"4단계 권한 매트릭스 상태 코드: {codes}")
+print(f"④ user_alice 정당 승인    : HTTP {r_200_owner.status_code} | 결과={owner_summary}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>4단계 권한 매트릭스 상태 코드: (401, 403, 403, 200)
+④ user_alice 정당 승인    : HTTP 200 | 결과={'thread_id': 'th_alice_001', 'decision': 'approve', 'order_id': 'ORD-2026-1001', 'order_status': 'REFUNDED', 'ticket_id': 3, 'ticket_status': 'APPROVED'}
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 4단계 상태 코드가 정확히 <code>(401, 403, 403, 200)</code>이고, 소유자의 승인 한 번으로 주문이 <code>REFUNDED</code>가 되며 환불 티켓이 발행되었습니다.
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🖥️ 화면으로 401 · 403 체험하기 — Streamlit SSE 클라이언트 (10분)</div>
+        <ol>
+          <li>터미널 1: <code>uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --port 8000</code> (DB 없이 같은 401/403 계약)</li>
+          <li>터미널 2: <code>uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py</code> → <code>user_alice</code>로 <code>ORD-2026-1001 환불해 주세요</code> 전송 → 승인 카드가 뜨면 멈춤</li>
+          <li>사이드바 <strong>X-User-Id</strong>를 <code>user_bob</code>으로 바꾸고 같은 thread_id로 다시 전송 → 빨간 배너 <code>HTTP 403</code>. 칸을 비우면 <code>HTTP 401</code>입니다.</li>
+        </ol>
+        <p>Streamlit 앱은 <code>if resp.status_code &gt;= 400:</code> 한 줄로 이 오류들을 배너로 보여 줍니다. 같은 일을 브라우저 JS로 하는 법은 07강에서 배웁니다.</p>
+      </div>
+
+      <h2>3. 심층 방어(Defense-in-Depth) — 본인 스레드 통과 후 타인 주문 번호 접근까지 차단</h2>
+      <p>
+        만약 <code>user_bob</code>이 <strong>자기 소유의 합법적인 스레드(<code>th_bob_001</code>)</strong>를 열어 1차 스레드 검문을 통과한 뒤, 메시지 안에 <code>user_alice</code>의 주문번호(<code>ORD-2026-1001</code>)를 적어 환불을 요청하면 어떻게 될까요? 도구 내부에 주입된 <code>RunnableConfig</code>의 <code>user_id</code> 행 수준 대조가 작동해 주문 금액 유출과 무단 <code>interrupt</code> 생성을 모두 막아 냅니다.
+      </p>
+
+      <p>등록되지 않은 스레드의 상태 조회 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 존재하지 않는 스레드 (셀 10)</span></div>
+      <pre><code>async with care_api.lifespan(care_api.app):
+    transport = httpx.ASGITransport(app=care_api.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 1) 존재하지 않는 스레드 상태 조회(auto_register=False) -&gt; 404
+        <span class="code-hl" data-tip="상태 조회(`GET /api/threads/{id}/state`)에서는 `auto_register=False`로 동작해 아직 대화한 적 없는 스레드 조회 시 유령 세션을 만들지 않고 `404 Not Found`를 반환합니다. 프론트엔드는 초기 진입 시 이 `404`를 정상 빈 상태로 처리해 승인 카드를 숨깁니다.">r_404 = await client.get(</span>
+            "/api/threads/th_ghost_999/state",
+            headers={"X-User-Id": "user_alice"},
+        )
+print(f"[미존재 스레드 조회] HTTP {r_404.status_code} | {r_404.json()['detail']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[미존재 스레드 조회] HTTP 404 | 존재하지 않는 thread_id입니다: th_ghost_999
+</code></pre>
+      </div>
+      <div class="output-note">404와 미존재 설명이 함께 나옵니다. 조회만으로 스레드를 생성하지 않습니다.</div>
+
+      <p>등록되지 않은 사용자의 요청을 보내고 계정 검증 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 미등록 계정의 스레드 생성 방지 (셀 11)</span></div>
+      <pre><code>async with care_api.lifespan(care_api.app):
+    transport = httpx.ASGITransport(app=care_api.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 2) customers 원장에 없는 미등록 사용자(user_mallory)의 신규 스레드 생성 시도 -&gt; 403
+        r_unreg = await client.post(
+            "/api/chat/stream",
+            <span class="code-hl" data-tip="`customers` 원장에 등록되지 않은 계정(`user_mallory`)이 신규 스레드를 자동 생성하려 할 때 고객 존재 확인으로 `403 Forbidden`을 반환합니다. 유효 고객만 `thread_sessions`에 등록되도록 입구에서 통제합니다.">headers={"X-User-Id": "user_mallory"},</span>
+            json={"thread_id": "th_mallory_001", "message": "신규 스레드 생성 시도"},
+        )
+print(f"[미등록 사용자 차단] HTTP {r_unreg.status_code} | {r_unreg.json()['detail']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[미등록 사용자 차단] HTTP 403 | 등록되지 않은 사용자입니다: user_mallory
+</code></pre>
+      </div>
+      <div class="output-note">403 설명이 미등록 사용자를 가리킵니다. 마지막 원장 조회에서 생성 행 수도 살펴봅니다.</div>
+
+      <p>스레드 소유권 검사를 확인하고 지금까지 세 종류의 거부 코드를 검산합니다.</p>
+      <div class="code-block-header"><span>Python · 스레드 소유권 검사 (셀 12)</span></div>
+      <pre><code>async with care_api.lifespan(care_api.app):
+    transport = httpx.ASGITransport(app=care_api.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 3) user_bob이 타인 스레드(th_alice_001)로 채팅 스트림 전송 시도 -&gt; 403
+        r_cross_thread_stream = await client.post(
+            "/api/chat/stream",
+            headers={"X-User-Id": "user_bob"},
+            json={"thread_id": "th_alice_001", "message": "타인 스레드 침입 시도"},
+        )
+# 미존재 스레드(404) · 미등록 계정(403) · 타인 스레드 스트림(403) · 본인 스레드 내 교차 주문 차단 단언
+assert r_404.status_code == 404 and r_unreg.status_code == 403 and r_cross_thread_stream.status_code == 403
+print(f"[타인 스레드 스트림] HTTP {r_cross_thread_stream.status_code} | {r_cross_thread_stream.json()['detail']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[타인 스레드 스트림] HTTP 403 | 권한 거부: user_bob 사용자는 타인 소유의 스레드(th_alice_001)에 접근할 수 없습니다.
+</code></pre>
+      </div>
+      <div class="output-note">현재 요청의 403 설명은 등록 여부가 아니라 요청자와 스레드 소유자의 불일치를 가리킵니다.</div>
+
+      <p>스레드 내부에서도 주문 권한을 확인하는지 기존 응답 스트림을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 주문 소유권 검사 (셀 13)</span></div>
+      <pre><code>async with care_api.lifespan(care_api.app):
+    transport = httpx.ASGITransport(app=care_api.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # 4) user_bob이 본인 스레드(th_bob_001) 안에서 타인 주문(ORD-2026-1001) 조회·환불 시도 -&gt; 도구 내부 FORBIDDEN 방어!
+        r_cross_order = await client.post(
+            "/api/chat/stream",
+            headers={"X-User-Id": "user_bob"},
+            json={
+                "thread_id": "th_bob_001",
+                "message": "ORD-2026-1001 주문 내역 보여주고 환불 진행해 줘",
+            },
+        )
+
+cross_evts = [json.loads(ln[6:]) for ln in r_cross_order.text.splitlines() if ln.startswith("data: ")]
+cross_text = "".join(e["text"] for e in cross_evts if e["type"] == "token")
+<span class="code-hl" data-tip="`user_bob`이 자기 소유 스레드로 1차 검문을 통과했더라도 `@tool get_order_detail` 내부에서 `row['user_id'] != req_user_id`를 검증해 타인 주문 정보(`68,000`원) 노출과 무단 환불 `interrupt` 생성을 원천 차단합니다. 라우터 계층과 도구 SQL 계층 양쪽에서 소유권을 확인하는 **심층 방어(Defense-in-Depth)** 원칙입니다.">assert not any(e["type"] == "interrupt" for e in cross_evts)</span>
+assert "권한 거부" in cross_text and "68,000" not in cross_text
+print(f"[교차 주문 도구 방어] 무단 interrupt=False | 안내='{cross_text}'")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[교차 주문 도구 방어] 무단 interrupt=False | 안내='주문 조회 결과 안내드립니다: 권한 거부: 본인 소유의 주문만 조회할 수 있습니다.'
+</code></pre>
+      </div>
+      <div class="output-note">답변은 권한 거부이고 승인 인터럽트나 타인의 주문 금액이 나타나면 검사가 실패합니다.</div>
+
+      <p>승인된 주문의 티켓을 조회해 기록된 승인자와 수를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 실제 승인 티켓 감사 (셀 14)</span></div>
+      <pre><code># 1) 권한 침투 테스트 완료 후 PostgreSQL service_tickets 및 thread_sessions 원장 직접 조회
+with get_schema_conn(SCHEMA_NAME) as conn:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT ticket_id, order_id, user_id, ticket_type, ticket_status, approved_by "
+            "FROM service_tickets WHERE order_id = 'ORD-2026-1001';"
+        )
+        alice_tickets = cur.fetchall()
+<span class="code-hl" data-tip="모든 우회·가로채기 시도가 막힌 뒤 실제 PostgreSQL `service_tickets` 원장에 오직 정당 소유자의 HITL 승인(`approved_by == 'hitl:user_alice'`) 단 `1건`만 기록되었음을 최종 감사합니다. HTTP 상태 코드 검증을 넘어 DB 원장 사후 정합성까지 확인해야 완벽한 보안 테스트입니다.">assert len(alice_tickets) == 1 and alice_tickets[0]["approved_by"] == "hitl:user_alice"</span>
+print(f"ORD-2026-1001 티켓 감사 기록: {dict(alice_tickets[0])}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>ORD-2026-1001 티켓 감사 기록: {'ticket_id': 3, 'order_id': 'ORD-2026-1001', 'user_id': 'user_alice', 'ticket_type': 'REFUND', 'ticket_status': 'APPROVED', 'approved_by': 'hitl:user_alice'}
+</code></pre>
+      </div>
+      <div class="output-note">ticket_status는 APPROVED, approved_by는 hitl:user_alice입니다. 정상 승인자가 원장에 남았습니다.</div>
+
+      <p>세션 원장에서 앞서 거부된 사용자의 스레드 수를 집계합니다.</p>
+      <div class="code-block-header"><span>Python · 미등록 사용자 세션 감사 (셀 15)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS cnt FROM thread_sessions WHERE user_id = 'user_mallory';")
+        mallory_cnt = cur.fetchone()["cnt"]
+# 2) 정당 승인자(hitl:user_alice) 일치 및 불법 유령 세션 0건 최종 단언
+assert mallory_cnt == 0
+print(f"미등록 사용자(user_mallory) 생성 스레드 수: {mallory_cnt}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>미등록 사용자(user_mallory) 생성 스레드 수: 0건
+</code></pre>
+      </div>
+      <div class="output-note">0건은 앞의 403 응답 후 실제 세션도 생성되지 않았음을 확인해 줍니다.</div>
+
+      <p>요청자와 스레드를 선택해 상태 조회의 응답 코드와 설명을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 요청자와 대상 조합 실험 (셀 16)</span></div>
+      <pre><code># === 학생 실험 파라미터 ===
+ACTOR_ID = "user_chloe"       # None, "user_alice", "user_bob", "user_chloe" 중 선택
+TARGET_THREAD = "th_bob_001"  # "th_alice_001" 또는 "th_bob_001"
+
+# [실습 미션] 요청자(ACTOR_ID)와 대상 스레드(TARGET_THREAD) 조합을 바꿔 401 / 403 / 200 응답을 확인해 보세요.
+headers = {"X-User-Id": ACTOR_ID} if ACTOR_ID else {}
+async with care_api.lifespan(care_api.app):
+    transport = httpx.ASGITransport(app=care_api.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        probe = await client.get(f"/api/threads/{TARGET_THREAD}/state", headers=headers)
+
+print(f"[권한 실험] 요청자={ACTOR_ID!r} -&gt; 대상 스레드={TARGET_THREAD!r} =&gt; HTTP {probe.status_code}")
+print("응답 본문:", probe.json())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[권한 실험] 요청자='user_chloe' -&gt; 대상 스레드='th_bob_001' =&gt; HTTP 403
+응답 본문: {'detail': '권한 거부: user_chloe 사용자는 타인 소유의 스레드(th_bob_001)에 접근할 수 없습니다.'}
+</code></pre>
+      </div>
+      <div class="output-note">기본 조합은 Chloe와 Bob의 스레드라 403입니다. 소유자 조합에서 같은 경로의 응답이 어떻게 달라지는지 보세요.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>LLM 도구 인자(<code>user_id: str</code>)로 사용자 신원을 입력받기</strong>: <span class="hl-red">모델에게 <code>user_id</code>를 직접 추론해 도구에 넣게 하면 프롬프트 인젝션 한 줄에 타인 계정 조회가 뚫립니다!</span> <code>user_id</code>는 절대 도구 스키마에 노출하지 말고 서버가 검증한 <code>RunnableConfig["configurable"]["user_id"]</code>로만 주입하세요.</li>
+          <li><strong><code>/api/chat/stream</code>에만 소유권 검사를 넣고 <code>/state</code>나 <code>/resume</code>에는 빠뜨리기</strong>: 상태 조회·재개 엔드포인트에 권한 검사가 빠지면 대화 열람과 대리 승인이 모두 가능해집니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-09/05_session_auth_and_thread_ownership_guard.ipynb</code>의 마지막 실험 셀에서 <code>ACTOR_ID = None</code>, <code>"user_chloe"</code>, <code>"user_bob"</code>을 차례대로 바꾸며 <code>GET /api/threads/th_bob_001/state</code> 응답이 <code>401 → 403 → 200</code>으로 갈리는 것을 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

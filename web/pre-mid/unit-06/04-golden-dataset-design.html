@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04. 골든 데이터셋 설계와 dev / holdout 분리 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-06/04-golden-dataset-design.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 06 · 41일차</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">notebooks/unit-06/04_golden_dataset_design.ipynb</span>
+      </div>
+
+      <h1>04. 골든 데이터셋 설계와 <code>dev</code> / <code>holdout</code> 층화 분리</h1>
+      <p class="lesson-lead">
+        자동 평가의 품질은 <strong>"무엇을 정답 기준으로 정의해 두었는가(Golden Dataset)"</strong>에서 결정됩니다.
+        이번 강의에서는 <code>rag_golden_dataset.json</code>(12문항)의 7대 구조화 검증 필드를 해부하고,
+        <mark class="hl-yellow"><code>dev</code>(8문항)와 <code>holdout</code>(4문항) 층화 분리 원칙</mark> 및 <span class="hl-blue">멱등 동기화(<code>ensure_langsmith_dataset</code>) · <code>SHA-256</code> 스냅샷 고정</span>을 실습합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 필수 평가 용어 3가지 (<code>층화 추출</code> · <code>멱등성</code> · <code>스냅샷 해시</code>)</div>
+        <ul>
+          <li><strong>개발용 문항(<code>dev</code>)과 최종 승인용 분리 평가셋(<code>holdout</code>)의 층화 분할</strong>: 두 분할 모두 P100과 B200의 비율이 3:1이고, 응답 가능 문항과 보류 문항의 비율도 3:1입니다. 프롬프트·검색 튜닝 과정에서는 <code>dev</code> 8문항만 확인하며 고치고, <code>holdout</code> 4문항(<code>Q09~Q12</code>)은 열어 보거나 맞추지 않은 채 최종 승인 단계에서만 사용합니다. 본 실습 저장소에는 재현성을 위해 공개 수록되어 있으나 실무 운영에서는 접근 권한을 분리해 비공개로 보관하며, 이미 정답을 참고해 튜닝했다면 일반화 성능은 별도의 미공개 문항으로 확인해야 합니다.</li>
+          <li><strong>멱등성(Idempotency)</strong>: 엘리베이터 열림 버튼을 1번 누르든 10번 누르든 문이 열리는 결과는 똑같이 하나이듯, 동기화 함수를 여러 번 재실행해도 중복 문항이 쌓이지 않고 항상 동일한 데이터셋 상태를 보장하는 성질입니다.</li>
+          <li><strong>스냅샷 지문(<code>snapshot_hash</code>, <code>SHA-256</code>)</strong>: 전체 문항과 정답 기준을 글자 단위로 요약한 10자리 지문입니다. 누군가 정답 키워드 한 글자만 수정해도 해시값이 즉시 바뀌어 시험지 변경 여부를 1초 만에 잡아냅니다.</li>
+        </ul>
+      </div>
+
+      <h2>1. 골든 데이터셋 7대 검증 필드와 <code>dev / holdout</code> 층화 분할 확인</h2>
+      <p>
+        RAG에서는 답변 표현이 매번 조금씩 달라지므로 단순 모범답안 문장 대신 <strong><code>target_model</code> · <code>target_version</code> · <code>expected_source</code> · <code>expected_pages</code> · <code>must_include</code> · <code>must_not_include</code> · <code>should_abstain</code></strong> 7개 구조화 필드로 채점 기준을 정의합니다.
+      </p>
+
+      <p>
+        먼저 해시 계산용 <code>hashlib</code>, 표 집계용 <code>pandas</code>, 그리고 LangSmith 세션 및 오프라인 단위 검증 유틸리티를 초기화합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 과정 공통 설정 및 LangSmith 데이터셋 동기화 유틸리티 준비 (셀 1)</span></div>
+      <pre data-cell="7e3ece3c"><code>from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import hashlib
+import json
+import pandas as pd
+
+from langchain_lecture.eval_utils import (
+    configure_langsmith_session,
+    run_dataset_sync_unit_tests,
+)
+
+PROJECT_NAME = "hk-toss-unit06-rag-llmops"
+ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)</code></pre>
+
+      <p>
+        위 셀을 실행해 세션을 준비했다면, Git으로 버전 관리되는 골든 데이터셋과 Unit 03 기준선 매니페스트를 읽어 <code>dev</code>(8문항)와 <code>holdout</code>(4문항)으로 분리합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 골든 데이터셋(12문항) 및 기준선 Manifest 로드 · 분할 (셀 2)</span></div>
+      <pre data-cell="7e3ece3e"><code>DATA_DIR = get_data_dir()
+golden_path = DATA_DIR / "eval" / "rag_golden_dataset.json"
+manifest_path = DATA_DIR / "eval" / "unit03_baseline_manifest.json"
+
+# 1) Git으로 버전 관리되는 로컬 원본(Single Source of Truth) 프레시마켓 골든 데이터셋 JSON을 로드합니다
+<span class="code-hl" data-tip="LangSmith 웹 UI에서 수작업으로만 시험지를 편집하지 않고 **Git 저장소의 `rag_golden_dataset.json`을 단일 진실 공급원(SSOT)으로 읽어 오는 로드 구문**입니다. 시험지 변경도 코드와 함께 PR 리뷰를 거쳐야 누가 언제 채점 기준을 바꿨는지 이력이 투명하게 보존됩니다.">golden_items = json.loads(golden_path.read_text(encoding="utf-8"))</span>
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+# 2) 프롬프트 튜닝용 dev(8문항)와 최종 확인용 holdout(4문항)을 구분합니다
+<span class="code-hl" data-tip="`split == &#x27;dev&#x27;` 조건으로 **평소 프롬프트·파라미터 개선 실험에 반복 사용할 개발용 8문항만 분리 추출하는 필터링 줄**입니다. 나머지 `holdout` 4문항은 프롬프트·검색 튜닝 과정에서 열어 보거나 맞추지 않고 최종 승인 단계에서만 사용하는 분리 평가셋이므로, 개발 단계부터 여기에 맞춰 고치면 평가 과적합(데이터 누수)이 발생해 일반화 성능을 확인하기 어렵습니다.">dev_items = [x for x in golden_items if x["split"] == "dev"]</span>
+holdout_items = [x for x in golden_items if x["split"] == "holdout"]
+
+print(f"골든 데이터셋 경로 : {golden_path}")
+print(f"전체 문항 수       : {len(golden_items)}개 (dev={len(dev_items)}, holdout={len(holdout_items)})")
+print(f"기준선 색인 버전   : {manifest['index_version']} (청크 {manifest['chunk_count']}개)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="7e3ece3e"><code>골든 데이터셋 경로 : /Users/mhso/working/lecture/langchain-lecture/data/eval/rag_golden_dataset.json
+전체 문항 수       : 12개 (dev=8, holdout=4)
+기준선 색인 버전   : unit03_guides_v1_sz420_ov90 (청크 13개)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 전체 <code>12개</code> 문항이 <code>dev=8</code>(평소 개발·통제 실험용)과 <code>holdout=4</code>(10강 최종 게이트 확인용)로 정확히 나뉘었으며, Unit 03 기준선 색인(<code>unit03_guides_v1_sz420_ov90</code>, 청크 <code>13개</code>) 정보가 함께 로드되었습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 전체 문항을 DataFrame으로 구성하되, 프롬프트·검색 튜닝 과정에서 열어 보거나 맞추지 않도록 분리해 둔 <code>holdout</code>(Q09~Q12) 문항 상세는 출력하지 않고 <code>dev</code> 8문항(<code>Q01~Q08</code>)의 목표 등급·판본·기대 쪽수·필수어만 화면에 표시합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 개발·튜닝 전용 dev 8문항(Q01~Q08) 채점 기준 표 확인 (셀 3)</span></div>
+      <pre data-cell="fbc45cd8"><code># 12문항을 DataFrame으로 변환하되, 화면에는 개발·튜닝용 dev 분할(Q01~Q08)의 채점 기준만 표시합니다
+golden_df = pd.DataFrame(
+    [
+        {
+            "id": x["id"],
+            "split": x["split"],
+            "model": x["target_model"],
+            "ver": x["target_version"],
+            "pages": x["expected_pages"],
+            "abstain": x["should_abstain"],
+            "must_include": ", ".join(x["must_include"]),
+        }
+        for x in golden_items
+    ]
+)
+print("=== [dev 문항별 채점 기준] ===")
+print(golden_df.loc[golden_df["split"] == "dev"].to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · dev 8문항 채점 기준 표)</span></div>
+        <pre class="nb-output-pre" data-cell="fbc45cd8"><code>=== [dev 문항별 채점 기준] ===
+ id split model  ver  pages  abstain        must_include
+Q01   dev  P100 v2.0    [1]    False                 14일
+Q02   dev  P100 v1.0    [1]    False           7일, 초기 불량
+Q03   dev  P100 v2.0 [2, 3]    False              해동, 제외
+Q04   dev  P100 v2.0 [1, 2]    False             보냉백, 1년
+Q05   dev  P100 v2.0    [2]    False             30일, 회수
+Q06   dev  B200 v2.0    [1]    False        30,000원, 3개월
+Q07   dev  P100 v2.0     []     True 확인할 수 없, 보류, 제공된 문서
+Q08   dev  B200 v2.0     []     True 확인할 수 없, 보류, 제공된 문서
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>dev</code> 8문항 안에도 단원 핵심 난점들이 고루 배치되어 있습니다: 구약관 <code>v1.0</code>을 묻는 <code>Q02</code>, 다중 페이지(<code>[2, 3]</code>, <code>[1, 2]</code>) 결합이 필요한 <code>Q03·Q04</code>, 일반택배 <code>B200</code> 기준을 묻는 <code>Q06</code>, 그리고 기대 쪽수가 빈 리스트(<code>[]</code>)인 보류 문항 <code>Q07·Q08</code>의 구조 차이를 눈여겨보세요.
+      </div>
+
+      <p>
+        이어서 <code>holdout</code> 개별 문항 내용은 열람하지 않은 채, <code>groupby(&quot;split&quot;)</code> 집계만으로 두 분할의 응답 가능·보류 비율과 <code>P100</code>·<code>B200</code> 등급 비율이 균형 있게 나뉘었는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · dev / holdout 두 분할의 층화 추출(Stratified Split) 비율 집계 (셀 4)</span></div>
+      <pre data-cell="fbc45cda"><code># dev와 holdout 양쪽에 응답 가능 문항·보류 문항·배송 등급(P100/B200)이 고르게 층화 배분되었는지 집계합니다
+<span class="code-hl" data-tip="`groupby(&#x27;split&#x27;).agg(...)`로 **`dev`와 `holdout` 양쪽 분할에 응답 가능 문항과 보류(`should_abstain=True`) 문항, `P100`과 `B200` 배송 등급이 편중 없이 층화 분할(Stratified Split)되었는지 확인하는 집계식**입니다. 무작위로 나누다 보류 문항이 한쪽에만 몰리면 분할 간 점수 비교가 왜곡됩니다.">split_summary = (</span>
+    golden_df.groupby("split")
+    .agg(
+        total=("id", "count"),
+        answerable=("abstain", lambda s: int((~s).sum())),
+        abstain_only=("abstain", lambda s: int(s.sum())),
+        p100=("model", lambda s: int((s == "P100").sum())),
+        b200=("model", lambda s: int((s == "B200").sum())),
+    )
+    .reset_index()
+)
+print("=== [dev / holdout 층화 분할 비율] ===")
+print(split_summary.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · 두 분할의 층화 집계표)</span></div>
+        <pre class="nb-output-pre" data-cell="fbc45cda"><code>=== [dev / holdout 층화 분할 비율] ===
+  split  total  answerable  abstain_only  p100  b200
+    dev      8           6             2     6     2
+holdout      4           3             1     3     1
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>dev</code>(<code>total=8</code>: 응답 가능 <code>6</code> : 보류 <code>2</code>, <code>P100 6 : B200 2</code>)와 <code>holdout</code>(<code>total=4</code>: 응답 가능 <code>3</code> : 보류 <code>1</code>, <code>P100 3 : B200 1</code>) 모두 정확히 <strong>3 : 1</strong>의 동일한 층화 비율로 설계되었음을 확인하세요.
+      </div>
+
+      <p>
+        이번 셀에서는 12문항 전체에 대해 스키마 불변식(보류 문항은 출처 <code>None</code>·빈 쪽수, 응답 문항은 양수 쪽수 필수)과 기준선 매니페스트 일치 여부를 <code>assert</code>로 교차 검증하고, <code>holdout</code>은 통과 건수(<code>4/4</code>)만 요약합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 기준선 Manifest(unit03_guides_v1_sz420_ov90)와 12/12 정합성 교차 검증 (셀 5)</span></div>
+      <pre data-cell="50185011"><code># Unit 03 기준선 색인 매니페스트와 골든 데이터셋의 출처·쪽수·보류 기준이 12문항 모두 어긋남 없는지 교차 검증합니다
+manifest_by_id = {q["id"]: q for q in manifest["questions_snapshot"]}
+golden_ids = {item["id"] for item in golden_items}
+assert len(golden_ids) == len(golden_items) == len(manifest["questions_snapshot"])
+assert golden_ids == set(manifest_by_id), "Manifest와 골든 데이터셋의 문항 ID가 다릅니다."
+
+dev_rows = []
+holdout_checked = 0
+for item in golden_items:
+    m_item = manifest_by_id[item["id"]]
+    pages, abstain = item["expected_pages"], item["should_abstain"]
+    assert isinstance(pages, list) and isinstance(abstain, bool)
+    assert all(type(p) is int and p &gt; 0 for p in pages)
+    if abstain:
+        assert item["expected_source"] is None and not pages
+    else:
+        assert item["expected_source"] and pages
+    fields = ("expected_source", "expected_pages", "should_abstain")
+    <span class="code-hl" data-tip="각 문항의 기대 출처, 기대 쪽수, 보류 여부를 기준선과 대조합니다. holdout은 검사를 통과한 건수만 출력합니다.">assert all(item[key] == m_item[key] for key in fields), "Manifest와 채점 기준이 다릅니다."</span>
+    if item["split"] == "holdout":
+        holdout_checked += 1
+    elif item["split"] == "dev":
+        dev_rows.append({
+            "id": item["id"], "expected_pages": pages,
+            "chunk_cnt": len(m_item["expected_chunk_ids"]), "manifest_sync": "OK",
+        })
+
+print(pd.DataFrame(dev_rows).to_string(index=False))
+print(f"[PASS] holdout {holdout_checked}/{len(holdout_items)}건: 출처·쪽수·보류 스키마 및 Manifest 일치")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="50185011"><code> id expected_pages  chunk_cnt manifest_sync
+Q01            [1]          2            OK
+Q02            [1]          2            OK
+Q03         [2, 3]          2            OK
+Q04         [1, 2]          4            OK
+Q05            [2]          1            OK
+Q06            [1]          2            OK
+Q07             []          0            OK
+Q08             []          0            OK
+[PASS] holdout 4/4건: 출처·쪽수·보류 스키마 및 Manifest 일치
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기 (문항 상세와 검사 결과를 구분해 읽으세요):</strong> 위 표의 여덟 행은 튜닝 시 참고할 <code>dev</code> 문항별 기대 쪽수와 매칭 청크 수(<code>Q04</code>는 1·2쪽 총 <code>4</code>청크, 보류 문항 <code>Q07·Q08</code>은 <code>0</code>청크)입니다. 마지막 줄의 <code>[PASS] holdout 4/4건</code>은 문항별 정답 내용을 화면에 출력하지 않고도 분리 평가셋 <code>holdout</code> 네 문항의 출처·쪽수·보류 스키마가 기준선과 100% 일치함을 보증합니다.
+      </div>
+
+      <h2>2. 멱등적 데이터셋 동기화(<code>ensure_langsmith_dataset</code>)와 <code>pinned_examples</code> 고정</h2>
+      <p>
+        네트워크 끊김으로 인한 부분 누락, 재실행 시 중복 누적, 원본 기준 수정 미반영을 한꺼번에 해결하는 멱등 동기화 함수를 4단계로 나누어 정의하고, <code>run_dataset_sync_unit_tests(dev_items)</code>로 사전 검증한 뒤 실제 LangSmith 서버에 등록합니다.
+      </p>
+
+      <p>
+        먼저 골든 문항 1개를 LangSmith가 요구하는 <code>inputs</code>(문항 ID와 질문)와 <code>outputs</code>(7개 구조화 채점 기준) 튜플로 분리하는 변환 함수를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · ① 문항 → LangSmith Example 페이로드 변환 함수 build_example_payload 정의 (셀 6)</span></div>
+      <pre data-cell="b27a1a4e"><code># ① 문항 1개를 LangSmith Example 형식(inputs=질문, outputs=채점 기준)으로 바꾸는 페이로드 함수
+DEV_DATASET_NAME = "hk-toss-u06-rag-golden-dev"
+HOLDOUT_DATASET_NAME = "hk-toss-u06-rag-golden-holdout"
+
+
+def build_example_payload(item: dict) -&gt; tuple[dict, dict]:
+    inputs = {"id": item["id"], "question": item["question"]}
+    outputs = {
+        "target_model": item["target_model"],
+        "target_version": item["target_version"],
+        "expected_source": item["expected_source"],
+        "expected_pages": item["expected_pages"],
+        "must_include": item["must_include"],
+        "must_not_include": item["must_not_include"],
+        "should_abstain": item["should_abstain"],
+    }
+    return inputs, outputs</code></pre>
+
+      <p>
+        위 셀에서 페이로드 형식을 정했다면, 네트워크 호출 없이 기존 서버 예제와 로컬 문항을 대조해 정리 대상(<code>extras</code>)을 가려내는 계획 함수와 10자리 <code>SHA-256</code> 스냅샷 지문 함수를 작성합니다.
+      </p>
+      <div class="code-block-header"><span>Python · ② 순수 동기화 계획 함수 plan_dataset_sync 및 스냅샷 해시 함수 정의 (셀 7)</span></div>
+      <pre data-cell="6dc9fa17"><code># ② (API 0회) 서버에 이미 있는 예제와 기대 문항을 비교해 '정리할 것(extras)'과 'ID별 기존 예제(by_id)'만 계획합니다
+def plan_dataset_sync(existing_examples: list, items: list[dict]) -&gt; tuple[dict, list]:
+    expected_ids = {x["id"] for x in items}
+    by_id, extras = {}, []
+    for ex in existing_examples:
+        eid = (ex.inputs or {}).get("id")
+        if eid in by_id or eid not in expected_ids:  # 중복 등록분이거나 더 이상 없는 문항 → 정리 대상
+            extras.append(ex)
+        else:
+            by_id[eid] = ex
+    return by_id, extras
+
+
+# 문항 지문(snapshot hash): 채점 기준이 한 글자라도 바뀌면 값이 달라져 실험 메타데이터로 박제할 수 있습니다
+def dataset_snapshot_hash(items: list[dict]) -&gt; str:
+    blob = json.dumps([build_example_payload(x) for x in items], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:10]</code></pre>
+
+      <p>
+        이어서 데이터셋이 이미 존재하면 삭제·신규 추가·변경 갱신만 선별 반영하고, 없을 때만 새로 생성하여 몇 번을 재실행해도 중복 문항이 쌓이지 않는 멱등 동기화 함수를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · ③ 멱등 동기화 본체 ensure_langsmith_dataset 정의 (셀 8)</span></div>
+      <pre data-cell="6fde7392"><code># ③ 멱등(Idempotent) 동기화: 몇 번을 다시 실행해도 문항이 2배·3배로 중복 등록되지 않습니다
+def ensure_langsmith_dataset(client, name: str, description: str, items: list[dict], expected_count: int | None = None):
+    """중복 방지 + 변경 문항 update + 누락/중복 정리 + 정확한 개수 assert까지 수행하는 동기화 함수."""
+    if expected_count is not None:
+        assert len(items) == expected_count, f"기대 문항 수({expected_count}) != 입력({len(items)})"
+    assert len({x["id"] for x in items}) == len(items), "입력 문항 ID에 중복이 있습니다."
+    if client.has_dataset(dataset_name=name):
+        ds = client.read_dataset(dataset_name=name)
+        by_id, extras = plan_dataset_sync(list(client.list_examples(dataset_id=ds.id)), items)
+        for ex in extras:
+            client.delete_example(ex.id)
+        added = updated = 0
+        for item in items:
+            inp, out = build_example_payload(item)
+            ex = by_id.get(item["id"])
+            if ex is None:
+                client.create_example(inputs=inp, outputs=out, dataset_id=ds.id)
+                added += 1
+            elif (ex.inputs != inp) or (ex.outputs != out):
+                client.update_example(ex.id, inputs=inp, outputs=out)
+                updated += 1
+        status = f"추가 {added}건, 갱신 {updated}건, 정리 {len(extras)}건"
+    else:
+        ds = client.create_dataset(dataset_name=name, description=description)
+        payloads = [build_example_payload(x) for x in items]
+        client.create_examples(inputs=[p[0] for p in payloads], outputs=[p[1] for p in payloads], dataset_id=ds.id)
+        status = f"신규 {len(items)}건 등록"
+    return verify_dataset(client, ds, name, items, status)</code></pre>
+
+      <p>
+        동기화 파이프라인의 마지막 조각으로, 서버에 저장된 문항 개수와 ID 집합이 기대치와 정확히 일치하는지 다시 읽어 단언(<code>assert</code>)하고 스냅샷 해시를 돌려주는 검증 함수를 등록합니다.
+      </p>
+      <div class="code-block-header"><span>Python · ④ 동기화 후 서버 문항 수·ID 일치 검증 함수 verify_dataset 정의 (셀 9)</span></div>
+      <pre data-cell="0aafc812"><code># ④ 동기화 직후 서버 쪽 개수·ID가 기대와 똑같은지 검증하고 지문(hash)을 돌려줍니다
+def verify_dataset(client, ds, name: str, items: list[dict], status: str):
+    synced = list(client.list_examples(dataset_id=ds.id))
+    synced_ids = {ex.inputs.get("id") for ex in synced}
+    assert len(synced) == len(items), f"동기화 후 개수 불일치: {len(synced)} != {len(items)}"
+    assert synced_ids == {x["id"] for x in items}, f"동기화 후 ID 불일치: {synced_ids}"
+    snapshot_hash = dataset_snapshot_hash(items)
+    print(f"[데이터셋 동기화] '{name}' ({len(synced)}문항 검증 완료 | hash={snapshot_hash} | {status})")
+    return ds, snapshot_hash</code></pre>
+
+      <p>
+        위 4개 셀(셀 6~9)의 동기화 로직을 실제 원격 LangSmith 서버에 실행하기 전에, 인메모리 모의 클라이언트로 초기 등록·재실행 중복 방지·누락 복구·내용 수정 해시 갱신 시나리오를 먼저 단위 테스트합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 오프라인 멱등 동기화 3종 시나리오 단위 검증 실행 (셀 10)</span></div>
+      <pre data-cell="3ae67374"><code># 네트워크 호출 없이 모의 클라이언트로 중복 삭제·누락 복구·내용 수정 3대 멱등 시나리오를 단위 검증합니다
+<span class="code-hl" data-tip="실제 원격 LangSmith 데이터를 건드리기 전에 **`run_dataset_sync_unit_tests()` 인메모리 모의 클라이언트로 중복 제거·누락 복구·부분 수정 3가지 동기화 케이스를 검증하는 단위 테스트 호출**입니다. 데이터셋 관리 유틸리티에 버그가 있으면 시험지 자체가 훼손되므로 오프라인 단위 검증을 먼저 거칩니다.">run_dataset_sync_unit_tests(dev_items)</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="3ae67374"><code>[데이터셋 동기화] 'mock-dev' (3문항 검증 완료 | hash=89850ee830 | 신규 3건 등록)
+[데이터셋 동기화] 'mock-dev' (3문항 검증 완료 | hash=89850ee830 | 추가 0건, 갱신 0건, 정리 0건)
+[데이터셋 동기화] 'mock-dev' (3문항 검증 완료 | hash=89850ee830 | 추가 1건, 갱신 0건, 정리 1건)
+[데이터셋 동기화] 'mock-dev' (3문항 검증 완료 | hash=61aea97963 | 추가 0건, 갱신 1건, 정리 0건)
+[PASS] 멱등 동기화 3종 검증 완료 (중복 생성 0건 · 누락 복구 · 기준 변경 해시 갱신)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 처음 3줄(신규 등록 → 그대로 재실행 → 중복 정리+누락 복구)에서는 문항 내용이 같아 <code>hash=89850ee830</code>이 그대로 유지되었고, 네 번째 줄에서 채점 기준 1건을 수정하자마자 지문이 <code>hash=61aea97963</code>으로 즉시 바뀐 점을 주목하세요.
+      </div>
+
+      <p>
+        오프라인 검증을 통과했으므로, 이제 실제 LangSmith 프로젝트에 <code>hk-toss-u06-rag-golden-dev</code>(8문항)와 <code>hk-toss-u06-rag-golden-holdout</code>(4문항)을 별도 데이터셋으로 분리 등록합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 실제 LangSmith 서버에 dev(8문항) · holdout(4문항) 데이터셋 멱등 동기화 (셀 11)</span></div>
+      <pre data-cell="7e243b3a"><code># 1) 실제 LangSmith 서버에 dev(8문항)와 holdout(4문항) 데이터셋을 각각 멱등 동기화합니다
+<span class="code-hl" data-tip="`expected_count=8` 단언과 함께 **`hk-toss-u06-rag-golden-dev` 원격 데이터셋을 로컬 프레시마켓 JSON과 100% 일치시키고 스냅샷 해시(`DEV_DS_HASH`)를 확정하는 호출**입니다. `holdout`과 별개 데이터셋 이름으로 분리 등록해 개발 중 실수로 `holdout` 전체가 실행되는 사고를 예방합니다.">dev_ds, DEV_DS_HASH = ensure_langsmith_dataset(</span>
+    ls_client,
+    DEV_DATASET_NAME,
+    "Unit 06 프레시마켓 RAG 평가셋 (Dev 8문항: 개발·오류 분석 및 통제 실험용)",
+    dev_items,
+    expected_count=8,
+)
+holdout_ds, HOLDOUT_DS_HASH = ensure_langsmith_dataset(
+    ls_client,
+    HOLDOUT_DATASET_NAME,
+    "Unit 06 프레시마켓 RAG 평가셋 (Holdout 4문항: 최종 검증 전용, 개발 중 튜닝 금지)",
+    holdout_items,
+    expected_count=4,
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="7e243b3a"><code>[데이터셋 동기화] 'hk-toss-u06-rag-golden-dev' (8문항 검증 완료 | hash=dea8359593 | 추가 0건, 갱신 8건, 정리 0건)
+[데이터셋 동기화] 'hk-toss-u06-rag-golden-holdout' (4문항 검증 완료 | hash=d9633e88dd | 추가 0건, 갱신 4건, 정리 0건)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 원격 서버에 <code>dev</code> 8문항(<code>hash=dea8359593</code>)과 <code>holdout</code> 4문항(<code>hash=d9633e88dd</code>)이 각각 독립된 데이터셋으로 검증·동기화되었습니다. 이 셀을 다시 실행해도 문항이 16개·24개로 늘어나지 않고 항상 <code>8문항 / 4문항</code>이 유지됩니다.
+      </div>
+
+      <p>
+        동기화된 데이터셋에서 <code>Example</code> 객체 목록을 한 번 읽어 ID 순으로 정렬한 불변 리스트(<code>pinned_dev_examples</code>, <code>pinned_holdout_examples</code>)로 고정하고 최종 스냅샷 요약표를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 실험 중 외부 변경을 막는 불변 pinned_examples 스냅샷 고정 및 해시 확인 (셀 12)</span></div>
+      <pre data-cell="7e243b3c"><code># 2) 실험 도중 외부 변경에 흔들리지 않도록 Example ID 순으로 정렬한 불변 리스트로 메모리에 고정합니다
+<span class="code-hl" data-tip="`list_examples()` 결과를 `str(e.id)` 기준으로 고정 정렬해 **세션 동안 변하지 않는 인메모리 시험지 스냅샷(`pinned_dev_examples`)을 확보하는 줄**입니다. `evaluate(data=DEV_DATASET_NAME)`처럼 문자열 이름만 넘기면 실험 사이의 미세한 원격 수정 때문에 공정 비교가 깨질 수 있습니다.">pinned_dev_examples = sorted(ls_client.list_examples(dataset_id=dev_ds.id), key=lambda e: str(e.id))</span>
+pinned_holdout_examples = sorted(ls_client.list_examples(dataset_id=holdout_ds.id), key=lambda e: str(e.id))
+assert len(pinned_dev_examples) == 8 and len(pinned_holdout_examples) == 4
+
+pinned_df = pd.DataFrame(
+    [
+        {"dataset": DEV_DATASET_NAME, "split": "dev", "count": len(pinned_dev_examples), "snapshot_hash": DEV_DS_HASH},
+        {"dataset": HOLDOUT_DATASET_NAME, "split": "holdout", "count": len(pinned_holdout_examples), "snapshot_hash": HOLDOUT_DS_HASH},
+    ]
+)
+print(pinned_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · 데이터셋 스냅샷 해시 고정표)</span></div>
+        <pre class="nb-output-pre" data-cell="7e243b3c"><code>                       dataset   split  count snapshot_hash
+    hk-toss-u06-rag-golden-dev     dev      8    dea8359593
+hk-toss-u06-rag-golden-holdout holdout      4    d9633e88dd
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 이후 07~10강의 모든 <code>evaluate()</code> 실험 메타데이터에는 바로 이 <code>snapshot_hash</code>(<code>dev=dea8359593</code>, <code>holdout=d9633e88dd</code>)가 함께 박제되어, 두 후보 파이프라인이 100% 똑같은 시험지로 공정 비교되었음을 증명합니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>should_abstain=True</code>인데 <code>expected_source</code>를 채워 넣기</div>
+        <p>
+          <span class="hl-red">문서에 근거가 없어 보류해야 하는 문항에 실수로 <code>expected_source="freshmarket_p100_guide_v2.pdf"</code>를 적어 두면, 정직하게 보류한 모델이 출처 미기재로 0점을 받는 모순이 발생합니다!</span>
+          새 문항을 추가할 때는 아래 검증 함수를 먼저 실행해 스키마 모순을 입구에서 차단하세요.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-06/04_golden_dataset_design.ipynb</code> 마지막 실행 셀(셀 14)에서 <code>DRAFT_ITEM</code>의 모순을 확인한 뒤, <code>expected_source=None</code>과 <code>expected_pages=[]</code>로 고쳐 <code>PASS</code>로 만들어 보세요!
+        </p>
+      </div>
+
+      <p>
+        팀원이 새 평가 문항을 추가할 때 필수 키 누락이나 보류 여부(<code>should_abstain</code>)와 기대 출처(<code>expected_source</code>·<code>expected_pages</code>) 사이의 상호배타 모순을 자동 점검하는 린터 함수를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 신규 골든 문항 스키마 모순 린터 함수 validate_golden_item 정의 (셀 13)</span></div>
+      <pre data-cell="c82fde74"><code># 새 문항을 시험지에 편입하기 전 필수 키 누락과 보류↔출처 상호배타 모순을 잡아내는 린터(Linter) 함수입니다
+<span class="code-hl" data-tip="사람이 골든 문항 JSON을 추가할 때 흔히 저지르는 **`should_abstain=True`이면서 동시에 `expected_pages=[1]`을 적어 넣는 스키마 자기모순을 등록 전에 차단하는 검증 함수**입니다. 이런 모순 문항이 시험지에 들어가면 정상 보류한 모델이 출처 누락으로 0점을 받는 억울한 채점 버그가 생깁니다.">def validate_golden_item(item: dict) -&gt; list[str]:</span>
+    """신규 골든 문항의 필수 필드와 논리 모순을 자동 점검합니다."""
+    errors = []
+    required_keys = ["id", "split", "question", "target_model", "target_version", "should_abstain", "must_include"]
+    for k in required_keys:
+        if k not in item:
+            errors.append(f"필수 키 누락: {k}")
+    if item.get("split") not in {"dev", "holdout", "regression"}:
+        errors.append(f"유효하지 않은 split: {item.get('split')}")
+    if item.get("should_abstain"):
+        if item.get("expected_source") is not None or item.get("expected_pages"):
+            errors.append("보류 문항(should_abstain=True)에는 expected_source=None, expected_pages=[]여야 합니다.")
+    else:
+        if not item.get("expected_source") or not item.get("expected_pages"):
+            errors.append("응답 가능 문항(should_abstain=False)에는 expected_source와 expected_pages가 필수입니다.")
+    return errors</code></pre>
+
+      <p>
+        위 셀에서 등록한 <code>validate_golden_item</code>에 보류 문항임에도 출처와 쪽수가 잘못 기입된 초안 <code>DRAFT_ITEM</code>을 넣어 사전에 오류가 적발되는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 모순이 담긴 초안 문항(DRAFT_ITEM) 스키마 검증 실험 (셀 14)</span></div>
+      <pre data-cell="c82fde75"><code>DRAFT_ITEM = {
+    "id": "Q13",
+    "split": "dev",
+    "question": "프레시패스 P100 개정약관(v2.0)은 옥상 무인 드론 직배송을 지원하나요?",
+    "target_model": "P100",
+    "target_version": "v2.0",
+    "expected_source": "freshmarket_p100_guide_v2.pdf",  # &lt;-- should_abstain=True인데 출처를 적어 둔 모순!
+    "expected_pages": [1],
+    "must_include": ["보류"],
+    "must_not_include": ["무료 드론 배송"],
+    "should_abstain": True,
+}
+
+<span class="code-hl" data-tip="의도적으로 스키마 모순을 심어 둔 `DRAFT_ITEM`을 `validate_golden_item()`에 통과시켜 **데이터셋 업로드 전에 스키마 위반 사유를 명확한 한국어 메시지로 리포트하는 테스트 실행**입니다.">issues = validate_golden_item(DRAFT_ITEM)</span>
+print("검증 결과:", "PASS (문제 없음)" if not issues else f"FAIL ({len(issues)}건 발견)")
+for msg in issues:
+    print("  -", msg)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="c82fde75"><code>검증 결과: FAIL (1건 발견)
+  - 보류 문항(should_abstain=True)에는 expected_source=None, expected_pages=[]여야 합니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>should_abstain=True</code>와 <code>expected_source='freshmarket_p100_guide_v2.pdf'</code>의 논리 충돌이 등록 전에 정확히 <code>FAIL (1건 발견)</code>로 차단되었습니다. 실무에서는 이 린터를 GitHub Actions PR 검사에 걸어 잘못된 시험지 병합을 원천 봉쇄합니다.
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+name: Care Agent CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  test-and-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: llm_student
+          POSTGRES_PASSWORD: llm_pass_ci
+          POSTGRES_DB: tossbank_llm
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U llm_student -d tossbank_llm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Run API, Session Auth & Concurrent HITL Smoke Suite
+        env:
+          COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
+          CARE_API_SCHEMA: care_ci_test
+        run: uv run pytest tests/test_care_service_smoke.py -v
+
+      - name: Run Strict Service Deploy Gate (Exit 1 on VETO / Regression)
+        env:
+          COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
+        run: uv run python scripts/run_deploy_gate.py --schema care_ci_gate --commit-sha "${{ github.sha }}"
+
+      - name: Build Production Docker Image Tagged with Commit SHA
+        run: docker build -f deploy/unit-10/Dockerfile -t care-agent-api:${{ github.sha }} .
+
+  deploy-production:
+    needs: test-and-gate
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rollout Verified Image Tag (Guarded by test-and-gate)
+        run: echo "Verified image care-agent-api:${{ github.sha }} cleared all CI/CD gates."

@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02. 메타데이터 · 태그 기록과 실행 조건 필터링 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-06/02-tags-metadata-and-filtering.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 06 · 40일차</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">notebooks/unit-06/02_tags_metadata_and_filtering.ipynb</span>
+      </div>
+
+      <h1>02. 메타데이터 · 태그 기록과 실행 조건 필터링</h1>
+      <p class="lesson-lead">
+        운영 중인 RAG 서비스에는 하루에도 수백~수천 건의 Trace가 쌓입니다.
+        <mark class="hl-yellow"><code>tags</code>(빠른 범주 라벨)와 <code>metadata</code>(색인 버전 · 지문 · 배송 등급 · <code>k</code>)</mark>를 남겨 두어야 장애 조건을 1초 만에 좁혀 재현할 수 있습니다.
+        이번 강의에서는 4가지 기록 채널과 <span class="hl-blue">전위 표기(Prefix) 필터 DSL 5줄 치트시트</span>를 실습합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 창고 상자 겉면의 색깔 스티커(<code>tags</code>) vs 상세 송장 표(<code>metadata</code>)</div>
+        <ul>
+          <li><mark class="hl-yellow"><code>tags</code> (색깔 스티커)</mark>: <code>["rag-v1", "dev", "cross-model-noise"]</code>처럼 <strong>빠르게 묶어 필터링할 짧은 문자열 라벨 리스트</strong>입니다.</li>
+          <li><mark class="hl-yellow"><code>metadata</code> (송장 표)</mark>: <code>{"index_version": "unit03_guides_v1_sz420_ov90", "index_fingerprint": "fa5f1c49cdcf", "product_model": "P100", "k": 3}</code>처럼 <strong>정확한 수치·버전·지문을 담는 키-값 딕셔너리</strong>입니다.</li>
+        </ul>
+      </div>
+
+      <h2>1. 색인 지문(<code>index_fingerprint</code>) 산출과 LCEL <code>config</code> 기록</h2>
+      <p>
+        격리 Chroma 색인 <code>chroma_u06_02</code>(13청크, 지문 <code>fa5f1c49cdcf</code>)를 불러와, 첫 번째 기록 방식인 <strong>LCEL <code>chain.invoke(..., config={"tags": [...], "metadata": {...}})</code></strong>으로 실행 설정을 남깁니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔗 03-04b <code>RunnableConfig</code> 연결 브리지 — <code>tags</code> · <code>metadata</code> · <code>run_name</code>은 관측(Observability) 필드입니다</div>
+        <p style="margin-bottom:0;">
+          오늘 쓰는 <code>config={"tags": [...], "metadata": {...}, "run_name": ...}</code>는 <a href="../unit-03/04b-runnable-config-and-runtime-configure.html">03-04b</a>에서 북카페 지점 배지를 붙일 때 쓴 <strong><code>RunnableConfig</code>의 관측용 필드</strong>입니다. 03-04b에서는 함수 안에서 직접 읽어 화면에 찍었다면, 여기서는 LangSmith가 같은 값을 실행 기록(Run)에 저장해 <strong>필터·검색 조건</strong>으로 씁니다. 지점·실험군마다 반복되는 꼬리표는 <code>chain.with_config({"tags": [...], "metadata": {...}})</code>로 미리 고정해 두면 호출 코드가 짧아집니다.
+        </p>
+      </div>
+
+      <p>
+        먼저 이번 실습에서 사용할 LangSmith 추적 API(<code>get_current_run_tree</code>, <code>ls.tracing_context</code>), LCEL 체인 구성 요소, 그리고 Chroma 색인 지문 계산 유틸리티를 불러옵니다.
+      </p>
+      <div class="code-block-header"><span>Python · 과정 공통 설정 및 LangSmith · Chroma 유틸리티 임포트 (셀 1)</span></div>
+      <pre data-cell="391e2d4b"><code>from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import json
+import time
+import uuid
+import pandas as pd
+import langsmith as ls
+from langsmith import get_current_run_tree, traceable
+from langchain_openai import ChatOpenAI
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+
+from langchain_lecture.rag_baseline import (
+    format_docs_with_citations,
+    get_manual_vectorstore,
+)
+from langchain_lecture.eval_utils import (
+    RUN_SELECT_FIELDS,
+    compute_index_fingerprint,
+    configure_langsmith_session,
+    is_langsmith_ingest_active,
+    recent_trace_start_time,
+    resolve_trace_batch_tag,
+)
+from langchain_lecture.nb_helpers import wait_for_roots</code></pre>
+
+      <p>
+        위 셀을 실행해 모듈 임포트를 마쳤다면, 02강 전용 벡터 저장소(<code>chroma_u06_02</code>)를 열고 모든 청크 본문·메타데이터를 해싱한 무결성 지문(<code>index_fp</code>)과 추적 세션 상태를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 격리 Chroma 색인 지문(fingerprint) 산출 및 세션 준비 (셀 2)</span></div>
+      <pre data-cell="391e2d4d"><code>PROJECT_NAME = "hk-toss-unit06-rag-llmops"
+ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)
+MIN_START = recent_trace_start_time()
+
+DATA_DIR = get_data_dir()
+PERSIST_NAME = "chroma_u06_02"
+vectorstore = get_manual_vectorstore(persist_name=PERSIST_NAME)
+manifest = json.loads((DATA_DIR / "eval" / "unit03_baseline_manifest.json").read_text(encoding="utf-8"))
+
+# 현재 로드된 Chroma 색인의 청크 내용·메타데이터 해시 지문(index_fp)을 계산해 추적 메타데이터에 심을 준비를 합니다
+<span class="code-hl" data-tip="벡터 저장소에 실제로 들어 있는 모든 청크 ID·메타데이터·본문을 정렬 해싱해 **색인의 무결성 지문(`index_fp`)과 청크 수를 산출하는 재현성 헬퍼**입니다. 폴더 이름만 같고 내부 청크 분할이 바뀐 경우에도 지문 불일치로 즉시 원인 추적이 가능해집니다.">chunk_count, index_fp = compute_index_fingerprint(vectorstore)</span>
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+print(f"Chroma 색인 : {PERSIST_NAME} (청크 {chunk_count}개, fingerprint={index_fp})")
+print(f"기준 Manifest: index_version={manifest['index_version']}, chunk_size={manifest['chunk_size']}, overlap={manifest['chunk_overlap']}")
+print(f"LangSmith   : {PROJECT_NAME} (id={PROJECT_ID[:8]}...)")
+print("추적 모드   :", "☁️ Cloud (LangSmith 실시간 수집)" if is_langsmith_ingest_active() else "💻 Local Fallback (무료 수집 한도 초과 → 로컬 수집기로 같은 조회 API 사용)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="391e2d4d"><code>Chroma 색인 : chroma_u06_02 (청크 13개, fingerprint=fa5f1c49cdcf)
+기준 Manifest: index_version=unit03_guides_v1_sz420_ov90, chunk_size=420, overlap=90
+LangSmith   : hk-toss-unit06-rag-llmops (id=407eb7e3...)
+추적 모드   : 💻 Local Fallback (무료 수집 한도 초과 → 로컬 수집기로 같은 조회 API 사용)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>chroma_u06_02</code> 색인의 청크 수가 기준선 매니페스트와 같은 <code>13개</code>이고 해시 지문이 <code>fa5f1c49cdcf</code>로 확인되었습니다. 버전 문자열(<code>unit03_guides_v1_sz420_ov90</code>)만 남기면 누군가 청킹 크기(<code>420</code>/<code>90</code>)를 몰래 바꿨을 때 알아채기 어렵지만, 이 12자리 지문을 <code>metadata</code>에 함께 남기면 색인 변경 여부를 즉시 증명할 수 있습니다.
+      </div>
+
+      <p>
+        첫 번째 기록 방식을 실습하기 위해, 참고 문서 근거만 사용해 4요소 출처 형식으로 답변하는 LCEL 파이프라인(<code>rag_prompt | llm | StrOutputParser()</code>)을 먼저 조립합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 상담원 답변용 LCEL 프롬프트 및 체인(answer_chain) 조립 (셀 3)</span></div>
+      <pre data-cell="406c456e"><code>rag_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "당신은 프레시마켓 이용가이드 상담원입니다. 참고 문서 근거만 사용해 간결히 답하고 "
+            "끝에 [파일명.pdf | 모델 | vX.Y | N쪽]을 표기하세요.",
+        ),
+        ("human", "[참고 문서]\n{context}\n\n[질문]\n{question}"),
+    ]
+)
+answer_chain = rag_prompt | llm | StrOutputParser()</code></pre>
+
+      <p>
+        위 셀에서 만든 <code>answer_chain</code>을 호출할 때 두 번째 인자 <code>config={{...}}</code>에 범주형 <code>tags</code> 리스트와 구조화된 색인 스펙 <code>metadata</code> 딕셔너리를 함께 실어 보냅니다.
+      </p>
+      <div class="code-block-header"><span>Python · 기록 방법 ① LCEL config로 태그와 색인 메타데이터 주입 실행 (셀 4)</span></div>
+      <pre data-cell="406c4570"><code>batch_tag = f"u06_02_{uuid.uuid4().hex[:8]}"
+docs_sample = vectorstore.similarity_search("프레시패스 P100 개정약관 단순 변심 반품 기한", k=3)
+
+# 기록 방법 ①: LCEL Runnable의 config 인자에 tags(빠른 라벨)와 metadata(키-값 스펙)를 함께 부착합니다
+with ls.tracing_context(project_name=PROJECT_NAME, enabled=is_langsmith_ingest_active()):
+    <span class="code-hl" data-tip="LCEL 파이프라인(`answer_chain`)의 두 번째 인자 `config={...}`를 통해 **비즈니스 입력 딕셔너리를 오염시키지 않고 실행 이름·태그·메타데이터를 부착하는 표준 호출**입니다. 상위 체인에 주입된 태그와 메타데이터는 하위 `ChatOpenAI` Span에도 상속되어 일관된 조건 검색이 가능합니다.">sample_answer = answer_chain.invoke(</span>
+        {
+            "context": format_docs_with_citations(docs_sample),
+            "question": "프레시패스 P100 개정약관(v2.0)의 단순 변심 반품 기한은 며칠인가요?",
+        },
+        config={
+            "run_name": "lcel_config_metadata_demo",
+            <span class="code-hl" data-tip="환경(`&#x27;dev&#x27;`), 파이프라인 버전(`&#x27;rag-v1&#x27;`), 배치 식별자(`batch_tag`)처럼 **빠른 집합 포함 검색(`has(tags, ...)`)에 자주 쓰이는 짧은 범주형 라벨 리스트**입니다. 카디널리티가 무한히 높은 긴 텍스트나 숫자 파라미터는 `tags` 대신 아래 `metadata` 딕셔너리에 넣어야 태그 목록이 지저분해지지 않습니다.">"tags": ["rag-v1", "dev", "model-p100", batch_tag],</span>
+            "metadata": {
+                "index_version": manifest["index_version"],
+                <span class="code-hl" data-tip="실험 시점의 색인 지문(`index_fp`)과 청크 크기·`k` 값을 `metadata`에 영구 박제해 **수주 뒤에 과거 Trace를 열어 봐도 정확히 어떤 프레시마켓 이용가이드 색인 위에서 나온 답변인지 역추적하게 해 주는 핵심 키**입니다.">"index_fingerprint": index_fp,</span>
+                "product_model": "P100",
+                "chunk_size": manifest["chunk_size"],
+                "k": 3,
+            },
+        },
+    )
+print(f"[batch_tag={batch_tag}]")
+print("LCEL config 기록 답변:", sample_answer)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="406c4570"><code>[batch_tag=u06_02_e5410c7e]
+LCEL config 기록 답변: 프레시패스 P100 개정약관(v2.0)의 단순 변심 반품 기한은 상품 수령일로부터 14일입니다. [freshmarket_p100_guide_v2.pdf | 모델 | v2.0 | 1쪽]
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 비즈니스 입력은 깔끔하게 <code>context</code>와 <code>question</code> 두 키만 유지한 채, 이번 실습 배치를 묶어 줄 고유 <code>batch_tag=u06_02_e5410c7e</code>와 색인 지문·<code>k=3</code> 메타데이터가 <code>lcel_config_metadata_demo</code> 루트 실행에 기록되었습니다.
+      </div>
+
+      <h2>2. 실행 중 동적 메타데이터 주입 (<code>get_current_run_tree()</code> · <code>tracing_context</code>)</h2>
+      <p>
+        질문을 받기 전에는 검색 후보에 타 배송 등급(<code>B200</code> 등) 문단이 섞일지 알 수 없습니다. <span class="hl-green"><code>get_current_run_tree()</code>를 쓰면 검색 직후 <code>has_cross_model_noise</code>를 계산해 잡음이 감지된 요청에만 <code>"cross-model-noise"</code> 경고 태그를 런타임에 자동 부착</span>할 수 있습니다.
+      </p>
+
+      <p>
+        이번 셀에서는 실행 도중 활성 RunTree 핸들(<code>rt = get_current_run_tree()</code>)을 가져와, 검색 결과에 타 배송 등급 문단이 섞이면 <code>&quot;cross-model-noise&quot;</code> 태그를 동적으로 추가하고 장애 시뮬레이션 시 <code>&quot;failure_stage&quot;: &quot;retriever&quot;</code>를 남기는 <code>traced_rag_service</code> 함수를 등록합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 기록 방법 ②·③ @traceable + get_current_run_tree() 동적 잡음 태깅 함수 정의 (셀 5)</span></div>
+      <pre data-cell="f3cf4ce2"><code>@traceable(name="traced_rag_service", run_type="chain")
+def traced_rag_service(
+    question: str,
+    product_model: str,
+    k: int = 3,
+    simulate_error: bool = False,
+) -&gt; dict:
+    """검색 결과에 따라 동적 메타데이터와 경고 태그를 Run Tree에 기록하는 RAG 함수."""
+    t0 = time.perf_counter()
+    # 함수 실행 도중 현재 활성화된 RunTree 핸들을 가져와 실행 중 계산된 진단 정보를 동적으로 덧붙입니다
+    <span class="code-hl" data-tip="`@traceable` 함수 본문 안에서 **현재 실행 중인 `RunTree` 객체를 참조해 사후 계산된 메타데이터나 경고 태그를 실시간 추가하는 API**입니다. 단, 추적이 비활성화된 환경에서는 `None`을 반환할 수 있으므로 반드시 `if rt:` 가드를 먼저 두어야 안전합니다!">rt = get_current_run_tree()</span>
+
+    if simulate_error:
+        if rt:
+            rt.metadata.update({"product_model": product_model, "failure_stage": "retriever"})
+            rt.tags.append("simulated-error")
+        raise RuntimeError(f"벡터 저장소 연결 타임아웃 시뮬레이션 (model={product_model})")
+
+    docs = vectorstore.similarity_search(question, k=k)
+    retrieved_models = sorted({d.metadata.get("product_model", "ETC") for d in docs})
+    has_noise = any(m != product_model for m in retrieved_models)
+
+    # 호출 전에는 알 수 없었던 '타 등급 청크 혼입 여부(has_noise)'를 실행 중에 태그·메타데이터로 기록합니다!
+    if rt:
+        rt.metadata.update({"index_version": manifest["index_version"], "index_fingerprint": index_fp,
+                            "product_model": product_model, "chunk_size": manifest["chunk_size"], "k": k,
+                            "retrieved_models": retrieved_models, "has_cross_model_noise": has_noise})
+        if has_noise:
+            <span class="code-hl" data-tip="검색 결과를 열어 본 뒤에야 알 수 있는 **타 배송 등급 문단 혼입(`has_noise=True`) 이상 징후를 `&#x27;cross-model-noise&#x27;` 동적 태그로 즉시 마킹하는 구문**입니다. 덕분에 운영 대시보드에서 타 등급 오염이 발생한 요청만 1초 만에 필터링할 수 있습니다.">rt.tags.append("cross-model-noise")</span>
+
+    answer = answer_chain.invoke(
+        {"context": format_docs_with_citations(docs), "question": question}
+    )
+    elapsed = round(time.perf_counter() - t0, 3)
+    return {"answer": answer, "product_model": product_model, "retrieved_models": retrieved_models,
+            "has_cross_model_noise": has_noise, "latency_sec": elapsed}
+
+
+print("동적 메타데이터 기록 함수(traced_rag_service) 정의 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="f3cf4ce2"><code>동적 메타데이터 기록 함수(traced_rag_service) 정의 완료!
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 동적 진단 태깅 함수 <code>traced_rag_service</code>가 정상 등록되었습니다. 코드 안의 두 군데 <code>if rt:</code> 방어 조건을 꼭 확인하세요 — 추적이 꺼진 로컬 단위 테스트 환경에서도 <code>AttributeError</code> 없이 안전하게 돌아가게 해 줍니다.
+      </div>
+
+      <p>
+        실제 운영 로그처럼 여러 조건이 섞인 상황을 재현하기 위해, <code>dev</code>·<code>staging</code> 환경과 <code>P100</code>·<code>B200</code> 등급, 다양한 <code>k</code> 값(3·4·5), 그리고 타임아웃 장애 시뮬레이션 1건(<code>err: True</code>)으로 구성된 5건의 워크로드 리스트를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 미니 운영 워크로드 5건(dev/staging · 정상 4건 + 장애 1건) 데이터 준비 (셀 6)</span></div>
+      <pre data-cell="3b0e8c41"><code># dev/staging 환경 및 정상 4건 + 장애 1건이 섞인 미니 운영 워크로드 5건을 준비합니다
+workload = [
+    {"env": "dev", "model": "P100", "k": 3, "q": "프레시패스 P100 개정약관(v2.0)의 단순 변심 반품 기한은 며칠인가요?", "err": False},
+    {"env": "dev", "model": "P100", "k": 4, "q": "P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요? 일반 생활용품 무상 품질보증 기간은?", "err": False},
+    {"env": "staging", "model": "B200", "k": 3, "q": "일반택배 베이직 B200의 무료 배송 기준 금액과 소모성 주방용품 품질보증 기간은?", "err": False},
+    {"env": "staging", "model": "P100", "k": 5, "q": "프레시패스 P100 다회용 알루미늄 보냉백 자동 회수 신청 방법과 미주문 경과 일수를 알려 주세요.", "err": False},
+    {"env": "dev", "model": "B200", "k": 3, "q": "B200 장애 재현 테스트 질문", "err": True},
+]</code></pre>
+
+      <p>
+        위 셀에서 준비한 <code>workload</code> 5건을 순회하며 <code>with ls.tracing_context(...)</code>로 환경 태그·배치 태그를 일괄 전파해 실행하고, 각 요청의 성공 여부·타 등급 잡음(<code>noise</code>)·지연시간을 표로 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 기록 방법 ④ ls.tracing_context()로 워크로드 5건 일괄 실행 및 요약 (셀 7)</span></div>
+      <pre data-cell="3b0e8c43"><code>local_log = []
+for idx, item in enumerate(workload, 1):
+    # 기록 방법 ④: 블록 내부의 모든 하위 호출에 환경 태그·메타데이터를 일괄 전파하는 컨텍스트 매니저입니다
+    <span class="code-hl" data-tip="`with ls.tracing_context(...)`로 **블록 안에서 일어나는 모든 `@traceable` 및 LangChain 호출에 프로젝트명·공통 태그·환경 메타데이터를 한 번에 전파하는 스코프 제어 구문**입니다. 전역 환경변수를 런타임에 직접 덮어쓰면 비동기 동시 요청끼리 프로젝트나 태그가 뒤섞이므로 반드시 컨텍스트 매니저를 사용하세요.">with ls.tracing_context(</span>
+        project_name=PROJECT_NAME,
+        tags=["rag-v1", item["env"], f"model-{item['model'].lower()}", batch_tag],
+        metadata={"workload_idx": idx, "environment": item["env"]},
+        enabled=is_langsmith_ingest_active(),
+    ):
+        try:
+            <span class="code-hl" data-tip="컨텍스트가 감싼 상태에서 `traced_rag_service()`를 실행해 **외부 주입 태그(`env`, `batch_tag`)와 내부 동적 태그(`cross-model-noise`, `simulated-error`)가 하나의 Root Run에 자동 병합되도록 하는 호출**입니다. 5번째 장애 케이스(`err=True`)는 예외가 발생해도 실패 상태(`status=&#x27;error&#x27;`) 그대로 기록됩니다.">out = traced_rag_service(</span>
+                item["q"],
+                product_model=item["model"],
+                k=item["k"],
+                simulate_error=item["err"],
+            )
+            local_log.append(
+                {
+                    "idx": idx,
+                    "env": item["env"],
+                    "model": item["model"],
+                    "k": item["k"],
+                    "status": "success",
+                    "noise": out["has_cross_model_noise"],
+                    "latency_sec": out["latency_sec"],
+                }
+            )
+        except RuntimeError as e:
+            local_log.append(
+                {
+                    "idx": idx,
+                    "env": item["env"],
+                    "model": item["model"],
+                    "k": item["k"],
+                    "status": f"error: {e}",
+                    "noise": None,
+                    "latency_sec": None,
+                }
+            )
+
+print(pd.DataFrame(local_log).to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · 로컬 워크로드 실행 요약표)</span></div>
+        <pre class="nb-output-pre" data-cell="3b0e8c43"><code> idx     env model  k                                   status noise  latency_sec
+   1     dev  P100  3                                  success  True        2.140
+   2     dev  P100  4                                  success  True        1.884
+   3 staging  B200  3                                  success False        1.593
+   4 staging  P100  5                                  success False        5.682
+   5     dev  B200  3 error: 벡터 저장소 연결 타임아웃 시뮬레이션 (model=B200)  None          NaN
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 5건의 실행 결과를 세 가지 포인트로 살펴보세요: ① 1·2번(<code>dev / P100</code>)은 메타데이터 필터 없이 유사도 검색을 수행해 <code>B200</code> 청크가 섞이면서 <code>noise=True</code>가 자동 감지되었고, ② 4번(<code>staging / P100, k=5</code>)은 후보 문맥 증가로 지연이 <code>5.682s</code>로 뛰었으며, ③ 5번(<code>dev / B200</code>)은 의도한 <code>RuntimeError</code>가 포착되어 장애 Trace로 기록되었습니다.
+      </div>
+
+      <h2>3. <code>runs.query()</code> 전위 표기(Prefix) 필터 DSL 5줄 치트시트 &amp; 운영 조회</h2>
+      <div class="callout callout-key">
+        <div class="callout-title">📌 30초 암기 끝! LangSmith 전위 표기(Prefix) 필터 DSL 5줄 치트시트</div>
+        <p>LangSmith 필터 문자열은 연산자를 괄호 맨 앞에 적는 <strong>전위 표기(Prefix Notation)</strong> 규칙만 알면 바로 읽힙니다. <em>(실무 꿀팁: LangSmith 웹 대시보드 필터 바에서 마우스로 조건을 고른 뒤 <strong>‘Copy Filter String’</strong> 버튼을 누르면 아래 문자열을 오타 없이 자동 생성해 줍니다!)</em></p>
+        <ol style="margin-bottom:0;">
+          <li><code>has(tags, "dev")</code> — <code>tags</code> 리스트에 <code>"dev"</code> 스티커가 포함된 실행</li>
+          <li><code>eq(name, "traced_rag_service")</code> — 실행 이름(<code>name</code>)이 정확히 일치하는 실행</li>
+          <li><code>and(조건1, 조건2)</code> / <code>or(조건1, 조건2)</code> — 두 조건을 모두 만족(교집합)하거나 하나라도 만족(합집합)</li>
+          <li><code>and(eq(metadata_key, "product_model"), eq(metadata_value, "P100"))</code> — 특정 <code>metadata</code> 키-값 일치</li>
+          <li><code>gt(latency, "2.0s")</code> — 소요 시간이 2초를 초과하는 지연 이상 실행</li>
+        </ol>
+      </div>
+
+      <p>
+        서버 측 필터링을 시작하기 전에, 앞서 셀 4(LCEL 1건)와 셀 7(워크로드 5건)에서 보낸 총 6건의 Root Run이 모두 수집 완료될 때까지 비동기 폴링으로 대기합니다.
+      </p>
+      <div class="code-block-header"><span>Python · wait_for_roots로 이번 배치 전체 Root Run 6건 수집 대기 (셀 8)</span></div>
+      <pre data-cell="8ef41842"><code>query_tag = await resolve_trace_batch_tag(
+    ls_client, PROJECT_ID, batch_tag, fallback_filter='has(tags, "rag-v1")', tag_prefix="u06_02_", min_runs=6,
+)
+# 이번 배치의 Root Run 6건이 모두 끝날 때까지 기다립니다 (내부에서 await asyncio.sleep 사용)
+all_batch_runs = await wait_for_roots(
+    PROJECT_NAME, filter=f'has(tags, "{query_tag}")', min_count=6, client=ls_client, project_id=PROJECT_ID,
+    min_start_time=MIN_START, selects=RUN_SELECT_FIELDS, page_size=20,
+)
+print(f"이번 배치 전체 Root Run : {len(all_batch_runs)}건 (query_tag={query_tag})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="8ef41842"><code>이번 배치 전체 Root Run : 6건 (query_tag=u06_02_e5410c7e)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>query_tag=u06_02_e5410c7e</code> 아래에 셀 4의 <code>lcel_config_metadata_demo</code> 1건과 셀 7의 <code>traced_rag_service</code> 5건(성공 4 + 오류 1)을 합친 총 <code>6건</code>의 Root Run이 모두 준비되었습니다.
+      </div>
+
+      <p>
+        전위 표기 필터 <code>and(has(tags, query_tag), has(tags, &quot;dev&quot;))</code>를 서버에 전달해, 전체 6건 가운데 <code>dev</code> 태그가 붙은 실행만 네트워크 전송 전에 추려냅니다.
+      </p>
+      <div class="code-block-header"><span>Python · 서버 측 전위 필터 DSL ① — dev 환경 태그 실행 조회 (셀 9)</span></div>
+      <pre data-cell="f8871962"><code># 1) 태그 복합 필터: 전위 표기법(Prefix DSL) and(has(...), has(...))로 dev 환경 실행만 서버에서 추려냅니다
+dev_page = await ls_client.runs.query(
+    project_ids=[PROJECT_ID],
+    min_start_time=MIN_START,
+    is_root=True,
+    <span class="code-hl" data-tip="LangSmith 서버 측 **전위 필터 DSL(`and(has(tags, ...), has(tags, ...))`)로 네트워크 전송 전에 `&#x27;dev&#x27;` 태그 실행만 정밀 추출하는 쿼리 조건**입니다. 일반 SQL처럼 중위 연산자(`A AND B`)로 쓰거나 문자열에 작은따옴표를 쓰면 파서 문법 에러가 나므로 전위 함수 표기법과 내부 큰따옴표 규칙을 지켜야 합니다.">filter=f'and(has(tags, "{query_tag}"), has(tags, "dev"))',</span>
+    selects=RUN_SELECT_FIELDS,
+    page_size=20,
+)
+dev_runs = list(dev_page.items)
+print(f"태그 필터 (dev)         : {len(dev_runs)}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="f8871962"><code>태그 필터 (dev)         : 4건
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 셀 4의 <code>dev</code> 실행 1건과 셀 7 워크로드의 <code>dev</code> 실행 3건(1·2·5번)이 합쳐져 정확히 <code>4건</code>이 반환되었고, <code>staging</code> 2건(3·4번)은 서버에서 제외되었습니다.
+      </div>
+
+      <p>
+        이번 셀에서는 <code>tags</code>가 아닌 <code>metadata</code> 내부 키-값 쌍(<code>product_model == &quot;P100&quot;</code>)을 <code>eq(metadata_key, ...)</code>와 <code>eq(metadata_value, ...)</code>의 <code>and(...)</code> 쌍으로 묶어 조회합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 서버 측 전위 필터 DSL ② — product_model=P100 메타데이터 조회 (셀 10)</span></div>
+      <pre data-cell="f8871964"><code># 2) 메타데이터 키-값 필터: eq(metadata_key, "product_model")와 eq(metadata_value, "P100")를 쌍으로 묶어 조회합니다
+p100_page = await ls_client.runs.query(
+    project_ids=[PROJECT_ID],
+    min_start_time=MIN_START,
+    is_root=True,
+    <span class="code-hl" data-tip="`metadata` 내 특정 키-값 쌍을 검색할 때 쓰는 **`and(eq(metadata_key, &#x27;product_model&#x27;), eq(metadata_value, &#x27;P100&#x27;))` 표준 전위 필터 구문**입니다. `metadata_key` 없이 `metadata_value`만 단독 비교하면 다른 필드에 우연히 들어간 동일 값까지 매칭될 수 있으므로 항상 키와 값을 `and(...)`로 쌍 결합하세요.">filter=f'and(has(tags, "{query_tag}"), and(eq(metadata_key, "product_model"), eq(metadata_value, "P100")))',</span>
+    selects=RUN_SELECT_FIELDS,
+    page_size=20,
+)
+p100_runs = list(p100_page.items)
+print(f"메타데이터 필터 (P100)  : {len(p100_runs)}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="f8871964"><code>메타데이터 필터 (P100)  : 4건
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>product_model</code>이 <code>P100</code>인 실행 <code>4건</code>(셀 4의 1건 + 셀 7의 1·2·4번)만 정확히 추출되고, <code>B200</code> 실행 2건(3·5번)은 깔끔하게 걸러졌습니다.
+      </div>
+
+      <p>
+        실제 장애 대응의 1순위 작업으로, <code>runs.query(..., has_error=True)</code> 전용 파라미터를 켜서 수백 건 중 런타임 예외가 터진 실패 Trace만 즉시 찾아내고 태그·에러 메시지를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · has_error=True 플래그로 예외 발생 장애 Trace 즉시 색출 (셀 11)</span></div>
+      <pre data-cell="a47598bf"><code># 1) has_error=True 전용 플래그로 예외가 터진 장애 Trace 1건만 즉시 색출합니다
+err_page = await ls_client.runs.query(
+    project_ids=[PROJECT_ID],
+    min_start_time=MIN_START,
+    is_root=True,
+    <span class="code-hl" data-tip="`runs.query()`의 일급 파라미터 `has_error=True`로 **예외(`r.error`)가 기록된 실패 Root Run만 서버에서 즉시 골라내는 장애 탐지 옵션**입니다. 앞서 에러 발생 직전 `rt.metadata`에 남겨 둔 `&#x27;failure_stage&#x27;: &#x27;retriever&#x27;` 정보와 결합하면 어느 계층 장애인지 단번에 파악됩니다.">has_error=True,</span>
+    filter=f'has(tags, "{query_tag}")',
+    selects=RUN_SELECT_FIELDS,
+    page_size=10,
+)
+error_runs = list(err_page.items)
+
+print(f"오류 발생 실행 (has_error=True): {len(error_runs)}건")
+for er in error_runs:
+    first_err_line = (er.error or "").splitlines()[0]
+    print(f"  - run={er.name} | tags={er.tags} | error={first_err_line}")
+
+assert len(error_runs) == 1</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="a47598bf"><code>오류 발생 실행 (has_error=True): 1건
+  - run=traced_rag_service | tags=['rag-v1', 'dev', 'model-b200', 'u06_02_e5410c7e', 'simulated-error'] | error=RuntimeError('벡터 저장소 연결 타임아웃 시뮬레이션 (model=B200)')
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 전체 6건 중 5번 워크로드에서 터진 <code>RuntimeError('벡터 저장소 연결 타임아웃 시뮬레이션 (model=B200)')</code> <code>1건</code>만 정확히 색출되었으며, 예외 직전 동적으로 부착한 <code>'simulated-error'</code> 태그까지 그대로 보존된 것을 확인할 수 있습니다.
+      </div>
+
+      <p>
+        이어서 배치 전체 6건의 환경·등급·<code>k</code>·잡음 유무·에러·지연시간을 하나의 Pandas DataFrame(<code>ops_df</code>)으로 정규화하고, 중앙값(Median, P50) 이상 걸린 느린 실행 건수를 집계합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 전체 배치 6건의 운영 지표 DataFrame 정규화 및 지연 이상치 집계 (셀 12)</span></div>
+      <pre data-cell="a47598c1"><code># 2) 전체 배치 실행의 메타데이터·오류·지연·토큰을 Pandas DataFrame으로 정규화해 운영 지표를 집계합니다
+ops_rows = []
+for r in sorted(all_batch_runs, key=lambda x: x.start_time):
+    meta = r.metadata or (r.extra or {}).get("metadata", {})
+    lat = round(float(r.latency_seconds), 3) if r.latency_seconds is not None else None
+    ops_rows.append(
+        {
+            "run_name": r.name,
+            "env": meta.get("environment", "dev"),
+            "product_model": meta.get("product_model"),
+            "k": meta.get("k"),
+            "noise": meta.get("has_cross_model_noise"),
+            "error": bool(r.error),
+            "latency_sec": lat,
+            "total_tokens": r.total_tokens or 0,
+        }
+    )
+
+<span class="code-hl" data-tip="조회된 Run 객체들의 메타데이터·에러 유무·지연 시간·토큰을 **`pandas.DataFrame` 테이블로 변환해 중앙값(P50)·분위수(P95) 지연 분석을 수행하는 집계 줄**입니다. SDK 버전에 따라 메타데이터가 `r.metadata` 또는 `r.extra[&#x27;metadata&#x27;]`에 위치할 수 있어 윗줄처럼 안전하게 폴백 조회하는 것이 좋습니다.">ops_df = pd.DataFrame(ops_rows)</span>
+slow_threshold = float(ops_df["latency_sec"].dropna().median())
+print(f"중앙 지연시간 기준({slow_threshold:.3f}s) 이상 실행: {(ops_df['latency_sec'] &gt;= slow_threshold).sum()}건")
+print(ops_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · 전체 운영 요약표)</span></div>
+        <pre class="nb-output-pre" data-cell="a47598c1"><code>중앙 지연시간 기준(1.738s) 이상 실행: 3건
+                 run_name     env product_model   k noise  error  latency_sec  total_tokens
+lcel_config_metadata_demo     dev          P100 3.0  None  False        1.504             0
+       traced_rag_service     dev          P100 3.0  True  False        2.141             0
+       traced_rag_service     dev          P100 4.0  True  False        1.884             0
+       traced_rag_service staging          B200 3.0 False  False        1.593             0
+       traced_rag_service staging          P100 5.0 False  False        5.682             0
+       traced_rag_service     dev          B200 NaN  None   True        0.000             0
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 중앙 지연시간(<code>1.738s</code>)을 기준으로 느린 실행 <code>3건</code>(<code>2.141s</code>, <code>1.884s</code>, <code>5.682s</code>)이 포착되었습니다. 특히 <code>k=5</code>로 문맥 폭을 넓힌 <code>staging / P100</code> 실행의 지연(<code>5.682s</code>)과, 검색 단계 전에 예외가 터져 <code>k=NaN, error=True</code>로 남은 마지막 행의 차이를 비교해 보세요.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>metadata</code>에 민감 개인정보(PII) 남기기 &amp; Pandas 조건 괄호 생략</div>
+        <p>
+          <span class="hl-red">고객 실명·전화번호·계좌번호를 <code>metadata</code>에 평문으로 남기면 외부 로그 서버에 개인정보가 유출됩니다.</span>
+          또한 아래 실습 셀처럼 Pandas DataFrame에서 여러 조건을 결합할 때는 파이썬 <code>and</code>/<code>or</code> 대신 행별 비트 연산자 <code>&amp;</code>/<code>|</code>를 쓰고 <strong>각 비교식을 반드시 소괄호 <code>(...)</code>로 감싸야</strong> 연산자 우선순위 에러가 나지 않습니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-06/02_tags_metadata_and_filtering.ipynb</code> 마지막 셀(셀 13)에서 <code>ONLY_NOISE_OR_ERROR = True</code>와 <code>FILTER_MODEL = "all"</code>로 바꿔 잡음·장애 실행만 골라내 보세요.
+        </p>
+      </div>
+
+      <p>
+        마지막 셀에서는 위에서 만든 <code>ops_df</code>에 환경(<code>FILTER_ENV</code>)·배송 등급(<code>FILTER_MODEL</code>)·이상 징후(<code>ONLY_NOISE_OR_ERROR</code>) 조건을 조합해 원하는 운영 슬라이스만 즉시 추려 봅니다.
+      </p>
+      <div class="code-block-header"><span>Python · Pandas 불리언 마스킹으로 운영 이슈 슬라이싱 직접 실험 (셀 13)</span></div>
+      <pre data-cell="37f6a9a1"><code># [직접 실험] 환경·배송 등급·이상 징후(오류 또는 타 등급 혼입) 조건을 바꿔 운영 이슈 슬라이싱을 연습해 보세요!
+FILTER_ENV = "all"            # "all" | "dev" | "staging"
+FILTER_MODEL = "P100"         # "all" | "P100" | "B200"
+ONLY_NOISE_OR_ERROR = False   # True로 바꾸면 타 등급 혼입 또는 오류 실행만 표시
+
+view = ops_df.copy()
+if FILTER_ENV != "all":
+    view = view[view["env"] == FILTER_ENV]
+if FILTER_MODEL != "all":
+    view = view[view["product_model"] == FILTER_MODEL]
+if ONLY_NOISE_OR_ERROR:
+    # Pandas 비트 논리합(|) 마스킹은 각 비교식을 반드시 소괄호로 감싸야 연산자 우선순위 에러가 나지 않습니다!
+    <span class="code-hl" data-tip="런타임 예외(`error == True`)가 났거나 조용한 품질 오염(`noise == True`)이 발생한 **문제 의심 요청만 한 번에 추려내는 Pandas 복합 불리언 인덱싱**입니다. 파이썬 `or` 키워드 대신 비트 연산자 `|`를 쓰고 양쪽 조건을 각각 소괄호 `(...)`로 감싸야 `ValueError: truth value of a Series is ambiguous` 에러를 피할 수 있습니다.">view = view[(view["error"] == True) | (view["noise"] == True)]</span>
+
+print(f"필터 조건: env={FILTER_ENV}, model={FILTER_MODEL}, only_issue={ONLY_NOISE_OR_ERROR} -&gt; {len(view)}건")
+print(view.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · P100 필터 조회 표)</span></div>
+        <pre class="nb-output-pre" data-cell="37f6a9a1"><code>필터 조건: env=all, model=P100, only_issue=False -&gt; 4건
+                 run_name     env product_model   k noise  error  latency_sec  total_tokens
+lcel_config_metadata_demo     dev          P100 3.0  None  False        1.504             0
+       traced_rag_service     dev          P100 3.0  True  False        2.141             0
+       traced_rag_service     dev          P100 4.0  True  False        1.884             0
+       traced_rag_service staging          P100 5.0 False  False        5.682             0
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 기본값(<code>model=P100, only_issue=False</code>)에서는 서버 측 전위 필터 결과(셀 10)와 똑같이 <code>P100</code> 실행 <code>4건</code>이 표시됩니다. 여기서 <code>ONLY_NOISE_OR_ERROR = True</code>와 <code>FILTER_MODEL = &quot;all&quot;</code>로 바꿔 재실행하면 타 등급 혼입 2건 + 타임아웃 에러 1건(총 3건)만 선명하게 남습니다.
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

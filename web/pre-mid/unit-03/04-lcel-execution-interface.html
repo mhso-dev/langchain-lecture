@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04. invoke · batch · stream과 Runnable 기초 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/04-lcel-execution-interface.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 14~15일차</span>
+        <span class="badge badge-time">3시간 · 04강</span>
+        <span class="badge badge-nb">notebooks/unit-03/04_lcel_execution_interface.ipynb</span>
+      </div>
+
+<h1>04. <code>invoke</code> · <code>batch</code> · <code>stream</code>과 <code>Runnable</code> 기초</h1>
+      <p class="lesson-lead">
+        동네 북카페 도서·영화 한줄 추천 파이프(<code>prompt | llm | parser</code>)를 한 번 조립해 두면 추가 코드 없이 <mark class="hl-yellow"><code>invoke</code>(단건) · <code>batch</code>(병렬 일괄) · <code>stream</code>(실시간 스트리밍)</mark> 3가지 모드를 즉시 쓸 수 있습니다. 11강 RAG 체인의 필수 배관 부품인 <span class="hl-blue"><code>RunnableLambda</code> · <code>RunnableParallel</code> · <code>RunnablePassthrough</code></span>까지 함께 익힙니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 똑같은 에스프레소 머신으로 1잔(<code>invoke</code>), 단체 4잔 동시 추출(<code>batch</code>), 바로 따라주기(<code>stream</code>)</div>
+        <p>
+          <strong>① <code>invoke()</code></strong>는 추천 문구 1건이 완성될 때까지 기다려 받는 기본 호출이고, <strong>② <code>batch()</code></strong>는 테마 4건의 네트워크 대기 시간을 동시에 겹쳐 처리해 전체 시간을 대폭 줄이는 병렬 호출이며, <strong>③ <code>stream()</code></strong>은 서버가 답변을 더 빨리 생성하는 것이 아니라 전체 완료를 기다리지 않고 도착하는 글자 조각을 즉시 화면에 표시해 사용자가 첫 글자를 보기까지의 대기 시간을 줄이는 방식입니다.
+        </p>
+      </div>
+
+      <h2>1. <code>batch(max_concurrency)</code> 병렬 가속과 <code>stream()</code> 이터레이터 원리</h2>
+      <div class="callout callout-key">
+        <div class="callout-title">🍣 문법 돋보기 — <code>for chunk in chain.stream(...)</code>의 이터레이터(Iterator)란?</div>
+        <p>
+          일반 리스트를 반환하는 함수가 <strong>"음료 4잔을 트레이에 다 만든 뒤에야 한꺼번에 들고 나오는 방식"</strong>이라면, <code>chain.stream()</code>이 돌려주는 <strong>이터레이터(제너레이터)</strong>는 <strong>"글자 조각이 만들어지자마자 회전초밥 레일 위에 바로 올려 보내는 방식"</strong>입니다! 덕분에 손님은 1초도 안 되어 첫 문장을 읽기 시작합니다.
+        </p>
+      </div>
+
+      <p>모델, 파서와 Runnable 세 종류를 가져오고 추적 설정을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · LCEL 실행 도구 불러오기 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 LCEL 3대 배관 부품(RunnableLambda, RunnableParallel, RunnablePassthrough)을 임포트합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+import os
+os.environ["LANGSMITH_TRACING"] = "false"
+
+import time
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnablePassthrough
+from langchain_openai import ChatOpenAI</code></pre>
+      <p>다음 셀에서 프롬프트와 모델을 연결한 뒤 같은 체인으로 여러 실행 방식을 실험합니다.</p>
+
+      <p>북카페 큐레이터 역할과 테마 입력을 정한 뒤 파서를 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 북카페 추천 체인 조립 (셀 2)</span></div>
+      <pre><code># 2) invoke / batch / stream 3가지 실행 메서드를 공통으로 테스트할 동네 북카페 한줄 추천 LCEL 체인을 조립합니다.
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0, max_tokens=160)
+parser = StrOutputParser()
+prompt = ChatPromptTemplate.from_messages([
+    ("system", "당신은 동네 북카페의 도서·영화 큐레이터입니다. 손님 기분에 맞춰 작품 1편과 추천 이유를 2문장 이내로 따뜻하게 소개하세요."),
+    ("human", "'{theme}' 테마에 어울리는 도서 또는 영화를 한줄 추천해 주세요."),
+])
+chain = prompt | llm | parser
+print("기본 북카페 추천 LCEL 체인 준비 완료 | 타입:", type(chain).__name__)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>기본 북카페 추천 LCEL 체인 준비 완료 | 타입: RunnableSequence
+</code></pre>
+      </div>
+      <div class="output-note">RunnableSequence는 프롬프트부터 문자열 파서까지 연결한 체인의 타입입니다.</div>
+      <p>invoke 직전과 직후의 시간 차이를 구하고 완성된 추천을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 한 테마의 응답 시간 측정 (셀 3)</span></div>
+      <pre><code># 1) 단건 동기 실행(.invoke): 테마 1건을 넣고 전체 한줄 추천사가 완성될 때까지 기다려 결과를 받습니다.
+t0 = time.perf_counter()
+ans = chain.invoke({"theme": "비 오는 주말 창가 자리에서 따뜻한 라떼와 읽기 좋은 에세이"})
+elapsed = time.perf_counter() - t0
+
+print(f"[invoke] 소요 시간: {elapsed:.2f}초")
+print("출력:", ans)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[invoke] 소요 시간: 1.83초
+출력: '비 오는 주말, 창가에서 따뜻한 라떼와 함께 읽기 좋은 에세이'로는 김연수의 '바람이 분다, 가라'를 추천합니다. 일상의 소소한 순간들을 따뜻하게 풀어낸 글들이 비 오는 날의 감성을 더욱 깊게 만들어 줄 것입니다.
+</code></pre>
+      </div>
+      <div class="output-note">1.83초는 저장 당시 한 요청의 소요 시간입니다. 다음 줄에 그 시간 동안 생성한 추천 전체가 보입니다.</div>
+
+      <p>네 입력을 준비하고 각 invoke가 끝난 뒤 다음 요청을 보냅니다.</p>
+      <div class="code-block-header"><span>Python · 네 테마를 순서대로 실행 (셀 4)</span></div>
+      <pre><code># 1) 북카페 칠판에 한꺼번에 게시할 4가지 테마 입력 딕셔너리 리스트를 준비합니다.
+batch_inputs = [
+    {"theme": "퇴근길 지하철에서 가볍게 읽는 짧은 단편소설"},
+    {"theme": "주말 아침 브런치와 어울리는 기분 좋은 힐링 영화"},
+    {"theme": "여행 떠나기 전날 밤 설렘을 더해 주는 여행기"},
+    {"theme": "잠들기 전 마음이 차분해지는 시집"},
+]
+
+# (A) 순차 for-loop invoke: 앞 요청이 끝날 때까지 기다렸다 다음 요청을 보내 총시간이 누적됨
+t0 = time.perf_counter()
+seq_results = [chain.invoke(inp) for inp in batch_inputs]
+t_seq = time.perf_counter() - t0
+print(f"순차 invoke 4건: {t_seq:.2f}초")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>순차 invoke 4건: 5.40초
+</code></pre>
+      </div>
+      <div class="output-note">5.40초는 네 요청을 모두 마치는 데 걸린 시간입니다. 다음 실험의 비교 기준으로 사용합니다.</div>
+
+      <p>동시 실행 상한을 4로 두고 결과를 원래 입력과 나란히 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 같은 입력을 batch로 실행 (셀 5)</span></div>
+      <pre><code># (B) chain.batch 동시 실행: 스레드 풀로 최대 4건을 동시에 요청하고 입력 순서 그대로 리스트를 반환!
+t0 = time.perf_counter()
+<span class="code-hl" data-tip="`chain.batch()`는 4가지 테마 입력 리스트를 병렬로 실행해 전체 대기 시간을 대폭 단축하면서도 **반환 리스트의 순서는 입력 순서와 100% 일치**시킵니다. `config={&#x27;max_concurrency&#x27;: 4}`로 동시 요청 상한을 걸어 두면 대량 배치 시 API `RateLimitError(429)`를 예방할 수 있습니다!">batch_results = chain.batch(batch_inputs, config={"max_concurrency": 4})</span>
+t_batch = time.perf_counter() - t0
+print(f"batch(max_concurrency=4) 4건: {t_batch:.2f}초 (약 {t_seq / max(t_batch, 1e-6):.1f}배 빠름)\n")
+for inp, res in zip(batch_inputs, batch_results):
+    print(f"- [{inp['theme']}] {res}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>batch(max_concurrency=4) 4건: 1.66초 (약 3.3배 빠름)
+
+- [퇴근길 지하철에서 가볍게 읽는 짧은 단편소설] '여름의 끝자락'이라는 단편소설을 추천합니다. 짧지만 깊은 여운을 남기는 이야기로, 퇴근길의 지친 마음을 따뜻하게 감싸줄 것입니다.
+- [주말 아침 브런치와 어울리는 기분 좋은 힐링 영화] '리틀 미스 선샤인'을 추천합니다. 가족의 소중함과 작은 행복을 따뜻하게 그려낸 이 영화는 주말 아침의 여유로운 브런치와 함께 즐기기에 완벽한 힐링을 선사할 것입니다.
+- [여행 떠나기 전날 밤 설렘을 더해 주는 여행기] "모험의 시작"이라는 제목의 여행 에세이집을 추천합니다. 각기 다른 여행자들의 생생한 경험담이 담겨 있어, 떠나기 전날의 설렘을 더욱 부풀려 줄 것입니다.
+- [잠들기 전 마음이 차분해지는 시집] '고요한 밤의 시'라는 시집을 추천합니다. 잔잔한 언어와 깊은 감성이 마음을 편안하게 해주어, 잠들기 전의 고요한 순간에 완벽한 동반자가 되어줄 것입니다.
+</code></pre>
+      </div>
+      <div class="output-note">이 실행에서는 1.66초로 약 3.3배 빨랐습니다. 각 추천의 테마 순서가 입력 목록과 맞는지도 보세요.</div>
+
+      <p>첫 글자의 도착 시각을 기록하고 스트림이 끝나자마자 전체 경과 시간도 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 스트림 조각이 도착할 때마다 표시 (셀 6)</span></div>
+      <pre><code># 1) 첫 토큰 도달 시간(TTFT)과 전체 생성 완료 시간을 분리 측정하기 위해 타이머를 켭니다.
+t0 = time.perf_counter()
+ttft = None  # TTFT(Time To First Token): 요청 후 첫 글자가 도착하기까지 걸린 시간
+chunks = []
+
+print("=== [stream 실시간 추천 출력] ===")
+# chain.stream()은 완성본을 기다리지 않고 조각이 생성될 때마다 하나씩 내어주는 이터레이터(회전초밥 레일)를 반환합니다.
+<span class="code-hl" data-tip="`chain.stream()`은 체인 끝의 `StrOutputParser`와 맞물려 **생성되는 추천 문구 조각(`str`)을 실시간으로 하나씩 내어주는 제너레이터**를 반환합니다. `for` 루프(또는 `list()`)로 소비하지 않으면 모델 호출 자체가 시작되지 않으니 주의하세요!">for chunk in chain.stream({"theme": "새해 첫날 다이어리와 함께 보기 좋은 성장 영화"}):</span>
+    if chunk and ttft is None:
+        ttft = time.perf_counter() - t0
+    chunks.append(chunk)
+    <span class="code-hl" data-tip="`end=&#x27;&#x27;`로 조각마다 줄바꿈이 찍히는 것을 막고, **`flush=True`로 출력 버퍼에 쌓아 두지 않고 화면에 즉시 밀어내어** 부드러운 실시간 타이핑 효과를 구현합니다.">print(chunk, end="", flush=True)</span>
+
+<span class="code-hl" data-tip="스트림 수신을 마친 이 셀에서 시간을 저장해야 다음 셀로 넘어가는 동안의 대기 시간이 측정에 섞이지 않습니다.">t_total = time.perf_counter() - t0</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [stream 실시간 추천 출력] ===
+"인사이드 아웃"을 추천합니다. 이 애니메이션은 감정의 성장과 변화 과정을 통해 새해의 다짐과 자기 이해를 깊이 있게 탐구하게 해줄 것입니다.</code></pre>
+      </div>
+      <div class="output-note">한 추천 문장이 여러 조각으로 나타납니다. 다음 셀에서는 이미 수신한 조각과 기록한 시간을 사용합니다.</div>
+
+      <p>저장된 조각의 수와 두 시간 측정값을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 첫 글자 지연과 전체 시간 비교 (셀 7)</span></div>
+      <pre><code>print(f"\n\n수신한 스트림 조각 수: {len(chunks)}개")
+print(f"첫 글자 도착 시간(TTFT): {ttft:.2f}초 | 전체 완료 시간: {t_total:.2f}초")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+
+수신한 스트림 조각 수: 49개
+첫 글자 도착 시간(TTFT): 0.81초 | 전체 완료 시간: 1.74초
+</code></pre>
+      </div>
+      <div class="output-note">49개 조각 중 첫 글자는 0.81초에 왔고 전체는 1.74초에 마쳤습니다. 첫 글자 시간은 전체 시간에 포함됩니다. 스트림은 수신하는 즉시 보여 주므로 문장 전체가 끝날 때까지 기다리는 시간을 줄여 줍니다.</div>
+      
+
+      <h2>2. <code>RunnableLambda</code> · <code>RunnableParallel</code> · <code>RunnablePassthrough</code> 배관 조립</h2>
+      <ul>
+        <li><span class="hl-blue"><code>RunnableLambda(fn)</code></span>: 공백 정제나 <code>[북카페 이달의 픽]</code> 배지 부착 같은 일반 파이썬 함수를 <code>|</code> 파이프 부품으로 감쌉니다.</li>
+        <li><span class="hl-blue"><code>RunnableParallel(...)</code></span>: 같은 테마 입력을 받아 도서 추천과 영화 추천 체인을 동시에 실행한 뒤 하나의 <code>dict</code>로 합칩니다.</li>
+        <li><span class="hl-blue"><code>RunnablePassthrough()</code></span>: 처음 들어온 손님 질문 문자열을 변형 없이 그대로 통과시켜 프롬프트의 <code>{question}</code> 자리에 전달합니다.</li>
+      </ul>
+
+      <p>앞뒤 공백을 지우는 함수와 추천 문장 앞에 배지를 붙이는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 테마 정리와 배지 부착 함수 정의 (셀 8)</span></div>
+      <pre><code># 1) 입력 전처리(공백 정제)와 출력 후처리(북카페 추천 배지 부착)를 담당할 일반 파이썬 함수를 정의합니다.
+def normalize_theme(raw: dict) -&gt; dict:
+    cleaned = raw["theme"].strip()
+    return {"theme": cleaned}
+
+def add_shelf_badge(text: str) -&gt; str:
+    return f"[북카페 이달의 픽] {text.strip()}"</code></pre>
+      <p>두 함수를 다음 셀에서 RunnableLambda로 감싸 파이프의 양끝에 넣습니다.</p>
+
+      <p>두 함수를 파이프에 연결하고 앞뒤에 공백이 있는 테마를 입력합니다.</p>
+      <div class="code-block-header"><span>Python · 전처리와 후처리를 체인에 연결 (셀 9)</span></div>
+      <pre><code># 2) RunnableLambda로 감싸 LCEL 파이프(|) 양끝에 표준 Runnable 부품처럼 끼워 넣습니다!
+pipe_with_lambda = (
+    RunnableLambda(normalize_theme)
+    | prompt
+    | llm
+    | parser
+    | RunnableLambda(add_shelf_badge)
+)
+
+print(pipe_with_lambda.invoke({"theme": "   혼자 조용히 몰입하기 좋은 미스터리 소설   "}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[북카페 이달의 픽] '다크 플레이스' (Gillian Flynn 저)를 추천합니다. 긴장감 넘치는 전개와 복잡한 인물 관계가 독자를 몰입하게 만들어, 혼자 조용히 시간을 보내기에 완벽한 미스터리 소설입니다.
+</code></pre>
+      </div>
+      <div class="output-note">추천 첫머리의 [북카페 이달의 픽]이 마지막 후처리가 붙인 문구입니다.</div>
+
+      <p>같은 테마를 책과 영화 프롬프트에 보내도록 두 분기의 이름을 붙입니다.</p>
+      <div class="code-block-header"><span>Python · 책과 영화 추천을 병렬 분기로 구성 (셀 10)</span></div>
+      <pre><code># 1) 동일한 테마 입력에 대해 서로 다른 분야('도서 1권' vs '영화 1편')를 추천하는 두 프롬프트를 정의합니다.
+book_prompt = ChatPromptTemplate.from_messages([
+    ("system", "당신은 동네 북카페 북큐레이터입니다. 테마에 어울리는 실제 책 1권과 이유를 정확히 1문장으로 추천하세요."),
+    ("human", "테마: '{theme}'"),
+])
+movie_prompt = ChatPromptTemplate.from_messages([
+    ("system", "당신은 동네 시네마 큐레이터입니다. 테마에 어울리는 실제 영화 1편과 이유를 정확히 1문장으로 추천하세요."),
+    ("human", "테마: '{theme}'"),
+])
+
+# 2) RunnableParallel로 두 체인을 동시에 병렬 실행하고 지정한 키 이름(book_pick, movie_pick) 딕셔너리로 회수합니다!
+<span class="code-hl" data-tip="`RunnableParallel`은 하나의 테마 입력(`{&#x27;theme&#x27;: ...}`)을 도서 체인과 영화 체인에 **복제 전달하여 동시에 실행한 뒤 지정한 키워드 이름(`book_pick`, `movie_pick`)을 키로 갖는 `dict`로 합쳐 반환**합니다. 순차로 두 번 부를 때보다 대기 시간이 절반 가까이 줄어듭니다.">parallel_chain = RunnableParallel(</span>
+    book_pick=book_prompt | llm | parser,
+    movie_pick=movie_prompt | llm | parser,
+)</code></pre>
+      <p>다음 셀에서 한 테마를 전송해 book_pick과 movie_pick의 값을 읽습니다.</p>
+
+      <p>체인을 호출하고 결과 사전에서 두 키의 값을 각각 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 분기별 응답 회수 (셀 11)</span></div>
+      <pre><code>t0 = time.perf_counter()
+res_dict = parallel_chain.invoke({"theme": "계절이 바뀔 때 훌쩍 떠나고 싶어지는 여행 이야기"})
+print(f"[RunnableParallel] 2개 체인 동시 완료: {time.perf_counter() - t0:.2f}초")
+print("반환 타입:", type(res_dict).__name__)
+print("  - book_pick :", res_dict["book_pick"])
+print("  - movie_pick:", res_dict["movie_pick"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[RunnableParallel] 2개 체인 동시 완료: 1.54초
+반환 타입: dict
+  - book_pick : '여행의 기술' (파울로 코엘료) - 이 책은 계절의 변화와 함께 떠나고 싶은 마음을 자극하는 다양한 여행 이야기와 철학을 담고 있어, 새로운 계절을 맞이하며 떠나고 싶은 욕망을 더욱 부추깁니다.
+  - movie_pick: '여행의 목적지'라는 테마에 잘 어울리는 영화로 '모든 것이 완벽했던 날들'을 추천합니다. 이 영화는 계절의 변화 속에서 새로운 시작과 여행의 필요성을 느끼는 주인공의 이야기를 통해 떠나고 싶은 마음을 자극합니다.
+</code></pre>
+      </div>
+      <div class="output-note">반환 타입은 dict입니다. book_pick에는 책 추천이, movie_pick에는 영화 추천이 들어 있습니다.</div>
+
+      <p>질문 속 단어로 안내 카드를 고르는 함수와 출처를 요구하는 프롬프트를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 북카페 안내 검색과 응답 지침 준비 (셀 12)</span></div>
+      <pre><code># 1) 11강 실전 RAG의 축소판: 손님 질문을 받아 관련 북카페 안내 카드를 찾아 주는 미니 검색 함수를 정의합니다.
+def mini_cafe_lookup(question: str) -&gt; str:
+    if "소설" in question or "서가" in question:
+        return "[서가 안내] 연남 북카페 1층 창가 서가: 단편소설·에세이 이달의 큐레이션 코너가 운영 중입니다."
+    if "텀블러" in question or "스탬프" in question or "할인" in question:
+        return "[이용 안내] 카운터 혜택 공지: 개인 텀블러 지참 시 음료 500원 즉시 할인되며, 스탬프 10개 적립 시 아메리카노 1잔 무료 쿠폰이 발급됩니다."
+    return "[안내] 해당 질문과 일치하는 북카페 매장 안내 카드를 찾지 못했습니다."
+
+rag_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "반드시 아래 [참고 안내]에 있는 사실만 사용해 답하고 괄호로 출처를 밝히세요. 안내에 없는 내용은 '확인할 수 없습니다'라고 답하세요.\n\n{context}",
+    ),
+    ("human", "{question}"),
+])</code></pre>
+      <p>다음 셀에서 검색한 안내와 원래 질문을 두 입력 자리에 연결합니다.</p>
+
+      <p>context에 검색 함수, question에 입력을 그대로 넘기는 Runnable을 배치합니다.</p>
+      <div class="code-block-header"><span>Python · 검색 근거와 질문을 함께 전달 (셀 13)</span></div>
+      <pre><code># 2) 파이프 앞의 딕셔너리 리터럴은 자동으로 RunnableParallel로 변환되어 {context, question} 두 키를 동시에 채웁니다!
+<span class="code-hl" data-tip="LCEL 파이프(`|`) 앞의 딕셔너리 리터럴(`{...}`)은 **자동으로 `RunnableParallel`로 승격**되어 손님 질문 문자열(`q`)을 두 갈래로 동시에 흘려보냅니다. 덕분에 다음 단계인 `rag_prompt`가 요구하는 `{&#x27;context&#x27;: ..., &#x27;question&#x27;: ...}` 입력 규격이 한 번에 조립됩니다.">mini_rag_chain = (</span>
+    {
+        <span class="code-hl" data-tip="첫 번째 갈래인 `&#x27;context&#x27;` 키에는 질문 문자열을 받아 북카페 서가·혜택 안내 카드를 찾아 반환하는 **`RunnableLambda(mini_cafe_lookup)`**를 연결합니다. 11강에서는 이 자리만 실제 벡터 저장소 `retriever | format_docs`로 교체하면 상용 구조의 RAG 체인이 완성됩니다!">"context": RunnableLambda(mini_cafe_lookup),</span>
+        <span class="code-hl" data-tip="두 번째 갈래인 `&#x27;question&#x27;` 키에는 **입력된 원본 손님 질문 문자열을 가공 없이 그대로 통과시키는 `RunnablePassthrough()`**를 배치합니다. 괄호를 빼먹고 `RunnablePassthrough` 클래스만 적으면 에러가 나니 `()` 호출을 꼭 기억하세요!">"question": RunnablePassthrough(),</span>
+    }
+    | rag_prompt
+    | llm
+    | parser
+)</code></pre>
+      <p>두 값이 프롬프트에 함께 들어가도록 연결한 mini_rag_chain을 다음 셀에서 호출합니다.</p>
+
+      <p>서가 위치와 텀블러 혜택을 묻고 각 답의 사실과 출처를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 안내 카드가 있는 질문 검사 (셀 14)</span></div>
+      <pre><code>for q in [
+    "이달의 단편소설 큐레이션 서가는 몇 층 어디에 있나요?",
+    "개인 텀블러를 가져가면 음료 할인이 얼마나 되나요?",
+]:
+    print(f"Q: {q}")
+    print(f"A: {mini_rag_chain.invoke(q)}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Q: 이달의 단편소설 큐레이션 서가는 몇 층 어디에 있나요?
+A: 이달의 단편소설 큐레이션 코너는 연남 북카페 1층 창가 서가에 있습니다. (출처: 서가 안내)
+
+Q: 개인 텀블러를 가져가면 음료 할인이 얼마나 되나요?
+A: 개인 텀블러를 지참하면 음료 500원 즉시 할인됩니다. (출처: 이용 안내)
+
+</code></pre>
+      </div>
+      <div class="output-note">서가 답에는 1층 창가와 서가 안내가, 할인 답에는 500원과 이용 안내가 함께 나옵니다.</div>
+
+      <p>같은 체인에 매장 카드로 확인할 수 없는 주차 시간을 묻습니다.</p>
+      <div class="code-block-header"><span>Python · 안내 카드에 없는 주차 질문 검사 (셀 15)</span></div>
+      <pre><code>q = "북카페 전용 주차장 무료 주차 시간을 알려 주세요."
+print(f"Q: {q}")
+print(f"A: {mini_rag_chain.invoke(q)}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Q: 북카페 전용 주차장 무료 주차 시간을 알려 주세요.
+A: 확인할 수 없습니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">저장된 답은 ‘확인할 수 없습니다’입니다. 앞의 두 사례와 달리 주차 시간을 지어내지 않았는지 살펴보세요.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>stream()</code> 막힘 현상과 <code>max_concurrency</code> 설정</div>
+        <ul>
+          <li><strong>파이프 맨 끝에 일반 <code>RunnableLambda</code>를 붙이면 스트리밍이 끊깁니다</strong>: 전체 문자열을 다 모아야 실행되는 일반 함수가 맨 뒤에 있으면 조각이 실시간으로 흘러나오지 못합니다.</li>
+          <li><strong>대량 <code>batch()</code> 호출 시</strong> <code>config={"max_concurrency": 4}</code>처럼 동시 요청 상한을 지정해 <code>429 RateLimitError</code>를 예방하세요.</li>
+        </ul>
+      </div>
+
+      <p>세 테마와 동시 실행 상한을 정하고 배치 결과를 테마 순서로 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 내 테마를 배치로 실행 (셀 16)</span></div>
+      <pre><code># 🎛️ THEMES 목록과 MAX_CONCURRENCY, STREAM_THEME을 바꿔 병렬 추천 생성과 스트리밍을 함께 실험해 보세요!
+THEMES = [
+    "금요일 밤 팝콘과 함께 보기 좋은 유쾌한 코미디 영화",
+    "산책 후 동네 카페에서 읽기 좋은 짧은 산문집",
+    "소중한 친구에게 선물하기 좋은 따뜻한 소설",
+]
+MAX_CONCURRENCY = 3
+STREAM_THEME = "겨울밤 코코아 한 잔과 어울리는 음악 영화"
+
+# 1) batch 동시 호출 소요 시간 측정
+t0 = time.perf_counter()
+outputs = chain.batch([{"theme": t} for t in THEMES], config={"max_concurrency": MAX_CONCURRENCY})
+print(f"[batch] {len(THEMES)}건 (max_concurrency={MAX_CONCURRENCY}) 완료: {time.perf_counter() - t0:.2f}초")
+for t, o in zip(THEMES, outputs):
+    print(f"  * {t}: {o}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[batch] 3건 (max_concurrency=3) 완료: 1.60초
+  * 금요일 밤 팝콘과 함께 보기 좋은 유쾌한 코미디 영화: '브리짓 존스의 일기'를 추천합니다. 유머와 사랑이 가득한 이 영화는 금요일 밤에 팝콘과 함께 즐기기에 완벽한 유쾌한 이야기로, 당신의 마음을 따뜻하게 해줄 거예요.
+  * 산책 후 동네 카페에서 읽기 좋은 짧은 산문집: '여행의 이유'라는 에세이집을 추천합니다. 짧고 감성적인 글들이 가득해 산책 후 카페에서 여유롭게 읽으며 삶의 작은 순간들을 되새기기에 안성맞춤입니다.
+  * 소중한 친구에게 선물하기 좋은 따뜻한 소설: '너의 췌장을 먹고 싶어'라는 소설을 추천합니다. 이 작품은 우정과 사랑의 소중함을 깊이 있게 다루며, 친구에게 전하고 싶은 따뜻한 메시지를 담고 있어 선물하기에 안성맞춤입니다.
+</code></pre>
+      </div>
+      <div class="output-note">상한 3에서 세 건을 1.60초에 받았습니다. 각 테마가 한 추천에 대응합니다.</div>
+
+      <p>음악 영화 테마를 스트리밍으로 보내 첫 글자와 전체 소요 시간을 잽니다.</p>
+      <div class="code-block-header"><span>Python · 내 테마 한 건을 스트리밍 (셀 17)</span></div>
+      <pre><code># 2) stream 첫 글자 도착 시간(TTFT) 측정
+print(f"\n[stream] '{STREAM_THEME}': ", end="")
+t0 = time.perf_counter()
+first = None
+for tok in chain.stream({"theme": STREAM_THEME}):
+    if tok and first is None:
+        first = time.perf_counter() - t0
+    print(tok, end="", flush=True)
+print(f"\n  (TTFT={first:.2f}초, 총={time.perf_counter() - t0:.2f}초)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (04_lcel_execution_interface.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[stream] '겨울밤 코코아 한 잔과 어울리는 음악 영화': "라라랜드"를 추천합니다. 겨울밤의 따뜻한 코코아처럼 감성을 자극하는 음악과 아름다운 시각적 요소가 어우러져, 사랑과 꿈을 찾아가는 여정을 함께할 수 있습니다.
+  (TTFT=0.79초, 총=1.62초)
+</code></pre>
+      </div>
+      <div class="output-note">저장 예시에서는 라라랜드 추천이 나오며 첫 글자 0.79초, 완료 1.62초가 기록되었습니다.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/04_lcel_execution_interface.ipynb</code>의 셀 16~17에서 나만의 도서·영화 추천 테마(<code>THEMES</code>)와 <code>MAX_CONCURRENCY</code> 값을 바꿔 병렬 속도와 스트리밍 TTFT를 직접 비교해 보세요!
+        </p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔗 다음 강의 — <a href="./04b-runnable-config-and-runtime-configure.html">04b. RunnableConfig와 런타임 설정 바꾸기</a></div>
+        <p>오늘 <code>batch(..., config={"max_concurrency": 4})</code>에 건넨 <code>config</code> 딕셔너리의 정체가 바로 <strong><code>RunnableConfig</code></strong>입니다. 04b강에서는 같은 북카페 체인을 새로 조립하지 않고 <code>tags</code> · <code>configurable</code> · <code>with_config(...)</code>로 지점 이름표와 <code>temperature</code>, 프롬프트 페르소나까지 실행 시점에 바꿔 봅니다.</p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

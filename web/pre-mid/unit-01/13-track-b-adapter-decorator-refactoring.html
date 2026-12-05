@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>13. [과정 B] Adapter · Decorator와 리팩터링 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-01/13-track-b-adapter-decorator-refactoring.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 01 · 과정 B 선택 트랙</span>
+        <span class="badge badge-time">선택 심화 8시간 · 13강</span>
+        <span class="badge badge-nb">notebooks/unit-01/13_track_b_adapter_decorator_refactoring.ipynb</span>
+      </div>
+
+<h1>13. [과정 B] <code>Adapter</code> · <code>Decorator</code>와 동작 보존 리팩터링</h1>
+      <p class="lesson-lead">
+        배달앱 주문 JSON과 매장 키오스크 POS 응답을 단일 주방 영수증 규격으로 통합하고, 핵심 함수를 건드리지 않은 채 실행 시간·발행 횟수 로깅을 덧씌웁니다.
+        <mark class="hl-yellow"><code>Adapter</code>·<code>Decorator</code> 패턴과 함께, 회귀 테스트 <code>assert_contract(fn)</code>과 16개 조합 대조로 정한 계약의 회귀가 없는지 확인한 뒤 새 포매터 추가 시 수정 위치를 비교</mark>합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🧭 [과정 B: Python 경험자 선택 트랙 — 과정 A 입문자는 11강 완주 후 14강(Git 기초)으로 바로 이동하세요!]</div>
+        <p>
+          이 강의(<code>12~13강</code>)는 기존 Python 경험자를 위한 객체지향 설계 패턴 심화 트랙입니다.
+          과정 A 입문자는 건너뛰고 <a href="./14-git-basics-branch-worktree.html"><strong>14강(Git 기초)</strong></a>으로 바로 이동하셔도 이후 전 단원 수강에 아무 지장이 없습니다!
+        </p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 주방 통합 영수증 변환기(<code>Adapter</code>), 선물 포장지(<code>Decorator</code>), 그리고 안전 리모델링(리팩터링)</div>
+        <p>
+          동네 카페에 배달앱 주문과 매장 키오스크 주문이 동시에 들어올 때 JSON 모양이 달라도 <strong>어댑터(<code>Adapter</code>)</strong>만 거치면 바리스타는 똑같은 1장의 <code>KitchenTicket</code> 주방 영수증만 보고 음료를 만들 수 있습니다.
+        </p>
+        <p>
+          <strong><code>Decorator</code>(데코레이터)</strong>는 내용물(영수증 발행 함수)을 뜯어고치지 않고 바깥에 포장지(<strong>실행 시간 측정, 누적 호출 로깅</strong>)를 한 겹 덧씌우는 패턴입니다. Unit 06에서 쓸 LangSmith의 <code>@traceable</code>이 바로 이 패턴입니다!
+        </p>
+      </div>
+
+      <h2>1. <code>Adapter</code> 패턴: 배달앱 JSON vs 매장 키오스크 응답을 단일 주방 영수증으로 통일하기</h2>
+      <p>
+        배달앱 API는 <code>{"payload": {"items_title": "...", "pay_total": 11300}}</code>을 돌려주고,
+        매장 키오스크 POS는 <code>{"menu_line": "...", "payment": {"final_krw": 10000}}</code>을 돌려준다고 가정해 봅시다.
+        주방 코드 곳곳에 <code>if channel == "app": ...</code>이 퍼지는 대신, <mark class="hl-yellow">각 채널마다 얇은 <code>Adapter</code> 클래스를 두어 <code>fetch_ticket(order_ref) -&gt; KitchenTicket</code> 인터페이스로 통일</mark>합니다.
+      </p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 4):</strong> 주방 프린터가 공통으로 받을 영수증 규격 <code>KitchenTicket</code>(요약·채널·결제 금액)을 <code>@dataclass</code>로 정의하고, 모든 어댑터가 지켜야 할 약속(<code>fetch_ticket()</code>)을 <code>Protocol</code>로 선언합니다.</p>
+      <div class="code-block-header"><span>Python · 카페 주방 프린터에서 공통으로 사용할 단일 주방 영수증 규격(KitchenTicket)과 어댑터 계약 (셀 4)</span></div>
+      <pre><code>import time
+from dataclasses import dataclass
+from typing import Protocol
+
+# 1) 카페 주방 프린터에서 공통으로 사용할 단일 주방 영수증 규격(KitchenTicket)과 어댑터 계약
+@dataclass
+class KitchenTicket:
+    summary: str
+    channel: str
+    paid_krw: int
+
+class OrderAdapter(Protocol):
+    <span class="code-hl" data-tip="어댑터가 배달앱·키오스크의 응답 차이를 흡수한 뒤 우리 주방 프린터 코드에 보장해야 할 **단일 호출 계약(`fetch_ticket` → `KitchenTicket`)**입니다. 외부 배달 플랫폼의 JSON 키가 바뀌어도 해당 어댑터 1곳만 수정하면 주방 출력 로직은 흔들리지 않습니다.">def fetch_ticket(self, order_ref: str) -&gt; KitchenTicket: ...</span>
+
+print("빈 규격 예시:", KitchenTicket(summary="(비어 있음)", channel="-", paid_krw=0))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>빈 규격 예시: KitchenTicket(summary='(비어 있음)', channel='-', paid_krw=0)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 빈 값으로 만든 <code>KitchenTicket</code> 한 건이 <code>필드이름=값</code> 형태로 찍혔습니다. 앞으로 어떤 주문 채널이든 이 세 필드(<code>summary</code>, <code>channel</code>, <code>paid_krw</code>)를 가진 객체로 바꿔 주방에 전달합니다. <strong>👀 여기를 중점적으로 보세요:</strong> 필드 이름 3개를 기억해 두세요. 다음 셀에서 볼 두 채널의 원본 응답에는 이 이름이 하나도 없습니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 5):</strong> 메서드 이름도, 돌려주는 딕셔너리의 키도 서로 다른 두 외부 API(배달앱·매장 키오스크)를 흉내 낸 클래스를 정의하고, 같은 주문 번호로 각각 호출해 원본 응답 모양을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 메서드 이름도, 반환 딕셔너리 구조도 완전히 제각각인 배달앱 API와 매장 키오스크 API (셀 5)</span></div>
+      <pre><code># 2) 메서드 이름도, 반환 딕셔너리 구조도 완전히 제각각인 배달앱 API와 매장 키오스크 API
+class DeliveryAppAPI:
+    def pull_app_order(self, app_code: str) -&gt; dict:
+        time.sleep(0.01)
+        return {
+            "payload": {
+                "items_title": f"[배달앱 #{app_code}] 아이스 바닐라라떼 외 1건 (문 앞 벨 X)",
+                "pay_total": 11300,
+            }
+        }
+
+class StoreKioskAPI:
+    def read_pos_receipt(self, pos_no: str) -&gt; dict:
+        time.sleep(0.005)
+        return {
+            "menu_line": f"[매장 키오스크 #{pos_no}] 아이스 바닐라라떼 2잔 (텀블러 할인)",
+            "payment": {"final_krw": 10000},
+        }
+
+# 원본 응답 모양이 얼마나 다른지 먼저 눈으로 확인합니다.
+print("배달앱 원본 :", DeliveryAppAPI().pull_app_order("204"))
+print("키오스크 원본:", StoreKioskAPI().read_pos_receipt("204"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>배달앱 원본 : {'payload': {'items_title': '[배달앱 #204] 아이스 바닐라라떼 외 1건 (문 앞 벨 X)', 'pay_total': 11300}}
+키오스크 원본: {'menu_line': '[매장 키오스크 #204] 아이스 바닐라라떼 2잔 (텀블러 할인)', 'payment': {'final_krw': 10000}}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 배달앱은 <code>payload</code> 안에 <code>items_title</code>·<code>pay_total</code>을, 키오스크는 <code>menu_line</code>과 <code>payment</code> 안의 <code>final_krw</code>를 돌려주었습니다. 같은 정보(주문 내용·결제 금액)인데 키 이름과 중첩 위치가 전혀 다릅니다. <strong>👀 여기를 중점적으로 보세요:</strong> 결제 금액이 들어 있는 위치를 비교하세요. 배달앱은 <code>['payload']['pay_total']</code>, 키오스크는 <code>['payment']['final_krw']</code>입니다. 주방 코드가 이 차이를 일일이 알아야 한다면 채널이 늘 때마다 <code>if</code>가 늘어납니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 6):</strong> 배달앱 API 객체를 감싸 들고 있다가, <code>fetch_ticket()</code>이 호출되면 원본 응답에서 필요한 값을 꺼내 <code>KitchenTicket</code>으로 옮겨 담아 돌려주는 <code>DeliveryAppAdapter</code>를 정의하고 한 건 변환해 봅니다.</p>
+      <div class="code-block-header"><span>Python · Adapter 패턴 ①: 배달앱 응답을 내부 표준 KitchenTicket으로 번역해 주는 변환 어댑터 (셀 6)</span></div>
+      <pre><code># 3) Adapter 패턴 ①: 배달앱 응답을 내부 표준 KitchenTicket으로 번역해 주는 변환 어댑터!
+class DeliveryAppAdapter:
+    def __init__(self, api: DeliveryAppAPI):
+        self._api = api
+
+    def fetch_ticket(self, order_ref: str) -&gt; KitchenTicket:
+        raw = self._api.pull_app_order(order_ref)
+        return KitchenTicket(
+            <span class="code-hl" data-tip="`DeliveryAppAPI`의 고유 중첩 응답 키(`raw[&#x27;payload&#x27;][&#x27;items_title&#x27;]`, `pay_total`)를 추출해 **내부 표준 `KitchenTicket` 규격으로 번역하는 어댑터 구현부**입니다. 호출자 코드에 외부 전용 키가 새어 나가지 않도록 어댑터 내부에서 매핑을 끝내는 것이 핵심입니다.">summary=raw["payload"]["items_title"],</span>
+            channel="delivery-app",
+            paid_krw=raw["payload"]["pay_total"],
+        )
+
+print("배달앱 1건 변환:", DeliveryAppAdapter(DeliveryAppAPI()).fetch_ticket("204"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>배달앱 1건 변환: KitchenTicket(summary='[배달앱 #204] 아이스 바닐라라떼 외 1건 (문 앞 벨 X)', channel='delivery-app', paid_krw=11300)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 앞 셀에서 본 배달앱 원본 딕셔너리가 <code>KitchenTicket(summary=..., channel='delivery-app', paid_krw=11300)</code> 객체로 바뀌었습니다. 원본의 <code>pay_total</code> 값이 표준 필드 <code>paid_krw</code>로 옮겨졌어요. <strong>👀 여기를 중점적으로 보세요:</strong> <code>paid_krw=11300</code>이 원본의 <code>pay_total</code> 값과 같은지 확인하세요. 어댑터는 값을 바꾸지 않고 <strong>이름과 위치만 번역</strong>합니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 7):</strong> 같은 방식으로 매장 키오스크 API를 감싸는 <code>StoreKioskAdapter</code>를 정의합니다. 꺼내는 키만 다를 뿐 메서드 이름(<code>fetch_ticket</code>)과 돌려주는 객체(<code>KitchenTicket</code>)는 배달앱 어댑터와 똑같습니다.</p>
+      <div class="code-block-header"><span>Python · Adapter 패턴 ②: 키오스크 응답도 똑같은 KitchenTicket으로 번역합니다 (셀 7)</span></div>
+      <pre><code># 4) Adapter 패턴 ②: 키오스크 응답도 똑같은 KitchenTicket으로 번역합니다.
+class StoreKioskAdapter:
+    def __init__(self, api: StoreKioskAPI):
+        self._api = api
+
+    def fetch_ticket(self, order_ref: str) -&gt; KitchenTicket:
+        raw = self._api.read_pos_receipt(order_ref)
+        return KitchenTicket(
+            summary=raw["menu_line"],
+            channel="store-kiosk",
+            <span class="code-hl" data-tip="`StoreKioskAPI`의 POS 응답 구조(`menu_line`, `payment.final_krw`) 역시 동일한 **`KitchenTicket` 데이터클래스로 정규화**합니다. 덕분에 주방 루프는 채널별 `if/else` 분기 없이 모든 주문을 똑같이 처리할 수 있습니다.">paid_krw=raw["payment"]["final_krw"],</span>
+        )
+
+print("키오스크 1건 변환:", StoreKioskAdapter(StoreKioskAPI()).fetch_ticket("204"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>키오스크 1건 변환: KitchenTicket(summary='[매장 키오스크 #204] 아이스 바닐라라떼 2잔 (텀블러 할인)', channel='store-kiosk', paid_krw=10000)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 키오스크 원본 딕셔너리도 <code>KitchenTicket</code> 객체로 바뀌었고, <code>channel</code>은 <code>store-kiosk</code>, <code>paid_krw</code>는 원본의 <code>final_krw</code> 값 <code>10000</code>입니다. <strong>👀 여기를 중점적으로 보세요:</strong> 앞 셀의 배달앱 변환 결과와 <strong>필드 구성이 완전히 같은지</strong> 확인하세요. 값만 다르고 모양은 같습니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 9):</strong> 두 어댑터를 한 리스트에 담고 <code>for</code>로 돌면서, 채널이 무엇인지 따지지 않고 똑같은 <code>ad.fetch_ticket("204")</code>만 호출해 결과를 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 주방 로직은 채널 구분 없이 fetch_ticket()만 호출한다 (셀 9)</span></div>
+      <pre><code># 5) 주방 출력 로직은 주문 채널을 if/else로 분기할 필요 없이 동일한 ad.fetch_ticket()만 호출하면 끝납니다!
+adapters: list[OrderAdapter] = [
+    DeliveryAppAdapter(DeliveryAppAPI()),
+    StoreKioskAdapter(StoreKioskAPI()),
+]
+for ad in adapters:
+    ticket = ad.fetch_ticket("204")
+    print("통일된 주방 영수증:", ticket)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>통일된 주방 영수증: KitchenTicket(summary='[배달앱 #204] 아이스 바닐라라떼 외 1건 (문 앞 벨 X)', channel='delivery-app', paid_krw=11300)
+통일된 주방 영수증: KitchenTicket(summary='[매장 키오스크 #204] 아이스 바닐라라떼 2잔 (텀블러 할인)', channel='store-kiosk', paid_krw=10000)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 배달앱과 매장 키오스크의 원본 딕셔너리 구조는 완전히 달랐지만, 어댑터를 거치고 나니 주방 프린터 입장에선 둘 다 똑같이 <code>summary</code>, <code>channel</code>, <code>paid_krw</code> 3개 필드를 가진 <code>KitchenTicket</code> 객체로 깔끔하게 통일되었어요. <strong>👀 여기를 중점적으로 보세요:</strong> 이 셀의 <code>for</code> 문 안에 <code>if channel == ...</code> 분기가 없다는 점을 코드에서 확인하세요. 새 주문 채널이 생기면 어댑터 클래스 하나를 추가해 리스트에 넣기만 하면 됩니다.
+      </div>
+
+      <h2>2. <code>Decorator</code> 패턴: 원본 함수를 건드리지 않고 지연 시간·발행 횟수 로깅 덧씌우기</h2>
+      <p>
+        파이썬의 <span class="hl-blue"><code>@decorator</code></span> 문법과 <span class="hl-blue"><code>functools.wraps(func)</code></span>를 쓰면 원본 함수를 한 줄도 고치지 않고 실행 시간·누적 발행 횟수 로그를 자유롭게 탈부착할 수 있습니다.
+      </p>
+
+      <h3>🔥 워밍업: 클로저와 <code>nonlocal</code> — 호출 사이에 살아남는 변수</h3>
+      <p>아래 <code>count_calls</code> 데코레이터는 "바깥 함수의 변수를 안쪽 함수가 기억하고 고쳐 쓰는" <strong>클로저</strong>를 씁니다. 먼저 10줄짜리 카운터로 감을 잡아요.</p>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 12):</strong> 바깥 함수 <code>make_counter()</code> 안에 변수 <code>count</code>와 안쪽 함수 <code>tick()</code>을 만들고 <code>tick</code>을 돌려준 뒤, 그것을 세 번 호출해 호출 사이에 숫자가 이어지는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · make_counter()가 끝나도 안쪽 tick()이 count 변수를 '기억'합니다 = 클로저(closure) (셀 12)</span></div>
+      <pre><code># 1) make_counter()가 끝나도 안쪽 tick()이 count 변수를 '기억'합니다 = 클로저(closure)
+def make_counter():
+    count = 0
+
+    def tick():
+        nonlocal count  # 바깥 함수의 count를 '고쳐 쓰겠다'는 선언 (없으면 UnboundLocalError)
+        count += 1
+        return count
+
+    return tick
+
+t = make_counter()
+print("호출 3번:", t(), t(), t())  # 1 2 3 — 호출 사이에 count가 살아남음</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>호출 3번: 1 2 3</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>t()</code>를 호출할 때마다 <code>1</code>, <code>2</code>, <code>3</code>으로 값이 이어졌습니다. <code>make_counter()</code> 실행은 이미 끝났지만 안쪽 함수 <code>tick</code>이 <code>count</code> 변수를 계속 붙잡고 있기 때문입니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>1 1 1</code>이 아니라 <code>1 2 3</code>인지 확인하세요. 다음 셀의 <code>count_calls</code> 데코레이터가 누적 횟수를 세는 원리가 바로 이것입니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 13):</strong> 원래 함수를 호출하기 전후에 <code>time.perf_counter()</code>를 찍어 걸린 시간(ms)을 알려 주는 데코레이터 <code>measure_latency</code>를 정의합니다. <code>@wraps(func)</code>로 원래 함수의 이름을 보존합니다.</p>
+      <div class="code-block-header"><span>Python · 실행 시간을 재는 데코레이터 measure_latency 정의하기 (셀 13)</span></div>
+      <pre><code>from functools import wraps
+
+# 1) 실행 소요 시간(ms)을 자동 측정해 찍어 주는 횡단 관심사 데코레이터
+def measure_latency(func):
+    <span class="code-hl" data-tip="`functools.wraps(func)`는 원본 함수의 **이름(`__name__`), 독스트링(`__doc__`), 시그니처 메타데이터를 `wrapper`에 그대로 복사**해 보존합니다. `@wraps`를 생략하면 함수 이름이 전부 `&#x27;wrapper&#x27;`로 덮어써져 LangSmith 추적 이름이나 LangChain `@tool` 스키마 추출이 망가지니 필수 습관으로 붙이세요!">@wraps(func)</span>
+    def wrapper(*args, **kwargs):
+        t0 = time.perf_counter()
+        result = func(*args, **kwargs)
+        ms = (time.perf_counter() - t0) * 1000
+        print(f"  [Latency] {func.__name__}: {ms:.2f} ms")
+        return result
+    return wrapper</code></pre>
+      <p>데코레이터를 정의만 했으므로 화면에 찍히는 것이 없습니다. 위 셀을 실행해 메모리에 등록했다면, 다음 셀에서 두 번째 데코레이터를 이어서 정의합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 15):</strong> 워밍업에서 본 클로저 원리로 호출 횟수를 누적해 찍어 주는 데코레이터 <code>count_calls</code>를 정의합니다. 현재까지의 횟수를 꺼내 볼 수 있도록 <code>get_count</code>도 붙여 둡니다.</p>
+      <div class="code-block-header"><span>Python · 누적 호출 횟수를 세는 클로저 기반 데코레이터 count_calls 정의하기 (셀 15)</span></div>
+      <pre><code># 2) 누적 영수증 발행 횟수와 결제 금액을 기록하는 클로저(nonlocal) 기반 데코레이터
+def count_calls(func):
+    call_count = 0
+
+    <span class="code-hl" data-tip="`functools.wraps(func)`는 원본 함수의 **이름(`__name__`), 독스트링(`__doc__`), 시그니처 메타데이터를 `wrapper`에 그대로 복사**해 보존합니다. `@wraps`를 생략하면 함수 이름이 전부 `&#x27;wrapper&#x27;`로 덮어써져 LangSmith 추적 이름이나 LangChain `@tool` 스키마 추출이 망가지니 필수 습관으로 붙이세요!">@wraps(func)</span>
+    def wrapper(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        out = func(*args, **kwargs)
+        print(f"  [Calls] {func.__name__} 누적 {call_count}회 발행 -&gt; channel={out.channel}, paid={out.paid_krw:,}원")
+        return out
+
+    wrapper.get_count = lambda: call_count
+    return wrapper</code></pre>
+      <p>이 셀도 정의뿐이라 화면에 찍히는 것이 없습니다. 두 데코레이터를 모두 메모리에 등록했다면, 바로 다음 셀에서 한 함수에 겹쳐 붙여 호출해 봅니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 17):</strong> 영수증 발행 함수 <code>print_kitchen_ticket()</code> 위에 두 데코레이터를 겹쳐 붙이고, 앞에서 만든 어댑터 2개로 차례로 호출합니다. 마지막으로 함수 이름이 보존됐는지와 누적 횟수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · @count_calls와 @measure_latency 데코레이터 겹쳐 쓰기 (셀 17)</span></div>
+      <pre><code># 3) 데코레이터 2겹 적층: 바깥(@count_calls)이 안쪽(@measure_latency)을 감싸는 순서로 실행됩니다!
+<span class="code-hl" data-tip="데코레이터를 두 줄 연달아 쌓으면 `count_calls(measure_latency(print_kitchen_ticket))`처럼 **위쪽 `@count_calls`가 바깥 껍질, 아래쪽 `@measure_latency`가 안쪽 껍질**이 됩니다. 호출 시에는 안쪽 지연 시간(`[Latency]`)이 먼저 측정·출력된 뒤 바깥쪽 누적 발행 횟수(`[Calls]`)가 찍힙니다.">@count_calls</span>
+@measure_latency
+def print_kitchen_ticket(adapter: OrderAdapter, order_ref: str) -&gt; KitchenTicket:
+    """어떤 주문 채널 어댑터든 통일된 주방 영수증으로 발행합니다."""
+    return adapter.fetch_ticket(order_ref)
+
+for ad in adapters:
+    tk = print_kitchen_ticket(ad, "204")
+    print("  =&gt; summary:", tk.summary)
+
+print("\n@wraps 덕분에 원본 이름 보존:", print_kitchen_ticket.__name__)
+print("총 발행 횟수:", print_kitchen_ticket.get_count())
+assert print_kitchen_ticket.__name__ == "print_kitchen_ticket"
+assert print_kitchen_ticket.get_count() == 2</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  [Latency] print_kitchen_ticket: 12.53 ms
+  [Calls] print_kitchen_ticket 누적 1회 발행 -&gt; channel=delivery-app, paid=11,300원
+  =&gt; summary: [배달앱 #204] 아이스 바닐라라떼 외 1건 (문 앞 벨 X)
+  [Latency] print_kitchen_ticket: 5.97 ms
+  [Calls] print_kitchen_ticket 누적 2회 발행 -&gt; channel=store-kiosk, paid=10,000원
+  =&gt; summary: [매장 키오스크 #204] 아이스 바닐라라떼 2잔 (텀블러 할인)
+
+@wraps 덕분에 원본 이름 보존: print_kitchen_ticket
+총 발행 횟수: 2</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 바깥쪽 <code>@count_calls</code>가 진입해 안쪽 <code>@measure_latency</code>를 호출하므로 안쪽 <code>[Latency]</code>가 먼저 찍히고 이어서 바깥쪽 <code>[Calls]</code> 누적 횟수(<code>1회</code> → <code>2회</code>)가 출력됩니다. 또한 <code>@wraps(func)</code> 덕분에 2겹을 감쌌는데도 함수명이 <code>wrapper</code>가 아닌 <code>print_kitchen_ticket</code>으로 보존되었습니다. <strong>👀 여기를 중점적으로 보세요:</strong> ① 호출 한 번마다 <code>[Latency]</code> → <code>[Calls]</code> → <code>=&gt; summary</code> 순서로 찍히는지, ② <code>누적 1회</code>가 <code>2회</code>로 늘어나는지, ③ 이름이 <code>wrapper</code>가 아니라 <code>print_kitchen_ticket</code>인지 확인하세요. <code>ms</code> 숫자는 실행할 때마다 달라집니다.
+      </div>
+
+      <h2>3. 동작 보존 리팩터링: <code>assert_contract(fn)</code>으로 정한 계약과 16개 사례의 회귀 점검하기</h2>
+      <p>
+        <span class="hl-green">진짜 리팩터링의 철칙 2단계</span>:
+        ① 먼저 <strong>기존 동작 계약(앞뒤 공백 <code>" A "</code> 보존, 빈 문자열 <code>""</code>, JSON 키 <code>["count", "chunks"]</code> 등 7개 항목)과 샘플 4종 × 청킹 2종 × 포맷 2종(총 16개 사례)을 검사하는 회귀 테스트 <code>assert_contract(fn)</code></strong>를 작성해 레거시와 리팩터링 코드 양쪽에서 회귀가 없는지 확인합니다.
+        ② 정한 계약과 16개 사례의 일치를 확인한 뒤에야 새 레시피 포매터(<code>MarkdownChunkFormatter</code>, <code>JsonSummaryFormatter</code>)를 무수정 확장합니다! (검증에 넣지 않은 입력까지 자동으로 보장되는 것은 아니므로 실무에서는 필요한 경계 사례를 계속 추가합니다.)
+      </p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 19):</strong> <code>json</code>·<code>re</code> 모듈을 불러오고, 리팩터링 전후 결과를 비교할 때 계속 사용할 세 문장짜리 조리 가이드 <code>SAMPLE_RECIPE_GUIDE</code>를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 리팩터링 실습용 조리 가이드 문장 준비하기 (셀 19)</span></div>
+      <pre><code>import json
+import re
+
+SAMPLE_RECIPE_GUIDE = (
+    "아이스 바닐라라떼는 얼음을 컵 가득 채운 뒤 신선한 우유 180ml를 붓습니다. "
+    "바닐라 시럽 2펌프와 에스프레소 2샷을 천천히 부어 고운 층을 만듭니다. "
+    "개인 텀블러 주문은 500원 할인 스티커를 컵 홀더에 함께 부착해 제공합니다."
+)
+
+print("조리 가이드 글자 수:", len(SAMPLE_RECIPE_GUIDE))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>조리 가이드 글자 수: 129</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 세 조각으로 나눠 적은 문자열이 하나로 이어져 총 글자 수가 찍혔습니다. <strong>👀 여기를 중점적으로 보세요:</strong> 이 문자열은 <strong>세 문장</strong>입니다. 뒤에서 문장 단위로 나누면 3개, 35글자씩 자르면 4개가 되는지 계속 확인하게 됩니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 21):</strong> 텍스트를 나누는 방식(<code>chunk_mode</code>)과 결과를 꾸미는 방식(<code>out_mode</code>)을 한 함수의 <code>if/elif</code> 두 덩어리로 처리하는 <code>legacy_pipeline()</code>을 정의합니다. 이 함수가 리팩터링 대상입니다.</p>
+      <div class="code-block-header"><span>Python · 리팩터링 전 레거시 함수: 청킹 방식과 결과 포맷 분기가 한 덩어리로 얽혀 있는 상태 (셀 21)</span></div>
+      <pre><code># 1) 리팩터링 전 레거시 함수: 청킹 방식과 출력 포맷 분기가 한 덩어리로 얽혀 있는 상태입니다.
+def legacy_pipeline(text: str, chunk_mode: str = "fixed", out_mode: str = "plain") -&gt; str:
+    """리팩터링 전: 청킹 분기와 출력 포맷 분기가 한 함수에 결합된 레거시 코드"""
+    if chunk_mode == "fixed":
+        chunks = [text[i : i + 35] for i in range(0, len(text), 35)]
+    elif chunk_mode == "sentence":
+        chunks = [s.strip() for s in re.split(r"(?&lt;=[.!?])\s+", text.strip()) if s.strip()]
+    else:
+        raise ValueError(f"알 수 없는 chunk_mode: {chunk_mode}")
+
+    if out_mode == "plain":
+        return "\n".join(f"[{i+1}] {c}" for i, c in enumerate(chunks))
+    elif out_mode == "json":
+        return json.dumps({"count": len(chunks), "chunks": chunks}, ensure_ascii=False)
+    else:
+        raise ValueError(f"알 수 없는 out_mode: {out_mode}")</code></pre>
+      <p>함수 정의만 했으므로 화면에 찍히는 것이 없습니다. 위 셀을 실행해 레거시 함수를 메모리에 등록했다면, 고치기 전에 먼저 다음 셀에서 <strong>지금 어떻게 동작하는지</strong>부터 관찰합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 23):</strong> 레거시 함수를 정상 문장으로 한 번, 앞뒤에 공백이 붙은 경계 사례 <code>" A "</code>로 두 번 호출해 현재 결과를 그대로 찍어 둡니다.</p>
+      <div class="code-block-header"><span>Python · 구조를 바꾸기 전에 현재 동작(정상 입력·공백 경계 사례) 관찰하기 (셀 23)</span></div>
+      <pre><code># 2) 구조 변경 전에 정상 입력과 공백 경계 사례(' A ')의 현재 출력을 먼저 관찰합니다.
+print("=== 레거시 동작 관찰 (1) sentence + plain ===")
+print(legacy_pipeline(SAMPLE_RECIPE_GUIDE, "sentence", "plain"))
+print("\n=== 레거시 동작 관찰 (2) 경계 사례 ' A ' ===")
+print("plain:", repr(legacy_pipeline(" A ", "fixed", "plain")))
+print("json :", legacy_pipeline(" A ", "fixed", "json"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 23 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 레거시 동작 관찰 (1) sentence + plain ===
+[1] 아이스 바닐라라떼는 얼음을 컵 가득 채운 뒤 신선한 우유 180ml를 붓습니다.
+[2] 바닐라 시럽 2펌프와 에스프레소 2샷을 천천히 부어 고운 층을 만듭니다.
+[3] 개인 텀블러 주문은 500원 할인 스티커를 컵 홀더에 함께 부착해 제공합니다.
+
+=== 레거시 동작 관찰 (2) 경계 사례 ' A ' ===
+plain: '[1]  A '
+json : {"count": 1, "chunks": [" A "]}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 정상 입력은 세 문장이 <code>[1]</code>~<code>[3]</code> 번호와 함께 나뉘었습니다. 경계 사례 <code>' A '</code>는 <code>fixed</code> 모드에서 공백을 지우지 않고 <code>'[1]  A '</code>를 돌려주며, <code>json</code> 모드는 키가 <code>count</code>, <code>chunks</code> 순서인 문자열을 돌려줍니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>'[1]  A '</code>에서 <code>]</code> 뒤 공백이 <strong>두 칸</strong>이고 끝에도 공백이 한 칸 남아 있는지 확인하세요. 이상해 보여도 이것이 현재 동작이며, 리팩터링은 이 결과를 한 글자도 바꾸면 안 됩니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 25):</strong> 두 가지 규격(<code>ChunkStrategy</code>, <code>OutputFormatter</code>)을 <code>Protocol</code>로 선언하고, 레거시 함수의 첫 번째 <code>if/elif</code>에 있던 두 분할 방식을 각각 독립된 클래스로 옮긴 뒤 조각 수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 첫 번째 축 분리: 청킹 전략(ChunkStrategy) 규격과 구현 2종 (셀 25)</span></div>
+      <pre><code># 1) 청킹 전략(ChunkStrategy)과 출력 포매터(OutputFormatter) 두 축을 독립 Protocol로 분리합니다.
+class ChunkStrategy(Protocol):
+    def split(self, text: str) -&gt; list[str]: ...
+
+class OutputFormatter(Protocol):
+    def format(self, chunks: list[str]) -&gt; str: ...
+
+class FixedCharChunker:
+    """주의: 레거시 공백 보존 계약을 지키기 위해 임의로 .strip() 하지 않아요!"""
+    def __init__(self, size: int = 35):
+        self.size = size
+    def split(self, text: str) -&gt; list[str]:
+        return [text[i : i + self.size] for i in range(0, len(text), self.size)]
+
+class SentenceChunker:
+    def split(self, text: str) -&gt; list[str]:
+        return [s.strip() for s in re.split(r"(?&lt;=[.!?])\s+", text.strip()) if s.strip()]
+
+print("fixed 조각 수:", len(FixedCharChunker(35).split(SAMPLE_RECIPE_GUIDE)), "| sentence 조각 수:", len(SentenceChunker().split(SAMPLE_RECIPE_GUIDE)))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 25 stdout)</span></div>
+        <pre class="nb-output-pre"><code>fixed 조각 수: 4 | sentence 조각 수: 3</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 조리 가이드를 35글자씩 자르면 4개, 문장 단위로 나누면 3개 조각입니다. 레거시 함수 안에 있던 계산식을 그대로 옮겼으므로 결과도 레거시와 같습니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>4</code>와 <code>3</code>을 확인하세요. 뒤의 계약 테스트가 바로 이 숫자(고정 분할 4줄, 문장 분할 3건)를 검사합니다. <code>FixedCharChunker</code>가 <code>.strip()</code>을 하지 않는 것도 레거시의 공백 보존 동작을 지키기 위해서입니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 27):</strong> 레거시 함수의 두 번째 <code>if/elif</code>에 있던 두 가지 결과 형식을 포매터 클래스로 옮기고, 청킹기와 포매터를 주입받아 <code>format(split(text))</code>로 연결만 하는 본체 <code>DocumentProcessor</code>를 정의해 한 번 실행해 봅니다.</p>
+      <div class="code-block-header"><span>Python · 두 번째 축 분리: 결과 포매터 2종과 조립 전용 본체 DocumentProcessor (셀 27)</span></div>
+      <pre><code>class PlainFormatter:
+    def format(self, chunks: list[str]) -&gt; str:
+        return "\n".join(f"[{i+1}] {c}" for i, c in enumerate(chunks))
+
+class LegacyJsonFormatter:
+    def format(self, chunks: list[str]) -&gt; str:
+        return json.dumps({"count": len(chunks), "chunks": chunks}, ensure_ascii=False)
+
+# 2) 청킹기와 포매터를 주입받아 조립만 수행하는 불변 본체(DocumentProcessor)
+class DocumentProcessor:
+    """변하지 않는 본체: 청킹 전략과 출력 포매터를 외부에서 주입받아요."""
+    def __init__(self, chunker: ChunkStrategy, formatter: OutputFormatter):
+        self.chunker = chunker
+        self.formatter = formatter
+    def run(self, text: str) -&gt; str:
+        return self.formatter.format(self.chunker.split(text))
+
+print(DocumentProcessor(SentenceChunker(), PlainFormatter()).run(SAMPLE_RECIPE_GUIDE))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 27 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[1] 아이스 바닐라라떼는 얼음을 컵 가득 채운 뒤 신선한 우유 180ml를 붓습니다.
+[2] 바닐라 시럽 2펌프와 에스프레소 2샷을 천천히 부어 고운 층을 만듭니다.
+[3] 개인 텀블러 주문은 500원 할인 스티커를 컵 홀더에 함께 부착해 제공합니다.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 문장 분할기와 번호 붙이기 포매터를 주입해 실행한 결과가, 앞에서 레거시 함수를 <code>("sentence", "plain")</code>으로 호출했을 때와 똑같은 세 줄로 찍혔습니다. <strong>👀 여기를 중점적으로 보세요:</strong> 앞의 레거시 동작 관찰 결과 (1)과 한 글자씩 비교해 보세요. <code>DocumentProcessor</code> 안에는 <code>if</code>가 하나도 없는데 같은 결과가 나왔습니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 29):</strong> 문자열 이름과 객체를 만드는 <code>lambda</code>를 딕셔너리(<code>CHUNKERS</code>, <code>FORMATTERS</code>)에 등록하고, 레거시와 똑같은 인자를 받는 <code>refactored_pipeline()</code>을 정의합니다. 지원하지 않는 이름은 레거시와 같은 메시지의 <code>ValueError</code>로 막습니다.</p>
+      <div class="code-block-header"><span>Python · 기존 호출 방식을 그대로 유지하는 레지스트리 래퍼 함수 (셀 29)</span></div>
+      <pre><code># 3) 정한 호출 인터페이스 계약과 검증한 사례 범위에서 하위 호환성을 유지·확인하는 레지스트리 래퍼 함수
+CHUNKERS = {"fixed": lambda: FixedCharChunker(35), "sentence": lambda: SentenceChunker()}
+FORMATTERS = {"plain": lambda: PlainFormatter(), "json": lambda: LegacyJsonFormatter()}
+
+def refactored_pipeline(text: str, chunk_mode: str = "fixed", out_mode: str = "plain") -&gt; str:
+    if chunk_mode not in CHUNKERS:
+        raise ValueError(f"알 수 없는 chunk_mode: {chunk_mode}")
+    if out_mode not in FORMATTERS:
+        raise ValueError(f"알 수 없는 out_mode: {out_mode}")
+    return DocumentProcessor(CHUNKERS[chunk_mode](), FORMATTERS[out_mode]()).run(text)
+
+print("리팩터링 파이프라인 구성 완료:", list(CHUNKERS.keys()), list(FORMATTERS.keys()))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 29 stdout)</span></div>
+        <pre class="nb-output-pre"><code>리팩터링 파이프라인 구성 완료: ['fixed', 'sentence'] ['plain', 'json']</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 등록된 청킹 방식 2종(<code>fixed</code>, <code>sentence</code>)과 결과 형식 2종(<code>plain</code>, <code>json</code>)의 이름이 찍혔습니다. 레거시 함수가 지원하던 조합과 정확히 같습니다. <strong>👀 여기를 중점적으로 보세요:</strong> 두 리스트의 이름이 레거시 함수의 <code>if/elif</code> 조건 문자열과 일치하는지 확인하세요. 새 기능은 아직 하나도 추가하지 않았습니다. 구조만 바꾸고 동작은 그대로 두는 것이 리팩터링 1단계입니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 31):</strong> 함수 하나를 인자로 받아 ① 공백·빈 문자열 경계 사례, ② 분할 개수와 키 순서, ③ 잘못된 모드의 <code>ValueError</code>까지 7개 항목을 <code>assert</code>로 검사하는 <code>assert_contract()</code>를 정의합니다. 함수 하나라서 셀을 더 나누지 않습니다.</p>
+      <div class="code-block-header"><span>Python · 레거시와 리팩터링 양쪽에 동일하게 돌릴 계약 테스트 정의하기 (셀 31)</span></div>
+      <pre><code># 1) 동작 보존 리팩터링의 핵심 안전망: 레거시와 신규 코드 양쪽에 똑같이 실행할 계약(Characterization) 테스트!
+def assert_contract(fn, label: str) -&gt; None:
+    # ① 공백(' A ') 및 빈 문자열('') 경계 계약 확인
+    <span class="code-hl" data-tip="리팩터링 과정에서 개발자가 무심코 `.strip()`을 추가해 **레거시 입력 `&#x27; A &#x27;`의 앞뒤 공백 보존 계약을 깨뜨리지 않았는지** 잡아내는 경계값 단언입니다. 리팩터링 단계에서는 임의로 출력을 바꾸지 않고 정해 둔 기존 입출력 계약을 그대로 유지하는지 먼저 확인합니다!">assert fn(" A ", "fixed", "plain") == "[1]  A ", f"{label}: 공백 보존 실패!"</span>
+    assert json.loads(fn(" A ", "fixed", "json")) == {"count": 1, "chunks": [" A "]}
+    assert fn("", "fixed", "plain") == ""
+    assert json.loads(fn("", "sentence", "json")) == {"count": 0, "chunks": []}
+
+    # ② 본문 분할 개수 및 JSON 키 순서(['count', 'chunks']) 계약 확인
+    fixed_plain = fn(SAMPLE_RECIPE_GUIDE, "fixed", "plain")
+    assert len(fixed_plain.splitlines()) == 4
+    sent_json = json.loads(fn(SAMPLE_RECIPE_GUIDE, "sentence", "json"))
+    assert list(sent_json.keys()) == ["count", "chunks"]
+    assert sent_json["count"] == 3
+
+    # ③ 지원하지 않는 모드 입력 시 ValueError 예외 발생 계약 확인
+    for bad_args in [("unknown", "plain"), ("fixed", "xml")]:
+        try:
+            fn(" A ", *bad_args)
+            raise AssertionError(f"{label}: ValueError 누락: {bad_args}")
+        except ValueError:
+            pass
+    print(f"  ✅ assert_contract({label}) -&gt; 7개 계약 항목 모두 PASS!")</code></pre>
+      <p>테스트 함수를 정의만 했으므로 화면에 찍히는 것이 없습니다. 위 셀을 실행해 메모리에 등록했다면, 바로 다음 셀에서 레거시 함수와 리팩터링 함수에 똑같이 실행합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 33):</strong> <code>assert_contract()</code>를 <code>legacy_pipeline</code>과 <code>refactored_pipeline</code>에 차례로 실행하고, 이어서 입력 4종 × 청킹 2종 × 포맷 2종 = 16개 조합에서 두 함수의 결과가 같은지 3중 <code>for</code>로 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 같은 계약 테스트를 양쪽에 실행하고 16개 조합 교차 대조하기 (셀 33)</span></div>
+      <pre><code>print("=== 1단계: 동일 계약 테스트 양쪽 실행 ===")
+<span class="code-hl" data-tip="동일한 검증 함수 `assert_contract()`에 **리팩터링 전 `legacy_pipeline`과 리팩터링 후 `refactored_pipeline`을 나란히 실행**해 정한 7개 계약 항목에서 회귀가 없는지 확인합니다. 기준선(Legacy) 자체에서 먼저 테스트가 통과하는지 확인해야 테스트 코드 자체의 오류를 배제할 수 있습니다.">assert_contract(legacy_pipeline, "legacy_pipeline")</span>
+<span class="code-hl" data-tip="구조를 `DocumentProcessor + ChunkStrategy + OutputFormatter`로 분리한 뒤에도 **정한 7개 계약과 이어지는 16개 사례(샘플 4종 × 청킹 2종 × 포맷 2종)에서 회귀가 없는지 확인**합니다. 테스트에 넣지 않은 입력까지 모든 동작이 자동으로 보장되는 것은 아니므로, 필요한 경계 사례를 계속 보강한 뒤 신규 포매터를 추가합니다.">assert_contract(refactored_pipeline, "refactored_pipeline")</span>
+
+# 2) 입력 샘플 4종 × 청킹 2종 × 포맷 2종 = 총 16개 사례의 출력 일치 여부를 교차 검증합니다.
+for sample in [SAMPLE_RECIPE_GUIDE, " A ", "   ", ""]:
+    for cm in ["fixed", "sentence"]:
+        for om in ["plain", "json"]:
+            assert legacy_pipeline(sample, cm, om) == refactored_pipeline(sample, cm, om)
+print("  ✅ 교차 대조 완료: 16개 조합 출력이 단 한 글자도 다르지 않음!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 33 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 1단계: 동일 계약 테스트 양쪽 실행 ===
+  ✅ assert_contract(legacy_pipeline) -&gt; 7개 계약 항목 모두 PASS!
+  ✅ assert_contract(refactored_pipeline) -&gt; 7개 계약 항목 모두 PASS!
+  ✅ 교차 대조 완료: 16개 조합 출력이 단 한 글자도 다르지 않음!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>assert_contract()</code>의 7개 계약 항목과 16개 사례(샘플 4종 × 청킹 2종 × 포맷 2종)에서 레거시와 리팩터링 코드의 출력이 일치해 회귀가 없음을 확인했습니다. 다만 이 통과 결과는 <strong>검증한 7개 계약과 16개 표본 조합에 대한 확인</strong>이며, 테스트에 포함하지 않은 다른 입력(예: 줄바꿈이 섞인 긴 텍스트, 특수 구두점 등)의 동작까지 자동으로 보장하는 것은 아니므로 실무에서는 중요한 경계 사례를 테스트에 계속 추가합니다. <strong>👀 여기를 중점적으로 보세요:</strong> ✅ 세 줄이 모두 찍혔는지 확인하세요. <code>assert</code>는 실패하면 그 자리에서 <code>AssertionError</code>로 멈추므로, 이 세 줄이 보인다는 것 자체가 모든 검사를 통과했다는 뜻입니다.
+      </div>
+
+      <h3>리팩터링 2단계: 기존 코드 수정 0줄로 새 포매터 2종 추가하기</h3>
+      <p>
+        동작이 보존됐음을 확인했으니 이제 기능을 넓힙니다. <code>DocumentProcessor</code>와 기존 포매터는 그대로 두고 <strong>새 포매터 클래스만 추가</strong>한 뒤, 같은 계약 테스트를 다시 돌려 기존 동작이 깨지지 않았는지 확인합니다.
+      </p>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 35):</strong> 조각마다 불릿과 글자 수를 붙여 주는 <code>MarkdownChunkFormatter</code>와, 조각 수·평균 글자 수 통계를 함께 담는 <code>JsonSummaryFormatter</code>를 새 클래스로 추가합니다. 둘 다 <code>format(chunks)</code> 메서드 하나만 가집니다.</p>
+      <div class="code-block-header"><span>Python · 기존 클래스는 그대로 두고 신규 포매터 2종 추가하기 (셀 35)</span></div>
+      <pre><code># 1) 구조 분리 완료 후 확장 단계: 기존 클래스는 단 1줄도 건드리지 않고 신규 포매터 2종을 추가합니다!
+class MarkdownChunkFormatter:
+    """신규 포매터 A: 각 조리 단계를 마크다운 불릿과 글자 수로 요약"""
+    def format(self, chunks: list[str]) -&gt; str:
+        lines = [f"### 레시피 카드 요약 (총 {len(chunks)}단계)"]
+        for idx, c in enumerate(chunks, 1):
+            lines.append(f"- **Step {idx}** ({len(c)}자): {c}")
+        return "\n".join(lines)
+
+class JsonSummaryFormatter:
+    """신규 포매터 B: 기존 LegacyJsonFormatter와 분리된 통계 포함 JSON 프로파일"""
+    def format(self, chunks: list[str]) -&gt; str:
+        payload = {
+            "chunk_count": len(chunks),
+            "avg_chars": round(sum(len(c) for c in chunks) / max(len(chunks), 1), 1),
+            "chunks": chunks,
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)</code></pre>
+      <p>새 클래스를 정의만 했으므로 화면에 찍히는 것이 없습니다. 이 셀에서 기존 클래스(<code>DocumentProcessor</code>, <code>PlainFormatter</code>, <code>LegacyJsonFormatter</code>)는 한 줄도 고치지 않았다는 점을 확인한 뒤, 바로 다음 셀에서 새 포매터를 주입해 실행합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 37):</strong> 기존 본체 <code>DocumentProcessor</code>의 포매터 자리에 새로 만든 두 클래스를 각각 넣어 같은 조리 가이드를 처리하고 결과를 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 새 포매터를 DocumentProcessor에 주입해 실행하기 (셀 37)</span></div>
+      <pre><code># 2) 새 포매터를 DocumentProcessor에 주입해 실행하고, 기존 계약이 여전히 깨지지 않았는지 회귀 검증합니다.
+md_out = DocumentProcessor(SentenceChunker(), MarkdownChunkFormatter()).run(SAMPLE_RECIPE_GUIDE)
+summary_out = DocumentProcessor(SentenceChunker(), JsonSummaryFormatter()).run(SAMPLE_RECIPE_GUIDE)
+
+print("=== 신규 포매터 ① MarkdownChunkFormatter ===")
+print(md_out)
+print("\n=== 신규 포매터 ② JsonSummaryFormatter ===")
+print(summary_out)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 37 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 신규 포매터 ① MarkdownChunkFormatter ===
+### 레시피 카드 요약 (총 3단계)
+- **Step 1** (44자): 아이스 바닐라라떼는 얼음을 컵 가득 채운 뒤 신선한 우유 180ml를 붓습니다.
+- **Step 2** (40자): 바닐라 시럽 2펌프와 에스프레소 2샷을 천천히 부어 고운 층을 만듭니다.
+- **Step 3** (43자): 개인 텀블러 주문은 500원 할인 스티커를 컵 홀더에 함께 부착해 제공합니다.
+
+=== 신규 포매터 ② JsonSummaryFormatter ===
+{
+  "chunk_count": 3,
+  "avg_chars": 42.3,
+  "chunks": [
+    "아이스 바닐라라떼는 얼음을 컵 가득 채운 뒤 신선한 우유 180ml를 붓습니다.",
+    "바닐라 시럽 2펌프와 에스프레소 2샷을 천천히 부어 고운 층을 만듭니다.",
+    "개인 텀블러 주문은 500원 할인 스티커를 컵 홀더에 함께 부착해 제공합니다."
+  ]
+}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 같은 세 문장이 첫 번째 포매터에서는 제목과 <code>- **Step N** (글자 수)</code> 불릿으로, 두 번째 포매터에서는 <code>chunk_count</code>·<code>avg_chars</code> 통계가 붙은 들여쓰기 문자열로 찍혔습니다. <strong>👀 여기를 중점적으로 보세요:</strong> 두 결과 모두 <strong>3단계 / <code>chunk_count: 3</code></strong>으로 조각 수는 같고 꾸미는 방식만 다릅니다. 청킹 축과 포맷 축이 서로 독립이라는 뜻입니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 39):</strong> 새 포매터를 추가한 뒤에도 기존 동작이 그대로인지 확인하기 위해 <code>assert_contract()</code>를 양쪽 함수에 다시 실행하고, 요구 변경 시 수정 위치를 한 번 더 정리해 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 확장 후에도 기존 계약이 그대로 통과하는지 회귀 재검증 (셀 39)</span></div>
+      <pre><code>print("\n=== 확장 후 기존 계약 회귀 재검증 ===")
+assert_contract(legacy_pipeline, "legacy_pipeline")
+assert_contract(refactored_pipeline, "refactored_pipeline")
+
+print("\n=== 요구 변경 시 수정 위치 비교 ===")
+print("  - 레거시(if/elif)  : legacy_pipeline() 내부 out_mode elif 직접 수정 (기존 분기 회귀 위험)")
+print("  - 리팩터링(Pattern): DocumentProcessor &amp; 기존 Formatter 수정 0줄, 새 클래스 2개만 추가!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13_track_b_adapter_decorator_refactoring.ipynb · 셀 39 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+=== 확장 후 기존 계약 회귀 재검증 ===
+  ✅ assert_contract(legacy_pipeline) -&gt; 7개 계약 항목 모두 PASS!
+  ✅ assert_contract(refactored_pipeline) -&gt; 7개 계약 항목 모두 PASS!
+
+=== 요구 변경 시 수정 위치 비교 ===
+  - 레거시(if/elif)  : legacy_pipeline() 내부 out_mode elif 직접 수정 (기존 분기 회귀 위험)
+  - 리팩터링(Pattern): DocumentProcessor &amp; 기존 Formatter 수정 0줄, 새 클래스 2개만 추가!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 새 클래스 2개를 추가한 뒤에도 계약 테스트가 양쪽 모두 통과했습니다. 기존 코드를 고치지 않았으므로 기존 동작이 깨질 이유가 없었고, 테스트가 그것을 확인해 주었습니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>✅ ... 7개 계약 항목 모두 PASS!</code> 두 줄이 확장 전과 똑같이 찍혔는지 확인하세요. 기능을 추가할 때마다 같은 테스트를 다시 돌리는 것이 회귀 검증입니다.
+      </div>
+
+
+      <h2>4. 요구 변경 시 실제 수정 위치 비교 (레거시 vs 리팩터링)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>신규 요구 변경</th>
+              <th>레거시 코드 (<code>if / elif</code> 결합)</th>
+              <th>리팩터링 코드 (Adapter + Strategy + Formatter)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>신규 주문 채널 추가<br />(예: 네이버 스마트주문)</td>
+              <td>주방 출력 함수 곳곳에 새로운 <code>elif</code>와 키 파싱 추가</td>
+              <td><strong>주방 본체 수정 0줄!</strong> <code>SmartOrderAdapter</code> 클래스 1개만 추가</td>
+            </tr>
+            <tr>
+              <td>새 레시피 포매터 추가<br />(<code>Markdown</code> / <code>JsonSummary</code>)</td>
+              <td><code>legacy_pipeline()</code> 내부 <code>out_mode</code> 분기 직접 수정 (회귀 위험)</td>
+              <td><strong><code>DocumentProcessor</code> 및 기존 포매터 수정 0줄!</strong> 새 포매터 클래스만 추가</td>
+            </tr>
+            <tr>
+              <td>실행 시간·호출 횟수 로깅</td>
+              <td>모든 함수 본문에 <code>perf_counter()</code>와 <code>print</code> 중복 삽입</td>
+              <td>함수 선언 위에 <code>@count_calls</code>, <code>@measure_latency</code> 부착</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 테스트 없는 리팩터링과 <code>@wraps</code> 누락</div>
+        <ul>
+          <li><strong>구조 변경과 동작 변경을 한 번에 섞지 마세요!</strong> 먼저 <code>assert_contract</code>와 교차 대조로 정한 계약과 표본 사례에 회귀가 없는지 확인한 뒤, 신규 기능은 별도 클래스로 확장하세요.</li>
+          <li><strong>데코레이터에 <code>@wraps(func)</code> 누락 주의:</strong> 생략하면 원래 함수 이름이 <code>"wrapper"</code>로 덮어씌워져 디버깅과 트레이싱이 어려워집니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-01/13_track_b_adapter_decorator_refactoring.ipynb</code>를 열고 배달앱·키오스크 주방 영수증 <code>Adapter</code>, 2겹 <code>Decorator</code>, <code>assert_contract</code> 16개 조합 교차 대조 및 신규 레시피 포매터 확장 셀을 차례대로 실행해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

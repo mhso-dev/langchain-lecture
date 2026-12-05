@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. 시험 배포(Canary) 모니터링과 사용자 피드백 경보 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-11/07-canary-monitoring-and-feedback-collection.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 85일차 오전</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-11/07_canary_monitoring_and_feedback_collection.ipynb</span>
+      </div>
+
+      <h1>07. 시험 배포(Canary/Staging) 모니터링: 지연 급증 · 도구 오류율 · 사용자 피드백 집계</h1>
+      <p class="lesson-lead">
+        CI 게이트를 통과한 <strong>여행·맛집 추천 챗봇</strong>이라도 실서비스 100% 트래픽에 바로 노출하면 위험합니다. 실습용 기록에서 10% 카나리 슬롯의 <mark class="hl-yellow"><code>P95</code> 지연 급증 · 외부 날씨/지도 도구 예외율 · <code>thumbs_down</code> 피드백 · 과보류 급변</mark>을 집계해 <span class="hl-blue">자동 동결(<code>INVESTIGATE</code>)과 즉시 롤백(<code>ROLLBACK_ALERT</code>)</span>을 결정하는 모의 라우터를 구현합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 탄광 속 카나리아(Canary Release): 왜 CI 게이트를 통과해도 처음엔 10% 트래픽만 열어야 할까요?</div>
+        <p>
+          오프라인 테스트셋은 수십 건이지만 주말 여행 피크 시간대의 실서비스에는 예상치 못한 지역별 질문 분포 변화나 외부 날씨·지도 API 타임아웃이 숨어 있습니다.
+          이번 강의에서는 <mark class="hl-yellow"><code>run_id</code> 기반 여행자 피드백(<code>thumbs_up / thumbs_down</code>) 수집과 시간 구간별(Window) 카나리 경보 엔진</mark>을 구축해 <span class="hl-green">이상 징후 시 트래픽 증량을 동결(<code>INVESTIGATE</code>)하거나 즉시 0%로 자동 롤백(<code>ROLLBACK_ALERT</code>)</span>하는 모의 라우터를 구현합니다.
+        </p>
+      </div>
+
+      <h2>1. 응답 <code>run_id</code>와 사용자 <code>thumbs_up / thumbs_down</code> 피드백 결합 원리</h2>
+      <p>
+        백엔드가 응답 JSON에 최상위 <code>run_id</code>를 함께 내려보내고, 프런트엔드가 👍/👎 클릭 시 그 <code>run_id</code>를 넘겨 <span class="hl-blue"><code>create_feedback(run_id=..., key="user_thumb", score=0.0, comment=...)</code></span>으로 연결합니다. 여기서는 두 기록을 인메모리 수집기에 저장하고 같은 ID로 연결됐는지 확인합니다.
+      </p>
+
+      <p>외부 자동 추적을 끄고 카나리 실험용 추적 함수와 집계 도구를 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 추적·피드백 환경 설정 (셀 1)</span></div>
+      <pre><code># 환경변수를 로드하고 카나리 배포 슬롯별 Trace·피드백 수집 환경을 준비합니다.
+from langchain_lecture import load_course_env
+ROOT = load_course_env()
+
+import math
+import os
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+
+import pandas as pd
+from langsmith import traceable, tracing_context
+from langsmith.run_helpers import get_current_run_tree</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘메모리 피드백 수집기’ 단계로 넘어가세요.</p>
+
+      <p>Run과 평가를 같은 실행 ID로 연결해 보관할 수집기 클래스를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 메모리 피드백 수집기 (셀 2)</span></div>
+      <pre><code># 응답의 고유 run_id와 사후 사용자 피드백(thumbs_up/down)을 매핑하는 인메모리 텔레메트리 싱크입니다.
+<span class="code-hl" data-tip="카나리 슬롯이 처리한 각 실행 `Run`과 사후 도착하는 여행자 피드백 이벤트를 `run_id` 외래키로 결합하여 어떤 도구 호출에서 불만이 발생했는지 역추적합니다.">class CanaryTelemetrySink:</span>
+    """카나리 Run과 사용자 피드백(thumbs_up/down)을 run_id 기준으로 연결하는 텔레메트리 수집기입니다."""
+    otel_exporter = None
+
+    def __init__(self) -&gt; None:
+        self.runs: dict[str, dict] = {}
+        self.feedbacks: list[dict] = []
+
+    def create_run(self, **kwargs) -&gt; None:
+        self.runs[str(kwargs["id"])] = dict(kwargs)
+
+    def update_run(self, run_id, **kwargs) -&gt; None:
+        rid = str(run_id)
+        if rid in self.runs:
+            self.runs[rid].update(kwargs)
+
+    # 실제로 기록된 run_id에 대해서만 사용자 만족도 점수와 코멘트를 결합합니다.
+    <span class="code-hl" data-tip="실제 존재하는 `run_id`인지 검증한 뒤 수치 점수와 코멘트를 기록하며, `score == 0.0`(`thumbs_down`)인 실패 Trace만 자동 추출해 회귀 데이터셋 후보로 연결합니다.">def create_feedback(self, *, run_id: str, key: str, score: float, comment: str = "") -&gt; dict:</span>
+        assert run_id in self.runs, f"존재하지 않는 run_id: {run_id}"
+        entry = {"run_id": run_id, "key": key, "score": float(score), "comment": comment}
+        self.feedbacks.append(entry)
+        return entry</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘카나리 응답의 추적 설정’ 단계로 넘어가세요.</p>
+
+      <p>수집기를 만들고 호출 결과와 추적 식별자를 묶을 함수를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 카나리 응답의 추적 설정 (셀 3)</span></div>
+      <pre><code>telemetry_sink = CanaryTelemetrySink()
+
+# 배포 슬롯(release_slot) 메타데이터를 남기고 프런트엔드 피드백 연동용 run_id를 반환합니다.
+@traceable(name="canary_chat_turn", run_type="chain")
+def simulate_canary_turn(release_slot: str, question: str, simulated_answer: str) -&gt; dict:
+    rt = get_current_run_tree()
+    run_id = str(rt.id) if rt else ""
+    if rt is not None:
+        rt.metadata["release_slot"] = release_slot
+        rt.tags.append(f"slot:{release_slot}")
+    return {"run_id": run_id, "answer": simulated_answer}</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘응답과 피드백 연결’ 단계로 넘어가세요.</p>
+
+      <p>두 요청을 처리하고 생성된 Run에 피드백 점수를 붙입니다.</p>
+      <div class="code-block-header"><span>Python · 응답과 피드백 연결 (셀 4)</span></div>
+      <pre><code>with tracing_context(enabled=True, client=telemetry_sink):
+    turn_good = simulate_canary_turn("canary_v2.1", "강릉 우천 시 실내 맛집·카페 코스 추천", "안목해변 실내 로스터리 카페와 순두부 맛집 코스를 안내합니다.")
+    turn_bad = simulate_canary_turn("canary_v2.1", "제주 애월 실시간 날씨 및 주차 편한 흑돼지 맛집 조회", "응답 지연 후 외부 날씨·지도 도구 연결 오류가 발생했습니다.")
+
+# 정상 응답(score=1.0)과 도구 장애 응답(score=0.0) 각각에 여행자 피드백을 연결합니다.
+telemetry_sink.create_feedback(run_id=turn_good["run_id"], key="user_thumb", score=1.0, comment="비 오는 날 동선 안내 만족")
+<span class="code-hl" data-tip="외부 날씨·지도 API 타임아웃이 발생한 카나리 응답의 `run_id`에 `score=0.0`과 불만 사유를 매핑해 HTTP 200 이면의 체감 품질 붕괴 신호를 수집합니다.">telemetry_sink.create_feedback(run_id=turn_bad["run_id"], key="user_thumb", score=0.0, comment="날씨·지도 API 타임아웃으로 추천 실패")</span>
+
+print(f"[피드백 연동 확인] 수집된 Run={len(telemetry_sink.runs)}건 | 연결된 피드백={len(telemetry_sink.feedbacks)}건 | 점수={sorted(f['score'] for f in telemetry_sink.feedbacks)}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[피드백 연동 확인] 수집된 Run=2건 | 연결된 피드백=2건 | 점수=[0.0, 1.0]
+</code></pre>
+      </div>
+      <div class="output-note">Run 2건에 피드백도 2건입니다. [0.0, 1.0]은 두 실행에 연결된 실패·성공 점수입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>우천 실내 코스를 잘 안내한 카나리 턴(<code>score=1.0</code>)과 날씨·지도 API 타임아웃이 난 카나리 턴(<code>score=0.0</code>) 모두 고유 <code>run_id</code>로 정확히 연결되었습니다.</p>
+      </details>
+
+      <p>안정 버전의 한 시간 구간 로그를 만들고 표본 수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 안정 슬롯 표본 생성 (셀 5)</span></div>
+      <pre><code># 3개 운영 시간대(W1 정상 · W2 과보류 품질 드리프트 · W3 날씨/지도 API 타임아웃 폭증) 로그 생성기 ① 안정 버전(90%)
+def stable_logs(window_id: str) -&gt; list[dict]:
+    """동시간대 안정 버전(stable_90) 기준 트래픽 180건 — 세 구간 모두 같은 모양입니다."""
+    return [{
+        "window": window_id, "slot": "stable_90",
+        "latency_ms": 920.0 + (i % 12) * 45.0,
+        "tool_error": (i == 179),
+        "abstained": (i % 15 == 0),
+        "thumbs_down": (i % 25 == 0),
+        "error_code": "MAP_API_TRANSIENT" if i == 179 else None,
+        "user_comment": "일반 여행 문의" if i % 25 != 0 else "주차 정보 보충 희망",
+    } for i in range(180)]
+
+
+print("stable_90 1구간 로그 수:", len(stable_logs("W1_00_10m_Normal")))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>stable_90 1구간 로그 수: 180
+</code></pre>
+      </div>
+      <div class="output-note">180은 한 구간에 들어간 안정 슬롯 관측 건수입니다. 뒤에서 같은 시간대의 카나리와 지표를 비교합니다.</div>
+
+      <p>정상·보류 증가·도구 지연 구간마다 다른 카나리 관측 행을 만드는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 카나리 구간별 관측값 (셀 6)</span></div>
+      <pre><code># ② 시험 배포 슬롯(canary_10) 40건 — 구간마다 다른 장애 시나리오를 한 줄(row)씩 만듭니다.
+def canary_row(window_id: str, j: int) -&gt; dict:
+    row = {"window": window_id, "slot": "canary_10", "tool_error": False, "error_code": None, "user_comment": None}
+    if window_id == "W1_00_10m_Normal":
+        row.update(latency_ms=880.0 + (j % 10) * 42.0, abstained=(j % 14 == 0), thumbs_down=(j == 0))
+    elif window_id == "W2_10_20m_Abstain_Drift":
+        # HTTP/도구 에러는 0건인데 평범한 맛집·코스 질문에 과도하게 보류하는 '조용한 품질 저하'
+        row.update(latency_ms=960.0 + (j % 10) * 50.0, abstained=j &lt; 9, thumbs_down=j &lt; 4,
+                   user_comment="평범한 맛집 추천 질문인데 보류만 답함" if j &lt; 4 else None)
+    else:
+        # 외부 날씨·지도 API 타임아웃으로 지연과 오류율이 급증하는 장애 폭발 구간
+        is_spike, is_err = j &gt;= 32, j &gt;= 35
+        row.update(latency_ms=4950.0 + (j - 32) * 180.0 if is_spike else 1150.0 + (j % 8) * 60.0,
+                   tool_error=is_err, abstained=j % 10 == 0, thumbs_down=j &gt;= 33,
+                   error_code="WEATHER_MAP_API_TIMEOUT" if is_err else None,
+                   user_comment="날씨·지도 조회 중 응답 멈춤 및 오류 발생" if j &gt;= 33 else None)
+    return row</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘시간 구간별 로그 결합’ 단계로 넘어가세요.</p>
+
+      <p>안정·카나리 로그를 구간별로 묶고 총 행 수가 같은지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 시간 구간별 로그 결합 (셀 7)</span></div>
+      <pre><code>def build_window_logs(window_id: str) -&gt; list[dict]:
+    return stable_logs(window_id) + [canary_row(window_id, j) for j in range(40)]
+
+
+ALL_WINDOW_NAMES = ("W1_00_10m_Normal", "W2_10_20m_Abstain_Drift", "W3_20_30m_Tool_Latency_Spike")
+logs_by_window = {w: build_window_logs(w) for w in ALL_WINDOW_NAMES}
+print({w: len(rows) for w, rows in logs_by_window.items()})</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>{'W1_00_10m_Normal': 220, 'W2_10_20m_Abstain_Drift': 220, 'W3_20_30m_Tool_Latency_Spike': 220}
+</code></pre>
+      </div>
+      <div class="output-note">W1·W2·W3 모두 220건입니다. 각 구간에서 안정 180건과 카나리 40건을 비교합니다.</div>
+
+      <p>백분위수와 오류율·불만율·보류율을 한 슬롯의 관측값에서 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 슬롯별 통계 정의 (셀 8)</span></div>
+      <pre><code># 백분위 지연 시간(P50, P95)과 슬롯별 오류율·불만율·보류율을 집계하는 함수를 정의합니다.
+def calc_percentile(vals: list[float], q: float) -&gt; float:
+    s = sorted(float(x) for x in vals)
+    idx = (len(s) - 1) * q
+    lo, hi = math.floor(idx), math.ceil(idx)
+    return s[lo] if lo == hi else s[lo] + (s[hi] - s[lo]) * (idx - lo)
+
+def aggregate_slot_metrics(logs: list[dict], slot_name: str) -&gt; dict:
+    sub = [r for r in logs if r["slot"] == slot_name]
+    n = len(sub)
+    lats = [r["latency_ms"] for r in sub]
+    return {
+        "n": n,
+        "p50_ms": calc_percentile(lats, 0.50),
+        "p95_ms": calc_percentile(lats, 0.95),
+        "tool_error_rate": sum(1 for r in sub if r["tool_error"]) / n,
+        "thumbs_down_rate": sum(1 for r in sub if r["thumbs_down"]) / n,
+        "abstain_rate": sum(1 for r in sub if r["abstained"]) / n,
+    }</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘W1의 두 슬롯 대조’ 단계로 넘어가세요.</p>
+
+      <p>같은 구간의 안정·카나리 값을 계산해 표본 수와 P95, 보류율을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · W1의 두 슬롯 대조 (셀 9)</span></div>
+      <pre><code>w1_stable = aggregate_slot_metrics(logs_by_window["W1_00_10m_Normal"], "stable_90")
+w1_canary = aggregate_slot_metrics(logs_by_window["W1_00_10m_Normal"], "canary_10")
+print(f"[W1 Stable 90%] n={w1_stable['n']} | P95={w1_stable['p95_ms']:.1f}ms | err={w1_stable['tool_error_rate']:.2%} | abstain={w1_stable['abstain_rate']:.2%}")
+print(f"[W1 Canary 10%] n={w1_canary['n']} | P95={w1_canary['p95_ms']:.1f}ms | err={w1_canary['tool_error_rate']:.2%} | abstain={w1_canary['abstain_rate']:.2%}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[W1 Stable 90%] n=180 | P95=1415.0ms | err=0.56% | abstain=6.67%
+[W1 Canary 10%] n=40 | P95=1258.0ms | err=0.00% | abstain=7.50%
+</code></pre>
+      </div>
+      <div class="output-note">표본 수 180과 40을 먼저 보세요. 두 집단의 P95는 각각 1,415ms와 1,258ms이며 보류율의 분모도 각각 다릅니다.</div>
+
+      <h2>2. 시간대별 90% 안정 버전(Stable) vs 10% 카나리(Canary) 4대 핵심 지표 비교</h2>
+      <p>
+        주말 여행 검색량 급증 같은 전체 트래픽 요인과 신버전 배포 문제를 구분하기 위해 항상 <strong>동시간대 <code>stable_90</code>(90%) 대비 <code>canary_10</code>(10%)의 상대 비율과 증감폭(<code>%p</code>)</strong>을 함께 봅니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>경보 등급</th>
+              <th>자동 발동 기준 (하나라도 충족 시)</th>
+              <th>배포 라우터 자동 조치</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="hl-green"><strong><code>HEALTHY_PROMOTE</code></strong></span></td>
+              <td>날씨·지도 도구 오류·P95 지연·불만율·보류율 증감 모두 정상 범위 이내</td>
+              <td>카나리 트래픽 비중 단계적 승격 (<code>10% → 50% → 100%</code>)</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow"><strong><code>INVESTIGATE</code></strong></mark></td>
+              <td>Stable 대비 <strong>보류율 급변(<code>&gt;= +12%p</code>)</strong> 또는 <code>thumbs_down &gt;= 8%</code> 또는 P95 <code>1.35배</code> 초과</td>
+              <td>현재 비중에서 <strong>트래픽 증량 동결</strong> + 과보류·불만 Trace 샘플링 점검</td>
+            </tr>
+            <tr>
+              <td><span class="hl-red"><strong><code>ROLLBACK_ALERT</code></strong></span></td>
+              <td><strong>도구 오류율 <code>&gt;= 5%</code></strong> 또는 <strong>P95 지연 <code>&gt; 4,000ms</code>(또는 Stable의 <code>1.8배</code>)</strong> 또는 <code>thumbs_down &gt;= 15%</code></td>
+              <td>모의 라우터 가중치를 <strong>카나리 <code>0%</code>, 안정 버전 <code>100%</code></strong>로 저장</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>경보 기준값을 사전에 모으고 오류율과 지연의 임계치를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 조사·롤백 임계치 확인 (셀 10)</span></div>
+      <pre><code># 동시간대 Stable(90%) 대비 Canary(10%) 지표로 '즉시 롤백' · '조사(증량 동결)' 트리거를 모읍니다.
+CANARY_THRESHOLDS = {
+    "rollback_error_rate": 0.05, "rollback_p95_ms": 4000.0, "rollback_p95_ratio": 1.80, "rollback_thumbs_down": 0.15,
+    "investigate_abstain_delta": 0.12, "investigate_thumbs_down": 0.08, "investigate_p95_ratio": 1.35,
+}
+
+
+print("임계치:", CANARY_THRESHOLDS)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>임계치: {'rollback_error_rate': 0.05, 'rollback_p95_ms': 4000.0, 'rollback_p95_ratio': 1.8, 'rollback_thumbs_down': 0.15, 'investigate_abstain_delta': 0.12, 'investigate_thumbs_down': 0.08, 'investigate_p95_ratio': 1.35}
+</code></pre>
+      </div>
+      <div class="output-note"><code>rollback_error_rate</code>=0.05는 5%이고 <code>rollback_p95_ms</code>=4000은 4초입니다. 같은 사전 안에서도 단위가 다릅니다.</div>
+
+      <p>같은 구간의 안정·카나리 지표 차이를 기준과 비교해 롤백 사유와 조사 사유를 따로 모읍니다.</p>
+      <div class="code-block-header"><span>Python · 경보 사유 수집 함수 (셀 11)</span></div>
+      <pre><code>def collect_triggers(st: dict, ca: dict, th: dict) -&gt; tuple[list[str], list[str]]:
+    p95_ratio = ca["p95_ms"] / st["p95_ms"]
+    abstain_delta = ca["abstain_rate"] - st["abstain_rate"]
+    rollback, investigate = [], []
+    # 1단계: 즉시 롤백(ROLLBACK_ALERT) 임계치 검사
+    if ca["tool_error_rate"] &gt;= th["rollback_error_rate"]:
+        rollback.append(f"도구오류율 급증({ca['tool_error_rate']:.1%} &gt;= {th['rollback_error_rate']:.0%})")
+    if ca["p95_ms"] &gt; th["rollback_p95_ms"] or p95_ratio &gt; th["rollback_p95_ratio"]:
+        rollback.append(f"P95 지연 폭증({ca['p95_ms']:.0f}ms, Stable 대비 {p95_ratio:.2f}x)")
+    if ca["thumbs_down_rate"] &gt;= th["rollback_thumbs_down"]:
+        rollback.append(f"thumbs_down 폭증({ca['thumbs_down_rate']:.1%} &gt;= {th['rollback_thumbs_down']:.0%})")
+    # 2단계: 트래픽 증량 동결 및 조사(INVESTIGATE) 임계치 검사
+    if abstain_delta &gt;= th["investigate_abstain_delta"]:
+        investigate.append(f"보류율 급변(+{abstain_delta:.1%}p &gt;= +{th['investigate_abstain_delta']:.0%}p)")
+    if ca["thumbs_down_rate"] &gt;= th["investigate_thumbs_down"]:
+        investigate.append(f"thumbs_down 주의({ca['thumbs_down_rate']:.1%})")
+    if p95_ratio &gt; th["investigate_p95_ratio"]:
+        investigate.append(f"P95 지연 상승({p95_ratio:.2f}x)")
+    return rollback, investigate</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘구간별 경보 판정’ 단계로 넘어가세요.</p>
+
+      <p>두 슬롯을 집계하고 롤백·조사·승격 중 하나를 선택하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 구간별 경보 판정 (셀 12)</span></div>
+      <pre><code>def evaluate_canary_window(window_name: str, logs: list[dict], **overrides) -&gt; dict:
+    """트리거 목록으로 경보 등급을 정합니다. overrides로 임계치를 바꿀 수 있습니다(예: rollback_thumbs_down=0.08)."""
+    st, ca = aggregate_slot_metrics(logs, "stable_90"), aggregate_slot_metrics(logs, "canary_10")
+    rollback, investigate = collect_triggers(st, ca, {**CANARY_THRESHOLDS, **overrides})
+    if rollback:
+        status, reason = "ROLLBACK_ALERT", "; ".join(rollback)
+    elif investigate:
+        status, reason = "INVESTIGATE", "; ".join(investigate)
+    else:
+        status, reason = "HEALTHY_PROMOTE", "모든 지연·오류·피드백 지표 정상"
+    return {"구간": window_name, "Stable P95(ms)": round(st["p95_ms"], 1), "Canary P95(ms)": round(ca["p95_ms"], 1),
+            "도구오류율": f"{ca['tool_error_rate']:.1%}", "불만율(👎)": f"{ca['thumbs_down_rate']:.1%}",
+            "보류율 증감": f"{ca['abstain_rate'] - st['abstain_rate']:+.1%}p", "자동 경보": status, "근거 요약": reason}</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘세 구간 경보 비교’ 단계로 넘어가세요.</p>
+
+      <p>세 구간을 판정해 지표 차이가 어떤 경보로 이어졌는지 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 세 구간 경보 비교 (셀 13)</span></div>
+      <pre><code>monitor_rows = [evaluate_canary_window(w, logs_by_window[w]) for w in ALL_WINDOW_NAMES]
+<span class="code-hl" data-tip="정상 구간(`W1`), 과보류 구간(`W2`), 외부 API 타임아웃 구간(`W3`)이 각각 3단계 카나리 경보로 정확히 판정됨을 단언합니다.">assert [r["자동 경보"] for r in monitor_rows] == ["HEALTHY_PROMOTE", "INVESTIGATE", "ROLLBACK_ALERT"]</span>
+print(pd.DataFrame(monitor_rows).to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>                          구간  Stable P95(ms)  Canary P95(ms) 도구오류율 불만율(👎)  보류율 증감           자동 경보                                                                                   근거 요약
+            W1_00_10m_Normal          1415.0          1258.0  0.0%   2.5%  +0.8%p HEALTHY_PROMOTE                                                                      모든 지연·오류·피드백 지표 정상
+     W2_10_20m_Abstain_Drift          1415.0          1410.0  0.0%  10.0% +15.8%p     INVESTIGATE                                         보류율 급변(+15.8%p &gt;= +12%p); thumbs_down 주의(10.0%)
+W3_20_30m_Tool_Latency_Spike          1415.0          5859.0 12.5%  17.5%  +3.3%p  ROLLBACK_ALERT 도구오류율 급증(12.5% &gt;= 5%); P95 지연 폭증(5859ms, Stable 대비 4.14x); thumbs_down 폭증(17.5% &gt;= 15%)
+</code></pre>
+      </div>
+      <div class="output-note">W2는 보류율이 +15.8%p여서 INVESTIGATE입니다. W3는 P95 5,859ms와 오류율 12.5%가 올라 ROLLBACK_ALERT입니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p><code>W2_10_20m_Abstain_Drift</code> 구간에서는 서버 에러(<code>0.0%</code>)가 없는데도 평범한 맛집 질문까지 보류하는 바람에 <strong>보류율이 <code>+15.8%p</code> 치솟은 조용한 품질 저하</strong>를 <code>INVESTIGATE</code> 경보가 정확히 잡아냈습니다!</p>
+      </details>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 W2: 조용한 품질 드리프트 (에러 0% · 과보류 급증)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>HTTP 500 에러나 API 예외는 <code>0%</code>라 인프라 모니터는 정상으로 표시함</li>
+              <li>보류율 <code>+15.8%p</code> · 👎 코멘트 <em>“평범한 맛집 추천 질문인데 보류만 답함”</em> 포착 → <mark class="hl-yellow"><code>INVESTIGATE</code> 동결</mark></li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 W3: 외부 날씨·지도 API 타임아웃 폭발</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>Canary <code>P95</code> 지연이 <code>1,415ms → 5,859ms</code>로 치솟고 도구 오류율 <code>12.5%</code> 돌파</li>
+              <li>수동 개입을 기다리지 않고 즉시 <span class="hl-red"><code>ROLLBACK_ALERT</code> → 모의 카나리 가중치 <code>0%</code> 저장</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>3. 경보 원클릭 원인 요약(<code>extract_incident_digest</code>)과 트래픽 가중치 자동 제어</h2>
+      <p>
+        경보 알림이 울렸을 때 수만 줄 로그를 뒤지지 않아도 되도록 오류 코드 빈도와 사용자 불만 코멘트 상위 클러스터를 함께 리포트하고 라우터 가중치를 즉시 제어합니다.
+      </p>
+
+      <p>조사·롤백 구간의 오류 코드와 불만 코멘트를 집계합니다.</p>
+      <div class="code-block-header"><span>Python · 경보의 근거 로그 (셀 14)</span></div>
+      <pre><code># 운영 담당자가 원인을 즉시 파악할 수 있도록 오류 코드 빈도와 불만 코멘트 클러스터를 요약합니다.
+<span class="code-hl" data-tip="경보가 울린 구간의 카나리 로그만 추려 시스템 오류 코드(`WEATHER_MAP_API_TIMEOUT`) 빈도와 사용자 불만 코멘트를 한눈에 요약합니다.">def extract_incident_digest(logs: list[dict]) -&gt; dict:</span>
+    canary_logs = [r for r in logs if r["slot"] == "canary_10"]
+    err_counts: dict[str, int] = {}
+    bad_comments: dict[str, int] = {}
+    for r in canary_logs:
+        if r["error_code"]:
+            err_counts[r["error_code"]] = err_counts.get(r["error_code"], 0) + 1
+        if r["thumbs_down"] and r["user_comment"]:
+            bad_comments[r["user_comment"]] = bad_comments.get(r["user_comment"], 0) + 1
+    return {"error_codes": err_counts, "thumbs_down_comments": bad_comments}
+
+<span class="code-hl" data-tip="`INVESTIGATE`가 뜬 `W2`와 `ROLLBACK_ALERT`가 뜬 `W3` 두 이상 구간에 대해 원인 요약기를 연속 실행합니다.">for w in ("W2_10_20m_Abstain_Drift", "W3_20_30m_Tool_Latency_Spike"):</span>
+    digest = extract_incident_digest(logs_by_window[w])
+    print(f"[{w}] 오류 코드 집계={digest['error_codes']} | 주요 불만 코멘트={digest['thumbs_down_comments']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[W2_10_20m_Abstain_Drift] 오류 코드 집계={} | 주요 불만 코멘트={'평범한 맛집 추천 질문인데 보류만 답함': 4}
+[W3_20_30m_Tool_Latency_Spike] 오류 코드 집계={'WEATHER_MAP_API_TIMEOUT': 5} | 주요 불만 코멘트={'날씨·지도 조회 중 응답 멈춤 및 오류 발생': 7}
+</code></pre>
+      </div>
+      <div class="output-note">W2의 오류 코드 목록은 비어도 보류 불만이 4건입니다. W3에서는 WEATHER_MAP_API_TIMEOUT이 5건으로 나타납니다.</div>
+
+      <p>현재 가중치와 경보로 다음 가중치를 계산하고, 차단 뒤 재개에 필요한 조건을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 라우터 가중치 규칙 (셀 15)</span></div>
+      <pre><code># 카나리 경보 등급에 따라 모의 라우터 상태의 가중치(10% -&gt; 50% 승격 / 동결 / 0% 차단)를 자동 결정합니다.
+def decide_canary_traffic_weight(current_weight_pct: int, alert_status: str, *, resume: bool = False) -&gt; tuple[int, str]:
+    <span class="code-hl" data-tip="롤백은 모의 라우터의 저장 가중치를 0%로 바꿉니다.">if alert_status == "ROLLBACK_ALERT":</span>
+        return 0, "즉시 카나리 트래픽 0% 차단 및 이전 안정 버전 100% 롤백"
+    <span class="code-hl" data-tip="차단된 모의 라우터는 정상 신호와 명시적 재개 승인이 함께 있어야 10%로 돌아갑니다.">if current_weight_pct == 0:</span>
+        if resume and alert_status == "HEALTHY_PROMOTE":
+            return 10, "명시적 재개 승인: 10%부터 다시 관찰"
+        return 0, "차단 유지: 재개 승인 대기"
+    if alert_status == "INVESTIGATE":
+        return current_weight_pct, f"트래픽 {current_weight_pct}% 동결(증량 보류) 및 Trace 원인 분석 요청"
+    next_weight = min(100, 50 if current_weight_pct == 10 else 100)
+    return next_weight, f"정상 검증 완료 -&gt; 카나리 트래픽 {current_weight_pct}% -&gt; {next_weight}% 단계 승격"</code></pre>
+      <p>실행이 끝나면 다음 셀의 ‘승격·동결·롤백 적용’ 단계로 넘어가세요.</p>
+
+      <p>W1부터 W3까지 경보를 순서대로 적용해 매번 저장된 가중치를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 승격·동결·롤백 적용 (셀 16)</span></div>
+      <pre><code>weight = 10
+for row in monitor_rows:
+    next_w, action = decide_canary_traffic_weight(weight, row["자동 경보"])
+    weight = next_w
+    print(f"[모의 라우터] {row['구간']:28s} | 경보={row['자동 경보']:15s} -&gt; 저장 가중치={weight}% · {action}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[모의 라우터] W1_00_10m_Normal             | 경보=HEALTHY_PROMOTE -&gt; 저장 가중치=50% · 정상 검증 완료 -&gt; 카나리 트래픽 10% -&gt; 50% 단계 승격
+[모의 라우터] W2_10_20m_Abstain_Drift      | 경보=INVESTIGATE     -&gt; 저장 가중치=50% · 트래픽 50% 동결(증량 보류) 및 Trace 원인 분석 요청
+[모의 라우터] W3_20_30m_Tool_Latency_Spike | 경보=ROLLBACK_ALERT  -&gt; 저장 가중치=0% · 즉시 카나리 트래픽 0% 차단 및 이전 안정 버전 100% 롤백
+</code></pre>
+      </div>
+      <div class="output-note">50%로 승격한 상태가 W2에서 동결되고 W3에서 0%로 내려갑니다. 오류 뒤 다음 요청을 받을 비중을 나타냅니다.</div>
+
+      <p>W3에서 저장한 0%에 정상 신호를 적용하고 명시적 재개를 준 경우와 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 롤백 후 복구 신호 검산 (셀 17)</span></div>
+      <pre><code># W4는 롤백 뒤 정상 신호를 다시 넣는 상태 전이 시험입니다.
+recovery_probe = {"구간": "W4_Recovery_Probe", "자동 경보": "HEALTHY_PROMOTE"}
+row = recovery_probe
+next_w, action = decide_canary_traffic_weight(weight, row["자동 경보"])
+weight = next_w
+print(f"[모의 라우터] {row['구간']:28s} | 경보={row['자동 경보']:15s} -&gt; 저장 가중치={weight}% · {action}")
+assert weight == 0
+assert decide_canary_traffic_weight(weight, "HEALTHY_PROMOTE", resume=True)[0] == 10</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[모의 라우터] W4_Recovery_Probe            | 경보=HEALTHY_PROMOTE -&gt; 저장 가중치=0% · 차단 유지: 재개 승인 대기
+</code></pre>
+      </div>
+      <div class="output-note">W4가 HEALTHY_PROMOTE여도 저장값은 0%입니다. 마지막 assert는 resume=True일 때만 10%부터 재개하는 경로를 확인합니다.</div>
+      <details><summary>실험 결과 더 읽기</summary>
+        <p>W3에서 저장한 0%가 W4의 정상 신호 뒤에도 유지됩니다. W4는 상태 전이 시험용 입력입니다. 정상 상태에서 <code>resume=True</code>를 명시해야 10%로 재개합니다. 가중치는 노트북 메모리에만 저장합니다.</p>
+      </details>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — HTTP 200 OK만 보고 챗봇 서비스를 “무장애”라고 착각하기</div>
+        <ul>
+          <li><strong>인프라 상태 코드(HTTP 200)만 감시하기</strong>: <span class="hl-red">프롬프트가 잘못되어 모든 맛집·여행 질문에 <em>“답변을 보류합니다”</em>만 내뱉어도 HTTP 응답 코드는 <code>200 OK</code>이고 지연 시간은 오히려 더 빨라집니다!</span> 반드시 의미 지표인 <strong>보류율 변동폭(<code>abstain_delta</code>)과 사용자 <code>thumbs_down</code> 비율</strong>을 함께 감시하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-11/07_canary_monitoring_and_feedback_collection.ipynb</code> 셀 18에서는 연휴 성수기 엄격 기준(<code>STRICT_THUMBS_DOWN_LIMIT = 0.08</code>, <code>STRICT_ERROR_RATE_LIMIT = 0.02</code>)을 적용해 W2 구간이 <code>ROLLBACK_ALERT</code>로 격상되는 과정을 보여 줍니다. 임계치를 직접 조절해 보세요!
+        </p>
+      </div>
+
+      <p>W2를 더 엄격한 연휴 임계치로 다시 평가해 판정 변화를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 강화한 경보 기준 적용 (셀 18)</span></div>
+      <pre><code># 주말 연휴 실시간 예매 연동 기준에 맞춰 불만율(8%)과 도구 오류율(2%) 롤백 임계치를 한층 강화해 재판정합니다.
+<span class="code-hl" data-tip="주말 연휴 실시간 예매 연동 기준에 맞춰 `thumbs_down` 즉시 롤백 임계치를 기본 `15%`에서 `8%`로 엄격히 낮춥니다.">STRICT_THUMBS_DOWN_LIMIT = 0.08  # 기본 0.15(15%) -&gt; 0.08(8%)로 강화!</span>
+<span class="code-hl" data-tip="외부 날씨·지도 API 오류율 롤백 임계치 역시 기본 `5%`에서 `2%`로 강화해 사소한 연동 불안정도 무관용으로 차단합니다.">STRICT_ERROR_RATE_LIMIT = 0.02   # 기본 0.05(5%) -&gt; 0.02(2%)로 강화!</span>
+
+<span class="code-hl" data-tip="평상시에는 `INVESTIGATE`였던 `W2`(불만율 `10.0%`) 구간에 성수기 엄격 임계치를 적용해 `ROLLBACK_ALERT`로 격상되는지 실험합니다.">w2_strict = evaluate_canary_window(</span>
+    "W2_10_20m_Abstain_Drift (연휴 성수기 엄격 기준)",
+    logs_by_window["W2_10_20m_Abstain_Drift"],
+    rollback_thumbs_down=STRICT_THUMBS_DOWN_LIMIT,
+    rollback_error_rate=STRICT_ERROR_RATE_LIMIT,
+)
+print(f"구간={w2_strict['구간']} -&gt; 경보={w2_strict['자동 경보']} | 사유={w2_strict['근거 요약']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>구간=W2_10_20m_Abstain_Drift (연휴 성수기 엄격 기준) -&gt; 경보=ROLLBACK_ALERT | 사유=thumbs_down 폭증(10.0% &gt;= 8%)
+</code></pre>
+      </div>
+      <div class="output-note">같은 구간의 불만율 10.0%가 새 상한 8%를 넘으므로 기존 INVESTIGATE가 ROLLBACK_ALERT로 바뀝니다.</div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

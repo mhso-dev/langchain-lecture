@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. 오케스트레이터–워커 ① 동적 과제 계획과 상한 통제 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-04/07-orchestrator-dynamic-planning.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 04 · 28일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-04/07_orchestrator_dynamic_planning.ipynb</span>
+      </div>
+
+      <h1>07. 오케스트레이터–워커 ① 동적 과제 계획과 상한 통제</h1>
+      <p class="lesson-lead">
+        06강 병렬화에서는 3개 검토 작업을 코드에 미리 고정했습니다. 이제 강릉 당일치기부터 제주 2박 3일 부모님 효도 여행까지 <mark class="hl-yellow">입력의 복잡도에 따라 하위 과제 개수 자체가 실행 시점(Runtime)에 결정되는 오케스트레이터(Orchestrator)</mark>를 설계하고, 비용 폭주를 막기 위해 <span class="hl-blue">Python <code>MAX_WORKERS = 4</code> 클램핑(Clamping)</span>과 제외 목록 기록 안전장치를 구현합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 고정 컨베이어 벨트 vs 맞춤 여행 총괄 플래너(Orchestrator)</div>
+        <p>
+          06강의 병렬화가 항상 정해진 3개 검토 공정만 돌리는 <strong>고정 컨베이어 벨트</strong>라면, 오케스트레이터는 손님의 여행 의뢰서를 읽고 즉석에서 전담팀을 꾸리는 <strong>맞춤 여행 총괄 플래너</strong>입니다.
+          <em>"강릉 안목해변 카페거리 한 줄 소개만 써 줘"</em>라는 간단한 요청에는 작가 <strong>1명</strong>만 배정하고, <em>"제주 2박 3일 부모님 효도 여행(숙소·동선, 한식·해산물 맛집, 우천 실내 미술관·찻집, 평지 산책로, 스냅 포토존, 공항 쇼핑 리스트) 종합 계획서를 짜 줘"</em>라는 복합 요청에는 <strong>6개의 하위 과제</strong>로 동적 분해합니다.
+        </p>
+        <p>
+          단, <mark class="hl-yellow">총괄 플래너 LLM에게 무제한 인력 채용 권한을 주면 API 요금이 폭주</mark>할 수 있습니다. 그래서 예산 담당자 역할의 Python 코드가 <strong><code>MAX_WORKERS = 4</code> 상한을 강제</strong>하고 우선순위가 높은 4개만 실행한 뒤 나머지 보류 목록을 투명하게 기록합니다!
+        </p>
+      </div>
+
+      <h2>1. 동적 여행 계획 스키마 (<code>SubTask</code> · <code>OrchestratorPlan</code>) 설계</h2>
+      <p>
+        오케스트레이터 LLM은 직접 여행 일정표를 쓰지 않고, 오직 <span class="hl-blue"><code>OrchestratorPlan</code></span> 구조화 JSON만 반환합니다. 핵심 설계 포인트는 각 하위 과제에 <span class="hl-green"><code>priority</code>(1=최우선) 필드를 함께 요구하고 <code>우선순위 상 / 중 / 하</code> 배지로 가시화</span>하는 것입니다. 그래야 상한으로 자를 때 부가 과제부터 안전하게 보류할 수 있습니다.
+      </p>
+
+      <p>과정 환경을 불러오고 프로젝트 루트와 데이터 폴더 위치를 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 경로 확인 (셀 1)</span></div>
+      <pre data-cell="c905c51d"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="c905c51d"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+</code></pre>
+      </div>
+      <div class="output-note">첫 줄의 프로젝트 폴더 아래에 두 번째 줄의 data 폴더가 있는지 확인하세요. 경로 앞부분은 컴퓨터마다 달라집니다.</div>
+      <p>실행 상한을 정하고 작업 ID와 우선순위, 담당 역할, 지시문을 한 과제로 묶습니다.</p>
+      <div class="code-block-header"><span>Python · 워커 한 건의 명세 (셀 2)</span></div>
+      <pre data-cell="dc2e21a7"><code>from typing import Literal, List
+from pydantic import BaseModel, Field
+from openai import OpenAI
+
+client = OpenAI()
+MODEL = "gpt-4o-mini"
+# 워커 폭주(비용·지연 급증)를 막기 위해 Python이 집행할 하드 상한선(max_tasks=4)입니다
+MAX_WORKERS = 4
+
+
+# 1) 개별 워커에게 배정할 독립 하위 과제 스키마를 정의합니다
+class SubTask(BaseModel):
+    task_id: str = Field(description="작업 ID (예: T1, T2, T3, T4)")
+    role: str = Field(description="담당 여행 전문가 역할 (예: 숙소·교통 플래너, 효도 맛집 큐레이터, 우천 실내코스 담당)")
+    <span class="code-hl" data-tip="하위 여행 과제마다 **`ge=1, le=10` 범위의 숫자형 우선순위(1=최우선)를 강제해 상한 초과 시 어떤 과제를 먼저 살릴지 결정하는 기준 필드**입니다. 우선순위 없이 모델이 생성한 순서대로 앞의 `N`개만 자르면 부수적인 기념품 목록이 핵심 숙소·동선 계획보다 먼저 실행되는 역전이 생길 수 있습니다.">priority: int = Field(ge=1, le=10, description="우선순위 숫자 (1이 가장 중요함)")</span>
+    instruction: str = Field(description="이 워커가 독립적으로 조사·작성할 구체적 하위 과제")</code></pre>
+      <p><code>MAX_WORKERS</code> 준비가 끝났습니다. 셀 3에서 이 이름을 사용합니다.</p>
+
+      <p>여러 과제를 담는 계획 스키마와 우선순위 표시 함수를 정의하고 상한을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 전체 계획과 우선순위 (셀 3)</span></div>
+      <pre data-cell="1a8bccfd603c"><code># 2) 오케스트레이터가 반환할 전체 동적 분해 계획표 스키마입니다
+class OrchestratorPlan(BaseModel):
+    complexity: Literal["simple", "medium", "complex"] = Field(description="여행 요청 복잡도 판정")
+    rationale: str = Field(description="이 개수만큼 하위 과제로 분해한 이유")
+    tasks: List[SubTask] = Field(
+        <span class="code-hl" data-tip="고정된 워커 수를 쓰는 정적 병렬화(06강)와 달리 **여행 요청의 복잡도에 맞춰 하위 과제 개수(`List[SubTask]`)를 실행 시점에 유동적으로 제안하게 유도하는 스키마 지침**입니다. 다만 스키마 설명만으로는 과잉 생성을 완벽히 막을 수 없으므로 반드시 뒤이어 Python 클램핑(`clamp_plan`)을 결합해야 합니다.">description="독립적으로 병렬 처리 가능한 하위 과제 목록 (단순 요청은 1개, 중간은 2~3개, 복합 요청은 5~7개 제안)"</span>
+    )
+
+
+def priority_badge(priority: int) -&gt; str:
+    """숫자 우선순위를 직관적인 한국어 중요도 배지로 변환합니다."""
+    if priority &lt;= 2:
+        return "우선순위 상"
+    if priority &lt;= 4:
+        return "우선순위 중"
+    return "우선순위 하"
+
+
+print("스키마 정의 완료 | MAX_WORKERS =", MAX_WORKERS)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="1a8bccfd603c"><code>스키마 정의 완료 | MAX_WORKERS = 4
+</code></pre>
+      </div>
+      <div class="output-note">MAX_WORKERS = 4는 나중에 실행할 개수의 상한입니다. 모델이 제안할 수 있는 개수와 구별하세요.</div>
+
+      <p>요청의 복잡도에 따라 몇 개의 독립 과제를 제안할지 지시문에 적습니다.</p>
+      <div class="code-block-header"><span>Python · 계획자 지시문 (셀 4)</span></div>
+      <pre data-cell="47f6f5b1"><code># 1) 오케스트레이터 지시문: 직접 일정표 본문을 쓰지 않고 독립 병렬 하위 과제 계획만 수립하도록 역할을 제한합니다
+ORCHESTRATOR_INSTRUCTIONS = """
+너는 맞춤 여행 총괄 플래너(Orchestrator)야. 최종 여행 일정표를 직접 작성하지 말고,
+사용자의 여행 요청을 분석해 독립적으로 병렬 실행할 수 있는 하위 과제(SubTask) 계획표만 설계해.
+
+[분해 기준]
+- simple: 한 가지 단순 작업(예: 여행지 한 줄 소개 문구 작성) → 하위 과제 1개
+- medium: 2~3개 관점이 필요한 여행 요청(예: 당일치기 동선 + 맛집 추천) → 하위 과제 2~3개
+- complex: 여러 영역이 요구되는 종합 여행 요청 → 요청된 세부 항목 수에 맞춰 5~7개 제안 가능
+- 각 하위 과제에는 여행 필수도에 따라 priority(1=최우선 핵심 동선·숙소, 숫자가 클수록 부가 요소)를 부여해.
+""".strip()</code></pre>
+      <p><code>ORCHESTRATOR_INSTRUCTIONS</code> 준비가 끝났습니다. 셀 5에서 이 이름을 사용합니다.</p>
+
+      <p>여행 목표를 받아 과제 목록을 구조화해 반환하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 계획 생성 함수 (셀 5)</span></div>
+      <pre data-cell="004428475d4c"><code># 2) 사용자 여행 목표를 받아 구조화된 OrchestratorPlan 인스턴스로 파싱해 반환합니다
+<span class="code-hl" data-tip="사용자의 여행 목표를 읽고 **직접 일정표를 쓰는 대신 하위 전문가 워커들에게 나눠 줄 작업 지시서(`OrchestratorPlan`)만 설계하는 총괄 플래너(Orchestrator) 함수**입니다. 계획 수립과 실제 조사·집필을 분리해야 각 워커가 숙소, 맛집, 실내 대안 등 자기 영역에만 집중할 수 있습니다.">def plan_subtasks(user_goal: str) -&gt; OrchestratorPlan:</span>
+    parsed = client.responses.parse(
+        model=MODEL,
+        instructions=ORCHESTRATOR_INSTRUCTIONS,
+        input=user_goal,
+        <span class="code-hl" data-tip="중첩 모델(`OrchestratorPlan` 내부의 `List[SubTask]`)을 `text_format`에 넘겨 **복잡도 판정·분해 근거·워커별 지시문을 한 번에 타입 안전하게 파싱하는 옵션**입니다. 자유 텍스트 목록으로 계획을 받으면 번호 매기기나 구분자가 깨져 워커 디스패치 루프가 쉽게 중단됩니다.">text_format=OrchestratorPlan,</span>
+        temperature=0.1,
+    )
+    return parsed.output_parsed
+
+
+print("plan_subtasks() 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="004428475d4c"><code>plan_subtasks() 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note">준비 메시지까지는 여행 계획을 생성하지 않습니다. 다음 실험에서 목표별 과제 수를 비교합니다.</div>
+
+      <h2>2. 여행 요청 복잡도에 따른 동적 과제 개수 변화 실측</h2>
+      <p>
+        똑같은 <code>plan_subtasks()</code> 함수에 단순·중간·복합 3가지 여행 요청을 넣었을 때, 코드 수정 없이 <strong>실행 시점에 하위 과제 개수가 1개 → 4개 → 6개로 자동 변화</strong>하는 실제 결과입니다.
+      </p>
+
+      <p>한 줄 소개, 당일 동선과 맛집, 제주 종합 일정의 요청 내용을 나란히 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 여행 목표 세 가지 (셀 6)</span></div>
+      <pre data-cell="ed821580"><code>from langchain_lecture import soft_check  # LLM 결과 확인은 assert 대신 soft_check(멈추지 않음)
+# 1) 복잡도가 서로 다른 3단계 여행 목표(단순 1문장 / 중간 당일치기 / 복합 효도 여행 6항목)를 준비합니다
+GOALS = [
+    (
+        "단순 요청",
+        "강릉 당일치기 기차 여행에서 안목해변 카페거리 한 줄 소개 문구만 작성해 줘.",
+    ),
+    (
+        "중간 요청",
+        "강릉 당일치기 기차 여행의 오전·오후 핵심 이동 동선과 현지 초당순두부·커피 맛집 2곳을 정리해 줘.",
+    ),
+    (
+        "복합 요청",
+        """제주 2박 3일 부모님 효도 여행 종합 코스 계획서를 만들어 줘.
+1) 숙소 권역 및 렌터카 이동수단 동선,
+2) 부모님 입맛 맞춤 한식·해산물 맛집 추천,
+3) 우천 시 실내 미술관 및 전통 찻집 대안 코스,
+4) 무릎 부담 없는 평지 해안·숲길 산책 명소,
+5) 가족 기념 스냅 사진 촬영 스팟 안내,
+6) 귀가 전 공항 근처 기념품·특산물 쇼핑 리스트까지 모두 필요해.""",
+    ),
+]</code></pre>
+      <p><code>GOALS</code> 준비가 끝났습니다. 셀 8에서 이 이름을 사용합니다.</p>
+
+      <p>여행 목표에 대한 계획을 생성하고 과제별 우선순위와 역할을 표시하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 계획 한 건 표시 (셀 7)</span></div>
+      <pre data-cell="d19c0309f606"><code>def inspect_plan(label, goal):
+    <span class="code-hl" data-tip="같은 `plan_subtasks()` 함수에 강릉 한 줄 소개(단순)·강릉 당일치기(중간)·제주 2박 3일 부모님 효도 여행(복합)을 차례로 넣어 **입력 복잡도에 비례해 하위 과제 수가 동적으로 조절되는지 실측하는 호출**입니다. 한 줄 소개 요청에도 6명의 워커를 띄우면 비용과 지연이 낭비되므로 단순 요청은 1개로 수렴하는지 함께 확인합니다.">plan = plan_subtasks(goal)</span>
+    print(f"=== [{label}] complexity={plan.complexity} | 제안 과제 수: {len(plan.tasks)}개 ===")
+    print(f"  분해 이유: {plan.rationale}")
+    for t in plan.tasks:
+        print(f"  - [{t.task_id} · {priority_badge(t.priority)}({t.priority}순위)] {t.role}: {t.instruction}")
+    print()
+    return plan</code></pre>
+      <p><code>inspect_plan</code> 준비가 끝났습니다. 셀 8에서 이 이름을 사용합니다.</p>
+
+      <p>한 문장이면 되는 강릉 소개를 계획자에게 요청합니다.</p>
+      <div class="code-block-header"><span>Python · 한 줄 소개의 계획 (셀 8)</span></div>
+      <pre data-cell="a40f5d9b62a2"><code>plans = {}
+label, goal = GOALS[0]
+plans[label] = inspect_plan(label, goal)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="a40f5d9b62a2"><code>=== [단순 요청] complexity=simple | 제안 과제 수: 1개 ===
+  분해 이유: 안목해변 카페거리는 강릉의 아름다운 해변을 배경으로 다양한 카페와 맛집이 즐비해 있어, 여행객들에게 편안한 휴식과 멋진 경관을 제공합니다.
+  - [T1 · 우선순위 상(1순위)] 여행 작가: 안목해변 카페거리에 대한 한 줄 소개 문구 작성
+
+</code></pre>
+      </div>
+      <div class="output-note">simple이라는 분류와 과제 한 개를 확인하세요. 이 단계에서는 계획만 수립합니다.</div>
+
+      <p>오전·오후 동선과 맛집을 포함하는 강릉 요청을 같은 함수에 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 당일치기 일정의 계획 (셀 9)</span></div>
+      <pre data-cell="3f467eec767a"><code>label, goal = GOALS[1]
+plans[label] = inspect_plan(label, goal)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="3f467eec767a"><code>=== [중간 요청] complexity=medium | 제안 과제 수: 4개 ===
+  분해 이유: 강릉 당일치기 여행은 오전과 오후의 핵심 이동 동선과 맛집 추천이 필요하여 2~3개의 관점이 요구됨.
+  - [T1 · 우선순위 상(1순위)] 여행 동선 플래너: 강릉 당일치기 여행의 오전 핵심 이동 동선을 정리해 주세요.
+  - [T2 · 우선순위 상(1순위)] 여행 동선 플래너: 강릉 당일치기 여행의 오후 핵심 이동 동선을 정리해 주세요.
+  - [T3 · 우선순위 상(2순위)] 맛집 추천 전문가: 강릉의 초당순두부 맛집 1곳을 추천해 주세요.
+  - [T4 · 우선순위 상(2순위)] 맛집 추천 전문가: 강릉의 커피 맛집 1곳을 추천해 주세요.
+
+</code></pre>
+      </div>
+      <div class="output-note">동선 두 건과 맛집 두 건으로 네 과제가 제안됩니다. 과제별 담당 범위를 한 줄 소개의 계획과 비교하세요.</div>
+
+      <p>제주 효도 여행 여섯 가지 요구를 계획자에게 전달합니다.</p>
+      <div class="code-block-header"><span>Python · 부모님 여행의 계획 (셀 10)</span></div>
+      <pre data-cell="fcbaaa20eb1b"><code>label, goal = GOALS[2]
+plans[label] = inspect_plan(label, goal)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="fcbaaa20eb1b"><code>=== [복합 요청] complexity=complex | 제안 과제 수: 6개 ===
+  분해 이유: 부모님을 위한 효도 여행으로 다양한 요소가 요구되며, 숙소, 맛집, 대안 코스, 산책 명소, 사진 촬영 스팟, 쇼핑 리스트 등 여러 관점에서 계획이 필요하다.
+  - [T1 · 우선순위 상(1순위)] 여행지 숙소 및 렌터카 동선 계획: 부모님이 편안하게 머무를 수 있는 숙소 권역과 렌터카 이동 동선을 계획한다.
+  - [T2 · 우선순위 상(2순위)] 한식 및 해산물 맛집 추천: 부모님의 입맛에 맞는 제주도 한식과 해산물 맛집을 추천한다.
+  - [T3 · 우선순위 중(3순위)] 우천 시 실내 코스 제안: 비 오는 날에 방문할 수 있는 미술관과 전통 찻집 대안을 제안한다.
+  - [T4 · 우선순위 중(4순위)] 무릎 부담 없는 산책 명소 추천: 부모님이 편안하게 산책할 수 있는 평지 해안 및 숲길 명소를 추천한다.
+  - [T5 · 우선순위 하(5순위)] 가족 기념 스냅 사진 촬영 스팟 안내: 가족 사진 촬영에 적합한 아름다운 스팟을 안내한다.
+  - [T6 · 우선순위 하(6순위)] 공항 근처 기념품 및 특산물 쇼핑 리스트: 귀가 전 공항 근처에서 구매할 수 있는 기념품과 특산물 리스트를 작성한다.
+
+</code></pre>
+      </div>
+      <div class="output-note">여섯 과제가 제안돼 실행 상한 4개를 넘습니다. 우선순위 숫자를 보고 보류될 과제를 먼저 예상해 보세요.</div>
+
+      <p>복합 요청의 과제 수를 단순 요청 및 실행 상한과 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 과제 수 검산 (셀 11)</span></div>
+      <pre data-cell="c0cac015687a"><code>soft_check(len(plans["단순 요청"].tasks) &lt; len(plans["복합 요청"].tasks), "복합 요청은 단순 요청보다 더 많은 과제로 분해되어야 합니다!")
+soft_check(len(plans["복합 요청"].tasks) &gt; MAX_WORKERS, "클램핑 검증을 위해 복합 요청은 MAX_WORKERS보다 많은 과제를 제안해야 합니다!")
+print("✅ 입력 복잡도에 따른 동적 과제 수 변화 확인 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="c0cac015687a"><code>✅ [통과] 검증: 복합 요청은 단순 요청보다 더 많은 과제로 분해되어야 합니다!
+✅ [통과] 검증: 클램핑 검증을 위해 복합 요청은 MAX_WORKERS보다 많은 과제를 제안해야 합니다!
+✅ 입력 복잡도에 따른 동적 과제 수 변화 확인 완료!
+</code></pre>
+      </div>
+      <div class="output-note">두 체크가 각각 단순 요청보다 많음과 상한 4개 초과를 확인합니다.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 함수 코드는 단 한 줄도 바꾸지 않았는데 입력 문장의 난이도에 따라 <code>SubTask</code> 개수가 <strong><code>1개(simple) → 4개(medium) → 6개(complex)</code></strong>로 실행 시점에 자동 조절되었습니다. 또한 각 과제마다 고유 역할(<code>role</code>)과 중요도 배지(<code>우선순위 상 · 중 · 하</code>)가 함께 매겨져 다음 단계의 상한 절단 준비를 마쳤습니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 단순 요청 (<code>simple</code> → 1개 제안)</div>
+          <div class="io-panel-body">
+            <p>"강릉 당일치기 기차 여행에서 안목해변 카페거리 한 줄 소개 문구만 작성해 줘."</p>
+            <pre><code>complexity: simple | 제안 과제 수: 1개
+- [T1 · 우선순위 상] 여행 작가: 안목해변 카페거리 소개 작성</code></pre>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 복합 효도 여행 요청 (<code>complex</code> → 6개 제안!)</div>
+          <div class="io-panel-body">
+            <p>"제주 2박 3일 부모님 효도 여행 종합 코스 계획서..."</p>
+            <pre><code>complexity: complex | 제안 과제 수: 6개
+- [T1 · 우선순위 상] 숙소 및 렌터카 동선 계획   (실행 대상)
+- [T2 · 우선순위 상] 한식 및 해산물 맛집 추천   (실행 대상)
+- [T3 · 우선순위 중] 우천 시 실내 대안 코스     (실행 대상)
+- [T4 · 우선순위 중] 무릎 부담 없는 산책 명소   (실행 대상)
+- [T5 · 우선순위 하] 가족 기념 스냅 사진 스팟   (✂️ 상한 보류)
+- [T6 · 우선순위 하] 공항 근처 기념품 쇼핑 리스트 (✂️ 상한 보류)</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <h2>3. Python 상한 강제 (<code>clamp_plan</code>)와 제외 목록 감사 로그</h2>
+      <p>
+        프롬프트에 <em>"최대 4개까지만 만들어 줘"</em>라고 적더라도, 요구사항이 7개면 LLM은 종종 7개를 그대로 출력합니다. <span class="hl-red">실행 개수 상한(<code>MAX_WORKERS</code>)은 절대 프롬프트에만 의지하지 말고, 반드시 Python 코드가 결정론적으로 자르기(Clamping)를 집행</span>해야 합니다!
+      </p>
+
+      <p>우선순위와 ID로 정렬한 뒤 실행 목록과 보류 목록으로 나눕니다.</p>
+      <div class="code-block-header"><span>Python · 실행 상한 적용 함수 (셀 12)</span></div>
+      <pre data-cell="e7a431fd"><code># 1) 모델이 몇 개를 제안하든 우선순위 순으로 정렬한 뒤 max_workers 상한으로 자르는 결정적 가드레일입니다
+def clamp_plan(plan: OrchestratorPlan, max_workers: int = MAX_WORKERS) -&gt; dict:
+    """Python 코드로 워커 실행 상한(max_workers)을 강제하고 제외 목록을 기록합니다."""
+    if max_workers &lt; 1:
+        raise ValueError("max_workers는 1 이상이어야 합니다.")
+
+    # 우선순위(priority 오름차순) -&gt; 작업 ID 순으로 정렬해 동점일 때도 항상 같은 순서가 되도록 보장합니다
+    <span class="code-hl" data-tip="상한 절단 직전에 **`(t.priority, t.task_id)` 복합 키로 정렬해 최우선 과제를 앞으로 모으고 동순위 타이브레이커까지 결정론적으로 고정하는 줄**입니다. `task_id` 보조 키 없이 정렬하거나 모델 출력 순서를 그대로 믿으면 실행할 때마다 포함·제외되는 과제가 달라질 수 있습니다.">sorted_tasks = sorted(plan.tasks, key=lambda t: (t.priority, t.task_id))</span>
+    # 상위 max_workers개만 실제 실행 대상으로 채택하고 나머지는 감사 로그용 제외 목록에 보존합니다
+    <span class="code-hl" data-tip="정렬된 목록의 앞쪽 `[:max_workers]`만 잘라 **워커 실행 개수를 하드 상한(`MAX_WORKERS=4`) 이내로 강제(Clamping)하는 슬라이싱 구문**입니다. 이 한 줄이 건당 최대 워커 API 호출 예산을 결정론적으로 지켜 줍니다.">executed = sorted_tasks[:max_workers]</span>
+    <span class="code-hl" data-tip="상한을 넘어 잘려 나간 후순위 과제들을 `[max_workers:]`로 따로 모아 **감사 로그(`dropped_tasks`)로 보존하는 슬라이싱 구문**입니다. 잘라낸 과제를 버리지 않고 기록해 두어야 다음 단계 합성기가 미수행 항목을 지어내지 않고 정직하게 고지할 수 있습니다.">dropped = sorted_tasks[max_workers:]</span>
+
+    return {
+        "complexity": plan.complexity,
+        "proposed_count": len(plan.tasks),
+        "max_workers": max_workers,
+        "was_clamped": len(dropped) &gt; 0,
+        "executed_tasks": executed,
+        "dropped_tasks": dropped,
+        "audit_note": (
+            f"모델이 {len(plan.tasks)}개 제안 → 상한 {max_workers}개 적용 ({len(dropped)}개 보류)"
+            if dropped
+            else f"모델이 {len(plan.tasks)}개 제안 → 상한({max_workers}개) 이내로 전부 실행"
+        ),
+    }</code></pre>
+      <p><code>clamp_plan</code> 준비가 끝났습니다. 셀 13에서 이 이름을 사용합니다.</p>
+
+      <p>앞의 세 계획에 동일한 실행 상한을 적용하고 실제 배정 목록을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 세 계획에 상한 적용 (셀 13)</span></div>
+      <pre data-cell="fcebd8841337"><code># 2) 앞서 생성한 3종 여행 계획표에 MAX_WORKERS=4 상한을 적용해 실행/제외 분리 결과를 검증합니다
+for label, plan in plans.items():
+    clamped = clamp_plan(plan, max_workers=MAX_WORKERS)
+    print(f"[{label}] {clamped['audit_note']}")
+    for t in clamped["executed_tasks"]:
+        print(f"  ✅ 실행 예정: [{t.task_id} · {priority_badge(t.priority)}] {t.role}")
+    for t in clamped["dropped_tasks"]:
+        print(f"  ✂️ 상한 제외: [{t.task_id} · {priority_badge(t.priority)}] {t.role} — {t.instruction[:45]}...")
+    soft_check(len(clamped["executed_tasks"]) &lt;= MAX_WORKERS, 'len(clamped["executed_tasks"]) &lt;= MAX_WORKERS')
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="fcebd8841337"><code>[단순 요청] 모델이 1개 제안 → 상한(4개) 이내로 전부 실행
+  ✅ 실행 예정: [T1 · 우선순위 상] 여행 작가
+✅ [통과] 검증: len(clamped["executed_tasks"]) &lt;= MAX_WORKERS
+
+[중간 요청] 모델이 4개 제안 → 상한(4개) 이내로 전부 실행
+  ✅ 실행 예정: [T1 · 우선순위 상] 여행 동선 플래너
+  ✅ 실행 예정: [T2 · 우선순위 상] 여행 동선 플래너
+  ✅ 실행 예정: [T3 · 우선순위 상] 맛집 추천 전문가
+  ✅ 실행 예정: [T4 · 우선순위 상] 맛집 추천 전문가
+✅ [통과] 검증: len(clamped["executed_tasks"]) &lt;= MAX_WORKERS
+
+[복합 요청] 모델이 6개 제안 → 상한 4개 적용 (2개 보류)
+  ✅ 실행 예정: [T1 · 우선순위 상] 여행지 숙소 및 렌터카 동선 계획
+  ✅ 실행 예정: [T2 · 우선순위 상] 한식 및 해산물 맛집 추천
+  ✅ 실행 예정: [T3 · 우선순위 중] 우천 시 실내 코스 제안
+  ✅ 실행 예정: [T4 · 우선순위 중] 무릎 부담 없는 산책 명소 추천
+  ✂️ 상한 제외: [T5 · 우선순위 하] 가족 기념 스냅 사진 촬영 스팟 안내 — 가족 사진 촬영에 적합한 아름다운 스팟을 안내한다....
+  ✂️ 상한 제외: [T6 · 우선순위 하] 공항 근처 기념품 및 특산물 쇼핑 리스트 — 귀가 전 공항 근처에서 구매할 수 있는 기념품과 특산물 리스트를 작성한다....
+✅ [통과] 검증: len(clamped["executed_tasks"]) &lt;= MAX_WORKERS
+
+</code></pre>
+      </div>
+      <div class="output-note">복합 요청에서 여섯 제안 중 네 개만 실행 대상이고 두 개는 보류됩니다. 우선순위와 함께 읽으세요.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 제주 효도 여행 복합 요청에서 모델이 6개 과제를 제안했지만 Python이 <code>(t.priority, t.task_id)</code> 기준으로 정렬한 뒤 핵심 숙소·맛집·우천 대안·평지 산책로인 <code>T1~T4</code>만 살리고, 부가 항목인 <code>T5(스냅 사진)·T6(기념품 쇼핑)</code>는 <code>✂️ 상한 제외(dropped_tasks)</code>로 깔끔하게 분리해 감사 기록으로 남겼습니다.
+      </p>
+
+      <p>부산 여행 목표로 일곱 과제를 요구해 상한 적용 결과를 봅니다.</p>
+      <div class="code-block-header"><span>Python · 일곱 과제 스트레스 테스트 (셀 14)</span></div>
+      <pre data-cell="3e56186b"><code># 과도하게 많은 7개 산출물을 한꺼번에 요구하는 스트레스 입력으로 비용 폭주 방어력을 시험합니다
+STRESS_GOAL = """
+부산 3박 4일 가족 기차 여행 종합 가이드북을 위해 아래 7개 파트를 전부 나눠서 준비해 줘:
+1) KTX 시간표 및 해운대·광안리 숙소 동선, 2) 어르신·아이 맞춤 로컬 맛집 가이드, 3) 우천 시 아쿠아리움·미술관 실내 대안,
+4) 해변 열차 사전 예약 팁, 5) 야경 유람선 탑승 안내, 6) 전통시장 먹거리 투어 리스트, 7) 부산역 출발 전 베이커리·기념품 쇼핑 목록.
+""".strip()
+
+stress_plan = plan_subtasks(STRESS_GOAL)
+<span class="code-hl" data-tip="사용자가 부산 가족 여행 7개 파트를 동시에 요구해 오케스트레이터가 7개 과제를 제안하더라도 **`clamp_plan()`으로 실제 워커 호출을 `MAX_WORKERS=4`개 이하로 묶어 두는 방어 호출**입니다. 프롬프트 지시만으로 상한을 부탁하면 긴 요청에서 모델이 쉽게 한도를 넘기므로 반드시 Python 계층이 최종 집행해야 합니다.">stress_clamped = clamp_plan(stress_plan, max_workers=MAX_WORKERS)</span>
+
+print("스트레스 테스트 제안 과제 수:", stress_clamped["proposed_count"])
+print("실제 허용 실행 과제 수      :", len(stress_clamped["executed_tasks"]))
+print("상한 절단(보류) 과제 수     :", len(stress_clamped["dropped_tasks"]))
+print("감사 메시지                 :", stress_clamped["audit_note"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="3e56186b"><code>스트레스 테스트 제안 과제 수: 7
+실제 허용 실행 과제 수      : 4
+상한 절단(보류) 과제 수     : 3
+감사 메시지                 : 모델이 7개 제안 → 상한 4개 적용 (3개 보류)
+</code></pre>
+      </div>
+      <div class="output-note">제안 7개가 실행 4개와 보류 3개로 나뉩니다. 두 목록의 수를 더해 제안 수와 비교하세요.</div>
+
+      <p>우선순위 동점이 있는 일곱 과제를 고정하고 실행·보류 ID를 꺼냅니다.</p>
+      <div class="code-block-header"><span>Python · 고정 계획으로 정렬 준비 (셀 15)</span></div>
+      <pre data-cell="95a32cdd1ecf"><code># 입력 순서와 우선순위가 다른 고정 계획. 동점이면 task_id 순서입니다.
+priorities = [("T6", 3), ("T4", 2), ("T3", 5), ("T7", 1), ("T1", 3), ("T5", 4), ("T2", 1)]
+fixture = OrchestratorPlan(
+    complexity="complex", rationale="우선순위와 동점 정렬 검사",
+    tasks=[SubTask(task_id=tid, priority=p, role="담당자", instruction=tid) for tid, p in priorities],
+)
+split = clamp_plan(fixture, max_workers=4)
+executed = [task.task_id for task in split["executed_tasks"]]
+dropped = [task.task_id for task in split["dropped_tasks"]]</code></pre>
+      <p><code>priorities</code> 준비가 끝났습니다. 셀 16에서 이 이름을 사용합니다.</p>
+      <p>각 목록의 순서와 원래 일곱 ID 보존 여부를 단언합니다.</p>
+      <div class="code-block-header"><span>Python · 고정 과제의 순서 검증 (셀 16)</span></div>
+      <pre data-cell="81a0896a"><code># 두 목록의 실제 ID를 손으로 정렬한 기대 ID와 비교합니다.
+assert executed == ["T2", "T7", "T4", "T1"]
+assert dropped == ["T6", "T5", "T3"]
+assert sorted(executed + dropped) == sorted(tid for tid, _ in priorities)
+print("고정 계획 실행 ID:", executed)
+print("고정 계획 보류 ID:", dropped)
+print("고정 계획의 7개 ID가 중복·누락 없이 보존되었습니다.")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="81a0896a"><code>고정 계획 실행 ID: ['T2', 'T7', 'T4', 'T1']
+고정 계획 보류 ID: ['T6', 'T5', 'T3']
+고정 계획의 7개 ID가 중복·누락 없이 보존되었습니다.
+</code></pre>
+      </div>
+      <div class="output-note">T2와 T7의 우선순위가 같은 경우 ID 순서로 배정됩니다. 실행 네 건과 보류 세 건의 경계를 보세요.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 부산 요청에서 모델은 이번에 7개를 제안했고 4개가 실행 대상으로, 3개가 보류로 분류됐습니다. 다음 실행의 제안 수는 달라질 수 있습니다. 고정 계획에서는 우선순위가 같은 T2와 T7을 ID순으로 정렬합니다. 실행 목록은 T2·T7·T4·T1, 보류 목록은 T6·T5·T3이어야 하며 두 목록을 합쳐 입력의 7개 ID를 복원하는지도 검사합니다.
+      </p>
+
+      <p>직접 정한 상한 2를 적용해 강릉 계획의 실행 과제와 보류 과제를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 두 워커로 강릉 계획 제한 (셀 17)</span></div>
+      <pre data-cell="3b5800aa"><code># [직접 실험] 강릉 1박 2일 기차 여행 4개 과제에 MY_MAX_WORKERS=2 상한을 걸어 우선순위 선별 결과를 확인합니다
+MY_GOAL = (
+    "강릉 1박 2일 친구 우정 기차 여행 패키지를 만들고 싶어요. "
+    "1) KTX 시간표와 시내 버스·택시 이동 동선, 2) 초당순두부·중앙시장 먹거리 맛집 코스, "
+    "3) 우천 시 실내 미디어아트 전시관·공방 대안, 4) 경포호 아침 산책 포토존 목록을 준비해 주세요."
+)
+MY_MAX_WORKERS = 2
+
+my_plan = plan_subtasks(MY_GOAL)
+my_clamped = clamp_plan(my_plan, max_workers=MY_MAX_WORKERS)
+
+print(my_clamped["audit_note"])
+print("실행 목록:", [(t.task_id, priority_badge(t.priority), t.role) for t in my_clamped["executed_tasks"]])
+print("제외 목록:", [(t.task_id, priority_badge(t.priority), t.role) for t in my_clamped["dropped_tasks"]])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="3b5800aa"><code>모델이 4개 제안 → 상한 2개 적용 (2개 보류)
+실행 목록: [('T1', '우선순위 상', '교통 계획자'), ('T2', '우선순위 상', '맛집 추천 전문가')]
+제외 목록: [('T4', '우선순위 상', '관광 코스 설계자'), ('T3', '우선순위 중', '실내 활동 기획자')]
+</code></pre>
+      </div>
+      <div class="output-note">네 제안 중 두 건씩 나뉩니다. 실행 목록의 우선순위가 보류 목록보다 앞서는지 확인하세요.</div>
+      <h2>4. 06강 병렬화 vs 07강 오케스트레이터–워커 핵심 비교</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>06강 · 비동기 병렬화 (정적)</th>
+              <th>07~08강 · 오케스트레이터–워커 (동적)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>과제 수 결정 시점</strong></td>
+              <td><strong>코드 작성 시점(Static)</strong> — 항상 동선·예산·배려 3개 고정</td>
+              <td><span class="hl-blue"><strong>실행 시점(Dynamic)</strong> — 입력 복잡도에 따라 1개~N개로 변동</span></td>
+            </tr>
+            <tr>
+              <td><strong>추가 LLM 호출 비용</strong></td>
+              <td>계획 단계 없음 (워커만 즉시 실행)</td>
+              <td>오케스트레이터 계획 호출 1회 + 최종 합성 호출 1회 추가</td>
+            </tr>
+            <tr>
+              <td><strong>필수 안전장치</strong></td>
+              <td><code>return_exceptions=True</code> 부분 재시도</td>
+              <td><span class="hl-green"><code>MAX_WORKERS</code> Python 클램핑 + <code>dropped_tasks</code> 감사 로그</span></td>
+            </tr>
+            <tr>
+              <td><strong>언제 선택할까?</strong></td>
+              <td>모든 입력에 똑같은 검토·번역·요약 묶음을 적용할 때</td>
+              <td>단순 질문부터 종합 여행 계획서까지 입력 난이도 편차가 클 때</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 동적 계획에서 빠지기 쉬운 3가지 함정</div>
+        <ul>
+          <li><strong>제외된 과제(<code>dropped_tasks</code>)를 조용히 버리기</strong>: <span class="hl-red">사용자는 6가지를 요청했는데 이유 설명 없이 4가지만 답하면 "AI가 까먹었다"고 오해합니다.</span> 제외된 과제 목록을 반드시 보존해 UI나 계획서 하단에 투명하게 알리세요.</li>
+          <li><strong>서로 의존하는 과제를 병렬 계획에 섞기</strong>: <code>T2</code>가 <code>T1</code>의 계산 결과를 필요로 한다면 병렬 워커로 돌릴 수 없습니다. 오케스트레이터 프롬프트에 <em>"독립적으로 병렬 실행 가능한 과제만 분해"</em>라고 명시하세요.</li>
+          <li><strong>단순 고정 작업에 오케스트레이터 남용</strong>: 매번 똑같은 검토만 필요하면 06강 정적 병렬화가 더 빠르고 저렴합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-04/07_orchestrator_dynamic_planning.ipynb</code>의 <strong>직접 값을 바꿔 실험해 보기</strong>의 셀 17에서 다음을 시험해 보세요.
+        </p>
+        <ol>
+          <li>강릉 1박 2일 친구 우정 기차 여행(4가지 요구)에 <code>MY_MAX_WORKERS=2</code>를 걸었을 때 우선순위가 높은 <code>T1(교통 동선)</code>·<code>T2(맛집 코스)</code>가 선택되고 나머지가 <code>dropped_tasks</code>로 기록되는지 확인하세요.</li>
+          <li><code>MY_MAX_WORKERS</code>를 <code>4</code>로 늘렸을 때와 <code>1</code>로 줄였을 때의 감사 메시지(<code>audit_note</code>) 변화를 비교해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

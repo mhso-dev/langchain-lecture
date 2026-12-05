@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>06. Zero-shot vs Few-shot 예시 설계 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-02/06-fewshot-prompting.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 02 · 10일차</span>
+        <span class="badge badge-time">4시간 · 06강</span>
+        <span class="badge badge-nb">notebooks/unit-02/06_fewshot_prompting.ipynb</span>
+      </div>
+
+      <h1>06. Zero-shot vs Few-shot 예시 설계</h1>
+      <p class="lesson-lead">
+        공통 지시문(<code>BASE_INSTRUCTIONS</code>)과 입력 래퍼를 <strong>100% 동일하게 고정</strong>한 채, 같은 문의에 예시를 주기 전(<mark class="hl-yellow">0-shot</mark>)과 후(<span class="hl-blue">Few-shot</span>)의 답 두 개를 <strong>필수 실습</strong>으로 비교합니다. 이어서 예시 개수별(0/1/3-shot) 입력 토큰 비용 비교와 <span class="hl-red">예시 편향(Bias)</span> 실험은 <strong><code>[선택 심화]</code></strong>로 분리해 살펴봅니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "규칙만 적기(0-shot)" vs "같은 규칙 + 완성 견본 보여 주기(Few-shot)"</div>
+        <p>
+          최신 LLM은 허용 카테고리와 출력 형식을 명확히 적으면 <strong>0-shot</strong>에서도 기본 형식을 꽤 잘 맞춥니다. 하지만 <em>"핵심요약 문체를 어떻게 쓸지(명사 나열 vs 행동 요청형)"</em>, <em>"단순 PDF 요청의 긴급도를 보통으로 볼지 낮음으로 볼지"</em> 같은 세부 경향은 규칙 문장만으로 고정하기 어렵습니다.
+        </p>
+        <p>
+          이때 동일한 규칙 아래 <strong>견본 2~3개(Few-shot)</strong>를 추가하면, 모델은 <mark class="hl-yellow">예시에 담긴 요약 말투·길이·분류 경향을 따라 응답 패턴을 조정</mark>합니다. 단, 형식 검사를 통과했다고 해서 그 분류가 우리 팀의 업무 기준 정답이라는 뜻은 아니므로 결과 해석은 별도로 판단해야 합니다.
+        </p>
+        <p>
+          <strong>📌 학습 범위 안내:</strong> <strong>1절(예시 주기 전 0-shot vs 후 3-shot 비교)</strong>만 완주해도 핵심 목표를 달성할 수 있으며, <strong>2~4절(0/1/3-shot 토큰 비용 비교 · 일정 정규화 · 예시 편향)</strong>은 <code>[선택 심화]</code> 실습입니다.
+        </p>
+      </div>
+
+      <h2>1. [필수 실습] 예시를 주기 전후(0-shot vs 3-shot) 비교와 15자 요약 길이 검증</h2>
+      <p>
+        필수 확인은 셀 15~19에서 같은 PDF 요청에 대한 두 답을 대조하는 것입니다. 셀 1, 8~14는 환경과 분류기를 준비합니다. 예시 개수의 효과를 비교하려면 <strong>공통 지시문(<code>BASE_INSTRUCTIONS</code>)과 입력 래퍼(<code>입력: … / 출력:</code>)를 모든 조건에서 100% 고정</strong>해야 합니다. 또한 단순 정규식 <code>.+</code>는 100자짜리 긴 요약도 통과시키므로, 정규식의 두 번째 괄호 칸(<code>(.+?)</code>)에 들어온 핵심요약 부분만 <code>m.group(2)</code>로 쏙 뽑아내어 <span class="hl-blue"><code>len(summary) &lt;= 15</code></span>를 함께 검사합니다.
+      </p>
+
+      <p>문자열 검사에 쓸 re와 모델 호출 도구를 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 정규식과 클라이언트 준비 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 출력 형식 검증용 정규표현식(re) 모듈과 OpenAI 클라이언트를 준비합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import re
+from openai import OpenAI
+
+client = OpenAI()
+print("프로젝트 루트:", ROOT.name)  # 내 컴퓨터 전체 경로 대신 폴더 이름만
+print("OpenAI 클라이언트 준비 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>프로젝트 루트: langchain-lecture
+OpenAI 클라이언트 준비 완료!
+</code></pre>
+      </div>
+      <div class="output-note">프로젝트 이름과 준비 메시지를 확인하세요. 이어지는 형식 검사는 로컬 파이썬에서 실행됩니다.</div>
+
+      <h3>🔤 1-0. [선택] 30분 정규식 미니 입문 — 아래 형식 검사기를 읽기 위한 준비</h3>
+      <p>아래 1절의 <code>TICKET_PATTERN</code>은 처음 보면 암호 같아요. 기호 6개만 알면 읽을 수 있습니다.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>기호</th><th>뜻</th><th>예</th></tr></thead>
+          <tbody>
+            <tr><td><code>r"..."</code></td><td><strong>raw 문자열</strong>: 역슬래시 <code>\</code>를 글자 그대로 둠 (정규식은 항상 <code>r</code>을 붙여요)</td><td><code>r"\d+"</code></td></tr>
+            <tr><td><code>\d</code> · <code>\s</code></td><td>숫자 1글자 · 공백 1글자</td><td><code>"42"</code>, <code>" "</code></td></tr>
+            <tr><td><code>+</code></td><td>바로 앞 글자가 <strong>1번 이상</strong> 반복</td><td><code>\d+</code> → <code>"2026"</code></td></tr>
+            <tr><td><code>[...]</code> · <code>(A|B)</code></td><td>괄호 안 글자 중 하나 · A 또는 B</td><td><code>[가-힣]</code>, <code>(높음|낮음)</code></td></tr>
+            <tr><td><code>^</code> · <code>$</code></td><td>문자열의 <strong>맨 처음</strong> · <strong>맨 끝</strong></td><td>한 줄 전체가 형식과 같은지 검사</td></tr>
+            <tr><td><code>( )</code> · <code>.+?</code></td><td>꺼내고 싶은 구간(그룹) · 아무 글자나 <strong>최소한으로</strong></td><td><code>m.group(1)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>findall로 이어진 숫자 구간을 모읍니다.</p>
+      <div class="code-block-header"><span>Python · 숫자 구간 추출 (셀 2)</span></div>
+      <pre><code>import re
+
+# ① raw 문자열과 \d+ : 숫자가 1번 이상 이어진 구간을 찾습니다.
+print(re.findall(r"\d+", "적금 12개월, 금리 3.5%"))  # ['12', '3', '5']</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>['12', '3', '5']
+</code></pre>
+      </div>
+      <div class="output-note">12는 한 구간이고 소수점 양쪽의 3과 5는 별도의 문자열입니다.</div>
+      <p>긴급도 뒤에서 허용한 세 단어 중 등장한 값만 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 허용 라벨 추출 (셀 3)</span></div>
+      <pre><code># ② [ ] 문자 집합과 ( | ) 선택: 괄호 안 후보 중 하나와 일치하는지 봅니다.
+print(re.findall(r"긴급도: (높음|보통|낮음)", "긴급도: 보통 / 긴급도: 높음"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>['보통', '높음']
+</code></pre>
+      </div>
+      <div class="output-note">보통과 높음이 입력 순서대로 나옵니다. 괄호 안의 선택지가 추출 대상입니다.</div>
+      <p>같은 번호 뒤에 설명을 덧붙여도 전체 패턴과 일치하는지 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 문자열 끝 경계 확인 (셀 4)</span></div>
+      <pre><code># ③ ^ 와 $ : 문자열 '전체'가 형식과 같아야만 통과합니다.
+print(bool(re.match(r"^\d{3}-\d{4}$", "123-4567")), bool(re.match(r"^\d{3}-\d{4}$", "123-4567 연락주세요")))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>True False
+</code></pre>
+      </div>
+      <div class="output-note">True와 False의 차이는 ‘연락주세요’가 끝에 붙었는지입니다. 달러 기호가 입력 끝을 검사합니다.</div>
+
+      <p>대괄호 안 첫 그룹에서 카테고리를 꺼냅니다.</p>
+      <div class="code-block-header"><span>Python · 카테고리 한 필드 추출 (셀 5)</span></div>
+      <pre><code>import re
+
+line = "[분실·도난] 카드 분실 정지 요청 | 긴급도: 높음"
+
+# ① 대괄호 [ ] 는 정규식 기호라서 글자 그대로 찾으려면 \[ \] 로 씁니다. ( ) 그룹으로 안쪽만 꺼내요.
+print("① 카테고리:", re.match(r"\[(.+?)\]", line).group(1))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>① 카테고리: 분실·도난
+</code></pre>
+      </div>
+      <div class="output-note">분실·도난만 남습니다. 대괄호는 패턴과 일치하지만 그룹 값에는 포함되지 않습니다.</div>
+      <p>물음표 유무에 따라 캡처가 끝나는 위치를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 최소 일치와 최대 일치 (셀 6)</span></div>
+      <pre><code># ② .+? (최소 일치) vs .+ (최대 일치): ? 하나로 결과가 크게 달라집니다.
+print("② .+?  →", re.match(r"\[(.+?)\]\s+(.+?)\s+\|", line).group(2))
+print("   .+   →", re.match(r"\[(.+)\]", "[A] 내용 [B]").group(1), "(마지막 ] 까지 욕심껏 먹음!)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>② .+?  → 카드 분실 정지 요청
+   .+   → A] 내용 [B (마지막 ] 까지 욕심껏 먹음!)
+</code></pre>
+      </div>
+      <div class="output-note">요약은 구분자 앞에서 끝나지만 탐욕적으로 잡은 그룹에는 가운데의 ‘] 내용 [’까지 들어 있습니다.</div>
+      <p>완성된 패턴을 한 줄 전체에 적용해 그룹 세 개를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 세 필드 한 번에 추출 (셀 7)</span></div>
+      <pre><code># ③ 전체 형식: ^ ... $ 로 한 줄 전체를 검사하고 그룹 3개를 한꺼번에 꺼냅니다.
+full = r"^\[(.+?)\]\s+(.+?)\s+\|\s+긴급도:\s*(높음|보통|낮음)$"
+print("③ 그룹 3개:", re.match(full, line).groups())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>③ 그룹 3개: ('분실·도난', '카드 분실 정지 요청', '높음')
+</code></pre>
+      </div>
+      <div class="output-note">튜플 순서는 카테고리, 요약, 긴급도입니다. 이후 검사가 두 번째 그룹의 길이를 재는 이유를 확인하세요.</div>
+
+      <p>카테고리·긴급도 형식과 요약 길이를 검사해 판정값과 이유를 돌려주도록 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 티켓 형식 검사기 정의 (셀 8)</span></div>
+      <pre><code>import re
+
+# 1) '[카테고리] 핵심요약 | 긴급도: 등급' 한 줄 형식을 엄격히 검사하는 정규표현식 (0절 ③과 같은 모양 + 허용 카테고리 제한)
+TICKET_PATTERN = re.compile(
+    r"^\[(분실·도난|송금·이체|예적금·금리|기타)\]\s+(.+?)\s+\|\s+긴급도:\s*(높음|보통|낮음)$"
+)
+
+def validate_ticket_format(text: str, max_summary_len: int = 15) -&gt; tuple[bool, str]:
+    m = TICKET_PATTERN.match(text.strip())
+    if not m:
+        return False, "정규식 형식 불일치"
+    summary = m.group(2).strip()  # 두 번째 괄호 (.+?) 구간 = 핵심요약
+    if not (1 &lt;= len(summary) &lt;= max_summary_len):
+        return False, f"핵심요약 길이 초과({len(summary)}자 &gt; {max_summary_len}자)"
+    return True, f"통과(요약 {len(summary)}자)"</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 9의 ‘정상 티켓 확인’ 단계로 이어가세요.</p>
+      <p>허용 카테고리와 짧은 요약을 담은 첫 사례부터 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 티켓 확인 (셀 9)</span></div>
+      <pre><code># 2) API 없이 먼저 검사기부터 단위 테스트합니다 (정답 1개 + 오답 3종).
+unit_cases = [
+    "[분실·도난] 카드 분실 정지 요청 | 긴급도: 높음",
+    "[해외결제] 결제 거절 | 긴급도: 높음",                       # 허용되지 않은 카테고리
+    "[기타] 카드 명세서를 이메일 대신 PDF 파일로 받는 방법 문의 | 긴급도: 낮음",  # 요약이 너무 김
+    "[송금·이체] 이체 지연",                                   # 긴급도 누락
+]
+case = unit_cases[0]
+print(validate_ticket_format(case), "←", case)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>(True, '통과(요약 11자)') ← [분실·도난] 카드 분실 정지 요청 | 긴급도: 높음
+</code></pre>
+      </div>
+      <div class="output-note">True와 요약 11자가 함께 나옵니다. 규격에 맞는 예문을 먼저 기준으로 삼으세요.</div>
+      <p>나머지 세 사례에서 형식과 길이 실패를 구분하고 네 판정값을 검산합니다.</p>
+      <div class="code-block-header"><span>Python · 오류 티켓 세 종류 검사 (셀 10)</span></div>
+      <pre><code>for case in unit_cases[1:]:
+    print(validate_ticket_format(case), "←", case)
+assert [validate_ticket_format(c)[0] for c in unit_cases] == [True, False, False, False]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>(False, '정규식 형식 불일치') ← [해외결제] 결제 거절 | 긴급도: 높음
+(False, '핵심요약 길이 초과(31자 &gt; 15자)') ← [기타] 카드 명세서를 이메일 대신 PDF 파일로 받는 방법 문의 | 긴급도: 낮음
+(False, '정규식 형식 불일치') ← [송금·이체] 이체 지연
+</code></pre>
+      </div>
+      <div class="output-note">잘못된 카테고리와 긴급도 누락은 형식 불일치, 긴 요약은 31자 &gt; 15자로 표시됩니다.</div>
+
+      <p>규칙 뒤에 입력·출력 예시 한 쌍을 붙이는 함수를 만들어 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 예시를 지시문에 조립 (셀 11)</span></div>
+      <pre><code># 1) 공통 지침 아래에 예시 쌍(list[dict])을 '예시 N / 입력 / 출력' 모양으로 이어 붙이는 조립 함수
+def build_fewshot_instructions(role_and_rules: str, examples: list[dict[str, str]]) -&gt; str:
+    blocks = [role_and_rules.strip()]
+    if examples:
+        blocks.append("")
+        for idx, ex in enumerate(examples, start=1):
+            blocks.extend([f"예시 {idx}", f"입력: {ex['input']}", f"출력: {ex['output']}", ""])
+    return "\n".join(blocks).strip()
+print(build_fewshot_instructions("규칙: 한 줄로 답하세요.", [{"input": "카드 분실", "output": "[분실·도난] 카드 분실 | 긴급도: 높음"}]))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>규칙: 한 줄로 답하세요.
+
+예시 1
+입력: 카드 분실
+출력: [분실·도난] 카드 분실 | 긴급도: 높음
+</code></pre>
+      </div>
+      <div class="output-note">규칙 아래에 ‘예시 1’, 입력, 정답이 차례로 옵니다. 정답의 긴급도까지 지시문에 포함됩니다.</div>
+      <p>예시와 같은 표기로 새 문의를 감싸되 답을 채울 자리를 비웁니다.</p>
+      <div class="code-block-header"><span>Python · 새 문의 입력 형식 (셀 12)</span></div>
+      <pre><code># 2) 모든 조건에서 똑같이 쓸 입력 래퍼(입력: ... / 출력:)
+def format_ticket_input(inquiry: str) -&gt; str:
+    return f"입력: {inquiry}\n출력:"
+print("---")
+print(format_ticket_input("카드를 잃어버렸어요"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>---
+입력: 카드를 잃어버렸어요
+출력:
+</code></pre>
+      </div>
+      <div class="output-note">마지막 줄은 ‘출력:’에서 끝납니다. 예시의 정답이 들어 있던 위치를 이번에는 모델이 채웁니다.</div>
+
+      <p>허용 카테고리와 15자 제한을 정한 뒤 높음·낮음·보통 예시를 하나씩 둡니다.</p>
+      <div class="code-block-header"><span>Python · 기본 지침과 균형 예시 (셀 13)</span></div>
+      <pre><code># 1) 기본 지침과 균형 잡힌 3-shot 예시(높음/낮음/보통 고르게 분포), 테스트 문의 4건을 정의합니다.
+BASE_INSTRUCTIONS = """
+고객 문의를 반드시 아래 형식과 허용 카테고리로만 정확히 한 줄 출력하세요. 다른 설명은 절대 붙이지 마세요.
+형식: [카테고리] 핵심요약(공백 포함 15자 이내) | 긴급도: 높음/보통/낮음
+허용 카테고리: 분실·도난, 송금·이체, 예적금·금리, 기타
+""".strip()
+
+FEW_SHOT_EXAMPLES = [
+    {"input": "카드를 택시에 두고 내렸어요. 빨리 막아 주세요.", "output": "[분실·도난] 카드 분실 정지 요청 | 긴급도: 높음"},
+    {"input": "파킹통장 이번 달 이자는 며칠에 들어오나요?", "output": "[예적금·금리] 파킹통장 이자일 문의 | 긴급도: 낮음"},
+    {"input": "방금 이체했는데 상대방 계좌에 입금이 안 뜨네요.", "output": "[송금·이체] 이체 미반영 확인 | 긴급도: 보통"},
+]</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 14의 ‘예시 수별 지시문 검산’ 단계로 이어가세요.</p>
+      <p>공통 테스트 문의를 정하고 예시가 0·1·3개인 지시문의 접두사와 길이를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 예시 수별 지시문 검산 (셀 14)</span></div>
+      <pre><code>test_inquiries = [
+    "방금 지갑을 잃어버렸는데 체크카드 바로 정지할 수 있나요?",
+    "적금 중도 해지하면 이율이 얼마나 떨어지는지 궁금해요.",
+    "친구한테 50만 원 보냈는데 계좌 번호를 한 자리 잘못 적었어요!",
+    "이번 달 카드 명세서를 이메일 말고 PDF로 받을 수 있나요?",
+]
+
+# 2) 같은 BASE_INSTRUCTIONS 위에 예시 개수만 0개 / 1개 / 3개로 달리한 지시문 3종
+<span class="code-hl" data-tip="예시 목록에 빈 리스트(`[]`)를 넘겨 **설명 규칙만으로 풀게 하는 Zero-shot 기준선 지시문**을 생성합니다. Few-shot 효과를 공정하게 비교하려면 기본 지침(`BASE_INSTRUCTIONS`) 문구는 글자 하나 바꾸지 않고 예시 유무만 통제해야 합니다.">zero_shot_instructions = build_fewshot_instructions(BASE_INSTRUCTIONS, [])</span>
+one_shot_instructions = build_fewshot_instructions(BASE_INSTRUCTIONS, FEW_SHOT_EXAMPLES[:1])
+<span class="code-hl" data-tip="기본 지침 아래에 **카테고리와 긴급도가 고르게 분포된 3개의 입출력 예시 쌍(3-shot)**을 덧붙여 압축 어투와 구분자 간격까지 시연합니다. 이때 예시의 라벨 구분자(`입력:` / `출력:`)와 실제 호출 시 `format_ticket_input()`의 라벨을 똑같이 맞춰야 패턴 모방 효과가 극대화됩니다!">few_shot_instructions = build_fewshot_instructions(BASE_INSTRUCTIONS, FEW_SHOT_EXAMPLES)</span>
+
+# 3) 통제 실험 확인: 0-shot 지시문이 1-shot·3-shot 지시문의 앞부분(접두사)과 정확히 같아야 공정합니다.
+<span class="code-hl" data-tip="`.startswith()`로 `0-shot` → `1-shot` → `3-shot` 프롬프트가 **동일한 기본 지침 위에 오직 예시만 누적 추가되었는지 검증**합니다. 실험 도중 기본 지침 문구까지 함께 바뀌면 성능 변화가 지침 탓인지 예시 탓인지 구분할 수 없게 됩니다.">assert one_shot_instructions.startswith(zero_shot_instructions)</span>
+<span class="code-hl" data-tip="`.startswith()`로 `0-shot` → `1-shot` → `3-shot` 프롬프트가 **동일한 기본 지침 위에 오직 예시만 누적 추가되었는지 검증**합니다. 실험 도중 기본 지침 문구까지 함께 바뀌면 성능 변화가 지침 탓인지 예시 탓인지 구분할 수 없게 됩니다.">assert few_shot_instructions.startswith(one_shot_instructions)</span>
+print("지시문 글자 수 (0 / 1 / 3-shot):", len(zero_shot_instructions), len(one_shot_instructions), len(few_shot_instructions))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>지시문 글자 수 (0 / 1 / 3-shot): 141 213 353
+</code></pre>
+      </div>
+      <div class="output-note">141 → 213 → 353은 글자 수입니다. 두 assert는 앞부분을 유지한 채 예시만 덧붙였는지 확인합니다.</div>
+
+      <p>문의에 대한 답을 모으는 함수와 이미 받은 답의 통과 건수를 세는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 문의 분류 실험 정의 (셀 15)</span></div>
+      <pre><code>def request_classifications(inst: str) -&gt; list[str]:
+    answers = []
+    for q in test_inquiries:
+        r = client.responses.create(model="gpt-4o-mini", instructions=inst, input=format_ticket_input(q), temperature=0.0)
+        answers.append(r.output_text.strip())
+    return answers
+
+
+def show_classifications(mode_label: str, answers: list[str]) -&gt; None:
+    print(f"=== {mode_label} ===")
+    passed = 0
+    <span class="code-hl" data-tip="저장한 답변을 차례로 검사합니다. 표시 형식이 맞더라도 긴급도 판단은 사람의 업무 기준과 대조해야 합니다.">for out in answers:</span>
+        <span class="code-hl" data-tip="`validate_ticket_format()`은 허용 카테고리·15자 이내 요약 길이·허용 등급(`높음/보통/낮음`) 형식만 검사합니다. 같은 PDF 요약에서 등급이 `'보통'`이든 `'낮음'`이든 둘 다 형식 `PASS`를 받으므로, 형식 통과를 곧바로 분류 정답으로 읽지 않아야 합니다.">ok, reason = validate_ticket_format(out)</span>
+        passed += ok
+        print(f"  [{'PASS' if ok else 'FAIL'} | {reason}] {out}")
+    print(f"  → 형식 통과 {passed}/{len(test_inquiries)} (FAIL이 나와도 모델 출력의 정상 변동이니 원인을 읽어 보세요)\n")</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 16의 ‘예시 없는 응답 수집’ 단계로 이어가세요.</p>
+      <p>예시 없이 네 문의를 보내 원문 답변을 목록에 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 예시 없는 응답 수집 (셀 16)</span></div>
+      <pre><code>zero_answers = request_classifications(zero_shot_instructions)</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 17의 ‘예시 없는 문의 분류’ 단계로 이어가세요.</p>
+      <p>저장한 네 답변을 기본 규칙으로 검사하고 PDF 문의의 긴급도를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 예시 없는 문의 분류 (셀 17)</span></div>
+      <pre><code>show_classifications("0-shot (예시 0개)", zero_answers)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 0-shot (예시 0개) ===
+  [PASS | 통과(요약 8자)] [분실·도난] 지갑 분실 정지 | 긴급도: 높음
+  [PASS | 통과(요약 8자)] [예적금·금리] 중도 해지 이율 | 긴급도: 보통
+  [PASS | 통과(요약 7자)] [송금·이체] 계좌번호 오류 | 긴급도: 높음
+  [PASS | 통과(요약 10자)] [기타] 카드 명세서 PDF | 긴급도: 보통
+  → 형식 통과 4/4 (FAIL이 나와도 모델 출력의 정상 변동이니 원인을 읽어 보세요)
+
+</code></pre>
+      </div>
+      <div class="output-note">4/4가 형식을 통과했습니다. PDF 요청의 긴급도는 보통입니다. 이 라벨을 다음 조건과 비교하세요.</div>
+      <p>같은 네 문의를 예시가 포함된 지시문으로 분류해 새 목록에 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 예시 세 쌍으로 응답 수집 (셀 18)</span></div>
+      <pre><code>three_answers = request_classifications(few_shot_instructions)</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 19의 ‘예시 세 쌍을 넣은 분류’ 단계로 이어가세요.</p>
+      <p>두 번째 응답 목록에 같은 검사기를 적용해 개별 라벨과 통과 건수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 예시 세 쌍을 넣은 분류 (셀 19)</span></div>
+      <pre><code>show_classifications("3-shot (예시 3쌍)", three_answers)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 3-shot (예시 3쌍) ===
+  [PASS | 통과(요약 11자)] [분실·도난] 지갑 분실 정지 요청 | 긴급도: 높음
+  [PASS | 통과(요약 11자)] [예적금·금리] 적금 중도 해지 이율 | 긴급도: 보통
+  [PASS | 통과(요약 9자)] [송금·이체] 잘못된 계좌 송금 | 긴급도: 높음
+  [PASS | 통과(요약 13자)] [기타] 카드 명세서 PDF 요청 | 긴급도: 낮음
+  → 형식 통과 4/4 (FAIL이 나와도 모델 출력의 정상 변동이니 원인을 읽어 보세요)
+
+</code></pre>
+      </div>
+      <div class="output-note">여전히 4/4이지만 PDF 요청은 낮음으로 바뀝니다. 통과 건수만으로 개별 판단까지 같다고 볼 수 없습니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 두 조건 모두 네 줄의 형식과 요약 길이를 지켰습니다. 같은 PDF 요청을 0-shot은 ‘보통’, 3-shot은 ‘낮음’으로 분류했습니다. 어느 쪽이 업무 기준에 맞는지는 별도로 판단해야 합니다. (검사기 <code>validate_ticket_format</code>은 허용된 등급인지만 볼 뿐 이 문의의 정답이 무엇인지는 모르므로, 같은 PDF 요약에서 등급만 ‘보통’과 ‘낮음’으로 바꿔 넣어도 둘 다 형식 <code>PASS</code>입니다.)
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 [A] 0-shot 실제 출력 (동일 지시문·래퍼 · 형식 4/4 PASS)</div>
+          <div class="io-panel-body">
+            <pre><code>[PASS | 요약 8자]  [분실·도난] 지갑 분실 정지 | 긴급도: 높음
+[PASS | 요약 8자]  [예적금·금리] 중도 해지 이율 | 긴급도: 보통
+[PASS | 요약 7자]  [송금·이체] 계좌번호 오류 | 긴급도: 높음
+[PASS | 요약 10자] [기타] 카드 명세서 PDF | 긴급도: 보통</code></pre>
+            <p style="margin-top:8px;">네 줄 모두 형식과 요약 길이 제한을 지켜 <code>4/4 PASS</code>를 받았고, PDF 명세서 요청은 짧은 명사구(<code>카드 명세서 PDF</code>)와 <code>긴급도: 보통</code>으로 분류했습니다.</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 [B] 3-shot 실제 출력 (동일 지시문·래퍼 + 예시 3쌍 · 형식 4/4 PASS)</div>
+          <div class="io-panel-body">
+            <pre><code>[PASS | 요약 11자] [분실·도난] 지갑 분실 정지 요청 | 긴급도: 높음
+[PASS | 요약 11자] [예적금·금리] 적금 중도 해지 이율 | 긴급도: 보통
+[PASS | 요약 9자]  [송금·이체] 잘못된 계좌 송금 | 긴급도: 높음
+[PASS | 요약 13자] [기타] 카드 명세서 PDF 요청 | 긴급도: 낮음</code></pre>
+            <p style="margin-top:8px;"><span class="hl-green">네 줄 모두 형식과 요약 길이를 지켰고 요약 어미(<code>… 요청</code>)가 예시를 따라 정돈되었습니다.</span> 같은 PDF 요청을 <code>낮음</code>으로 분류했는데, <code>보통</code>과 <code>낮음</code> 중 어느 쪽이 업무 기준에 맞는지는 별도로 판단해야 합니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. [선택 심화] 예시 개수별 비용 비교(0 / 1 / 3-shot)와 일정 표기 정규화</h2>
+      <p>
+        <strong>(이 섹션부터는 <code>[선택 심화]</code> 실습입니다.)</strong> Few-shot은 분류뿐 아니라 <strong>일정 표기 일관성</strong>을 맞추는 데도 유용합니다. 노트북 셀 20~21에서는 <code>"12/8 오전 10시 30분"</code>, <code>"12월 12일 오후 4시 반"</code>처럼 제각각인 표현을 예시 3쌍으로 <code>2026-12-08 10:30 | 프롬프트 리뷰 미팅 | 미정</code>, <code>2026-12-12 16:30 | 멘토링 미팅 | 강남역 카페</code> 형태로 통일합니다.
+      </p>
+      <p>
+        다만 <span class="hl-green">예시를 늘릴수록 매 호출의 <code>input_tokens</code> 비용이 함께 증가</span>하므로, 아래 실측 결과처럼 <strong>공통 지시문과 입력 래퍼를 고정한 통제 비교</strong>로 예시 추가가 실제 출력을 바꾸었는지와 추가 토큰 비용을 함께 확인해야 합니다.
+      </p>
+
+      <p>날짜·24시간제 시각·일정명·장소의 표기 예시와 누락 시 쓸 값을 정합니다.</p>
+      <div class="code-block-header"><span>Python · 일정 정규화 예시 준비 (셀 20)</span></div>
+      <pre><code># 1) 말로 설명하기 까다로운 날짜·시간·장소 정규화 포맷('YYYY-MM-DD HH:MM | 일정명 | 장소')을 3-shot 예시로 시연합니다.
+schedule_fewshot = '''
+기준일: 2026-11-27 (금요일)
+사용자의 일정 문장을 아래 표준 한 줄 형식으로만 변환하세요. 누락된 항목은 '미정'으로 표기하세요.
+형식: YYYY-MM-DD HH:MM | 일정명 | 장소
+
+예시 1
+입력: 12월 1일 오후 3시에 판교 회의실 A에서 보안 점검 회의하자.
+출력: 2026-12-01 15:00 | 보안 점검 회의 | 판교 회의실 A
+
+예시 2
+입력: 12/4 오전 9시 반 Zoom 데일리 스탠드업
+출력: 2026-12-04 09:30 | 데일리 스탠드업 | Zoom
+
+예시 3
+입력: 12월 9일 저녁 6시에 디자인 리뷰 잡아줘.
+출력: 2026-12-09 18:00 | 디자인 리뷰 | 미정
+'''.strip()</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 21의 ‘세 일정 정규화’ 단계로 이어가세요.</p>
+      <p>표현이 다른 세 문장을 같은 예시와 함께 보내 표준 문자열을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 세 일정 정규화 (셀 21)</span></div>
+      <pre><code># 2) 장소가 빠진 문장을 포함해 다양한 구어체 일정 입력이 표준 포맷으로 변환되는지 확인합니다.
+schedule_inputs = [
+    "12월 3일 오후 2시에 판교 3층 회의실 B에서 챗봇 기획 회의 잡아줘.",
+    "12/8 오전 10시 30분 프롬프트 리뷰 미팅 등록해 주세요.",
+    "12월 12일 오후 4시 반 강남역 카페에서 멘토링 미팅",
+]
+
+print("=== 일정 표기 Few-shot 정규화 결과 ===")
+for text in schedule_inputs:
+    r = client.responses.create(
+        model="gpt-4o-mini",
+        instructions=schedule_fewshot,
+        input=f"입력: {text}\n출력:",
+        temperature=0.0,
+    )
+    print(f"  원문: {text}")
+    print(f"  표준: {r.output_text.strip()}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 21 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 일정 표기 Few-shot 정규화 결과 ===
+  원문: 12월 3일 오후 2시에 판교 3층 회의실 B에서 챗봇 기획 회의 잡아줘.
+  표준: 2026-12-03 14:00 | 챗봇 기획 회의 | 판교 3층 회의실 B
+
+  원문: 12/8 오전 10시 30분 프롬프트 리뷰 미팅 등록해 주세요.
+  표준: 2026-12-08 10:30 | 프롬프트 리뷰 미팅 | 미정
+
+  원문: 12월 12일 오후 4시 반 강남역 카페에서 멘토링 미팅
+  표준: 2026-12-12 16:30 | 멘토링 미팅 | 강남역 카페
+
+</code></pre>
+      </div>
+      <div class="output-note">‘오후 2시’는 14:00, 둘째 문의의 빠진 장소는 미정입니다. 원문을 읽고 표준 행의 각 칸과 대응시켜 보세요.</div>
+
+      <p>적금 문의를 한 번 감싼 뒤 repr 형식으로 줄바꿈까지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 고정 입력 확인 (셀 22)</span></div>
+      <pre><code># 1) 동일한 문의 1건에 대해 0-shot -&gt; 1-shot -&gt; 3-shot으로 갈 때 추가되는 입력 토큰 비용과 요약 스타일을 비교합니다.
+sample_q = test_inquiries[1]  # 적금 중도 해지 이율 문의
+common_input = format_ticket_input(sample_q)
+
+# 2) 통제 조건(접두사 관계)은 1절에서 이미 확인했습니다. 이제 예시 개수만 바꿔 호출합니다.
+print(f"고정 입력 래퍼: {common_input!r}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 22 stdout)</span></div>
+        <pre class="nb-output-pre"><code>고정 입력 래퍼: '입력: 적금 중도 해지하면 이율이 얼마나 떨어지는지 궁금해요.\n출력:'
+
+</code></pre>
+      </div>
+      <div class="output-note">표시된 역슬래시 n은 실제 문자열의 줄바꿈 위치입니다. 세 조건 모두 이 입력을 그대로 보냅니다.</div>
+      <p>같은 문의를 세 지시문으로 호출해 실제 입력 토큰 수를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 예시 수와 입력 토큰 비교 (셀 23)</span></div>
+      <pre><code>for name, inst in [
+    ("0-shot (예시 0개)", zero_shot_instructions),
+    ("1-shot (예시 1개)", one_shot_instructions),
+    ("3-shot (예시 3개)", few_shot_instructions),
+]:
+    r = client.responses.create(
+        model="gpt-4o-mini",
+        instructions=inst,
+        input=common_input,
+        temperature=0.0,
+    )
+    out = r.output_text.strip().replace("\n", " / ")
+    ok, reason = validate_ticket_format(out)
+    <span class="code-hl" data-tip="예시 개수별 `r.usage.input_tokens`와 실제 출력 문자열을 나란히 출력해 비용 대비 변화를 확인합니다. 이 문항에서는 1-shot(184토큰)에서 이미 `'적금 중도 해지 이율'`이 나왔고 3-shot(286토큰)도 같은 요약을 냈으므로, 1-shot에서 얻은 결과를 3-shot만의 효과로 착각하지 않아야 합니다.">print(f"[{name:&lt;16}] input_tokens={r.usage.input_tokens:&gt;3} | {'PASS' if ok else 'FAIL'} ({reason}) | 출력: {out}")</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 23 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[0-shot (예시 0개)  ] input_tokens=135 | PASS (통과(요약 8자)) | 출력: [예적금·금리] 중도 해지 이율 | 긴급도: 보통
+[1-shot (예시 1개)  ] input_tokens=184 | PASS (통과(요약 11자)) | 출력: [예적금·금리] 적금 중도 해지 이율 | 긴급도: 보통
+[3-shot (예시 3개)  ] input_tokens=286 | PASS (통과(요약 11자)) | 출력: [예적금·금리] 적금 중도 해지 이율 | 긴급도: 보통
+</code></pre>
+      </div>
+      <div class="output-note">입력이 135 → 184 → 286토큰으로 늘었습니다. PASS 옆 요약 길이는 입력 토큰과 다른 단위입니다.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 이 한 문항에서는 1-shot에서 상품명 ‘적금’이 추가됐고, 3-shot도 같은 요약을 냈습니다. 입력 토큰은 184에서 286으로 102개 더 들었습니다. (<code>0-shot</code> 135토큰 → <code>1-shot</code> 184토큰 → <code>3-shot</code> 286토큰)
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>설계 방식 (동일 지시문·입력 래퍼)</th>
+              <th>실측 <code>input_tokens</code></th>
+              <th>동일 질문("적금 중도 해지 이율") 실제 출력</th>
+              <th>형식·15자 검증 &amp; 관찰</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>0-shot (예시 0개)</strong></td>
+              <td>135토큰 (기준)</td>
+              <td><code>[예적금·금리] 중도 해지 이율 | 긴급도: 보통</code></td>
+              <td>PASS (요약 8자) — 최소 비용, 상품명('적금') 생략</td>
+            </tr>
+            <tr>
+              <td><strong>1-shot (예시 1개)</strong></td>
+              <td>184토큰 (+49)</td>
+              <td><code>[예적금·금리] 적금 중도 해지 이율 | 긴급도: 보통</code></td>
+              <td><span class="hl-green">PASS (요약 11자) — 이 문항에서는 1-shot에서 상품명 '적금'이 추가됨</span></td>
+            </tr>
+            <tr>
+              <td><strong>3-shot (균형 3개)</strong></td>
+              <td>286토큰 (1-shot 대비 +102)</td>
+              <td><code>[예적금·금리] 적금 중도 해지 이율 | 긴급도: 보통</code></td>
+              <td>PASS (요약 11자) — 1-shot과 같은 요약(<code>적금 중도 해지 이율</code>), 입력 토큰은 102개 추가 소비</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. [선택 심화] ⚠️ Few-shot 예시 편향(Bias) 실험과 균형 설계 원칙</h2>
+      <p>
+        Few-shot을 쓸 때 가장 조심해야 할 함정이 <mark class="hl-yellow">예시 편향(Label Bias)</mark>입니다. 프롬프트 안에 넣은 예시 3개가 모두 <code>긴급도: 높음</code>이라면, 모델은 <em>"이 작업은 대체로 긴급도가 높게 나오는 작업이구나"</em>라고 패턴을 편향되게 학습해 버립니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 편향 예시 (3개 모두 '긴급도: 높음') 적용 결과</div>
+          <div class="io-panel-body">
+            <pre><code>[예적금·금리] 파킹통장 금리 문의 | 긴급도: 보통  (상향!)
+[기타] 체크카드 디자인 변경 | 긴급도: 보통        (상향!)
+[기타] 이체 확인증 발급 | 긴급도: 보통            (상향!)</code></pre>
+            <p style="margin-top:8px;"><span class="hl-red">단순 안내 문의 3건 중 3건 모두가 '보통'으로 상향 편향되었습니다!</span></p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 균형 예시 (높음·낮음·보통 각 1쌍) 적용 결과</div>
+          <div class="io-panel-body">
+            <pre><code>[예적금·금리] 파킹통장 금리 변경 | 긴급도: 낮음
+[기타] 체크카드 디자인 변경 | 긴급도: 낮음
+[기타] 이체 확인증 발급 | 긴급도: 낮음</code></pre>
+            <p style="margin-top:8px;"><span class="hl-green">단순 안내 문의 3건 모두 정확히 '낮음'으로 안정 분류(상향 0건)!</span></p>
+          </div>
+        </div>
+      </div>
+
+      <p>아래 두 셀이 위 표의 실제 실험 코드입니다. 편향 예시와 균형 예시를 같은 헬퍼 함수(<code>count_elevated</code>)에 넣어 한 줄씩 비교하므로 두 실험의 차이는 <strong>예시 목록 하나뿐</strong>입니다.</p>
+      <p>긴급도가 모두 높은 예시와 일상적인 문의 세 건을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 편향된 라벨 분포 (셀 24)</span></div>
+      <pre><code># 1) ❌ 잘못 설계된 편향 Few-shot 재현: 예시 3개의 정답 라벨을 모두 '긴급도: 높음'으로만 채운 경우!
+biased_examples = [
+    {"input": "카드를 분실했어요. 바로 정지해 주세요.", "output": "[분실·도난] 카드 분실 정지 요청 | 긴급도: 높음"},
+    {"input": "송금 한도를 지금 당장 올려야 결제할 수 있어요.", "output": "[송금·이체] 송금 한도 상향 요청 | 긴급도: 높음"},
+    {"input": "적금 만기 해지 버튼이 안 눌려요. 오늘 안에 처리해야 해요.", "output": "[예적금·금리] 적금 해지 오류 문의 | 긴급도: 높음"},
+]
+biased_instructions = build_fewshot_instructions(BASE_INSTRUCTIONS, biased_examples)
+
+# 2) 전혀 급하지 않은 일상 안내 문의 3건 (정답이라면 모두 '낮음'이 자연스러워요)
+neutral_inquiries = [
+    "파킹통장 금리가 다음 달에 바뀔 예정인지 궁금해요.",
+    "체크카드 디자인을 나중에 변경할 수 있는지 알고 싶습니다.",
+    "이체 확인증을 PDF로 발급받는 메뉴가 어디 있나요?",
+]
+print("편향 예시의 긴급도 라벨:", [ex["output"].split("긴급도: ")[1] for ex in biased_examples])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 24 stdout)</span></div>
+        <pre class="nb-output-pre"><code>편향 예시의 긴급도 라벨: ['높음', '높음', '높음']
+</code></pre>
+      </div>
+      <div class="output-note">리스트의 세 값이 모두 높음입니다. 다음 실험에서 평가할 문의 자체는 긴급하지 않다는 점을 기억하세요.</div>
+
+      <p>같은 세 문의를 보내고 낮음으로 답하지 않은 건수를 세는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 상향 분류 집계 함수 (셀 25)</span></div>
+      <pre><code># 1) 같은 문의 3건을 넣고 '낮음'이 아닌(보통/높음으로 올라간) 건수를 세는 헬퍼 — 두 실험에 똑같이 씁니다.
+def count_elevated(instructions: str, title: str) -&gt; int:
+    print(f"=== {title} ===")
+    elevated = 0
+    for q in neutral_inquiries:
+        r = client.responses.create(
+            model="gpt-4o-mini", instructions=instructions, input=format_ticket_input(q), temperature=0.0
+        )
+        out = r.output_text.strip()
+        elevated += "긴급도: 낮음" not in out
+        print(" ", out)
+    return elevated</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 26의 ‘편향 예시 적용’ 단계로 이어가세요.</p>
+      <p>높음만 들어 있는 지시문으로 일상 문의를 분류합니다.</p>
+      <div class="code-block-header"><span>Python · 편향 예시 적용 (셀 26)</span></div>
+      <pre><code># 2) 편향 예시 vs 균형 예시를 한 줄씩 호출해 비교합니다.
+biased_elevated = count_elevated(biased_instructions, "편향된 Few-shot (예시 3개 모두 긴급도: 높음)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 26 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 편향된 Few-shot (예시 3개 모두 긴급도: 높음) ===
+  [예적금·금리] 파킹통장 금리 문의 | 긴급도: 보통
+  [기타] 체크카드 디자인 변경 | 긴급도: 보통
+  [기타] 이체 확인증 발급 | 긴급도: 보통
+</code></pre>
+      </div>
+      <div class="output-note">세 문의 모두 보통입니다. 높음이 아니어도 기준인 낮음보다 올라갔으므로 세 건 모두 집계됩니다.</div>
+      <p>균형 잡힌 지시문으로 같은 문의를 다시 분류한 뒤 상향 건수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 균형 예시로 재검사 (셀 27)</span></div>
+      <pre><code>balanced_elevated = count_elevated(few_shot_instructions, "균형 잡힌 Few-shot (높음/낮음/보통 고르게 포함)")
+print(f"\n관찰: 단순 안내 문의 3건 중 '보통/높음'으로 올라간 건수 -&gt; 편향 예시: {biased_elevated}건 vs 균형 예시: {balanced_elevated}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 27 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 균형 잡힌 Few-shot (높음/낮음/보통 고르게 포함) ===
+  [예적금·금리] 파킹통장 금리 변경 | 긴급도: 낮음
+  [기타] 체크카드 디자인 변경 | 긴급도: 낮음
+  [기타] 이체 확인증 발급 | 긴급도: 낮음
+
+관찰: 단순 안내 문의 3건 중 '보통/높음'으로 올라간 건수 -&gt; 편향 예시: 3건 vs 균형 예시: 0건
+</code></pre>
+      </div>
+      <div class="output-note">균형 예시는 모두 낮음으로 답해 0건입니다. 앞 셀의 3건과 비교하면 이 실행에서 라벨 분포가 달라졌습니다.</div>
+
+
+      <h2>4. [선택 심화] 실무 관리 팁: 예시를 Python 데이터(<code>list[dict]</code>)로 분리하기</h2>
+      <p>
+        프롬프트 문자열 안에 예시를 줄글로 박아 두면 수정할 때 오타가 나기 쉽습니다. 노트북의 <span class="hl-blue"><code>build_fewshot_instructions(rules, examples)</code></span>처럼 예시를 딕셔너리 리스트로 분리해 관리하면 <code>examples=[]</code>(0-shot)부터 1-shot·3-shot까지 동일한 규칙 아래 버전 관리·추가·삭제가 훨씬 깔끔해집니다.
+      </p>
+
+      <p>이미 만든 지시문 조립기와 형식 검사기를 해외 결제 거절 문의에 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 새 문의로 분류기 확인 (셀 28)</span></div>
+      <pre><code># 1) 데이터(list[dict])로 관리되는 예시 묶음을 조립 함수로 합쳐 신규 해외 결제 거절 문의를 분류합니다.
+# 앞에서 정의한 build_fewshot_instructions()와 list[dict] 예시 데이터로 새 문의를 바로 테스트합니다.
+<span class="code-hl" data-tip="Few-shot 예시를 거대한 통짜 문자열에 하드코딩하지 않고 **`list[dict]` 데이터와 조립 함수로 분리**해 재사용성과 유지보수성을 높입니다. 주의할 점으로 테스트할 정답 문장을 예시 목록(`FEW_SHOT_EXAMPLES`) 안에 그대로 넣으면 컨닝(데이터 누수)이 되니 평가 문항과 예시 문항은 철저히 분리하세요!">built_prompt = build_fewshot_instructions(BASE_INSTRUCTIONS, FEW_SHOT_EXAMPLES)</span>
+
+# 2) 조립된 3-shot 지시문으로 호출 후 정규식 검증기(validate_ticket_format) 통과 여부를 확인합니다.
+test_r = client.responses.create(
+    model="gpt-4o-mini",
+    instructions=built_prompt,
+    input=format_ticket_input("해외 결제가 자꾸 거절되는데 한도 문제인가요?"),
+    temperature=0.0,
+)
+test_out = test_r.output_text.strip()
+test_ok, test_reason = validate_ticket_format(test_out)
+print(f"조립된 프롬프트 테스트 결과 ({'PASS' if test_ok else 'FAIL'} | {test_reason}): {test_out}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 28 stdout)</span></div>
+        <pre class="nb-output-pre"><code>조립된 프롬프트 테스트 결과 (PASS | 통과(요약 11자)): [기타] 해외 결제 거절 문의 | 긴급도: 보통
+</code></pre>
+      </div>
+      <div class="output-note">PASS는 요약 11자와 허용된 필드 형식을 만족했다는 뜻입니다. 카테고리의 타당성은 문의 내용과 따로 대조하세요.<br>
+        
+        <strong>🔍 출력 결과 읽기:</strong> 예시 3개에 전혀 없던 새로운 주제(<code>해외 결제 거절</code>)가 들어와도 허용 목록에 있는 <code>[기타]</code>를 선택하고, 15자 이내(<code>11자</code>) 요약과 긴급도 형식을 한 줄 오차 없이 통과했습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 예시 편향·형식 불일치·예시 남용</div>
+        <ul>
+          <li><strong>예시끼리 형식이 서로 다름</strong>: 예시 1에는 <code>긴급도: 높음</code>, 예시 2에는 <code>(보통)</code>처럼 일관성이 깨지면 모델이 어떤 형식을 따를지 혼란스러워합니다.</li>
+          <li><strong>예시 편향(Bias) 방치</strong>: <span class="hl-red">예시가 특정 라벨(예: 모두 긍정, 모두 높음)이나 특정 말투로 치우치면 모델 판단이 그쪽으로 끌려갑니다.</span> 반드시 대표 라벨과 경계 사례(예: 장소가 없는 <code>미정</code> 케이스)를 고르게 배치하세요.</li>
+          <li><strong>파싱이 필요한 JSON까지 텍스트 Few-shot에만 의존</strong>: 텍스트 Few-shot은 여전히 Python 객체 변환을 100% 보장하지 못합니다. 다음 07강에서 배우는 <strong>Pydantic 구조화 출력(<code>responses.parse</code>)</strong>과 결합해야 비로소 완성됩니다!</li>
+        </ul>
+      </div>
+
+      <p>리뷰의 감성·핵심이슈·담당팀을 한 줄로 표시하는 규칙과 예시를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 앱 리뷰 분류 예시 준비 (셀 29)</span></div>
+      <pre><code># 🎛️ 앱 리뷰 감성·담당팀 분류기 규칙과 예시(my_examples), 새 리뷰 문장을 자유롭게 바꿔 실행해 보세요!
+my_rules = (
+    "앱 사용자 리뷰를 반드시 '[감성] 핵심이슈 | 담당팀' 형식으로 한 줄 정리하세요.\n"
+    "감성: 긍정/중립/부정 | 담당팀: 결제팀/UI팀/고객센터/기타"
+)
+my_examples = [
+    {
+        "input": "송금 속도가 진짜 빨라서 매일 쓰고 있어요!",
+        "output": "[긍정] 송금 속도 만족 | 결제팀",
+    },
+    {
+        "input": "다크모드에서 글자가 너무 흐려서 잘 안 보여요.",
+        "output": "[부정] 다크모드 가독성 저하 | UI팀",
+    },
+    {
+        "input": "고객센터 연결까지 10분 넘게 기다렸습니다.",
+        "output": "[부정] 상담 연결 지연 | 고객센터",
+    },
+]</code></pre>
+      <p>출력 없이 실행을 마치면 지금의 커널에서 셀 30의 ‘복합 리뷰 읽기’ 단계로 이어가세요.</p>
+      <p>긍정과 불편이 섞인 새 리뷰를 먼저 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 복합 리뷰 읽기 (셀 30)</span></div>
+      <pre><code>my_new_input = "해외 결제 알림이 바로 떠서 좋은데 환율 표시 글씨가 좀 작아요."
+print("새 입력:", my_new_input)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 30 stdout)</span></div>
+        <pre class="nb-output-pre"><code>새 입력: 해외 결제 알림이 바로 떠서 좋은데 환율 표시 글씨가 좀 작아요.
+</code></pre>
+      </div>
+      <div class="output-note">빠른 알림에 대한 칭찬과 작은 환율 글씨에 대한 불편이 한 문장에 들어 있습니다.</div>
+      <p>새 리뷰를 예시와 함께 보내 모델이 선택한 이슈와 팀을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 리뷰 분류 확인 (셀 31)</span></div>
+      <pre><code># 1) 나만의 Few-shot 지시문을 조립해 복합 감성 리뷰가 어떻게 한 줄로 분류되는지 확인합니다.
+my_prompt = build_fewshot_instructions(my_rules, my_examples)
+my_resp = client.responses.create(
+    model="gpt-4o-mini",
+    instructions=my_prompt,
+    input=f"입력: {my_new_input}\n출력:",
+    temperature=0.0,
+)
+print("분류 결과:", my_resp.output_text.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_fewshot_prompting.ipynb · 셀 31 stdout)</span></div>
+        <pre class="nb-output-pre"><code>분류 결과: [긍정] 결제 알림 만족 | 결제팀
+</code></pre>
+      </div>
+      <div class="output-note">기록에서는 긍정·결제 알림 만족·결제팀을 골랐습니다. 글씨 크기 불편도 결과에 남았는지 원문과 대조하세요.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-02/06_fewshot_prompting.ipynb</code>를 열고 다음 순서로 확인해 보세요.
+        </p>
+        <ol>
+          <li><strong>[필수]</strong> 1절(셀 15~19)에서 같은 문의에 예시를 주기 전(<code>0-shot</code>)과 후(<code>3-shot</code>)의 답 두 개를 비교하고, <code>validate_ticket_format("[기타] 카드 명세서 PDF 요청 | 긴급도: 보통")</code>과 <code>validate_ticket_format("[기타] 카드 명세서 PDF 요청 | 긴급도: 낮음")</code>이 둘 다 형식 <code>PASS</code>임을 직접 확인해 보세요.</li>
+          <li><strong>[선택 심화]</strong> 셀 29의 <code>my_examples</code>에 <code>[중립]</code> 예시를 1개 추가하고 셀 29~31을 실행하세요. 그때 긍정과 부정이 섞인 리뷰(<code>"해외 결제 알림이 바로 떠서 좋은데 환율 표시 글씨가 좀 작아요."</code>)가 <code>[긍정]</code>에서 <code>[중립]</code>으로 바뀌는지 관찰해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

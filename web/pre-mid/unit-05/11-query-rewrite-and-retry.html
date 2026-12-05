@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>11. RAG 그래프 ④ 조건 보존 질의 재작성과 재검색 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-05/11-query-rewrite-and-retry.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · Part 2 · 38일차</span>
+        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/11_query_rewrite_and_retry.ipynb</span>
+      </div>
+
+      <h1>11. RAG 그래프 ④ 조건 보존 질의 재작성과 1회 재검색</h1>
+      <p class="lesson-lead">
+        1차 검색에서 근거가 <code>INSUFFICIENT</code>로 판정됐다고 곧바로 포기하면 구어체 질문이나 복합 질문을 절반도 구하지 못합니다.
+        <mark class="hl-yellow">원래 등급(<code>P100</code>)·판본(<code>v2.0</code>) 조건을 보존한 채 누락된 하위 질문(<code>missing_aspects</code>)을 이용가이드 공식 용어(<code>상온 방치 해동</code>, <code>무상 반품 제외</code>)로 보강해 1회 재검색하고, 1차 유효 문단과 중복 없이 병합(Cross-Retry Evidence Merging)</mark>하는 순환 구조를 구현합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "검색어를 고쳐 다시 찾되, 이미 찾은 1쪽 메모지는 버리지 않기"</div>
+        <p>
+          2차로 다시 책장을 뒤지러 갈 때 꼭 지켜야 할 원칙이 두 가지 있습니다.
+          첫째, <span class="hl-blue">원래 제약 조건(<code>P100 · v2.0</code>)을 잊지 말고 누락된 키워드(<code>6시간 이상 상온 방치 해동 무상 반품 제외</code>)로 검색어를 다시 쓸 것(Query Rewrite)</span>.
+          둘째, <span class="hl-green">2차에서 새 쪽수를 찾아 돌아왔을 때 책상 위에 있던 1차 통과 문단을 버리지 말고 나란히 합칠 것(Cross-Retry Evidence Merging)</span>입니다!
+        </p>
+      </div>
+
+      <h2>1. 질의 재작성과 재검색에서 자주 터지는 2가지 함정</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>함정 유형</th>
+              <th>잘못된 구현 패턴</th>
+              <th>발생하는 장애</th>
+              <th>우리 그래프의 해결책</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="hl-red"><strong>① 조건 유실 (Constraint Drift)</strong></span></td>
+              <td>LLM에게 <em>"검색어를 더 좋게 고쳐 줘"</em>라고만 지시</td>
+              <td><em>"한우 밀키트 현관 반나절 방치 공짜 반품"</em> → <em>"냉동식품 해동 반품"</em>으로 등급(<code>P100</code>)·판본(<code>v2.0</code>)이 증발해 B200·구약관이 검색됨</td>
+              <td><span class="hl-blue">프롬프트에 <code>target_model</code>·<code>target_version</code> 보존 강제 + 2차 <code>retrieve</code>에 Chroma <code>$and</code> 필터 결합</span></td>
+            </tr>
+            <tr>
+              <td><span class="hl-red"><strong>② 1차 유효 근거 덮어쓰기</strong></span></td>
+              <td><code>grade_docs</code>에서 매번 <code>filtered = []</code>로 새로 시작</td>
+              <td>복합 질문에서 1차 채택된 <code>1쪽</code>이 2차 재검색 때 날아가고 <code>3쪽</code>만 남아 반쪽 오답 발생</td>
+              <td><span class="hl-green"><code>_doc_key(doc)</code> 기반 중복 제거 병합(<code>merge_unique_docs</code>)을 <strong>05-03 커스텀 리듀서</strong>로 상태 필드에 달아 1차 + 2차 유효 문단 자동 누적</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. 중복 제거 병합(<code>merge_unique_docs</code>)과 조건 보존 <code>rewrite_query_node</code></h2>
+      <h3>2-1. 병합 헬퍼 = 05-03에서 배운 커스텀 리듀서 모양</h3>
+      <p>
+        먼저 11강 전용 격리 Chroma 색인(<code>chroma_u05_11</code>)과 LLM을 초기화하고 전체 색인 청크 수를 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 환경 준비: 격리 색인(chroma_u05_11)과 LLM 초기화 (셀 1)</span></div>
+      <pre data-cell="u05c002"><code>import os
+from langchain_lecture import load_course_env
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+from langchain_openai import ChatOpenAI
+from langchain_lecture.rag_baseline import get_manual_vectorstore, format_docs_with_citations
+
+# 노트북 11 전용 격리 폴더(data/chroma_u05_11)와 LLM을 초기화합니다
+vectorstore = get_manual_vectorstore(persist_name="chroma_u05_11")
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+
+print("색인 청크 수:", len(vectorstore.get(include=[])["ids"]))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c002"><code>색인 청크 수: 13
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 11강 전용 격리 폴더(<code>chroma_u05_11</code>)에 총 <code>13</code>개 청크가 정상 로드되었습니다.
+      </div>
+
+      <p>
+        공용 모듈(<code>crag_lab</code>)에 정의된 중복 제거 병합 헬퍼 <code>merge_unique_docs</code>의 실제 소스 코드를 <code>inspect.getsource()</code>로 출력해 05-03 리듀서 시그니처와 일치하는지 먼저 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 공용 병합 리듀서 merge_unique_docs 소스 코드 확인 (셀 2)</span></div>
+      <pre data-cell="u05c004a"><code>import inspect
+from langchain_lecture.crag_lab import _doc_key, merge_unique_docs
+
+# 병합 헬퍼는 공용 모듈(crag_lab)에 있습니다. 코드가 궁금하면 소스를 직접 출력해 읽어 보세요(20줄)
+print(inspect.getsource(merge_unique_docs))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c004a"><code>def merge_unique_docs(existing: Optional[List[Document]], new: Optional[List[Document]]) -&gt; List[Document]:
+    """기존 채택 문단을 버리지 않고 새 문단을 **중복 없이** 뒤에 붙입니다(LangGraph 커스텀 리듀서로도 사용).
+
+    ``Annotated[List[Document], merge_unique_docs]``로 상태 필드에 걸어 두면, 노드가 이번 라운드에 새로 통과한
+    문단만 반환해도 LangGraph가 자동으로 누적 병합합니다(1차 1쪽 + 2차 3쪽 → 1쪽·3쪽 모두 보존).
+    """
+    merged = list(existing or [])
+    seen = {_doc_key(d) for d in merged}
+    for doc in new or []:
+        key = _doc_key(doc)
+        if key not in seen:
+            merged.append(doc)
+            seen.add(key)
+    return merged
+
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 함수 시그니처가 <code>(existing, new) -&gt; merged</code> 2인자 형태이고 내부에서 <code>seen = {_doc_key(d) for d in merged}</code> 집합으로 중복만 걸러 순서대로 이어 붙입니다. 바로 이 형태 덕분에 LangGraph 상태 필드의 커스텀 리듀서로 그대로 장착할 수 있습니다.
+      </div>
+
+      <p>
+        이어서 1차 문단 2건과 2차 문단 3건(중복 1건 + 새 문단 2건)을 직접 넣어 <code>merge_unique_docs</code>가 중복을 제거하고 순서를 보존해 총 4건만 남기는지 <code>assert</code>로 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 고정 실습 문단으로 중복 제거 병합 동작 및 assert 검증 (셀 3)</span></div>
+      <pre data-cell="u05c004b"><code># 실습용 고정 문단. 2쪽에는 내용이 다른 두 문단이 있고, 2차 검색이 한 문단을 다시 반환합니다.
+from langchain_core.documents import Document
+
+def sample_doc(page, text):
+    return Document(page_content=text, metadata={"source_file": "병합연습", "page_num": page})
+
+p1 = sample_doc(1, "반품 접수")
+p2a = sample_doc(2, "보냉백 회수")
+p2b = sample_doc(2, "품질보증")
+p3 = sample_doc(3, "해동 예외")
+round1_docs = [p1, p2a]
+round2_docs = [sample_doc(2, "보냉백 회수"), p2b, p3]
+merged_demo = merge_unique_docs(round1_docs, round2_docs)
+expected_keys = [_doc_key(d) for d in [p1, p2a, p2b, p3]]
+actual_keys = [_doc_key(d) for d in merged_demo]
+print("1차 + 2차 입력 건수:", len(round1_docs), "+", len(round2_docs))
+print("병합한 문단 키:", actual_keys)
+<span class="code-hl" data-tip="키 전체를 순서대로 비교하므로 중복, 누락, 순서 변경을 모두 잡습니다.">assert actual_keys == expected_keys</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c004b"><code>1차 + 2차 입력 건수: 2 + 3
+병합한 문단 키: [('', '병합연습', 1, '반품 접수'), ('', '병합연습', 2, '보냉백 회수'), ('', '병합연습', 2, '품질보증'), ('', '병합연습', 3, '해동 예외')]
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 입력은 <code>2 + 3 = 5건</code>이었지만 2차에 다시 나온 <code>'보냉백 회수'</code>는 한 번만 남고, 같은 2쪽의 다른 본문 <code>'품질보증'</code>과 새 3쪽 <code>'해동 예외'</code>는 모두 살아남아 정확히 4건 키 목록이 <code>assert</code>를 통과했습니다.
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔁 05-03 리듀서를 다시 꺼낼 시간!</div>
+        <p><code>merge_unique_docs(기존값, 새값) -&gt; 합친 값</code>은 05-03의 커스텀 리듀서와 똑같은 모양입니다. 그래서 이번 강의는 노드 안에서 <code>prev = list(state["filtered_docs"])</code>처럼 손으로 누적하지 않고, 상태 필드에 <code>Annotated[List[Document], merge_unique_docs]</code>를 달아 <strong>LangGraph가 라운드마다 자동 병합</strong>하게 만듭니다. 노드는 <em>이번 라운드 통과분만</em> 반환하면 됩니다.</p>
+      </div>
+
+      <h3>2-2. 09~10강 체인은 import, 11강 신규 <code>RewrittenQuery</code> + <code>rewriter_chain</code></h3>
+      <p>
+        09~10강에서 만든 판별 함수·기본 상태·체인 묶음(<code>target</code>, <code>grader</code>, <code>sufficiency</code>, <code>generate</code>)을 공용 모듈 <code>crag_lab</code>에서 가져와 정상 로딩을 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 09~10강 정본 import + 체인 묶음(make_chains) 확인 (셀 4)</span></div>
+      <pre data-cell="af83ae3e"><code># 09~10강에서 만든 판별 함수·스키마·체인은 공용 모듈(crag_lab)에서 가져옵니다
+from langchain_lecture.crag_lab import (
+    CRAGBaseState, build_chroma_filter, make_chains, make_init_state, resolve_target_version,
+)
+
+# target(질문 해석) · grader(1단계) · sufficiency(2단계) · generate(답변) 체인 묶음
+chains = make_chains(llm, variant="u05_11")
+print(resolve_target_version("NONE", "2026-10"), "| 체인:", [k for k in vars(chains)])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="af83ae3e"><code>('v2.0', '주문월(2026-10) &gt;= 시행월(2026-09) -&gt; 개정약관 v2.0') | 체인: ['target', 'grader', 'sufficiency', 'rewriter', 'generate']
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>chains</code> 객체 안에 5개 체인(<code>target</code>, <code>grader</code>, <code>sufficiency</code>, <code>rewriter</code>, <code>generate</code>)이 모두 준비되었습니다. 이번 강의에서는 이 중 <strong>질의 재작성 체인(<code>rewriter_chain</code>)</strong>만 아래 셀에서 직접 설계해 봅니다.
+      </div>
+
+      <p>
+        이제 11강 신규 스키마 <code>RewrittenQuery</code>와, 원래 등급·판본을 유지하면서 누락 항목(<code>missing_aspects</code>)의 구어체 표현만 공식 이용가이드 용어로 변환하는 <code>rewriter_chain</code>을 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · [11강 신규] RewrittenQuery 스키마 + rewriter_chain 정의 (셀 5)</span></div>
+      <pre data-cell="978f4dc9"><code>from pydantic import BaseModel, Field
+from langchain_core.prompts import ChatPromptTemplate
+
+
+# [11강 신규] 등급·판본 조건은 유지하고, 아직 못 찾은 missing_aspects만 공식 용어로 바꾸는 스키마
+class RewrittenQuery(BaseModel):
+    rewritten_query: str = Field(
+        description="대상 등급(P100/B200)과 판본(v1.0/v2.0)을 반드시 포함하고 부족한 하위 항목을 이용가이드 공식 용어로 바꾸어 작성한 검색어"
+    )
+    strategy: str = Field(description="재작성 전략 한 줄 설명")
+
+
+rewriter_chain = ChatPromptTemplate.from_messages([
+    ("system",
+     "당신은 프레시마켓 이용가이드 검색 질의 최적화 전문가입니다.\n"
+     "1) 재작성된 검색어(rewritten_query) 문자열 안에 반드시 대상 등급 코드('{target_model}')와 판본 표기('{target_version}')를 글자 그대로 직접 포함하세요(단, ANY/AMBIGUOUS일 때만 생략 가능).\n"
+     "2) [아직 부족한 하위 항목]이 지정되어 있다면, 부족한 항목의 공식 이용가이드 본문을 찾는 키워드에 집중하세요.\n"
+     "3) 구어체(현관에 반나절 뒀다가 녹음, 공짜 반품)를 이용가이드 공식 용어(6시간 이상 상온 방치 해동, 무상 반품 대상 제외, 유상 회수비)로 바꾸세요."),
+    ("human", "원래 질문: {question}\n보존할 등급: {target_model}\n보존할 판본: {target_version}\n"
+              "아직 부족한 하위 항목: {missing_aspects}\n이전 검색어: {search_query}"),
+]) | llm.with_structured_output(RewrittenQuery)</code></pre>
+      <p>
+        위 셀을 실행해 <code>rewriter_chain</code>을 등록했다면, 바로 다음 셀에서 구어체 해동 질문과 복합 질문 2건을 호출해 등급(<code>P100</code>)·판본(<code>v2.0</code>)이 빠지지 않고 보존되는지 <code>soft_check</code>로 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · rewriter_chain 샘플 2회 호출 및 등급·판본 보존 확인 (셀 6)</span></div>
+      <pre data-cell="u05c006"><code>from langchain_lecture import soft_check
+
+# 샘플 2회 호출: 구어체 해동 질문 / 복합 질문의 부족 항목 보강
+thaw_q = "새벽배송 온 한우 밀키트 현관에 반나절 뒀다가 녹았는데 공짜 반품 되나요?"
+combo_q = "프레시패스 P100의 무료 새벽배송 최소 주문 금액은 얼마인가요? 그리고 일반 생활용품 무상 품질보증 기간은 얼마인가요?"
+rw1 = rewriter_chain.invoke({"question": thaw_q, "target_model": "P100", "target_version": "v2.0",
+                             "missing_aspects": "상온 방치 해동 시 무상 반품 가능 여부", "search_query": thaw_q})
+rw2 = rewriter_chain.invoke({"question": combo_q, "target_model": "P100", "target_version": "v2.0",
+                             "missing_aspects": "일반 생활용품 무상 품질보증 기간", "search_query": combo_q})
+print("[구어체 해동 재작성] :", rw1.rewritten_query)
+print("  전략              :", rw1.strategy)
+print("[복합 부족 보강]     :", rw2.rewritten_query)
+print("  전략              :", rw2.strategy)
+soft_check("P100" in rw1.rewritten_query and "v2.0" in rw1.rewritten_query, "재작성 검색어에 등급·판본 보존", label="rw1")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c006"><code>[구어체 해동 재작성] : 상온 방치 해동 시 무상 반품 가능 여부(P100, v2.0)
+  전략              : 이용가이드에서 상온 방치 해동 시 무상 반품 가능 여부에 대한 정보를 찾기 위한 검색어로 최적화
+[복합 부족 보강]     : 프레시패스 P100의 무료 새벽배송 최소 주문 금액은 얼마인가요? 그리고 일반 생활용품의 무상 품질보증 기간은 얼마인가요? (v2.0)
+  전략              : 하위 항목인 일반 생활용품 무상 품질보증 기간에 대한 공식 이용가이드 본문을 찾기 위한 검색어로 최적화
+✅ [통과] rw1: 재작성 검색어에 등급·판본 보존
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 구어체 <em>"현관에 반나절 뒀다가 녹았는데 공짜 반품"</em>이 공식 용어인 <code>상온 방치 해동 시 무상 반품 가능 여부(P100, v2.0)</code>로 깔끔하게 변환되었고, <code>P100</code>과 <code>v2.0</code>이 유실되지 않아 <code>soft_check</code>를 통과했습니다.
+      </div>
+
+      <h3>2-3. 증분 셀로 순환 그래프 조립: 상태(리듀서) → 노드 → 라우터·순환 간선</h3>
+      <p>
+        <code>CRAGBaseState</code>를 상속하면서 <code>filtered_docs</code>에 커스텀 리듀서 <code>merge_unique_docs</code>를, <code>grade_logs</code>·<code>round_pages</code>에 <code>operator.add</code>를 부착한 <code>RetryRAGState</code>를 정의하고 리듀서 등록을 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · RetryRAGState: CRAGBaseState 상속 + 리듀서 3종 확인 (셀 7)</span></div>
+      <pre data-cell="fb2c30cc"><code>import operator
+from typing import Annotated, List
+from langchain_core.documents import Document
+
+
+# CRAGBaseState(공용 상태)를 상속하고, 이번 강의의 핵심 필드만 다시 적어 '리듀서'를 눈으로 확인합니다
+class RetryRAGState(CRAGBaseState):
+    search_query: str                                            # 이번 라운드 검색어(재작성되면 바뀜)
+    retry_count: int                                             # 지금까지 재검색한 횟수
+    max_retries: int                                             # 재검색 상한(무한 루프 방지)
+    filtered_docs: Annotated[List[Document], merge_unique_docs]  # ← 05-03 커스텀 리듀서: 라운드마다 중복 없이 누적
+    grade_logs: Annotated[List[dict], operator.add]              # ← 리스트 이어 붙이기 리듀서
+    round_pages: Annotated[List[dict], operator.add]             # ← 라운드별 쪽수 기록도 누적
+
+
+print("filtered_docs 리듀서:", RetryRAGState.__annotations__["filtered_docs"].__metadata__[0].__name__)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="fb2c30cc"><code>filtered_docs 리듀서: merge_unique_docs
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>filtered_docs</code> 채널의 메타데이터에 <code>merge_unique_docs</code> 리듀서가 정확히 등록되었습니다. 이제 <code>grade_docs</code> 노드가 이번 라운드 통과분만 반환해도 LangGraph가 이전 라운드 문단과 중복 없이 자동으로 합쳐 줍니다.
+      </div>
+
+      <p>
+        이제 순환 그래프의 앞단 두 노드 — <code>analyze_target_node</code>(초기 <code>search_query</code> 세팅 포함)와 <code>retrieve_node</code>(1차는 <code>k=2</code>, 재검색 시에만 필터 + <code>k=5</code>) — 를 정의합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 노드 ① analyze_target · 노드 ② retrieve(재검색 시 필터 + k=5) 정의 (셀 8)</span></div>
+      <pre data-cell="cadd102f"><code># 노드 ① 질문 해석 (10강과 동일) — 체인만 chains.target으로 바뀌었습니다
+def analyze_target_node(state: RetryRAGState) -&gt; dict:
+    p = chains.target.invoke({"question": state["question"]})
+    version, rule = resolve_target_version(p.explicit_version, p.purchase_date)
+    return {"target_model": p.target_model, "target_version": version, "purchase_date": p.purchase_date,
+            "target_rationale": f"{rule} | {p.rationale}", "required_aspects": p.required_aspects or [state["question"]],
+            "search_query": state["question"], "visited_nodes": ["analyze_target"]}
+
+
+# 노드 ② 검색 — 11강 변경점: 재검색(retry_count ≥ 1)일 때만 09강 필터 + 넓은 k=5를 씁니다
+def retrieve_node(state: RetryRAGState) -&gt; dict:
+    query, tm, tv = state["search_query"], state["target_model"], state["target_version"]
+    if state.get("retry_count", 0) == 0:
+        docs = vectorstore.similarity_search(query, k=2)                  # 1차: 10강과 같은 좁은 검색
+    else:
+        flt = build_chroma_filter(tm, tv) if tm in ("P100", "B200") else None
+        docs = vectorstore.similarity_search(query, k=5, filter=flt) if flt else vectorstore.similarity_search(query, k=5)
+    return {"docs": docs, "visited_nodes": ["retrieve"]}</code></pre>
+      <p>
+        위 셀을 실행해 두 노드를 등록했다면, 바로 다음 셀에서 누적 집합(<code>merged</code>)으로 2단계 충분성을 판정하되 반환은 이번 라운드 통과분(<code>round_passed</code>)만 돌려주는 <code>grade_docs_node</code>를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 노드 ③ grade_docs: 누적 집합 판정 + 이번 라운드 통과분 반환 정의 (셀 9)</span></div>
+      <pre data-cell="d85561d1"><code># 노드 ③ 근거 판정 — 10강과 같은 2단계 판정 + 11강 변경 2곳(← 표시)
+def grade_docs_node(state: RetryRAGState) -&gt; dict:
+    tm, tv = state["target_model"], state["target_version"]
+    aspects = ", ".join(state["required_aspects"])
+    round_num = state.get("retry_count", 0) + 1
+    round_passed, logs = [], []
+    for doc in state["docs"]:
+        m = doc.metadata
+        if tm != "ANY" and m.get("product_model") != tm:
+            passed, reason = False, f"등급 불일치 (요구={tm}, 문단={m.get('product_model')})"
+        elif tv != "AMBIGUOUS" and m.get("version") != tv:
+            passed, reason = False, f"판본 불일치 (요구={tv}, 문단={m.get('version')})"
+        else:
+            v = chains.grader.invoke({"question": state["question"], "required_aspects": aspects,
+                                      "target_model": tm, "target_version": tv, "doc_text": doc.page_content})
+            passed, reason = v.answers_question, v.reason
+        logs.append({"attempt": round_num, "page_num": m.get("page_num"), "passed": passed, "reason": reason})
+        if passed:
+            round_passed.append(doc)
+
+    merged = merge_unique_docs(state.get("filtered_docs", []), round_passed)  # ← 판정은 '누적 집합'으로
+    grade, missing = "insufficient", list(state["required_aspects"])
+    if merged:
+        s = chains.sufficiency.invoke({"question": state["question"], "required_aspects": aspects,
+                                       "evidence_text": format_docs_with_citations(merged)})
+        grade = "sufficient" if (s.is_sufficient and not s.missing_aspects) else "insufficient"
+        missing = s.missing_aspects
+    pages = lambda docs: sorted({d.metadata["page_num"] for d in docs})
+    return {"filtered_docs": round_passed,  # ← 이번 라운드 통과분만 반환! 병합은 리듀서가 합니다
+            "grade_logs": logs, "grade": grade, "missing_aspects": missing,
+            "round_pages": [{"round": round_num, "this_round_passed_pages": pages(round_passed),
+                             "merged_total_pages": pages(merged), "merged_doc_count": len(merged)}],
+            "visited_nodes": ["grade_docs"]}</code></pre>
+      <p>
+        이제 나머지 두 노드 — 부족 항목만 공식 용어로 다시 쓰고 <code>retry_count</code>를 1 올리는 <code>rewrite_query_node</code>와 누적된 <code>filtered_docs</code>로 답변하는 <code>generate_node</code> — 를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 노드 ④ rewrite_query(신규) · 노드 ⑤ generate 정의 (셀 10)</span></div>
+      <pre data-cell="b1899f7d"><code># 노드 ④ [11강 신규] 질의 재작성 — 부족 항목만 공식 용어로 바꾸고 retry_count를 1 올립니다
+def rewrite_query_node(state: RetryRAGState) -&gt; dict:
+    missing = state.get("missing_aspects") or state["required_aspects"]
+    rw: RewrittenQuery = rewriter_chain.invoke({
+        "question": state["question"], "target_model": state["target_model"], "target_version": state["target_version"],
+        "missing_aspects": ", ".join(missing), "search_query": state["search_query"],
+    })
+    return {"search_query": rw.rewritten_query, "rewrite_strategy": rw.strategy,
+            "retry_count": state["retry_count"] + 1, "visited_nodes": ["rewrite_query"]}
+
+
+# 노드 ⑤ 답변 생성 — 누적된 filtered_docs(리듀서 결과)만 문맥으로 씁니다
+def generate_node(state: RetryRAGState) -&gt; dict:
+    ans = chains.generate.invoke({
+        "question": state["question"], "required_aspects": ", ".join(state["required_aspects"]),
+        "target_model": state["target_model"], "target_version": state["target_version"],
+        "context": format_docs_with_citations(state["filtered_docs"]),
+    }).content.strip()
+    return {"answer": ans, "visited_nodes": ["generate"]}</code></pre>
+      <p>
+        5개 노드가 모두 등록되었습니다. 이제 <code>grade_docs</code> 뒤에서 <code>sufficient</code> / 재검색 상한 미만 / 상한 도달 3갈래를 판정하는 조건부 라우터 <code>route_after_grade</code>를 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 3갈래 조건부 라우터 route_after_grade 정의 (셀 11)</span></div>
+      <pre data-cell="u05c008a"><code>from typing import Literal
+from langgraph.graph import StateGraph, START, END
+
+
+# 라우터 — 충분하면 생성, 상한 전이면 재작성, 상한에 닿으면 종료(보류 노드는 12강에서 추가)
+def route_after_grade(state: RetryRAGState) -&gt; Literal["generate", "rewrite_query", "end_no_evidence"]:
+    if state["grade"] == "sufficient":
+        return "generate"
+    if state["retry_count"] &lt; state["max_retries"]:
+        return "rewrite_query"
+    return "end_no_evidence"</code></pre>
+      <p>
+        위 셀을 실행해 라우터를 등록했다면, 바로 다음 셀에서 5개 노드와 <code>rewrite_query → retrieve</code> 순환 간선을 연결해 <code>retry_graph</code>를 컴파일하고 Mermaid 다이어그램을 출력합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 순환 간선(rewrite_query → retrieve) 그래프 컴파일 및 Mermaid 확인 (셀 12)</span></div>
+      <pre data-cell="u05c008b"><code>builder = StateGraph(RetryRAGState)
+for name, fn in [("analyze_target", analyze_target_node), ("retrieve", retrieve_node), ("grade_docs", grade_docs_node),
+                 ("rewrite_query", rewrite_query_node), ("generate", generate_node)]:
+    builder.add_node(name, fn)
+builder.add_edge(START, "analyze_target")
+builder.add_edge("analyze_target", "retrieve")
+builder.add_edge("retrieve", "grade_docs")
+builder.add_conditional_edges("grade_docs", route_after_grade,
+                              {"generate": "generate", "rewrite_query": "rewrite_query", "end_no_evidence": END})
+builder.add_edge("rewrite_query", "retrieve")   # ← 순환 간선: 재작성 후 다시 검색
+builder.add_edge("generate", END)
+
+retry_graph = builder.compile()
+print(retry_graph.get_graph().draw_mermaid())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c008b"><code>---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	analyze_target(analyze_target)
+	retrieve(retrieve)
+	grade_docs(grade_docs)
+	rewrite_query(rewrite_query)
+	generate(generate)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; analyze_target;
+	analyze_target --&gt; retrieve;
+	grade_docs -. &amp;nbsp;end_no_evidence&amp;nbsp; .-&gt; __end__;
+	grade_docs -.-&gt; generate;
+	grade_docs -.-&gt; rewrite_query;
+	retrieve --&gt; grade_docs;
+	rewrite_query --&gt; retrieve;
+	generate --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>grade_docs</code>에서 세 갈래 점선 분기(<code>generate</code> / <code>rewrite_query</code> / <code>end_no_evidence -&gt; __end__</code>)가 뻗어 나가고, <code>rewrite_query --&gt; retrieve</code> 실선 루프가 다시 검색 노드로 돌아오는 구조를 확인하세요. 12강에서는 <code>end_no_evidence</code> 자리를 안전 보류 노드(<code>abstain_response</code>)로 교체합니다.
+      </div>
+
+      <h2>3. 2가지 실전 시나리오 비교: 구어체 해동 재작성 vs 복합 질문 근거 병합</h2>
+      <p>
+        먼저 <code>run_retry_rag</code> 실행 헬퍼를 만들고 <strong>시나리오 ① 구어체 한우 밀키트 해동 질문</strong>을 실행해 7스텝 방문 경로, 보존된 등급·판본, 재작성된 검색어, 그리고 1차(<code>[]</code>) → 2차(<code>[2, 3]</code>) 쪽수 변화를 관찰합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 시나리오 ① 구어체 해동 질문 실행 및 재작성·라운드 추적 (셀 13)</span></div>
+      <pre data-cell="u05c010a"><code># make_init_state: 20줄짜리 초기 상태 dict를 한 줄로 채워 주는 공용 헬퍼입니다
+def run_retry_rag(question: str, max_retries: int = 1) -&gt; RetryRAGState:
+    return retry_graph.invoke(make_init_state(question, max_retries=max_retries), config={"recursion_limit": 12})
+
+
+# 1차 검색 실패 후 구어체를 공식 용어로 재작성해 3쪽 상온 방치 해동 예외 조항을 구출하는지 실행·추적합니다
+<span class="code-hl" data-tip="`&#x27;현관에 반나절 뒀다가 녹았는데 공짜 반품 되나요?&#x27;` 같은 일상 구어체 질문을 넣어 **1차 `insufficient` 판정 → `rewrite_query` 공식 용어 변환 → 2차 필터 재검색으로 `3쪽` 상온 방치 해동 무상 반품 제외 근거를 구출하는 7스텝 CRAG 실행**입니다.">thaw_res = run_retry_rag(thaw_q)</span>
+
+print("방문 경로    :", " -&gt; ".join(thaw_res["visited_nodes"]))
+print("보존 조건    :", thaw_res["target_model"], thaw_res["target_version"])
+print("재작성 검색어:", thaw_res["search_query"])
+print("라운드별 쪽수:", thaw_res["round_pages"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c010a"><code>방문 경로    : analyze_target -&gt; retrieve -&gt; grade_docs -&gt; rewrite_query -&gt; retrieve -&gt; grade_docs -&gt; generate
+보존 조건    : P100 v2.0
+재작성 검색어: 새벽배송 온 한우 밀키트가 6시간 이상 상온에 방치되어 해동된 경우 무상 반품이 가능한가요? (P100, v2.0)
+라운드별 쪽수: [{'round': 1, 'this_round_passed_pages': [], 'merged_total_pages': [], 'merged_doc_count': 0}, {'round': 2, 'this_round_passed_pages': [2, 3], 'merged_total_pages': [2, 3], 'merged_doc_count': 2}]
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 1라운드에서 <code>merged_doc_count: 0</code>(0건)으로 실패했지만, <code>rewrite_query</code>가 <code>6시간 이상 상온에 방치되어 해동</code>·<code>P100, v2.0</code>으로 검색어를 보강한 뒤 2라운드에서 <code>[2, 3]쪽</code>을 구출해 7스텝 끝에 <code>generate</code>에 도착했습니다.
+      </div>
+
+      <p>
+        이어서 방금 구출된 <code>3쪽</code> 근거로 생성된 최종 답변 본문을 읽고, 7스텝 경로 및 3쪽 인용 구출 여부를 <code>soft_check</code>로 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 시나리오 ① 구어체 해동 질문 최종 답변 확인 및 soft_check 검증 (셀 14)</span></div>
+      <pre data-cell="u05c010b"><code>print("최종 답변:\n", thaw_res["answer"])
+print()
+soft_check(thaw_res["visited_nodes"] == ["analyze_target", "retrieve", "grade_docs", "rewrite_query", "retrieve", "grade_docs", "generate"],
+           "재작성 1회 후 generate 도착", label="해동 질문 경로")
+soft_check(("해동" in thaw_res["answer"] or "상온" in thaw_res["answer"]) and "3쪽" in thaw_res["answer"], "3쪽 근거 구출", label="해동 질문 답변")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c010b"><code>최종 답변:
+ 상온 방치 해동 시 무상 반품 가능 여부에 대해 말씀드리면, 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 무상 반품 대상에서 제외됩니다. 따라서 새벽배송 온 한우 밀키트를 현관에 반나절(약 12시간) 두셨다면, 이는 6시간 이상 상온 방치된 것으로 간주되어 무상 반품이 불가능합니다.
+
+출처: [freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 3쪽]
+
+✅ [통과] 해동 질문 경로: 재작성 1회 후 generate 도착
+✅ [통과] 해동 질문 답변: 3쪽 근거 구출
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 08강 단순 벡터 검색에서는 1쪽 일반 반품 조항만 잡아 와 오답 위험이 컸지만, 이제 <code>수령 알림 후 6시간 이상 상온 방치로 해동된 경우 무상 반품 대상 제외</code>와 <code>3쪽</code> 출처까지 정확히 답변했습니다.
+      </div>
+
+      <p>
+        이제 <strong>시나리오 ② 복합 질문</strong>(단순 변심 반품 기한 + 상온 방치 해동 무상 반품 여부)을 실행해 1차 통과분(<code>1쪽</code>)이 2차 재검색 때 사라지지 않고 <code>3쪽</code>과 누적 병합(<code>[1] → [1, 3]</code>)되는 과정을 추적합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 시나리오 ② 복합 질문 실행 및 라운드별 누적 쪽수 병합 추적 (셀 15)</span></div>
+      <pre data-cell="u05c012a"><code># 1차에서 1쪽(단순 변심 14일)만 확보한 뒤 2차 재검색에서 부족했던 3쪽(상온 방치 해동 무상 반품 제외)을 찾아 누적 병합합니다
+compound_q = "프레시패스 P100의 단순 변심 반품 기한은 며칠이고, 수령 후 냉동 식품을 상온 방치해 해동되면 무상 반품이 되나요?"
+<span class="code-hl" data-tip="복합 질문에서 **Round 1 통과분(`[1쪽]` 단순 변심 14일)과 Round 2 보강분(`[3쪽]` 상온 방치 해동 제외)이 `merge_unique_docs()` 리듀서로 합쳐져 완결 집합을 이루는지 실증하는 호출**입니다. 재작성기가 부족한 `&#x27;상온 방치 해동&#x27;` 항목에 집중해 검색어를 보강한 덕분에 2차 검색 성공률이 극대화됩니다.">comp_res = run_retry_rag(compound_q)</span>
+
+print("방문 경로    :", " -&gt; ".join(comp_res["visited_nodes"]))
+print("재작성 검색어:", comp_res["search_query"])
+print("라운드별 누적 쪽수 변화:")
+for rp in comp_res["round_pages"]:
+    print(f"  - Round {rp['round']}: 이번 라운드 통과={rp['this_round_passed_pages']} -&gt; 누적 병합={rp['merged_total_pages']} (총 {rp['merged_doc_count']}건)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012a"><code>방문 경로    : analyze_target -&gt; retrieve -&gt; grade_docs -&gt; rewrite_query -&gt; retrieve -&gt; grade_docs -&gt; generate
+재작성 검색어: 프레시패스 P100 v2.0의 단순 변심 반품 기한은 며칠이며, 수령 후 냉동 식품을 6시간 이상 상온 방치해 해동된 경우 무상 반품이 가능한지 알고 싶습니다.
+라운드별 누적 쪽수 변화:
+  - Round 1: 이번 라운드 통과=[1] -&gt; 누적 병합=[1] (총 1건)
+  - Round 2: 이번 라운드 통과=[1, 3] -&gt; 누적 병합=[1, 3] (총 3건)
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>Round 1</code>에서 <code>[1]쪽</code> 1건을 확보해 둔 상태에서 <code>Round 2</code>가 <code>[1, 3]쪽</code>을 추가로 통과시키자, <code>merge_unique_docs</code> 리듀서가 중복 청크를 정리하면서 <code>누적 병합=[1, 3] (총 3건)</code>으로 안전하게 합친 흐름을 확인하세요.
+      </div>
+
+      <p>
+        이어서 누적 병합된 <code>1쪽 + 3쪽</code> 문단으로 생성된 복합 질문 최종 답변을 확인하고, 두 하위 질문(<code>14일</code> + <code>상온 방치 해동</code>)이 모두 빠짐없이 답해졌는지 <code>soft_check</code>로 검증합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 시나리오 ② 복합 질문 최종 완결 답변 확인 및 soft_check 검증 (셀 16)</span></div>
+      <pre data-cell="u05c012b"><code>print("최종 답변:\n", comp_res["answer"])
+print()
+comp_pages = {d.metadata["page_num"] for d in comp_res["filtered_docs"]}
+soft_check({1, 3}.issubset(comp_pages), f"리듀서가 1쪽과 3쪽을 모두 누적: {sorted(comp_pages)}", label="병합")
+soft_check("14일" in comp_res["answer"] and ("해동" in comp_res["answer"] or "상온" in comp_res["answer"]), "14일 + 해동 모두 답변", label="완결 답변")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c012b"><code>최종 답변:
+ 프레시패스 P100의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다. 또한, 수령 후 냉동 식품을 상온 방치해 해동된 경우에는 무상 반품 대상에서 제외됩니다. 구체적으로, 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과됩니다.
+
+출처: [freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 1쪽], [freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 3쪽]
+
+✅ [통과] 병합: 리듀서가 1쪽과 3쪽을 모두 누적: [1, 3]
+✅ [통과] 완결 답변: 14일 + 해동 모두 답변
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 답변 본문에 <code>14일 이내</code>(1쪽)와 <code>6시간 이상 상온 방치 해동 시 무상 반품 제외·유상 회수비 부과</code>(3쪽)가 모두 담겼고, 출처 줄에도 <code>1쪽</code>과 <code>3쪽</code>이 나란히 표기되어 <code>soft_check</code> 2건을 모두 통과했습니다.
+      </div>
+
+      <h3>3-1. (선택) 교란 변수 분리 실험 — "재작성" 덕분일까, "필터 + k=5" 덕분일까?</h3>
+      <p>
+        2차 재검색에서 <em>질의 재작성</em>과 <em>필터 + k=5 확장</em>을 동시에 적용했으므로, 어느 요인이 3쪽 구출에 결정적이었는지 3가지 조건 <code>(a)/(b)/(c)</code>로 분리해 실험합니다.
+      </p>
+      <div class="code-block-header"><span>Python · (선택) 교란 변수 분리 실험: 재작성 vs 필터+k=5 비교 (셀 17)</span></div>
+      <pre data-cell="89f0de86"><code># 복합 질문에서 3쪽(상온 방치 해동)이 검색되는지 3가지 조건으로 비교합니다 (LLM 호출은 재작성 1회뿐)
+flt = build_chroma_filter("P100", "v2.0")
+rewritten = rewriter_chain.invoke({"question": compound_q, "target_model": "P100", "target_version": "v2.0",
+                                   "missing_aspects": "상온 방치 해동 시 무상 반품 가능 여부",
+                                   "search_query": compound_q}).rewritten_query
+conditions = [
+    ("(a) 원 질문 + 필터 + k=5", compound_q, flt, 5),
+    ("(b) 재작성 + 필터 없음 + k=2", rewritten, None, 2),
+    ("(c) 재작성 + 필터 + k=5", rewritten, flt, 5),
+]
+print("재작성 검색어:", rewritten)
+for label, query, f, k in conditions:
+    docs = vectorstore.similarity_search(query, k=k, filter=f) if f else vectorstore.similarity_search(query, k=k)
+    tags = [(d.metadata["product_model"], d.metadata["version"], d.metadata["page_num"]) for d in docs]
+    has_p3 = any(t == ("P100", "v2.0", 3) for t in tags)
+    print(f"  {label:26s} -&gt; 3쪽 회수={'O' if has_p3 else 'X'} | {tags}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="89f0de86"><code>재작성 검색어: 프레시패스 P100 v2.0의 단순 변심 반품 기한은 며칠이며, 수령 후 냉동 식품을 6시간 이상 상온 방치해 해동되면 무상 반품이 가능한가요?
+  (a) 원 질문 + 필터 + k=5        -&gt; 3쪽 회수=O | [('P100', 'v2.0', 1), ('P100', 'v2.0', 3), ('P100', 'v2.0', 2), ('P100', 'v2.0', 1), ('P100', 'v2.0', 1)]
+  (b) 재작성 + 필터 없음 + k=2      -&gt; 3쪽 회수=X | [('P100', 'v2.0', 1), ('B200', 'v2.0', 1)]
+  (c) 재작성 + 필터 + k=5         -&gt; 3쪽 회수=O | [('P100', 'v2.0', 1), ('P100', 'v2.0', 3), ('P100', 'v2.0', 2), ('P100', 'v2.0', 1), ('P100', 'v2.0', 1)]
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기 (교란 변수 분리):</strong> <code>(b)</code> 재작성만 하고 필터 없이 <code>k=2</code>로 찾으면 3쪽을 놓치고(<code>X</code>), <code>(a)</code> 원 질문이라도 <strong>필터 + <code>k=5</code></strong>면 3쪽을 찾습니다(<code>O</code>). 이 색인에서는 3쪽 구출의 일등 공신이 <em>재작성</em>보다 <em>검색 조건 확장</em>이라는 뜻입니다. 두 변수를 동시에 바꾸면 이런 사실을 알 수 없으므로, Unit 06-08에서는 <strong>한 번에 한 변수만</strong> 바꾸는 통제 실험을 배웁니다(LLM 재작성 문장은 실행마다 달라질 수 있습니다).
+      </div>
+
+      <h2>4. 공식 용어 질문 즉시 통과(Round 1) 적응형 동작</h2>
+      <p>
+        마지막으로 이미 공식 이용가이드 용어(<code>다회용 보냉백</code>, <code>자동 회수</code>, <code>미주문 경과 일수</code>)가 담긴 명확한 질문을 넣었을 때, 불필요한 재작성을 건너뛰고 1라운드(4스텝)만에 즉시 <code>generate</code>로 끝나는지 확인합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 공식 용어 질문 즉시 통과(Round 1) 적응형 경로 확인 (셀 18)</span></div>
+      <pre data-cell="u05c014"><code># 이미 공식 이용가이드 용어('다회용 보냉백', '자동 회수', '30일')로 명확히 적힌 질문은 재작성 없이 1라운드에 즉시 종료되는지 확인합니다
+<span class="code-hl" data-tip="이용가이드 공식 용어가 명확히 포함된 질문을 넣었을 때 **`rewrite_query`를 거치지 않고 `analyze_target → retrieve → grade_docs → generate` 4단계 최단 경로로 즉시 통과하는 적응형(Adaptive) 동작을 검증하는 입력**입니다.">MY_QUESTION = "프레시패스 P100 개정약관(v2.0)에서 다회용 보냉백 자동 회수가 작동하기 위한 신청 방법과 미주문 경과 일수 기준은 무엇인가요?"</span>
+
+my_res = run_retry_rag(MY_QUESTION, max_retries=1)
+print("방문 경로    :", " -&gt; ".join(my_res["visited_nodes"]))
+print("대상/판본    :", my_res["target_model"], my_res["target_version"])
+print("최종 검색어  :", my_res["search_query"])
+print("라운드별 쪽수:", my_res["round_pages"])
+print("답변:\n", my_res["answer"])
+soft_check(my_res["visited_nodes"] == ["analyze_target", "retrieve", "grade_docs", "generate"], "재작성 없이 1라운드 종료", label="직접 실험")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="u05c014"><code>방문 경로    : analyze_target -&gt; retrieve -&gt; grade_docs -&gt; generate
+대상/판본    : P100 v2.0
+최종 검색어  : 프레시패스 P100 개정약관(v2.0)에서 다회용 보냉백 자동 회수가 작동하기 위한 신청 방법과 미주문 경과 일수 기준은 무엇인가요?
+라운드별 쪽수: [{'round': 1, 'this_round_passed_pages': [2], 'merged_total_pages': [2], 'merged_doc_count': 1}]
+답변:
+ 프레시패스 P100 개정약관(v2.0)에서 다회용 보냉백 자동 회수를 위한 신청 방법은 다음과 같습니다: 다음 주문 결제 시 [보냉백 회수 신청]을 체크하고 잔여 보증금 0원 조건이 충족되면 배송 기사가 문 앞에서 보냉백을 자동 무료 회수합니다. 
+
+미주문 경과 일수 기준은 미주문 상태로 30일 경과 시 고객행복센터 방문 회수 접수가 필요합니다.
+
+출처: [freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 2쪽]
+✅ [통과] 직접 실험: 재작성 없이 1라운드 종료
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 방문 경로에 <code>rewrite_query</code>가 없고 <code>analyze_target -&gt; retrieve -&gt; grade_docs -&gt; generate</code> 4스텝으로 끝났으며, <code>최종 검색어</code>도 원 질문 그대로입니다. CRAG 그래프는 근거가 충분한 쉬운 질문에는 추가 비용을 쓰지 않고, 부족할 때만 재작성 루프를 타는 <strong>적응형(Adaptive)</strong> 구조로 동작합니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>rewrite_query</code>에서 <code>retry_count</code> 증가를 빼먹거나 <code>analyze_target</code>으로 되돌리기</div>
+        <p>
+          <span class="hl-red"><code>rewrite_query_node</code>가 <code>{"retry_count": state["retry_count"] + 1}</code>을 반환하지 않으면 <code>retry_count &lt; max_retries</code>가 영원히 참이 되어 <code>GraphRecursionError</code>가 터질 때까지 무한 재검색에 빠집니다!</span>
+          또한 순환 간선은 반드시 <code>builder.add_edge("rewrite_query", "retrieve")</code>로 연결해야 합니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/11_query_rewrite_and_retry.ipynb</code>의 마지막 실험 셀(셀 18)에서 나만의 일상 구어체 질문을 넣어 재작성 전후 검색어와 방문 경로가 어떻게 달라지는지 관찰해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

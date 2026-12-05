@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>06. 청킹(Chunking) 기초와 분할기 동작 원리 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/06-chunking-fundamentals.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 15~16일차</span>
+        <span class="badge badge-time">4시간 · 06강</span>
+        <span class="badge badge-nb">notebooks/unit-03/06_chunking_fundamentals.ipynb</span>
+      </div>
+
+<h1>06. 청킹(Chunking) 기초와 분할기 동작 원리</h1>
+      <p class="lesson-lead">
+        PDF에서 텍스트를 뽑아냈다면 이제 검색하기 좋은 크기의 조각으로 나누는 <mark class="hl-yellow">청킹(Chunking)</mark> 차례입니다. <span class="hl-blue"><code>CharacterTextSplitter</code></span>의 한계와 문단→줄→문장→어절 순으로 자연스럽게 자르는 <span class="hl-blue"><code>RecursiveCharacterTextSplitter</code></span> 및 <code>chunk_overlap</code> 원리를 프레시마켓 이용가이드와 23쪽 <code>SPRI</code> 보고서로 눈으로 확인합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — "요즘 LLM은 <code>128K</code>(약 12만 8천 토큰)도 받는데 왜 굳이 잘게 쪼개나요?"</div>
+        <p>
+          23쪽짜리 <code>spri_ai_brief_2023_12.pdf</code> 보고서 1건만 해도 약 <strong>15,205토큰</strong>입니다. 사내 약관·운영 문서 100권을 질문마다 통째로 보내면 약 152만 토큰이 되어 비용·지연이 폭증합니다. 더 중요한 이유는 <strong>검색 정밀도</strong>입니다 — 반품 기한·보냉백 회수·상온 방치 해동 규정이 한 덩어리로 섞인 채 임베딩되면 주제가 흐릿한 평균 벡터가 되어 정작 필요한 조항을 정확히 집어내지 못합니다.
+        </p>
+      </div>
+
+      <h2>1. <code>CharacterTextSplitter</code> vs <code>RecursiveCharacterTextSplitter</code></h2>
+      <p>
+        이름에 붙은 <strong>Recursive(재귀적 = 큰 덩어리 구분자부터 먼저 자른 뒤, 여전히 <code>chunk_size</code>보다 큰 조각만 차례대로 더 작은 구분자로 다시 쪼개 들어가는 방식)</strong>가 핵심 원리입니다. 문단(<code>\n\n</code>) → 줄(<code>\n</code>) → 문장(<code>. </code>) → 어절(<code> </code>) 순서로 내려가므로 의미 경계를 최대한 보존합니다.
+      </p>
+      <p>두 분할기와 PDF·토큰 읽기 도구를 가져온 뒤 데이터 폴더를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 텍스트 분할 실습 환경 준비 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 두 대표 텍스트 분할기(CharacterTextSplitter vs RecursiveCharacterTextSplitter)를 준비합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import logging
+import os
+import tiktoken
+from pypdf import PdfReader
+from langchain_core.documents import Document
+from langchain_text_splitters import CharacterTextSplitter, RecursiveCharacterTextSplitter
+from langchain_lecture.rag_baseline import load_manual_pages
+
+os.environ["LANGSMITH_TRACING"] = "false"
+# CharacterTextSplitter 한도 초과 시 출력은 우리가 stdout에서 직접 포매팅해 관찰하므로 로거 중복 stderr는 정리합니다.
+logging.getLogger("langchain_text_splitters.base").setLevel(logging.ERROR)
+
+print("환경 준비 완료 | 데이터 폴더:", get_data_dir().name)  # 전체 경로 대신 폴더 이름만</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>환경 준비 완료 | 데이터 폴더: data
+</code></pre>
+      </div>
+      <div class="output-note">data는 뒤에서 가이드와 보고서를 읽을 폴더 이름입니다.</div>
+      <p>가이드 페이지를 합친 뒤 글자 수와 모델 인코딩 기준 토큰 수를 셉니다.</p>
+      <div class="code-block-header"><span>Python · 이용가이드의 전체 토큰 수 측정 (셀 2)</span></div>
+      <pre><code># 1) 청킹이 왜 필수인지 체감하기 위해 프레시마켓 이용가이드 3종과 23쪽 SPRI AI 브리프 보고서의 전체 토큰 규모를 산출합니다.
+enc = tiktoken.encoding_for_model("gpt-4o-mini")
+
+manual_pages = load_manual_pages()
+manual_text = "\n".join(p.page_content for p in manual_pages)
+print(f"프레시마켓 가이드 3종 | {len(manual_pages):2d}쪽 | {len(manual_text):6,d}자 | {len(enc.encode(manual_text)):6,d} 토큰")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>프레시마켓 가이드 3종 |  7쪽 |  4,116자 |  2,727 토큰
+</code></pre>
+      </div>
+      <div class="output-note">세 가이드 7쪽은 4,116자이고 2,727토큰입니다. 문자 수와 모델 입력 길이의 단위가 다릅니다.</div>
+
+      <p>같은 방식으로 보고서 본문을 읽어 토큰 수와 100권 분량의 추정치를 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 보고서 입력 규모 비교 (셀 3)</span></div>
+      <pre><code>brief_path = get_data_dir() / "docs" / "spri_ai_brief_2023_12.pdf"
+brief_reader = PdfReader(str(brief_path))
+brief_pages_text = [p.extract_text() for p in brief_reader.pages]
+brief_text = "\n".join(brief_pages_text)
+print(f"AI 브리프 보고서 1건  | {len(brief_pages_text):2d}쪽 | {len(brief_text):6,d}자 | {len(enc.encode(brief_text)):6,d} 토큰")
+print(f"\n만약 사내 문서 100권(보고서 규모)을 통째로 매번 보낸다면 -&gt; 약 {len(enc.encode(brief_text)) * 100:,d} 토큰!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>AI 브리프 보고서 1건  | 23쪽 | 28,117자 | 15,205 토큰
+
+만약 사내 문서 100권(보고서 규모)을 통째로 매번 보낸다면 -&gt; 약 1,520,500 토큰!
+</code></pre>
+      </div>
+      <div class="output-note">23쪽 보고서 한 권은 15,205토큰입니다. 한 권의 수에 100을 곱한 값이 마지막 줄의 1,520,500입니다.</div>
+
+      <p>세 문단을 하나의 문자열로 만들고 빈 줄 경계로 나눠 길이를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 실험용 문단 길이 재기 (셀 4)</span></div>
+      <pre><code># 1) 문단 길이가 서로 다른(짧은 문단 + 179자의 긴 문단) 3문단짜리 실험용 이용가이드 텍스트를 준비합니다.
+sample_text = (
+    "1. 멤버십 소개\n"
+    "프레시패스 P100은 밤 11시 마감 주문 시 익일 오전 7시 전 문 앞 도착을 보장하는 새벽배송 멤버십입니다. 다회용 알루미늄 보냉백 자동 회수를 지원합니다.\n\n"
+    "2. 반품 및 교환 정책\n"
+    "2026년 9월 개정약관 v2.0부터 단순 변심 반품 기한이 상품 수령일로부터 14일 이내로 연장되었습니다. 외관 훼손이나 본품 개봉이 없어야 하며 외포장 택배 박스 개봉만 한 미사용 상태는 반품 접수가 가능합니다. 단 밀봉 씰을 개봉했거나 사은품을 일부 소비한 경우에는 무상 반품이 제한됩니다.\n\n"
+    "3. 신선도 보장과 예외\n"
+    "일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. 다만 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품에서 제외됩니다."
+)
+
+paragraphs = sample_text.split("\n\n")
+print(f"샘플 문서 전체 길이: {len(sample_text)}자 | 문단 수: {len(paragraphs)}개")
+for i, p in enumerate(paragraphs, 1):
+    print(f"  문단 {i}: {len(p):3d}자 | 첫 줄: {p.splitlines()[0]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>샘플 문서 전체 길이: 391자 | 문단 수: 3개
+  문단 1:  99자 | 첫 줄: 1. 멤버십 소개
+  문단 2: 179자 | 첫 줄: 2. 반품 및 교환 정책
+  문단 3: 109자 | 첫 줄: 3. 신선도 보장과 예외
+</code></pre>
+      </div>
+      <div class="output-note">둘째 문단은 179자로 다음 실험의 한도 120자보다 깁니다. 다른 두 문단은 한도 안에 들어갑니다.</div>
+      <p>빈 줄 하나를 기준으로 나누고 청크마다 120자 초과 여부를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 문단 구분자로만 분할 (셀 5)</span></div>
+      <pre><code># 1) 단일 구분자("\n\n")만 보는 CharacterTextSplitter의 한계 확인: 한 문단이 120자를 넘으면 더 못 쪼개고 한도를 초과합니다!
+<span class="code-hl" data-tip="`CharacterTextSplitter`는 **오직 지정한 단일 구분자(`separator=&#x27;\n\n&#x27;`) 하나만으로** 텍스트를 나눕니다. 그 결과 빈 줄 없이 이어진 긴 문단을 만나면 `chunk_size=120` 한도를 지키지 못한 채 통째로 초과 청크를 내보내는 한계가 있습니다!">char_splitter = CharacterTextSplitter(</span>
+    separator="\n\n",
+    chunk_size=120,
+    chunk_overlap=20,
+)
+char_chunks = char_splitter.split_text(sample_text)
+
+print(f"[CharacterTextSplitter] 설정 chunk_size=120 -&gt; 실제 청크 수: {len(char_chunks)}개\n")
+for i, ch in enumerate(char_chunks):
+    over = " ⚠️ chunk_size 초과!" if len(ch) &gt; 120 else ""
+    print(f"청크 #{i} ({len(ch):3d}자){over}")
+    print(" ", ch.replace("\n", " ↵ "))
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[CharacterTextSplitter] 설정 chunk_size=120 -&gt; 실제 청크 수: 3개
+
+청크 #0 ( 99자)
+  1. 멤버십 소개 ↵ 프레시패스 P100은 밤 11시 마감 주문 시 익일 오전 7시 전 문 앞 도착을 보장하는 새벽배송 멤버십입니다. 다회용 알루미늄 보냉백 자동 회수를 지원합니다.
+
+청크 #1 (179자) ⚠️ chunk_size 초과!
+  2. 반품 및 교환 정책 ↵ 2026년 9월 개정약관 v2.0부터 단순 변심 반품 기한이 상품 수령일로부터 14일 이내로 연장되었습니다. 외관 훼손이나 본품 개봉이 없어야 하며 외포장 택배 박스 개봉만 한 미사용 상태는 반품 접수가 가능합니다. 단 밀봉 씰을 개봉했거나 사은품을 일부 소비한 경우에는 무상 반품이 제한됩니다.
+
+청크 #2 (109자)
+  3. 신선도 보장과 예외 ↵ 일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. 다만 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품에서 제외됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">청크 #1은 179자로 경고가 붙습니다. 문단 안에 같은 구분자가 없어 이 긴 문단은 그대로 남았습니다.</div>
+      <p>같은 본문을 문단, 줄, 문장 등 여러 경계로 나누고 청크 길이를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 계층 구분자로 분할 (셀 6)</span></div>
+      <pre><code># 1) 실무 표준 RecursiveCharacterTextSplitter: 큰 경계(문단)부터 작은 경계(줄 -&gt; 문장 -&gt; 어절) 순으로 재귀 분할해 한도를 지킵니다!
+<span class="code-hl" data-tip="RAG 실무에서 가장 널리 쓰이는 표준 분할기로, **의미 단위(문단 → 줄 → 마침표 문장)를 최대한 유지하면서 모든 청크가 `chunk_size=120` 이하가 될 때까지 단계적으로 쪼갭니다**. `length_function` 기본값은 글자 수(`len`)이며 토큰 기준 분할이 필요하면 `from_tiktoken_encoder()`를 사용할 수 있습니다.">rec_splitter = RecursiveCharacterTextSplitter(</span>
+    chunk_size=120,
+    chunk_overlap=20,
+    <span class="code-hl" data-tip="앞쪽 구분자(`&#x27;\n\n&#x27;`)로 나눈 덩어리가 여전히 `chunk_size`보다 클 때만 **다음 우선순위 구분자(`&#x27;\n&#x27;` → `&#x27;. &#x27;` → `&#x27; &#x27;`)를 차례로 적용**합니다. 한국어 문서에서는 기본 영어 구분자 목록에 마침표(`&#x27;. &#x27;`)나 `&#x27;다. &#x27;`가 포함되어 있는지 확인하면 문장 중간 절단을 크게 줄일 수 있습니다!">separators=["\n\n", "\n", ". ", " ", ""],</span>
+)
+rec_chunks = rec_splitter.split_text(sample_text)
+
+print(f"[RecursiveCharacterTextSplitter] 설정 chunk_size=120, overlap=20 -&gt; 청크 수: {len(rec_chunks)}개\n")
+for i, ch in enumerate(rec_chunks):
+    over = " ⚠️ 초과" if len(ch) &gt; 120 else " ✅ 한도 준수"
+    print(f"청크 #{i} ({len(ch):3d}자){over}")
+    print(" ", ch.replace("\n", " ↵ "))
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[RecursiveCharacterTextSplitter] 설정 chunk_size=120, overlap=20 -&gt; 청크 수: 5개
+
+청크 #0 ( 99자) ✅ 한도 준수
+  1. 멤버십 소개 ↵ 프레시패스 P100은 밤 11시 마감 주문 시 익일 오전 7시 전 문 앞 도착을 보장하는 새벽배송 멤버십입니다. 다회용 알루미늄 보냉백 자동 회수를 지원합니다.
+
+청크 #1 ( 13자) ✅ 한도 준수
+  2. 반품 및 교환 정책
+
+청크 #2 (119자) ✅ 한도 준수
+  2026년 9월 개정약관 v2.0부터 단순 변심 반품 기한이 상품 수령일로부터 14일 이내로 연장되었습니다. 외관 훼손이나 본품 개봉이 없어야 하며 외포장 택배 박스 개봉만 한 미사용 상태는 반품 접수가 가능합니다
+
+청크 #3 ( 46자) ✅ 한도 준수
+  . 단 밀봉 씰을 개봉했거나 사은품을 일부 소비한 경우에는 무상 반품이 제한됩니다.
+
+청크 #4 (109자) ✅ 한도 준수
+  3. 신선도 보장과 예외 ↵ 일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. 다만 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품에서 제외됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">이번에는 5개 모두 120자 이하입니다. 긴 문단의 제목 13자와 본문 119자가 다른 청크가 되었는지 보세요.</div>
+
+      <h2>2. <code>chunk_overlap</code>(겹침)이 경계 문맥을 잇는 방식</h2>
+      <p>앞 청크의 끝과 뒤 청크의 시작이 일치하는 가장 긴 문자열을 찾는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 실제 겹침 측정 함수와 샘플 준비 (셀 7)</span></div>
+      <pre><code># 1) 앞 청크의 끝부분과 다음 청크의 앞부분이 실제로 몇 글자 겹치는지 추출하는 보조 함수입니다.
+def find_overlap_text(prev_chunk: str, next_chunk: str) -&gt; str:
+    max_len = min(len(prev_chunk), len(next_chunk))
+    for k in range(max_len, 0, -1):
+        if prev_chunk.endswith(next_chunk[:k]):
+            return next_chunk[:k]
+    return ""
+
+# 2) 문장 경계 겹침이 선명히 보이도록 연속된 5문장으로 overlap=0 vs overlap=35를 대조합니다.
+overlap_sample = (
+    "프레시패스 P100 개정약관은 2026년 9월에 시행되었습니다. "
+    "단순 변심 반품은 수령 후 14일 이내입니다. "
+    "생활용품 무상 품질보증은 결제일로부터 1년입니다. "
+    "다만 상온 방치 해동이나 밀봉 개봉은 무상 반품에서 제외됩니다. "
+    "다음 주문 시 문 앞 다회용 보냉백을 자동 회수합니다."
+)</code></pre>
+      <p>같은 다섯 문장을 두 설정으로 나누어 겹치는 문자열을 비교합니다.</p>
+
+      <p>크기 75로 나누는 함수를 만들고 겹침 없이 생긴 청크를 살펴봅니다.</p>
+      <div class="code-block-header"><span>Python · 겹침을 끄고 청크 본문 읽기 (셀 8)</span></div>
+      <pre><code><span class="code-hl" data-tip="`chunk_overlap=0`(완전 절단)과 `chunk_overlap=35`(문맥 중첩) 두 설정을 순회하며 인접 청크 사이의 공유 문장을 비교합니다. `&#x27;100% 무상 반품 원칙&#x27;` 문장과 `&#x27;단 상온 방치 해동 시 무상 반품 제외&#x27;` 단서 문장이 경계에서 찢어지는 사고를 막으려면 보통 `chunk_size`의 15~25% 수준으로 `overlap`을 둡니다.">def show_overlap(ov):</span>
+    <span class="code-hl" data-tip="`chunk_overlap`은 정확히 `ov`글자를 기계적으로 자르는 것이 아니라 **구분자 단위로 나뉜 조각들을 `ov` 한도 안에서 앞뒤 청크에 함께 포함**시킵니다. 주의할 점으로 `chunk_overlap`을 `chunk_size` 이상으로 크게 주면 즉시 `ValueError`가 발생합니다!">sp = RecursiveCharacterTextSplitter(</span>
+        chunk_size=75,
+        chunk_overlap=ov,
+        separators=[". ", " ", ""],
+    )
+    chs = sp.split_text(overlap_sample)
+    print(f"=== chunk_size=75, chunk_overlap={ov} (총 {len(chs)}청크) ===")
+    for i, ch in enumerate(chs):
+        print(f"  청크 #{i} ({len(ch):2d}자): {ch}")
+    return chs
+
+zero_chunks = show_overlap(0)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== chunk_size=75, chunk_overlap=0 (총 3청크) ===
+  청크 #0 (60자): 프레시패스 P100 개정약관은 2026년 9월에 시행되었습니다. 단순 변심 반품은 수령 후 14일 이내입니다
+  청크 #1 (64자): . 생활용품 무상 품질보증은 결제일로부터 1년입니다. 다만 상온 방치 해동이나 밀봉 개봉은 무상 반품에서 제외됩니다
+  청크 #2 (32자): . 다음 주문 시 문 앞 다회용 보냉백을 자동 회수합니다.
+</code></pre>
+      </div>
+      <div class="output-note">3개 청크가 각각 60자, 64자, 32자입니다. 다음 셀에서는 이 세 본문의 이음새만 검사합니다.</div>
+
+      <p>인접한 두 청크의 끝과 처음을 비교해 실제로 공유하는 문자열을 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 겹침 없는 경계 검증 (셀 9)</span></div>
+      <pre><code>def show_boundaries(chs):
+    for i in range(len(chs) - 1):
+        <span class="code-hl" data-tip="이웃한 청크 한 쌍에서 앞쪽의 접미사와 뒤쪽의 접두사가 일치하는 실제 텍스트를 구합니다.">shared = find_overlap_text(chs[i], chs[i + 1])</span>
+        print(f"  -&gt; #{i} &lt;-&gt; #{i+1} 겹침({len(shared):2d}자): {repr(shared)}")
+    print()
+
+show_boundaries(zero_chunks)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  -&gt; #0 &lt;-&gt; #1 겹침( 0자): ''
+  -&gt; #1 &lt;-&gt; #2 겹침( 0자): ''
+
+</code></pre>
+      </div>
+      <div class="output-note">두 경계가 모두 0자입니다. 빈 문자열 표기가 겹친 글자가 없다는 뜻입니다.</div>
+
+      <p>동일한 다섯 문장을 이번에는 overlap 35로 분할합니다.</p>
+      <div class="code-block-header"><span>Python · 겹침 한도를 35자로 변경 (셀 10)</span></div>
+      <pre><code>overlap_chunks = show_overlap(35)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== chunk_size=75, chunk_overlap=35 (총 4청크) ===
+  청크 #0 (60자): 프레시패스 P100 개정약관은 2026년 9월에 시행되었습니다. 단순 변심 반품은 수령 후 14일 이내입니다
+  청크 #1 (54자): . 단순 변심 반품은 수령 후 14일 이내입니다. 생활용품 무상 품질보증은 결제일로부터 1년입니다
+  청크 #2 (64자): . 생활용품 무상 품질보증은 결제일로부터 1년입니다. 다만 상온 방치 해동이나 밀봉 개봉은 무상 반품에서 제외됩니다
+  청크 #3 (32자): . 다음 주문 시 문 앞 다회용 보냉백을 자동 회수합니다.
+</code></pre>
+      </div>
+      <div class="output-note">청크가 4개가 됩니다. 첫 청크 끝의 반품 기한 문장이 다음 청크 첫머리에 다시 보입니다.</div>
+
+      <p>같은 경계 검사 함수를 새 청크 목록에 적용해 공유 문자열과 길이를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 경계별 실제 겹침 재기 (셀 11)</span></div>
+      <pre><code>show_boundaries(overlap_chunks)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  -&gt; #0 &lt;-&gt; #1 겹침(26자): '. 단순 변심 반품은 수령 후 14일 이내입니다'
+  -&gt; #1 &lt;-&gt; #2 겹침(28자): '. 생활용품 무상 품질보증은 결제일로부터 1년입니다'
+  -&gt; #2 &lt;-&gt; #3 겹침( 0자): ''
+
+</code></pre>
+      </div>
+      <div class="output-note">실제 겹침은 26자, 28자, 0자입니다. 설정한 35자는 모든 경계에서 보장되는 길이가 아닙니다.</div>
+
+      <h2>3. <code>split_documents()</code> 메타데이터 자동 상속과 실무 시작값</h2>
+      <p>실험 본문과 P100 개정판의 파일명, 판본, 쪽수를 Document로 묶습니다.</p>
+      <div class="code-block-header"><span>Python · 출처를 가진 부모 문서 만들기 (셀 12)</span></div>
+      <pre><code># 1) 출처 메타데이터가 태깅된 부모 Document 1개를 준비합니다.
+parent_doc = Document(
+    page_content=sample_text,
+    metadata={
+        "source_file": "freshmarket_p100_guide_v2.pdf",
+        "product_model": "P100",
+        "version": "v2.0",
+        "page_num": 1,
+    },
+)</code></pre>
+      <p>다음 셀에서 이 문서를 직접 분할해 각 자식의 출처 필드를 확인합니다.</p>
+
+      <p>시작 인덱스를 기록하며 Document를 나눠 본문과 메타데이터를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 자식 청크의 출처와 시작 위치 추적 (셀 13)</span></div>
+      <pre><code># 2) split_text() 대신 반드시 split_documents()를 써야 부모의 metadata가 모든 자식 청크로 복제 상속됩니다!
+doc_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=140,
+    chunk_overlap=30,
+    separators=["\n\n", "\n", ". ", " ", ""],
+    <span class="code-hl" data-tip="`add_start_index=True`를 켜면 분할된 각 자식 청크가 **원본 부모 문서의 몇 번째 글자 위치(`metadata[&#x27;start_index&#x27;]`)에서 시작되었는지** 자동으로 기록합니다. 나중에 검색된 청크를 원문 PDF 뷰어에 하이라이트로 표시하거나 앞뒤 문맥을 역추적할 때 매우 유용합니다.">add_start_index=True,</span>
+)
+<span class="code-hl" data-tip="`.split_documents()`는 `Document` 리스트를 입력받아 **부모 문서의 모든 `metadata`(파일명·등급·판본·쪽수)를 깊은 복사해 물려받은 자식 `Document` 리스트**를 반환합니다. 실수로 `.split_text(parent_doc.page_content)`를 쓰면 꼬리표가 전부 증발한 문자열만 남으니 주의하세요!">child_docs = doc_splitter.split_documents([parent_doc])</span>
+
+print(f"부모 1개 Document -&gt; 자식 {len(child_docs)}개 Document\n")
+for idx, d in enumerate(child_docs):
+    print(f"[자식 #{idx}] len={len(d.page_content):3d}자 | start_index={d.metadata['start_index']:3d} | meta={d.metadata['product_model']}/{d.metadata['version']}/p.{d.metadata['page_num']}")
+    print("  내용:", d.page_content.replace("\n", " ↵ "))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>부모 1개 Document -&gt; 자식 5개 Document
+
+[자식 #0] len= 99자 | start_index=  0 | meta=P100/v2.0/p.1
+  내용: 1. 멤버십 소개 ↵ 프레시패스 P100은 밤 11시 마감 주문 시 익일 오전 7시 전 문 앞 도착을 보장하는 새벽배송 멤버십입니다. 다회용 알루미늄 보냉백 자동 회수를 지원합니다.
+[자식 #1] len= 13자 | start_index=101 | meta=P100/v2.0/p.1
+  내용: 2. 반품 및 교환 정책
+[자식 #2] len=119자 | start_index=115 | meta=P100/v2.0/p.1
+  내용: 2026년 9월 개정약관 v2.0부터 단순 변심 반품 기한이 상품 수령일로부터 14일 이내로 연장되었습니다. 외관 훼손이나 본품 개봉이 없어야 하며 외포장 택배 박스 개봉만 한 미사용 상태는 반품 접수가 가능합니다
+[자식 #3] len= 46자 | start_index=234 | meta=P100/v2.0/p.1
+  내용: . 단 밀봉 씰을 개봉했거나 사은품을 일부 소비한 경우에는 무상 반품이 제한됩니다.
+[자식 #4] len=109자 | start_index=282 | meta=P100/v2.0/p.1
+  내용: 3. 신선도 보장과 예외 ↵ 일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. 다만 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품에서 제외됩니다.
+</code></pre>
+      </div>
+      <div class="output-note">자식 5개 모두 P100/v2.0/p.1을 유지합니다. start_index는 각 자식의 원문 시작 위치여서 0, 101 등으로 달라집니다.</div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>파라미터</th>
+              <th>한국어 이용가이드·약관 권장 시작값</th>
+              <th>조정 포인트</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>chunk_size</code></td>
+              <td><span class="hl-green">350 ~ 600자</span> (약 200~400토큰)</td>
+              <td>너무 작으면 문맥 단절 · 너무 크면 주제 혼합으로 검색 정밀도 하락</td>
+            </tr>
+            <tr>
+              <td><code>chunk_overlap</code></td>
+              <td><span class="hl-green"><code>chunk_size</code>의 15~25%</span> (80~120자)</td>
+              <td>평균 한 문장 길이(40~80자) 이상으로 잡아야 문장 단위 겹침이 작동</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>split_text()</code>와 <code>split_documents()</code> 혼동</div>
+        <p>
+          메타데이터가 달린 <code>Document</code> 리스트를 다룰 때는 반드시 <strong><code>split_documents()</code></strong>를 써야 파일명·등급·판본·쪽수 꼬리표가 자식 청크에 그대로 복사됩니다.
+        </p>
+      </div>
+
+      <p>부모 문서를 자신의 설정으로 분할해 각 청크의 길이와 시작점을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 실습에서 청크 크기와 겹침 조정 (셀 14)</span></div>
+      <pre><code># 🎛️ CHUNK_SIZE, CHUNK_OVERLAP, SEPARATORS를 자유롭게 바꿔 청크 개수와 경계 변화를 관찰해 보세요!
+CHUNK_SIZE = 100
+CHUNK_OVERLAP = 25
+SEPARATORS = ["\n\n", "\n", ". ", " ", ""]
+
+lab_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=CHUNK_SIZE,
+    chunk_overlap=CHUNK_OVERLAP,
+    separators=SEPARATORS,
+    add_start_index=True,
+)
+lab_chunks = lab_splitter.split_documents([parent_doc])
+
+print(f"설정: size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP} -&gt; 총 {len(lab_chunks)}개 청크")
+for i, d in enumerate(lab_chunks):
+    print(f"  [{i}] {len(d.page_content):3d}자 (start={d.metadata['start_index']:3d}) | {d.page_content.replace(chr(10), ' ↵ ')}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_chunking_fundamentals.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>설정: size=100, overlap=25 -&gt; 총 7개 청크
+  [0]  99자 (start=  0) | 1. 멤버십 소개 ↵ 프레시패스 P100은 밤 11시 마감 주문 시 익일 오전 7시 전 문 앞 도착을 보장하는 새벽배송 멤버십입니다. 다회용 알루미늄 보냉백 자동 회수를 지원합니다.
+  [1]  13자 (start=101) | 2. 반품 및 교환 정책
+  [2]  59자 (start=115) | 2026년 9월 개정약관 v2.0부터 단순 변심 반품 기한이 상품 수령일로부터 14일 이내로 연장되었습니다
+  [3]  60자 (start=174) | . 외관 훼손이나 본품 개봉이 없어야 하며 외포장 택배 박스 개봉만 한 미사용 상태는 반품 접수가 가능합니다
+  [4]  46자 (start=234) | . 단 밀봉 씰을 개봉했거나 사은품을 일부 소비한 경우에는 무상 반품이 제한됩니다.
+  [5]  13자 (start=282) | 3. 신선도 보장과 예외
+  [6]  95자 (start=296) | 일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. 다만 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품에서 제외됩니다.
+</code></pre>
+      </div>
+      <div class="output-note">size 100과 overlap 25에서는 7개가 나옵니다. 이전 실험의 긴 반품 본문이 어느 위치에서 다시 나뉘었는지 비교하세요.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/06_chunking_fundamentals.ipynb</code>의 셀 14에서 <code>CHUNK_SIZE</code>와 <code>CHUNK_OVERLAP</code>을 바꿔 보며 <code>start_index</code> 변화를 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

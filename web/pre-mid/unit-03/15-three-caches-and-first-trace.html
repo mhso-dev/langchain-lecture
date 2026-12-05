@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>15. 3종 캐시 구분과 첫 LangSmith 실행 기록 열기 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/15-three-caches-and-first-trace.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 23일차</span>
+        <span class="badge badge-time">4시간 · 15강</span>
+        <span class="badge badge-nb">notebooks/unit-03/15_three_caches_and_first_trace.ipynb</span>
+      </div>
+
+<h1>15. 3종 캐시 구분과 첫 LangSmith 실행 기록 열기</h1>
+      <p class="lesson-lead">
+        RAG 챗봇을 서비스로 올릴 때 매 질문마다 PDF를 다시 읽거나 다른 사용자의 대화 기록이 섞이면 큰 장애가 납니다. <mark class="hl-yellow">모델 입력 캐시 · 앱 공용 캐시 · 사용자별 세션 상태</mark> 3가지를 명확히 구분하고, <strong><code>langsmith</code> 공식 클라이언트로 첫 프레시마켓 Trace 트리(Root + Child Retriever)</strong>와 <code>unit03_baseline_manifest.json</code> 기준선 명세표를 검증합니다.
+      </p>
+
+      <h2>1. 3종 캐시 + 사용자별 세션 상태 완전 비교표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>계층</th>
+              <th>저장 위치 · 공유 범위</th>
+              <th>대표 저장 대상</th>
+              <th>갱신(무효화) 조건</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>① 모델 프롬프트 캐시</strong><br />(<code>cached_tokens</code>)</td>
+              <td>OpenAI 서버 · 동일 접두사 요청 시 최선형(Best-effort, 서버 상황에 따라 자동 적용)</td>
+              <td>1,024토큰 이상 고정 시스템 프롬프트·공통 이용가이드</td>
+              <td>앞부분 문자열이 바뀌거나 <strong>유효 시간(TTL, Time-To-Live — 보통 수 분~1시간)</strong> 만료 시</td>
+            </tr>
+            <tr>
+              <td><strong>②-a 데이터 캐시</strong><br />(<code>@st.cache_data</code>)</td>
+              <td>Streamlit 서버 메모리 · 모든 사용자 공유(복사본 반환)</td>
+              <td><code>pypdf.PdfReader</code> 등으로 추출·분할한 직렬화 가능 청크 딕셔너리 리스트</td>
+              <td><code>(selected_files, chunk_size, chunk_overlap)</code> 인자 변경 시</td>
+            </tr>
+            <tr>
+              <td><strong>②-b 리소스 캐시</strong><br />(<code>@st.cache_resource</code>)</td>
+              <td>Streamlit 서버 메모리 · 모든 사용자 공유(단일 인스턴스)</td>
+              <td><code>OpenAIEmbeddings</code>, FAISS/Chroma 벡터 저장소, <code>flashrank.Ranker</code> 리랭커 객체</td>
+              <td>앱 재시작 또는 캐시 키 인자 변경 시</td>
+            </tr>
+            <tr>
+              <td><strong>③ 사용자별 상태</strong><br />(<code>st.session_state</code>)</td>
+              <td><span class="hl-red">현재 브라우저 탭 접속자 1명만 격리</span></td>
+              <td><code>messages</code> 대화 기록, 직전 턴 토큰 수·Run ID</td>
+              <td>브라우저 새로고침 또는 대화 초기화 버튼 클릭 시</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. 모델 프롬프트 입력 캐시 실측과 앱 캐시 키 정규화</h2>
+      <p>
+        캐시 적중 토큰(<code>cache_read</code>)은 입력 단가를 약 50% 할인해 주지만 출력 토큰은 정상 청구되므로, 캐시 적중률과 총 비용 절감률은 구분해서 계산해야 합니다.
+      </p>
+<p>먼저 실습 도구를 불러옵니다. Trace 조회는 <code>await</code> 없이 쓰는 <strong>동기 함수 <code>fetch_trace_tree</code></strong>를 사용합니다.</p>
+      <p>캐시와 추적 실습의 실행 환경을 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 캐시와 추적 실습의 실행 환경을 불러오기 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 3종 캐시 비교 및 첫 LangSmith 실행 추적(Trace) 조회에 필요한 도구들을 임포트합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import json
+import logging
+import os
+import shutil
+import time
+import uuid
+import warnings
+import langsmith as ls
+from langchain_chroma import Chroma
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableLambda, RunnablePassthrough
+from langchain_core.tracers.langchain import wait_for_all_tracers</code></pre>
+      <p>다음 셀에서는 체인 구성·추적·기준선 확인에 쓰는 도구를 추가로 불러옵니다.</p>
+      <p>추적 도구를 준비하고 키 설정 유무를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 추적 도구를 준비하고 키 설정 유무를 확인 (셀 2)</span></div>
+      <pre><code>from langchain_lecture.eval_utils import configure_langsmith_session
+from langchain_lecture.nb_helpers import fetch_trace_tree, print_trace_tree, soft_check
+from langchain_lecture.rag_baseline import (
+    MANUAL_METADATA,
+    load_manual_pages,
+    split_manual_pages,
+    format_docs_with_citations,
+)
+
+# 2) 불필요한 경고·클라이언트 로그를 정리하고 초기 기본 상태에서는 자동 추적을 꺼 둡니다(필요한 셀에서만 ON).
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+logging.getLogger("langsmith.client").setLevel(logging.ERROR)
+os.environ["LANGSMITH_TRACING"] = "false"
+
+print("OPENAI_API_KEY 설정:", bool(os.getenv("OPENAI_API_KEY")))
+print("LANGSMITH_API_KEY 설정:", bool(os.getenv("LANGSMITH_API_KEY")))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>OPENAI_API_KEY 설정: True
+LANGSMITH_API_KEY 설정: True
+</code></pre>
+      </div>
+      <div class="output-note">저장된 두 True는 환경변수에 값이 있었다는 뜻입니다. 실제 키 내용은 출력하지 않으며 원격 조회 여부는 뒤에서 따로 확인합니다.</div>
+      <p>두 질문에서 함께 사용할 고정 프롬프트를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 두 질문에서 함께 사용할 고정 프롬프트를 만들기 (셀 3)</span></div>
+      <pre><code>llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0)
+all_pages = load_manual_pages()
+
+# 1) [캐시 ①: 제공사 서버 Prompt Caching] 1,024토큰 이상이 되도록 고정 지침과 프레시마켓 이용가이드 전체를 앞부분(Static Prefix)에 배치합니다!
+full_manual_prefix = "\n\n".join(
+    f"[{p.metadata['source_file']} {p.metadata['version']} {p.metadata['page_num']}쪽]\n{p.page_content}"
+    for p in all_pages
+)
+static_system_prompt = (
+    "당신은 프레시마켓 고객행복센터 문서 안내 어시스턴트입니다. 아래 이용가이드 원문을 기준으로만 답하고 출처를 표기하세요.\n"
+    "[상담 원칙] 1) v1.0과 v2.0을 혼동하지 않습니다. 2) P100과 B200 등급 조건을 섞지 않습니다. "
+    "3) 문서에 없는 내용은 답변을 보류합니다.\n\n"
+    + full_manual_prefix
+)</code></pre>
+      <p>다음 셀에서는 같은 접두사의 입력 중 몇 토큰이 캐시로 처리됐는지 비용으로 환산할 식을 준비합니다.</p>
+      <p>캐시 적중 토큰을 반영하는 비용 계산식을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 캐시 적중 토큰을 반영하는 비용 계산식을 정의 (셀 4)</span></div>
+      <pre><code># gpt-4o-mini 참고 단가 (USD / 1M tokens)
+PRICE_INPUT_PER_1M = 0.15
+PRICE_CACHED_INPUT_PER_1M = 0.075  # 캐시 적중 입력 토큰은 단가 50% 할인!
+PRICE_OUTPUT_PER_1M = 0.60
+
+def estimate_cost_usd(input_tokens: int, cached_tokens: int, output_tokens: int) -&gt; tuple[float, float]:
+    uncached_in = max(input_tokens - cached_tokens, 0)
+    no_cache = (input_tokens * PRICE_INPUT_PER_1M + output_tokens * PRICE_OUTPUT_PER_1M) / 1_000_000
+    actual = (
+        uncached_in * PRICE_INPUT_PER_1M
+        + cached_tokens * PRICE_CACHED_INPUT_PER_1M
+        + output_tokens * PRICE_OUTPUT_PER_1M
+    ) / 1_000_000
+    return no_cache, actual
+
+print(f"고정 접두사 길이: {len(static_system_prompt):,}자 | 비용 계산 함수 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>고정 접두사 길이: 4,559자 | 비용 계산 함수 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note">4,559는 접두사의 문자 수입니다. 과금에 쓰이는 입력·출력 토큰 수는 모델 호출 후에 읽습니다.</div>
+      <p>질문 한 건의 캐시 적중과 비용을 측정하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 질문 한 건의 캐시 적중과 비용을 측정하는 함수를 정의 (셀 5)</span></div>
+      <pre><code># 2) 서로 다른 질문 2건을 연속 호출해 2번째 호출에서 cache_read 토큰 적중과 비용 할인을 실측합니다!
+
+def measure_prompt_cache(idx, q):
+    t0 = time.perf_counter()
+    resp = llm.invoke([("system", static_system_prompt), ("human", q)])
+    elapsed = time.perf_counter() - t0
+    u = resp.usage_metadata
+    in_tok = u["input_tokens"]
+    out_tok = u["output_tokens"]
+    <span class="code-hl" data-tip="LangChain `AIMessage.usage_metadata`에서는 캐시 적중 입력 토큰이 **`input_token_details[&#x27;cache_read&#x27;]` 표준 키**로 보고됩니다(OpenAI SDK의 `cached_tokens`와 대응). 캐시 미적중 시 해당 하위 키가 생략될 수 있으므로 연쇄 `.get(..., 0)`으로 안전하게 읽으세요!">cached = u.get("input_token_details", {}).get("cache_read", 0)</span>
+    hit_rate = (cached / in_tok * 100) if in_tok else 0.0
+    <span class="code-hl" data-tip="`in_tok` 전체에 할인 단가를 곱하는 실수를 피하기 위해 **`비캐시 입력(in_tok - cached)`과 `캐시 적중 입력(cached)`을 분리해 실제 비용을 정산**합니다. 출력 토큰(`out_tok`)은 캐시 할인 대상이 아니므로 총비용 절감률은 항상 50%보다 낮게 형성됩니다.">no_cache_usd, actual_usd = estimate_cost_usd(in_tok, cached, out_tok)</span>
+    saving_pct = ((no_cache_usd - actual_usd) / no_cache_usd * 100) if no_cache_usd else 0.0
+    print(f"[호출 {idx}] {elapsed:.2f}s | input={in_tok} | cached={cached} (적중률 {hit_rate:.1f}%) | output={out_tok}")
+    print(f"  추정 비용: 미적용 ${no_cache_usd:.6f} -&gt; 적용 ${actual_usd:.6f} (실제 총 비용 절감 약 {saving_pct:.1f}%)")
+    print("  답변:", resp.content.replace("\n", " ")[:100])</code></pre>
+      <p>다음 두 셀에서는 같은 고정 접두사를 유지하면서 질문만 바꿔 호출합니다.</p>
+      <p>반품 기한 질문으로 첫 호출 비용을 측정합니다.</p>
+      <div class="code-block-header"><span>Python · 반품 기한 질문으로 첫 호출 비용을 측정 (셀 6)</span></div>
+      <pre><code>measure_prompt_cache(1, "프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 며칠인가요?")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[호출 1] 2.14s | input=2993 | cached=2944 (적중률 98.4%) | output=59
+  추정 비용: 미적용 $0.000484 -&gt; 적용 $0.000264 (실제 총 비용 절감 약 45.6%)
+  답변: 프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다. (출처: freshmarket_p100_guide_v2.pdf v2.0 1쪽)
+</code></pre>
+      </div>
+      <div class="output-note">첫 호출은 보통 cached=0으로 시작하지만, 서버 캐시 유효 시간(TTL)이 남아 있으면 첫 호출부터 2,944토큰이 적중(적용 후 $0.000264)할 수도 있습니다.</div>
+      <p>해동 질문으로 두 번째 호출의 적중 토큰을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 해동 질문으로 두 번째 호출의 적중 토큰을 확인 (셀 7)</span></div>
+      <pre><code>measure_prompt_cache(2, "프레시패스 P100 개정약관 v2.0에서 8시간 상온 방치 해동 시 무상 반품이 되나요?")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[호출 2] 1.27s | input=2996 | cached=2944 (적중률 98.3%) | output=97
+  추정 비용: 미적용 $0.000508 -&gt; 적용 $0.000287 (실제 총 비용 절감 약 43.5%)
+  답변: 프레시패스 P100 개정약관 v2.0에 따르면, 수령 알림 후 6시간 이상 상온에 방치하여 해동된 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다. 따라서 8시간 상
+</code></pre>
+      </div>
+      <div class="output-note">입력 중 2,944토큰이 적중해 적중률은 98.3%입니다. 출력 비용까지 포함한 총 절감률은 43.5%로 서로 다른 수치입니다.</div>
+      <p>PDF와 청킹 설정을 바꿔 공용 캐시 키를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · PDF와 청킹 설정을 바꿔 공용 캐시 키를 검사 (셀 8)</span></div>
+      <pre><code># 1) [캐시 ②: 앱 공용 캐시 키 설계] 선택된 PDF 목록이나 청크 설정이 바뀌면 즉시 새 캐시가 만들어지도록 정규화 키를 조립합니다!
+def build_cache_key(pdf_names: tuple[str, ...], chunk_size: int, chunk_overlap: int) -&gt; str:
+    <span class="code-hl" data-tip="`sorted(pdf_names)`로 선택 순서를 정규화하고 `chunk_size`·`chunk_overlap`을 모두 키에 포함시켜 **색인 조건이 하나라도 바뀌면 오래된 벡터 저장소(Stale Cache)를 재사용하지 않게 방지**합니다. 또한 `@st.cache_data` 함수 인자에는 해시 가능한 불변 `tuple[str, ...]`을 넘기는 것이 안전합니다!">return f"{'+'.join(sorted(pdf_names))}::sz={chunk_size}::ov={chunk_overlap}"</span>
+
+key_default = build_cache_key(("freshmarket_p100_guide_v2.pdf",), 420, 90)
+key_smaller = build_cache_key(("freshmarket_p100_guide_v2.pdf",), 300, 50)
+key_multi = build_cache_key(("freshmarket_p100_guide_v2.pdf", "freshmarket_p100_guide_v1.pdf"), 420, 90)
+
+assert key_default != key_smaller, "chunk_size가 바뀌면 새 캐시 키가 생성되어야 합니다."
+assert key_default != key_multi, "선택 PDF가 바뀌면 새 캐시 키가 생성되어야 합니다."
+print("캐시 키 A (기본):", key_default)
+print("캐시 키 B (청크 변경):", key_smaller)
+print("캐시 키 C (PDF 추가):", key_multi)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>캐시 키 A (기본): freshmarket_p100_guide_v2.pdf::sz=420::ov=90
+캐시 키 B (청크 변경): freshmarket_p100_guide_v2.pdf::sz=300::ov=50
+캐시 키 C (PDF 추가): freshmarket_p100_guide_v1.pdf+freshmarket_p100_guide_v2.pdf::sz=420::ov=90
+</code></pre>
+      </div>
+      <div class="output-note">A와 B는 sz·ov가 다르고 A와 C는 PDF 목록이 다릅니다. 어느 설정이 키의 어느 부분을 바꾸는지 확인하세요.</div>
+      <p>두 사용자의 대화 기록이 분리되는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 두 사용자의 대화 기록이 분리되는지 검사 (셀 9)</span></div>
+      <pre><code># 2) [캐시 ③: 사용자별 세션 상태 격리] 대화 기록은 공용 캐시(@st.cache_*)가 아니라 반드시 사용자별 session_state에 두어야 합니다!
+session_user_a = {"messages": [{"role": "user", "content": "P100 반품 기한은?"}]}
+session_user_b = {"messages": [{"role": "user", "content": "B200 무료 배송 기준은?"}]}
+assert session_user_a["messages"] is not session_user_b["messages"]
+assert session_user_a["messages"] != session_user_b["messages"]
+
+
+
+
+print("✅ 캐시 키 갱신 및 사용자별 session_state 격리 검증 PASS!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ 캐시 키 갱신 및 사용자별 session_state 격리 검증 PASS!
+</code></pre>
+      </div>
+      <div class="output-note">PASS는 앞의 키 변경 검사와 별개로 두 messages 목록의 객체와 내용이 각각 다르다는 단언문도 통과했음을 뜻합니다.</div>
+
+      <h2>3. [Unit 06-01 미리 보기] 첫 RAG 실행 기록(Trace)을 동기 함수로 해부하기</h2>
+      <p>
+        RAG가 오답을 냈을 때 가장 먼저 확인할 질문은 <strong>"검색기(Retriever)가 엉뚱한 문단을 가져왔는가, 아니면 문단은 맞았는데 LLM이 잘못 읽었는가?"</strong>입니다. <span class="hl-blue"><code>fetch_trace_tree(run_id)</code></span>(내부적으로 LangSmith 신규 <code>runs.query(trace_id=...)</code>를 동기로 감싼 헬퍼)를 호출하면 전체 체인(<strong>Root Run</strong>) 아래에 매달린 <strong><code>VectorStoreRetriever</code> → <code>ChatPromptTemplate</code> → <code>ChatOpenAI</code> → <code>StrOutputParser</code> 자식 실행 기록(Child Runs)</strong>을 한눈에 대조할 수 있습니다.
+      </p>
+      <div class="callout callout-key">
+        <div class="callout-title">🌱 이 절은 Unit 06-01 미리 보기입니다 — 비동기(<code>await</code>) 문법은 쓰지 않아요</div>
+        <p>Trace 구조(Root/Child Run, <code>run_type</code>)는 Unit 06-01에서 정식으로 배웁니다. 오늘은 "체인 1번 실행 = 단계별 영수증 1장"이라는 감만 잡으세요. 코드는 모두 <strong>일반(동기) 함수 호출</strong>이라 <code>.py</code> 앱에 그대로 옮겨도 동작합니다. 비동기 문법은 Unit 04-05에서 배웁니다.</p>
+      </div>
+
+
+      <h3>3-1. Trace 완료 판정 함수 <code>check_trace</code></h3>
+      <p>LangSmith <strong>Trace</strong>는 체인 1회 실행의 "단계별 영수증"입니다. 맨 위 <strong>Root Run</strong>(체인 전체) 아래에 검색기·프롬프트·LLM 같은 <strong>Child Run</strong>이 매달린 트리 모양이에요. Trace가 올라갔다고 바로 성공이 아니므로, 아래 3가지를 모두 만족할 때만 "검증 완료"로 봅니다. (Trace 구조의 정식 학습은 Unit 06-01)</p>
+      <ol>
+        <li>Root Run의 <code>status == "success"</code></li>
+        <li>Root Run에 <code>outputs</code>(최종 답변)가 있음</li>
+        <li><code>run_type == "retriever"</code>인 Child Run이 문서(<code>outputs["documents"]</code>)를 1개 이상 돌려줌</li>
+      </ol>
+      <p>빈 Trace를 검사해 누락 사유를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 빈 Trace를 검사해 누락 사유를 확인 (셀 10)</span></div>
+      <pre><code># 1) Trace 완료 판정: 문제가 없으면 빈 리스트, 문제가 있으면 이유 목록을 돌려줍니다.
+<span class="code-hl" data-tip="문제가 없으면 **빈 리스트**, 있으면 이유 문자열 목록을 돌려주는 판정 함수입니다. `assert`로 멈추지 않고 이유를 모아 보여 주므로 무엇이 빠졌는지(Root 실패·출력 없음·검색기 결과 없음) 한눈에 알 수 있어요.">def check_trace(runs: list) -&gt; list[str]:</span>
+    if not runs:
+        return ["trace_not_found"]
+    root = runs[0]  # fetch_trace_tree()는 Root Run을 맨 앞에 정렬해 줍니다.
+    problems = []
+    if root.status != "success":
+        problems.append(f"root_status={root.status}")
+    if not root.outputs:
+        problems.append("root_outputs_empty")
+    retrievers = [r for r in runs if r.run_type == "retriever" and (r.outputs or {}).get("documents")]
+    if not retrievers:
+        problems.append("retriever_children_missing")
+    return problems
+
+# 2) 가장 쉬운 반례: 아무 Trace도 못 찾았으면 '검증 실패' 이유가 나와야 합니다.
+print("빈 Trace 판정:", check_trace([]))
+assert check_trace([]) == ["trace_not_found"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>빈 Trace 판정: ['trace_not_found']
+</code></pre>
+      </div>
+      <div class="output-note">빈 목록을 넣었을 때 trace_not_found가 반환됩니다. 나중에 정상 트리를 검사했을 때의 빈 문제 목록과 구별하세요.</div>
+      <h3>3-2. 첫 Trace 실행과 <strong>동기</strong> 조회 — 5단계로 나눠 실행하기</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>단계</th><th>셀</th><th>하는 일</th></tr></thead>
+          <tbody>
+            <tr><td>① 색인</td><td>아래 1번째</td><td>프레시마켓 3종 PDF를 420/90으로 쪼개 Chroma에 저장</td></tr>
+            <tr><td>② 체인</td><td>2번째</td><td>검색기 → 출처 포매터 → 프롬프트 → LLM → 문자열 파서</td></tr>
+            <tr><td>③ 추적 실행</td><td>3번째</td><td><code>run_id</code>를 붙여 <code>tracing_context</code> 안에서 1회 실행</td></tr>
+            <tr><td>④ 동기 Trace 조회</td><td>4번째</td><td><code>fetch_trace_tree(run_id)</code> — 클라우드 또는 현재 세션의 로컬 수집기에서 조회</td></tr>
+            <tr><td>⑤ 결과 해석</td><td>5번째</td><td>Root 답변 · Child 검색 문단 대조</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout callout-primer">
+        <p>무료 플랜 한도(HTTP 429) 등으로 클라우드 수집이 막히면 <code>fetch_trace_tree</code>가 <strong>현재 파이썬 세션의 로컬 수집기</strong>에서 같은 모양으로 조회해 줍니다.</p>
+      </div>
+      <p>추적할 검색기의 색인과 판본 필터를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 추적할 검색기의 색인과 판본 필터를 준비 (셀 11)</span></div>
+      <pre><code># ① 색인: 이용가이드 3종(all_pages)을 420/90 기준선으로 분할해 전용 Chroma 폴더에 저장합니다.
+INDEX_CHUNK_SIZE = 420
+INDEX_CHUNK_OVERLAP = 90
+chroma_dir = get_data_dir() / "chroma_u03_15"
+if chroma_dir.exists():
+    shutil.rmtree(chroma_dir)
+
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+chunks = split_manual_pages(all_pages, chunk_size=INDEX_CHUNK_SIZE, chunk_overlap=INDEX_CHUNK_OVERLAP)
+vs = Chroma.from_documents(
+    documents=chunks,
+    embedding=embeddings,
+    collection_name="freshmarket_guides",
+    persist_directory=str(chroma_dir),
+)
+retriever = vs.as_retriever(
+    search_kwargs={"k": 4, "filter": {"$and": [{"product_model": "P100"}, {"version": "v2.0"}]}}
+)
+print(f"색인 완료: {len(chunks)}개 청크 → 검색기는 P100 v2.0만 4개 가져옵니다.")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>색인 완료: 13개 청크 → 검색기는 P100 v2.0만 4개 가져옵니다.
+</code></pre>
+      </div>
+      <div class="output-note">13개 전체 청크 중 검색기는 P100 v2.0 조건에 맞는 후보를 최대 4개 가져오도록 설정됐습니다.</div>
+      <p>추적할 RAG 체인의 실행 순서를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 추적할 RAG 체인의 실행 순서를 확인 (셀 12)</span></div>
+      <pre><code># ② 체인: 11강에서 만든 LCEL RAG 체인과 같은 모양입니다.
+rag_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "제공된 [참고 근거]만 사용해 답하고 답변 끝에 `[파일명 | 등급 | 실제판본 | N쪽]` 형식으로 출처를 적으세요 "
+        "(예: `[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]`). 근거가 없으면 답변을 보류하세요.\n\n{context}",
+    ),
+    ("human", "{question}"),
+])
+rag_chain = (
+    {"context": retriever | RunnableLambda(format_docs_with_citations), "question": RunnablePassthrough()}
+    | rag_prompt
+    | llm
+    | StrOutputParser()
+)
+print("체인 단계:", [type(s).__name__ for s in rag_chain.steps])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>체인 단계: ['RunnableParallel', 'ChatPromptTemplate', 'ChatOpenAI', 'StrOutputParser']
+</code></pre>
+      </div>
+      <div class="output-note">RunnableParallel 다음이 프롬프트, 모델, 문자열 파서 순입니다. 뒤에서 조회할 실행 트리와 대조할 순서입니다.</div>
+      <p>고유 Run ID로 해동 질문과 답변을 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 고유 Run ID로 해동 질문과 답변을 기록하기 (셀 13)</span></div>
+      <pre><code># ③ 추적 실행: 고유 run_id를 직접 만들어 넘기면, 나중에 그 번호로 Trace를 찾을 수 있습니다.
+TRACE_PROJECT = os.getenv("LANGSMITH_PROJECT") or "llm-agent-lecture-local"
+<span class="code-hl" data-tip="`configure_langsmith_session()`은 환경변수 `LANGSMITH_API_KEY`로 공식 LangSmith 세션을 구성하며, 실시간 클라우드 수집이 활성화된 경우 클라우드로 전송하고 월간 한도(HTTP 429) 도달 시 현 프로세스 실행 스팬을 로컬에서 투명하게 수집해 조회가 끊기지 않게 지원합니다.">ls_client, project_id = configure_langsmith_session(TRACE_PROJECT)</span>
+
+run_id = uuid.uuid4()
+trace_question = "프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동되어도 무상 교환·환불이 되나요?"
+with ls.tracing_context(enabled=True, project_name=TRACE_PROJECT, client=ls_client):
+    answer = rag_chain.invoke(
+        trace_question,
+        config={"run_id": run_id, "run_name": "unit03_15_first_rag_trace", "tags": ["unit-03", "lesson-15", "first-trace"]},
+    )
+print("Run ID:", run_id)
+print("체인 답변:", answer)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Run ID: cb1ecbdd-1012-47c2-9393-ef70acaafaf2
+체인 답변: 아니요, 프레시패스 P100 회원이 수령 알림 후 냉동 식품을 6시간 이상 상온에 방치한 경우에는 무상 교환·환불 대상에서 제외됩니다. 따라서 8시간 상온 방치된 경우에도 무상 교환·환불이 되지 않습니다. `[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]`
+</code></pre>
+      </div>
+      <div class="output-note">답변이 6시간 이상 상온 방치 예외를 언급하는지 보세요. 첫 줄의 Run ID는 다음 셀에서 이 실행을 찾는 키입니다.</div>
+      <p>같은 Run ID로 실행 트리를 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 같은 Run ID로 실행 트리를 조회 (셀 14)</span></div>
+      <pre><code># ④ 동일한 run_id로 조회합니다. 원격 조회는 SDK Run, 로컬 수집기는 로컬 기록을 반환합니다.
+from langsmith.types import Run
+
+trace_runs = fetch_trace_tree(run_id, project_name=TRACE_PROJECT, retries=12, wait=1.5)
+<span class="code-hl" data-tip="신규 SmithDB `runs.query()` 원격 조회가 반환한 `langsmith.types.Run` 가운데 이번 실행의 Root ID가 있는지 확인합니다. 로컬 기록은 같은 형태의 트리로 출력할 수 있습니다.">cloud_confirmed = any(isinstance(r, Run) and str(r.id) == str(run_id) for r in trace_runs)</span>
+trace_source = "조회 결과 없음"
+if trace_runs:
+    trace_source = "클라우드" if isinstance(trace_runs[0], Run) else "로컬 수집기"
+print(f"조회 출처: {trace_source} | 프로젝트: {TRACE_PROJECT} | Run 수: {len(trace_runs)}")
+print_trace_tree(trace_runs)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>조회 출처: 클라우드 | 프로젝트: llm-agent-lecture-local | Run 수: 9
+unit03_15_first_rag_trace (chain) · success
+  └─ RunnableParallel&lt;context,question&gt; (chain) · success
+    └─ RunnableSequence (chain) · success
+      └─ VectorStoreRetriever (retriever) · success
+      └─ format_docs_with_citations (chain) · success
+    └─ RunnablePassthrough (chain) · success
+  └─ ChatPromptTemplate (prompt) · success
+  └─ ChatOpenAI (llm) · success | 1443 tok
+  └─ StrOutputParser (parser) · success
+</code></pre>
+      </div>
+      <div class="output-note">이 기록은 LangSmith 클라우드에서 조회한 9개 Run입니다. 들여쓰기에서 검색기와 출처 포매터가 어느 체인 아래에 있는지 따라가 보세요.</div>
+      <p>실행 트리 검증과 클라우드 조회 상태를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 실행 트리 검증과 클라우드 조회 상태를 확인 (셀 15)</span></div>
+      <pre><code># ⑤ 결과 해석: 판정 함수로 확인한 뒤, Root 답변과 Child Retriever가 찾아온 문단을 나란히 봅니다.
+problems = check_trace(trace_runs)
+soft_check(not problems, f"{trace_source} Run {len(trace_runs)}건 · 문제 목록 = {problems}", label="트리 구조")
+print("클라우드 조회:", "동일한 Root Run 확인" if cloud_confirmed else "미확인")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 트리 구조: 클라우드 Run 9건 · 문제 목록 = []
+클라우드 조회: 동일한 Root Run 확인
+</code></pre>
+      </div>
+      <div class="output-note">문제 목록은 빈 리스트이고 클라우드 조회도 동일한 Root Run이 확인되었습니다. 트리 구조 판정과 원격 저장 확인을 함께 통과한 상태입니다.</div>
+      <p>루트 실행과 검색기가 반환한 문단을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 루트 실행과 검색기가 반환한 문단을 대조 (셀 16)</span></div>
+      <pre><code>if trace_runs:
+    root = trace_runs[0]
+    total_tok = root.total_tokens or sum(r.total_tokens or 0 for r in trace_runs if r.run_type == "llm")
+    print(f"[Root] name={root.name} | status={root.status} | 총 토큰={total_tok}")
+    retrievers = [r for r in trace_runs if r.run_type == "retriever"]
+    if retrievers:
+        for d in retrievers[0].outputs["documents"][:3]:
+            meta = d["metadata"]  # Trace에 저장된 문서는 딕셔너리 모양입니다.
+            print(f"  [Child Retriever 문단] {meta['source_file']} ({meta['version']}, {meta['page_num']}쪽)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[Root] name=unit03_15_first_rag_trace | status=success | 총 토큰=1443
+  [Child Retriever 문단] freshmarket_p100_guide_v2.pdf (v2.0, 3쪽)
+  [Child Retriever 문단] freshmarket_p100_guide_v2.pdf (v2.0, 2쪽)
+  [Child Retriever 문단] freshmarket_p100_guide_v2.pdf (v2.0, 1쪽)
+</code></pre>
+      </div>
+      <div class="output-note">클라우드에서 읽은 9건에 Root 답변과 Child Retriever 문단이 모두 담겨 있어 구조 검사와 원격 수집 확인을 함께 통과했습니다.</div>
+      
+      <h2>4. Unit 06 비교 평가를 위한 기준선 명세표(<code>unit03_baseline_manifest.json</code>) 검증</h2>
+      <p>
+        후반부(Unit 06)에서 자기교정 RAG가 정말로 Unit 03 직선형 RAG보다 좋아졌는지 공정하게 채점하려면, 지금 사용한 프레시마켓 문서 판본·청크 크기(`420/90`, `13`청크)·문항별 정답 문단 ID를 기록해 둔 <strong>기준선 매니페스트(Manifest)</strong>가 현재 색인 상태와 100% 일치해야 합니다.
+      </p>
+      <p>기준선 파일의 색인 규격과 청크 수를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 기준선 파일의 색인 규격과 청크 수를 검사 (셀 17)</span></div>
+      <pre><code># 1) data/eval/unit03_baseline_manifest.json과 골든 데이터셋을 읽어 현재 420/90 색인(13청크)과의 무결성을 전수 검증합니다!
+dataset_path = get_data_dir() / "eval" / "rag_golden_dataset.json"
+manifest_path = get_data_dir() / "eval" / "unit03_baseline_manifest.json"
+
+raw_dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+chunk_index = {c.metadata["chunk_id"]: c for c in chunks}
+
+<span class="code-hl" data-tip="임베딩 모델명, `chunk_size=420`, `chunk_overlap=90`, 13개 청크 수, 원본 PDF 버전, 12개 평가 문항 스냅샷이 기록된 **기준선 매니페스트(`unit03_baseline_manifest.json`)의 정합성을 전수 검증**합니다. Unit 06 후보 실험과 비교할 때 색인 조건이 몰래 바뀌어 생기는 불공정 평가를 원천 방지합니다!">assert manifest["index_version"] == f"unit03_guides_v1_sz{INDEX_CHUNK_SIZE}_ov{INDEX_CHUNK_OVERLAP}"</span>
+assert manifest["embedding_model"] == "text-embedding-3-small"
+assert manifest["chunk_size"] == INDEX_CHUNK_SIZE and manifest["chunk_overlap"] == INDEX_CHUNK_OVERLAP
+assert manifest["chunk_count"] == len(chunks) == 13
+assert manifest["source_pdfs"] == list(MANUAL_METADATA.keys())
+assert len(manifest["questions_snapshot"]) == len(raw_dataset) == 12</code></pre>
+      <p>다음 셀에서 같은 매니페스트의 문항별 스냅샷을 실제 색인의 출처·쪽수와 대조합니다.</p>
+      <p>열두 문항의 기대 근거를 실제 색인과 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 열두 문항의 기대 근거를 실제 색인과 대조 (셀 18)</span></div>
+      <pre><code># 2) 12개 평가 문항(dev 8 + holdout 4) 각각의 기대 출처·쪽수·청크 ID가 실제 색인 청크와 일치하는지 교차 단언합니다.
+snap_by_id = {row["id"]: row for row in manifest["questions_snapshot"]}
+for item in raw_dataset:
+    qid = item["id"]
+    snap = snap_by_id[qid]
+    assert snap["question"] == item["question"]
+    assert snap["should_abstain"] == item["should_abstain"]
+    expected_cids = snap["expected_chunk_ids"]
+    if item["should_abstain"]:
+        assert expected_cids == []
+    else:
+        assert len(expected_cids) &gt;= 1
+        for cid in expected_cids:
+            assert cid in chunk_index, f"누락된 chunk_id: {cid}"
+            meta = chunk_index[cid].metadata
+            assert meta["source_file"] == item["expected_source"]
+            assert meta["page_num"] in item["expected_pages"]
+
+print(f"✅ 기준선 매니페스트 무결성 검증 완료: {manifest_path.name}")
+print(f"  - index_version: {manifest['index_version']} ({manifest['chunk_count']}청크)")
+print(f"  - 검증 완료 문항 수: {len(manifest['questions_snapshot'])}문항 (dev 8 + holdout 4, abstain 3문항 포함)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ 기준선 매니페스트 무결성 검증 완료: unit03_baseline_manifest.json
+  - index_version: unit03_guides_v1_sz420_ov90 (13청크)
+  - 검증 완료 문항 수: 12문항 (dev 8 + holdout 4, abstain 3문항 포함)
+</code></pre>
+      </div>
+      <div class="output-note">버전명 끝의 sz420_ov90과 13청크를 확인하세요. 12문항에는 dev 8·holdout 4가 있고 그중 보류 문항은 3개입니다.</div>
+      <p>고유 태그로 보냉백 질문의 답변을 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 고유 태그로 보냉백 질문의 답변을 기록하기 (셀 19)</span></div>
+      <pre><code># 🎛️ MY_TRACE_QUESTION과 MY_TAG를 자유롭게 바꿔 나만의 태그가 붙은 프레시마켓 체인 실행을 테스트해 보세요!
+MY_TRACE_QUESTION = "프레시패스 P100 개정약관 v2.0에서 다회용 보냉백 자동 무료 회수가 되려면 어떤 신청 조건이 필요한가요?"
+MY_TAG = "student-lesson15"
+
+my_run_id = uuid.uuid4()
+with ls.tracing_context(enabled=True, project_name=TRACE_PROJECT, client=ls_client):
+    my_ans = rag_chain.invoke(
+        MY_TRACE_QUESTION,
+        config={"run_id": my_run_id, "run_name": "unit03_15_student_trace", "tags": ["unit-03", MY_TAG]},
+    )
+print("답변:", my_ans)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>답변: 프레시패스 P100 개정약관 v2.0에서 다회용 알루미늄 보냉백의 자동 무료 회수를 받으려면 다음 조건을 충족해야 합니다:
+
+1. 다음 주문 결제 시 [보냉백 회수 신청]을 체크해야 합니다.
+2. 잔여 보증금이 0원이어야 합니다.
+
+이 조건이 충족되면 배송 기사가 문 앞에서 보냉백을 자동으로 무료 회수합니다. 만약 미주문 상태로 30일이 경과하면 고객행복센터를 방문하여 회수 접수를 해야 합니다. 도서·산간 일부 지역은 일회용 종이 보냉박스로 자동 전환됩니다. 
+
+출처: [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽]
+</code></pre>
+      </div>
+      <div class="output-note">답변에서 회수 신청과 잔여 보증금 0원 조건을 찾고, P100 v2.0의 2쪽을 인용했는지 보세요.</div>
+      <p>방금 실행한 질문의 추적 트리를 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 방금 실행한 질문의 추적 트리를 조회 (셀 20)</span></div>
+      <pre><code>print_trace_tree(fetch_trace_tree(my_run_id, project_name=TRACE_PROJECT))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 20 stdout)</span></div>
+        <pre class="nb-output-pre"><code>unit03_15_student_trace (chain) · success
+  └─ RunnableParallel&lt;context,question&gt; (chain) · success
+    └─ RunnableSequence (chain) · success
+      └─ VectorStoreRetriever (retriever) · success
+      └─ format_docs_with_citations (chain) · success
+    └─ RunnablePassthrough (chain) · success
+  └─ ChatPromptTemplate (prompt) · success
+  └─ ChatOpenAI (llm) · success | 1518 tok
+  └─ StrOutputParser (parser) · success
+</code></pre>
+      </div>
+      <div class="output-note">루트 이름은 unit03_15_student_trace입니다. 이전 실행의 ID 대신 my_run_id로 찾은 트리에서 검색기와 모델 단계를 확인하세요.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 대화 이력을 <code>@st.cache_resource</code>에 넣지 마세요!</div>
+        <p>
+          <code>@st.cache_resource</code> 객체는 서버의 모든 접속자가 함께 바라봅니다. 사용자 대화 내역은 반드시 <strong><code>st.session_state</code></strong>에만 저장해 개인정보·대화 섞임 사고를 예방하세요.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/15_three_caches_and_first_trace.ipynb</code>를 실행해 <code>data/eval/unit03_baseline_manifest.json</code> 구조와 나만의 태그가 달린 Trace 실행을 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

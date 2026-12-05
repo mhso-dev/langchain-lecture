@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08. 통합 실습: HITLRequest 동적 승인 카드 · F5 새로고침 복원 · 풀스택 웹 콘솔 종단 검증 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-09/08-hitl-approval-card-and-end-to-end-ui.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 09 · 73일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">notebooks/unit-09/08_hitl_approval_card_and_end_to_end_ui.ipynb</span>
+      </div>
+
+      <h1>08. 통합 실습: <code>HITLRequest</code> 동적 승인 카드 · <code>F5</code> 새로고침 복원 · 풀스택 웹 콘솔 종단 검증</h1>
+      <p class="lesson-lead">
+        실전 콘솔(<code>apps/unit-09/static/index.html</code>)과 영속 백엔드(<code>care_agent_api.py</code> v2.0.0)의 전 구간을 종단 검증합니다. <mark class="hl-yellow"><code>HITLRequest</code>(<code>action_requests</code> · <code>review_configs.allowed_decisions</code>) 기반 동적 카드 렌더링 · <code>Object.freeze</code> 스냅샷 고정 · <code>F5</code> 새로고침 시 <code>GET /api/threads/&#123;id&#125;/state</code> 자동 복원 · 더블클릭 <code>409</code> 방어</mark>를 코드 한 줄까지 확인합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 하나의 승인 카드 UI로 모든 도구의 위험도 정책(<code>allowed_decisions</code>)을 자동 지원하는 법</div>
+        <p>
+          과거에는 환불용 승인 팝업, 문자 발송용 수정 팝업을 각각 따로 하드코딩하곤 했습니다. 하지만 백엔드가 <code>HumanInTheLoopMiddleware</code> 표준 <code>HITLRequest</code>를 내려주면 프론트엔드의 <code>renderInterruptCard</code> 함수 하나가 <strong><code>review_configs[0].allowed_decisions</code> 배열을 읽어 필요한 버튼과 수정 입력창을 동적으로 조립</strong>합니다!
+        </p>
+        <p>
+          또한 사용자가 실수로 <strong><code>F5</code> 새로고침</strong>을 누르더라도 초기 진입(<code>DOMContentLoaded</code>)과 스레드 변경(<code>change</code>) 시마다 <mark class="hl-yellow"><code>GET /api/threads/&#123;thread_id&#125;/state</code>(<code>AsyncPostgresSaver</code> 스냅샷 조회)</mark>를 호출해 미처리 <code>pending_interrupt</code> 카드를 즉시 복원하므로 새로고침 데드락이 원천 해소됩니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit09-fastapi-sse-postgres-arch.svg" alt="브라우저 콘솔에서 FastAPI SSE와 HITL 승인 재개를 거쳐 PostgreSQL 원장까지 이어지는 전체 실행 흐름" />
+        <figcaption class="diagram-caption">그림 9-8. 풀스택 통합 흐름 — 초기 진입·새로고침 시 GET /api/threads/{id}/state 조회로 pending_interrupt 카드를 복원하고, 표준 decisions 계약으로 원장을 확정합니다</figcaption>
+      </figure>
+
+      <h2>1. 풀스택 웹 콘솔 End-to-End 5단계 시퀀스</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>단계</th>
+              <th>브라우저(<code>static/index.html</code>) 동작</th>
+              <th>FastAPI(<code>care_agent_api.py</code> v2.0.0) &amp; PostgreSQL 동작</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>① 콘솔 진입 · 새로고침</strong></td>
+              <td><code>DOMContentLoaded</code> / 입력창 <code>change</code> → <span class="hl-green"><code>GET /api/threads/&#123;id&#125;/state</code>로 대기 카드 자동 복원</span></td>
+              <td>세션 소유권 검증 후 <code>AsyncPostgresSaver</code>에서 <code>pending_interrupt</code> 추출·반환</td>
+            </tr>
+            <tr>
+              <td><strong>② 채팅 전송</strong></td>
+              <td><code>sendChat()</code> → 버튼 잠금 후 <code>POST /api/chat/stream</code> 호출 (<code>409</code> 시 상태 재동기화)</td>
+              <td><span class="hl-blue">Pydantic 검증 → 미처리 인터럽트 <code>409</code> 방어 → 스레드 소유권 확인</span></td>
+            </tr>
+            <tr>
+              <td><strong>③ 실시간 스트리밍</strong></td>
+              <td><code>[step]</code> · <code>[tool]</code> 배지 및 <code>token</code> 조각 실시간 출력</td>
+              <td>한국어 PII 마스킹 · 메모 인젝션 정화 · <code>create_agent</code> 실행</td>
+            </tr>
+            <tr>
+              <td><strong>④ 동적 카드 고정</strong></td>
+              <td><code>interrupt</code> 수신 → <span class="hl-yellow"><code>Object.freeze</code>로 <code>activeInterrupt</code> 잠금 + <code>allowed_decisions</code> 동적 버튼 표시</span></td>
+              <td><code>HumanInTheLoopMiddleware</code> 일시 정지 (<strong>승인 전 DB 원장 변경 0건!</strong>)</td>
+            </tr>
+            <tr>
+              <td><strong>⑤ 표준 <code>/resume</code> 확정</strong></td>
+              <td>결정 버튼 클릭 → <code>POST /api/threads/&#123;id&#125;/resume</code> (<code>{"decisions": [...]}</code>)</td>
+              <td><span class="hl-green">어드바이저리 잠금(더블클릭 <code>409</code> 차단) + 도구 내부 단일 트랜잭션 확정</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. 먼저 진짜로 해 보기 — <code>uvicorn</code> + 브라우저 + Streamlit 종단 실습 (30분)</h2>
+      <p>
+        파이썬 검증 셀을 읽기 전에, 오늘 완성할 흐름을 실제 서버와 화면으로 먼저 체험합니다. 같은 서버에 <strong>브라우저(JS)</strong>와 <strong>Streamlit(파이썬)</strong> 두 화면을 붙여 승인 카드가 똑같이 동작하는지 비교하세요.
+      </p>
+      <div class="callout callout-lab">
+        <div class="callout-title">🖥️ E2E 따라 하기 — 터미널 2개 + 브라우저 탭 2개</div>
+        <ol>
+          <li><strong>서버</strong>: <code>uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --port 8000</code> (DB 없이 같은 계약) — PostgreSQL 컨테이너가 있다면 본판 <code>care_agent_api:app</code>으로 바꿔도 됩니다.</li>
+          <li><strong>브라우저</strong>: <code>http://127.0.0.1:8000/</code> → 기본 문장 그대로 [전송] → 노란 승인 카드(<code>approve</code> · <code>reject</code>만 보임) 확인</li>
+          <li><strong>F5 새로고침</strong>: 카드가 사라지지 않고 다시 그려지는지 확인 (<code>DOMContentLoaded</code> → <code>restoreThreadState()</code>)</li>
+          <li><strong>가로채기</strong>: <code>X-User-Id</code> 칸을 <code>user_bob</code>으로 바꾸고 [승인] → 빨간 <code>403</code> 배너, 카드는 그대로</li>
+          <li><strong>Streamlit</strong>: <code>uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py</code> → thread_id를 <code>th_streamlit_001</code>로 두고 같은 질문 → <strong>[✅ 환불 승인]</strong> 클릭 → <code>원장 상태: REFUNDED</code></li>
+          <li><strong>더블클릭</strong>: 브라우저 탭을 하나 더 열어 같은 스레드의 카드를 띄운 뒤 두 탭에서 거의 동시에 [승인] → 한쪽만 성공, 다른 쪽은 <code>409</code></li>
+        </ol>
+        <p>아래 3절부터는 지금 손으로 해 본 6단계를 파이썬 셀로 <strong>자동 재현·검증</strong>합니다.</p>
+      </div>
+
+      <h2>3. 정적 콘솔 서빙(<code>GET /</code>) 확인 및 <code>F5</code> 새로고침 복원 종단 검증</h2>
+      <p>
+        먼저 <code>GET /</code>로 서빙되는 실제 HTML에 12개 필수 안전 마커가 모두 들어 있는지 확인한 뒤, 4절의 파이썬 화면 도우미(<code>ConsoleUI</code> + <code>click_send</code> 등)로 ① 승인 전 DB 보호, ② <code>F5</code> 새로고침 자동 복원, ③ <code>403</code> 가로채기 시 카드 유지, ④ 동시 더블클릭 <code>[200, 409]</code> 방어 및 <code>REFUNDED</code> 커밋을 연속 실측합니다.
+      </p>
+
+      <p>환경을 읽고 08강 실습 스키마에 주문·티켓 초기 데이터를 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 통합 실습 원장 초기화 (셀 1)</span></div>
+      <pre><code># 1) 환경변수 로드 및 08강 풀스택 종단 실습용 스키마(care_u09_08) 초기화
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+
+import httpx
+from langchain_lecture import load_course_env
+from langchain_lecture.nb_helpers import load_course_app
+from langchain_lecture.post_mid_db import get_schema_conn, init_care_desk_schema
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ.pop("CARE_AGENT_MODE", None)
+SCHEMA_NAME = "care_u09_08"
+os.environ["CARE_API_SCHEMA"] = SCHEMA_NAME
+counts = init_care_desk_schema(SCHEMA_NAME, reset=True)</code></pre>
+      <p>counts에 초기 행 수를 보관했습니다. 앱을 불러온 뒤 같이 확인합니다.</p>
+
+      <p>실습 앱을 불러와 요청용 연결 도우미를 등록하고 준비 결과를 출력합니다.</p>
+      <div class="code-block-header"><span>Python · API 클라이언트와 시작 상태 (셀 2)</span></div>
+      <pre><code># 2) 실전 FastAPI 백엔드(apps/unit-09/care_agent_api.py) 불러오기 + 서버 켜기 도우미
+care_api = load_course_app("unit-09", alias="care_agent_api_u09_08", reload=True)
+
+
+@asynccontextmanager
+async def api_client():
+    async with care_api.lifespan(care_api.app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=care_api.app), base_url="http://test") as client:
+            yield client
+print(f"통합 실습 스키마({SCHEMA_NAME}) 및 FastAPI(v{care_api.app.version}) 준비 완료: {counts}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>통합 실습 스키마(care_u09_08) 및 FastAPI(v2.0.0) 준비 완료: {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2}
+</code></pre>
+      </div>
+      <div class="output-note">서버 v2.0.0, 스키마 care_u09_08, 주문 다섯 건이 이번 시나리오의 시작점입니다.</div>
+
+      <p>주문번호로 PostgreSQL 원장의 실제 상태를 가져오는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 상태 조회 함수 (셀 3)</span></div>
+      <pre><code>def order_status(order_id: str) -&gt; str:
+    with get_schema_conn(SCHEMA_NAME) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT order_status FROM orders WHERE order_id = %s;", (order_id,))
+            return cur.fetchone()["order_status"]</code></pre>
+      <p>뒤에서 이 함수로 승인 전후의 주문 상태를 읽습니다.</p>
+
+      <p>서버의 루트 경로에서 콘솔 페이지를 받아 본문을 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 콘솔 페이지 응답 확인 (셀 4)</span></div>
+      <pre><code># 1) GET / 루트 경로로 서빙되는 실제 정적 콘솔 HTML 원문 수신
+async with api_client() as client:
+    page_resp = await client.get("/")
+
+served_html = page_resp.text
+print(f"GET / 상태={page_resp.status_code} | Content-Type={page_resp.headers['content-type']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>GET / 상태=200 | Content-Type=text/html; charset=utf-8
+</code></pre>
+      </div>
+      <div class="output-note">응답이 200이고 형식이 text/html입니다. 본문 안에 필요한 요소가 있는지는 다음 셀에서 따로 검사합니다.</div>
+
+      <p>받은 페이지에서 카드·버튼·복원·종료 코드에 해당하는 문자열을 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 승인 카드와 복원 마커 검사 (셀 5)</span></div>
+      <pre><code># 2) 표준 HITLRequest 렌더링·불변 스냅샷·F5 상태 복원·스트림 정리에 필수적인 12개 마커 전수 검사
+required_markers = [
+    'id="stream-output"',
+    'id="error-banner"',
+    'id="approval-card"',
+    'id="hitl-tool-name"',
+    'id="hitl-decision-controls"',
+    "Object.freeze({",
+    "activeInterrupt.thread_id",
+    "renderInterruptCard",
+    "submitResumeDecisions",
+    <span class="code-hl" data-tip="초기 로드(`DOMContentLoaded`)와 스레드·사용자 입력창 변경 시 `GET /api/threads/{id}/state`를 호출해 미처리 `pending_interrupt`를 복원하는 `restoreThreadState` 배선이 있는지 점검합니다. 이 복원 함수가 있어야 `F5` 새로고침 후에도 승인 버튼이 유지됩니다.">"restoreThreadState",</span>
+    "reader.cancel()",
+    "DOMContentLoaded",
+]
+missing = [m for m in required_markers if m not in served_html]
+assert page_resp.status_code == 200 and not missing
+print(f"필수 UI/HITLRequest/복원 마커 {len(required_markers)}/{len(required_markers)}개 확인 완료 (누락={len(missing)}개)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>필수 UI/HITLRequest/복원 마커 12/12개 확인 완료 (누락=0개)
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>GET /</code>가 <code>static/index.html</code>을 돌려주고, 승인 카드 슬롯·<code>Object.freeze</code>·<code>restoreThreadState</code>·<code>reader.cancel()</code> 등 12개 안전 마커가 모두 들어 있습니다.
+      </div>
+
+      <h2>4. <code>static/index.html</code> ↔ 파이썬 화면 도우미 1:1 대응표</h2>
+      <p>
+        화면 상태를 담는 ConsoleUI와 카드·요청 처리 함수를 정의합니다. click_send는 프레임 하나의 표시를 apply_frame에 맡깁니다.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>파이썬 (이 노트북)</th><th><code>static/index.html</code> JS 함수</th><th>하는 일</th></tr></thead>
+          <tbody>
+            <tr><td><code>ConsoleUI</code> 필드</td><td><code>#stream-output</code> · <code>#error-banner</code> · <code>#approval-card</code> · <code>activeInterrupt</code></td><td>화면 칸 하나 = 필드 하나</td></tr>
+            <tr><td><code>hide_card(ui)</code></td><td><code>hideInterruptCard()</code> (L96)</td><td>승인 카드 숨기고 스냅샷 비우기</td></tr>
+            <tr><td><code>render_card(ui, …)</code></td><td><code>renderInterruptCard()</code> (L102, <code>Object.freeze</code> L114)</td><td><code>allowed_decisions</code>대로 버튼 그리기</td></tr>
+            <tr><td><code>click_send(ui, client, …)</code></td><td><code>sendChat()</code> (L205)</td><td><code>POST /api/chat/stream</code> + SSE 파싱 (07강의 18줄 루프)</td></tr>
+            <tr><td><code>submit_decisions(ui, client, …)</code></td><td><code>submitResumeDecisions()</code> (L274, 스냅샷 스레드 L283)</td><td><code>POST /api/threads/{id}/resume</code>, 실패 시 카드 유지</td></tr>
+            <tr><td><code>restore_thread_state(ui, client, …)</code></td><td><code>restoreThreadState()</code> (L316)</td><td>F5·스레드 전환 시 <code>GET /state</code>로 카드 복원</td></tr>
+            <tr><td>(Streamlit 앱) <code>send_decision()</code></td><td><code>submitResumeDecisions()</code></td><td>같은 <code>/resume</code> 계약을 버튼 콜백에서 호출</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>스트림 본문, 오류 배너, 승인 카드와 스냅샷을 담을 데이터 클래스를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 콘솔의 초기 상태 정의 (셀 6)</span></div>
+      <pre><code>@dataclass
+class ConsoleUI:
+    """브라우저 화면(static/index.html)의 '상태'만 담는 그릇 — DOM 칸 하나 = 필드 하나."""
+    stream_output: str = "스트리밍 대기 중..."  # #stream-output
+    error_banner: str = ""  # #error-banner
+    card_open: bool = False  # #approval-card 가 보이는지
+    tool_name: str = ""  # #hitl-tool-name
+    allowed_decisions: list = field(default_factory=list)  # #hitl-decision-controls 에 그릴 버튼들
+    active_interrupt: dict | None = None  # JS의 activeInterrupt (Object.freeze 스냅샷)</code></pre>
+      <p>새 ConsoleUI 객체를 만들면 카드가 닫힌 상태에서 시작합니다.</p>
+
+      <p>검토 요청에서 허용 결정을 읽어 버튼을 만들고 카드 상태를 정리하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 카드 열기와 닫기 (셀 7)</span></div>
+      <pre><code>def hide_card(ui: ConsoleUI) -&gt; None:  # ↔ JS hideInterruptCard()
+    ui.active_interrupt, ui.tool_name, ui.allowed_decisions, ui.card_open = None, "", [], False
+
+
+def render_card(ui: ConsoleUI, thread_id: str, interrupt_id: str, hitl_request: dict) -&gt; None:  # ↔ renderInterruptCard()
+    action = hitl_request["action_requests"][0]
+    review = (hitl_request.get("review_configs") or [{"allowed_decisions": ["approve", "reject"]}])[0]
+    ui.active_interrupt = {"thread_id": thread_id, "interrupt_id": interrupt_id, "hitl_request": hitl_request}
+    ui.tool_name, ui.allowed_decisions, ui.card_open = action["name"], list(review["allowed_decisions"]), True</code></pre>
+      <p>이후 스트림의 interrupt 이벤트가 render_card를 호출합니다.</p>
+
+      <p>완성된 프레임 하나를 읽어 종류별로 본문·배너·승인 카드를 갱신하는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · SSE 프레임을 화면에 반영 (셀 8)</span></div>
+      <pre><code>def apply_frame(ui: ConsoleUI, thread_id: str, frame: str) -&gt; None:
+    if not frame.startswith("data: "):
+        return
+    evt = json.loads(frame[6:])
+    if evt["type"] in ("step", "tool"):
+        ui.stream_output += f"[{evt['type']}] {json.dumps(evt, ensure_ascii=False)}\n"
+    elif evt["type"] == "token":
+        ui.stream_output += evt["text"]
+    elif evt["type"] == "interrupt":
+        ui.stream_output += f"\n[interrupt] {evt['interrupt_id']}\n"
+        render_card(ui, evt.get("thread_id") or thread_id, evt["interrupt_id"], evt["hitl_request"])
+    elif evt["type"] == "error":
+        ui.error_banner = evt["detail"]</code></pre>
+      <p>다음 셀에서 네트워크 버퍼를 분리한 뒤 이 함수로 완성 프레임만 전달합니다.</p>
+
+      <p>요청 오류를 처리하고 수신 텍스트를 빈 줄에서 나누어 프레임 처리 함수에 전달합니다.</p>
+      <div class="code-block-header"><span>Python · 채팅 요청과 스트림 버퍼 처리 (셀 9)</span></div>
+      <pre><code>async def click_send(ui: ConsoleUI, client, *, user_id: str, thread_id: str, message: str, order_id=None) -&gt; None:
+    """↔ JS sendChat(): POST /api/chat/stream → SSE 프레임을 화면 상태에 반영."""
+    ui.error_banner = ""
+    body = {"thread_id": thread_id, "message": message, "order_id": order_id}
+    async with client.stream("POST", "/api/chat/stream", headers={"X-User-Id": user_id}, json=body) as resp:
+        if resp.status_code &gt;= 400:  # JS: if (!resp.ok)
+            ui.error_banner = f"요청 거부 ({resp.status_code}): {json.loads(await resp.aread())['detail']}"
+            if resp.status_code == 409:
+                await restore_thread_state(ui, client, user_id=user_id, thread_id=thread_id)
+            return
+        hide_card(ui)
+        ui.stream_output, buffer = "", ""
+        async for text in resp.aiter_text():  # JS: reader.read() + TextDecoder({ stream: true })
+            buffer += text
+            *frames, buffer = buffer.split("\n\n")  # JS: parts = buffer.split("\n\n"); buffer = parts.pop()
+            for frame in frames:
+                apply_frame(ui, thread_id, frame)</code></pre>
+      <p>click_send는 프레임 경계를 넘은 나머지 문자열을 buffer에 보관합니다.</p>
+
+      <p>카드에 저장된 스레드 ID로 승인 결정을 보내고 응답에 따라 카드를 갱신합니다.</p>
+      <div class="code-block-header"><span>Python · 카드의 스레드로 결정 제출 (셀 10)</span></div>
+      <pre><code>async def submit_decisions(ui: ConsoleUI, client, *, user_id: str, decisions: list[dict]) -&gt; dict:
+    """↔ JS submitResumeDecisions(): 카드에 고정된 thread_id로만 /resume 을 보냅니다."""
+    target_tid = ui.active_interrupt["thread_id"]  # 입력칸이 아니라 '카드 스냅샷'의 스레드 (Object.freeze 효과)
+    ui.error_banner = ""
+    resp = await client.post(f"/api/threads/{target_tid}/resume", headers={"X-User-Id": user_id},
+                             json={"decisions": decisions})
+    data = resp.json()
+    if resp.status_code &gt;= 400:
+        prefix = "동시성/중복 충돌 (409 Conflict)" if resp.status_code == 409 else f"재개 실패 ({resp.status_code})"
+        ui.error_banner = f"{prefix}: {data.get('detail')}"
+        if resp.status_code == 409:
+            await restore_thread_state(ui, client, user_id=user_id, thread_id=target_tid)
+        return data  # 403·409 실패 시 카드는 닫지 않습니다(다시 결정할 수 있게)
+    hide_card(ui)
+    ui.stream_output += (f"\n[HITL 재개 완료: {data['decision']}]\n{data.get('response_text', '')}\n"
+                         f"[원장 상태] order_id={data.get('order_id')}, order_status={data.get('order_status')}\n")
+    return data</code></pre>
+      <p>403이 돌아오면 배너를 남기고, 409에서는 서버 상태를 다시 읽도록 정의했습니다.</p>
+
+      <p>새로고침 또는 스레드 변경 시 서버의 대기 요청을 읽어 카드를 그리는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 서버 상태로 승인 카드 복원 (셀 11)</span></div>
+      <pre><code>async def restore_thread_state(ui: ConsoleUI, client, *, user_id: str, thread_id: str) -&gt; bool:
+    """↔ JS restoreThreadState(): F5·스레드 전환 시 GET /state 로 승인 카드를 되살립니다."""
+    resp = await client.get(f"/api/threads/{thread_id}/state", headers={"X-User-Id": user_id})
+    if resp.status_code &gt;= 400:
+        if resp.status_code == 404:
+            hide_card(ui)
+        return False
+    data = resp.json()
+    pending = data.get("pending_interrupt")
+    if data.get("status") == "interrupted" and pending:
+        render_card(ui, data.get("thread_id") or thread_id, pending["interrupt_id"], pending["hitl_request"])
+        return True
+    hide_card(ui)
+    return False</code></pre>
+      <p>다음 셀부터 화면을 직접 만들고 환불 요청을 보냅니다.</p>
+
+      <h2>5. End-to-End 시나리오 ① — 승인 전 원장 보호 · <code>F5</code> 복원 · <code>403</code> 카드 유지 · 더블클릭 <code>409</code></h2>
+      <p>2절에서 손으로 해 본 1~4·6단계를 위의 화면 도우미로 자동 재현합니다. 셀 하나에 장면 하나씩입니다.</p>
+
+      <p>환불 요청을 보내고 카드와 원장의 주문 상태를 결정 제출 전에 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 전송 직후 승인 전 상태 (셀 12)</span></div>
+      <pre><code>ui = ConsoleUI()
+async with api_client() as client:
+    # 1) [전송 클릭] 자연어 환불 요청 → SSE 수신 → 승인 카드 오픈
+    await click_send(ui, client, user_id="user_alice", thread_id="th_alice_001", order_id="ORD-2026-1001",
+                     message="ORD-2026-1001 유기농 드립커피 선물세트 미개봉 반품 가능 여부 확인 후 환불 진행해 주세요")
+    orig_intr_id = ui.active_interrupt["interrupt_id"]
+    status_before_click = order_status("ORD-2026-1001")
+assert status_before_click == "DELIVERED"
+print("=== [1] 전송 직후 화면 ===")
+print(f"  승인 카드 표시 : {ui.card_open} | 도구={ui.tool_name} | 허용 결정={ui.allowed_decisions}")
+print(f"  클릭 전 DB 상태: {status_before_click} (사람 승인 전 원장 변경 0건!)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [1] 전송 직후 화면 ===
+  승인 카드 표시 : True | 도구=execute_refund_ticket | 허용 결정=['approve', 'reject']
+  클릭 전 DB 상태: DELIVERED (사람 승인 전 원장 변경 0건!)
+</code></pre>
+      </div>
+      <div class="output-note">카드가 열리고 버튼은 approve·reject입니다. 주문은 아직 DELIVERED입니다.</div>
+
+      <p>빈 화면 상태를 만들고 서버에서 같은 대기 요청을 다시 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 새 화면에 승인 카드 복원 (셀 13)</span></div>
+      <pre><code>async with api_client() as client:
+    # 2) [F5 새로고침] 화면 상태를 통째로 새로 만들고(ConsoleUI()) GET /state 로 복원
+    reloaded_ui = ConsoleUI()
+    restored_ok = await restore_thread_state(reloaded_ui, client, user_id="user_alice", thread_id="th_alice_001")
+assert restored_ok and reloaded_ui.active_interrupt["interrupt_id"] == orig_intr_id
+print(f"=== [2] F5 새로고침 → 같은 interrupt_id 카드 복원: {restored_ok} ===")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== [2] F5 새로고침 → 같은 interrupt_id 카드 복원: True ===
+</code></pre>
+      </div>
+      <div class="output-note">True가 나오려면 복원에 성공하고 앞에서 저장한 interrupt_id와도 일치해야 합니다.</div>
+
+      <p>소유권 검사로 거부된 결정이 원래 카드에 어떤 영향을 주는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 권한 오류 뒤 카드 보존 (셀 14)</span></div>
+      <pre><code># 3) [403 가로채기 방어] user_bob이 승인 버튼을 눌러도 → 배너만 뜨고 카드는 그대로
+async with api_client() as client:
+    await submit_decisions(reloaded_ui, client, user_id="user_bob", decisions=[{"type": "approve"}])
+card_kept_on_403, banner_on_403 = reloaded_ui.card_open, reloaded_ui.error_banner
+
+assert card_kept_on_403 is True
+print(f"403 후 카드 유지={card_kept_on_403} | 배너='{banner_on_403}'")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>403 후 카드 유지=True | 배너='재개 실패 (403): 권한 거부: user_bob 사용자는 타인 소유의 스레드(th_alice_001)에 접근할 수 없습니다.'
+</code></pre>
+      </div>
+      <div class="output-note">403 배너가 나타나도 카드 유지 값은 True입니다. 소유자는 계속 결정을 제출할 수 있습니다.</div>
+
+      <p>주문번호와 티켓 종류를 조건으로 모든 환불 티켓을 세어 비교 기준을 남깁니다.</p>
+      <div class="code-block-header"><span>Python · 승인 전 환불 티켓 수 (셀 15)</span></div>
+      <pre><code># 4) [승인 버튼 더블클릭] 정당 소유자 user_alice가 동시에 2번 → [200, 409]
+def refund_count(order_id):
+    with get_schema_conn(SCHEMA_NAME) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) AS total FROM service_tickets WHERE order_id = %s AND ticket_type = 'REFUND'",
+            (order_id,),
+        )
+        return cur.fetchone()["total"]
+order_id = "ORD-2026-1001"
+before = refund_count(order_id)
+print(f"{order_id} 승인 전 REFUND 티켓: {before}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>ORD-2026-1001 승인 전 REFUND 티켓: 0건
+</code></pre>
+      </div>
+      <div class="output-note">이 주문의 REFUND 티켓은 0건입니다. 전체 서비스 티켓 수와 구분하세요.</div>
+
+      <p>같은 카드에 승인 요청 두 개를 같이 보내고 응답 코드와 복원 후 카드 상태를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 동시에 보낸 승인 두 건의 응답 (셀 16)</span></div>
+      <pre><code>alice = {"X-User-Id": "user_alice"}
+async with api_client() as client:
+    raw_double = await asyncio.gather(*[
+        client.post("/api/threads/th_alice_001/resume", headers=alice, json={"decisions": [{"type": "approve"}]})
+        for _ in range(2)
+    ])
+    await restore_thread_state(reloaded_ui, client, user_id="user_alice", thread_id="th_alice_001")
+double_codes = sorted(r.status_code for r in raw_double)
+assert double_codes == [200, 409]
+ok_resume = next(r.json() for r in raw_double if r.status_code == 200)
+print(f"동시 요청 코드 : {double_codes} | 승인 후 카드 닫힘={not reloaded_ui.card_open}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>동시 요청 코드 : [200, 409] | 승인 후 카드 닫힘=True
+</code></pre>
+      </div>
+      <div class="output-note">정렬한 결과는 [200, 409]입니다. 하나만 성공했고 승인 후 카드는 닫혔습니다.</div>
+
+      <p>성공 응답의 티켓 ID로 행을 읽고 승인 전후의 모든 환불 티켓 건수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · DB에서 실제 티켓 한 건 확인 (셀 17)</span></div>
+      <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT ticket_id, order_id, ticket_type, requested_krw, ticket_status FROM service_tickets WHERE ticket_id = %s;",
+                    (ok_resume["ticket_id"],))
+        saved_ticket = dict(cur.fetchone())
+
+status_after_click = order_status(order_id)
+after = refund_count(order_id)
+<span class="code-hl" data-tip="두 번의 COUNT(*)는 이 주문에 속한 모든 REFUND 행을 셉니다. 성공 응답의 티켓 ID 조회는 해당 행의 주문·유형·승인 상태를 따로 확인합니다.">assert (before, after) == (0, 1)</span>
+assert saved_ticket["ticket_id"] == ok_resume["ticket_id"] and saved_ticket["order_id"] == order_id
+assert saved_ticket["ticket_type"] == "REFUND" and status_after_click == "REFUNDED"
+assert reloaded_ui.card_open is False and saved_ticket["ticket_status"] == "APPROVED"
+print(f"클릭 후 DB 상태: {status_after_click} | 생성 티켓={saved_ticket}")
+print(f"{order_id} REFUND 티켓 전체: {before}건 -&gt; {after}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>클릭 후 DB 상태: REFUNDED | 생성 티켓={'ticket_id': 3, 'order_id': 'ORD-2026-1001', 'ticket_type': 'REFUND', 'requested_krw': 68000, 'ticket_status': 'APPROVED'}
+ORD-2026-1001 REFUND 티켓 전체: 0건 -&gt; 1건
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> F5 후에도 같은 카드가 복원되었고, 남의 클릭(<code>403</code>)은 배너만 띄운 채 카드를 지켰으며, 더블클릭한 두 요청 중 하나가 성공하고 하나가 충돌했습니다(<code>[200, 409]</code>). DB에서 같은 주문의 <code>REFUND</code> 티켓 전체를 세면 승인 전 0건, 승인 후 1건입니다. 성공 응답의 ID로 찾은 티켓은 <code>APPROVED</code>, 주문은 <code>REFUNDED</code>이고 카드는 닫혔습니다.
+      </div>
+
+      <h2>6. <code>static/index.html</code> 핵심 코드 발췌 및 동적 <code>edit</code> · <code>409</code> 보존 · <code>Reject</code> 검증</h2>
+      <p>
+        실제 브라우저에서 동작하는 <code>apps/unit-09/static/index.html</code>의 핵심 바인딩 코드는 아래와 같이 <code>Object.freeze</code> 불변 스냅샷과 <code>restoreThreadState</code> 초기 동기화로 구성되어 있습니다.
+      </p>
+
+      <div class="code-block-header" data-code-role="supplement" data-source-file="apps/unit-09/static/index.html" data-source-kind="app-excerpt"><span>JavaScript · apps/unit-09/static/index.html 발췌 ① — Object.freeze 불변 고정 및 textContent 안전 렌더링</span></div>
+      <pre data-code-role="supplement" data-source-file="apps/unit-09/static/index.html" data-source-kind="app-excerpt"><code>      <span class="code-hl" data-tip="`Object.freeze({...})`로 현재 스레드 ID·`interrupt_id`·표준 `HITLRequest` 페이로드를 **읽기 전용 불변(Immutable) 객체**로 얼려 둡니다. 승인 카드가 열린 뒤 사용자가 상단 `#thread-id` 입력창을 바꾸더라도 `/resume` 요청은 원래 인터럽트가 발생한 스레드로만 정확히 전송됩니다.">activeInterrupt = Object.freeze({</span>
+        thread_id: threadId,
+        interrupt_id: interruptId || "",
+        hitl_request: hitlRequest
+      });
+
+      <span class="code-hl" data-tip="LLM이나 비신뢰 주문 메모가 포함된 도구 인자·설명을 DOM에 표시할 때 `innerHTML` 대신 `.textContent`만 사용해 Stored/Reflected XSS 실행을 원천 차단합니다.">toolNameEl.textContent = action.name || "";</span>
+      toolArgsEl.textContent = JSON.stringify(action.args || {}, null, 2);
+      toolDescEl.textContent = action.description || "";
+      allowedBadgeEl.textContent = `허용 결정: ${allowed.join(", ")}`;</code></pre>
+
+      <div class="code-block-header" data-code-role="supplement" data-source-file="apps/unit-09/static/index.html" data-source-kind="app-excerpt"><span>JavaScript · apps/unit-09/static/index.html 발췌 ② — F5 초기 로드 및 스레드 변경 시 상태 복원 리스너</span></div>
+      <pre data-code-role="supplement" data-source-file="apps/unit-09/static/index.html" data-source-kind="app-excerpt"><code>    sendBtn.addEventListener("click", sendChat);
+    <span class="code-hl" data-tip="`DOMContentLoaded` 초기 로드뿐 아니라 `#thread-id`·`#user-id` 변경 시마다 `restoreThreadState`를 실행해 `GET /api/threads/{id}/state`와 화면을 즉시 동기화합니다. 상담원이 여러 고객 스레드를 오가거나 `F5`를 눌러도 대기 중인 승인 카드를 절대 놓치지 않습니다.">threadInput.addEventListener("change", restoreThreadState);</span>
+    userInput.addEventListener("change", restoreThreadState);
+    document.addEventListener("DOMContentLoaded", restoreThreadState);</code></pre>
+
+      <h3>6-1. 🔒 <code>Object.freeze</code> 스레드 전환 안전 점검 — 왜 입력칸이 아니라 카드 스냅샷으로 보낼까?</h3>
+      <p>
+        상담원이 승인 카드를 띄운 채 <code>#thread-id</code> 입력칸을 다른 고객 스레드로 바꿨다고 해 봅시다. [승인] 버튼이 <strong>지금 입력칸 값</strong>을 읽으면 엉뚱한 고객의 승인 대기에 <code>/resume</code>이 날아갑니다.
+        그래서 <code>index.html</code>은 카드를 그리는 순간의 스레드를 <code>Object.freeze</code>로 얼려 두고(L114), 제출할 때 그 값만 씁니다(L283).
+      </p>
+
+      <p>카드가 열린 뒤 입력칸을 바꾸고 입력값과 스냅샷으로 만든 두 URL을 나란히 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 대상 스레드 비교 (셀 18)</span></div>
+      <pre><code>from types import MappingProxyType
+
+# 🔒 Object.freeze가 막는 버그: 카드를 연 뒤 상담원이 thread 입력칸을 다른 스레드로 바꿔도
+#    /resume 은 '카드를 열 때의 스레드'로 가야 합니다.
+card_snapshot = MappingProxyType({"thread_id": "th_alice_001", "interrupt_id": "intr-A"})  # 파이썬판 Object.freeze
+thread_input_value = "th_alice_002"  # 카드를 연 뒤 입력칸을 바꾼 상황
+
+print(f"❌ 입력칸 값으로 보내면 → POST /api/threads/{thread_input_value}/resume  (엉뚱한 스레드 승인!)")
+print(f"✅ 카드 스냅샷으로 보내면 → POST /api/threads/{card_snapshot['thread_id']}/resume")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>❌ 입력칸 값으로 보내면 → POST /api/threads/th_alice_002/resume  (엉뚱한 스레드 승인!)
+✅ 카드 스냅샷으로 보내면 → POST /api/threads/th_alice_001/resume
+</code></pre>
+      </div>
+      <div class="output-note">입력칸은 002이지만 승인 카드의 스레드는 001입니다. 두 URL의 끝부분을 대조하세요.</div>
+
+      <p>스냅샷의 스레드 ID를 수정하려 할 때 발생하는 예외를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 카드 스냅샷의 읽기 전용 성질 (셀 19)</span></div>
+      <pre><code>try:
+    card_snapshot["thread_id"] = "th_hacked"  # 스냅샷은 읽기 전용이라 중간에 바꿀 수 없습니다
+except TypeError as err:
+    print("스냅샷 수정 시도 →", type(err).__name__, "(얼려 둔 값이라 바뀌지 않음)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>스냅샷 수정 시도 → TypeError (얼려 둔 값이라 바뀌지 않음)
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 입력칸 값을 쓰면 <code>th_alice_002</code>로, 스냅샷을 쓰면 카드가 원래 가리키던 <code>th_alice_001</code>로 요청이 갑니다. 파이썬의 <code>MappingProxyType</code>도 JS <code>Object.freeze</code>처럼 수정 시도를 <code>TypeError</code>로 막습니다.
+      </div>
+
+      <p>정적 콘솔에서 스냅샷 고정, 버튼 결정 목록, 자동 복원 이벤트 연결을 찾습니다.</p>
+      <div class="code-block-header"><span>Python · 콘솔의 세 가지 안전 계약 (셀 20)</span></div>
+      <pre><code># 1) 실제 index.html 소스의 핵심 안전 계약 3종 정적 검증
+index_js = (ROOT / "apps" / "unit-09" / "static" / "index.html").read_text(encoding="utf-8")
+js_contracts = {
+    "freeze_interrupt": "activeInterrupt = Object.freeze({" in index_js,
+    "dynamic_allowed_decisions": 'allowed.includes("edit")' in index_js and 'allowed.includes("reject")' in index_js,
+    "auto_restore_listeners": ('addEventListener("DOMContentLoaded", restoreThreadState)' in index_js
+                               and 'addEventListener("change", restoreThreadState)' in index_js),
+}
+assert all(js_contracts.values()), js_contracts
+print(f"[index 페이지 안전 계약] {js_contracts}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[index 페이지 안전 계약] {'freeze_interrupt': True, 'dynamic_allowed_decisions': True, 'auto_restore_listeners': True}
+</code></pre>
+      </div>
+      <div class="output-note">세 키가 모두 True여야 검사가 통과합니다. 이 값들은 파일에서 확인한 정적 조건입니다.</div>
+
+      <p>안내 도구의 허용 버튼을 읽고 수정 문구로 결정을 제출합니다.</p>
+      <div class="code-block-header"><span>Python · 안내 문구 수정 후 승인 (셀 21)</span></div>
+      <pre><code># 2) 중간 위험 도구(send_customer_notice) → approve/edit/reject 3종 버튼 + edit 로 문구 수정 발송
+ui_flow = ConsoleUI()
+draft = "[프레시마켓 고객행복센터 안내] 냉동 밀키트 상온 방치 해동 건 유상 회수(6,000원) 접수 안내문입니다."
+async with api_client() as client:
+    await click_send(ui_flow, client, user_id="user_alice", thread_id="th_alice_notice_ui",
+                     message="ORD-2026-1002 상온 방치 해동 유상 회수 안내 메시지 발송해 주세요.")
+    notice_allowed = list(ui_flow.allowed_decisions)
+    edited = {"name": "send_customer_notice", "args": {"order_id": "ORD-2026-1002", "message_draft": draft}}
+    edit_res = await submit_decisions(ui_flow, client, user_id="user_alice",
+                                      decisions=[{"type": "edit", "edited_action": edited}])
+
+assert notice_allowed == ["approve", "edit", "reject"] and edit_res["decision"] == "edit"
+print(f"[동적 edit 결정 완주] 허용={notice_allowed} -&gt; 결과={edit_res['decision']} ({edit_res['response_text']})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[동적 edit 결정 완주] 허용=['approve', 'edit', 'reject'] -&gt; 결과=edit (검토자 수정(edit) 문구가 반영되어 주문 ORD-2026-1002 고객 안내 메시지 발송이 완료되었습니다: "[프레시마켓 고객행복센터 안내] 냉동 밀키트 상온 방치 해동 건 유상 회수(6,000원) 접수 안내문입니다.")
+</code></pre>
+      </div>
+      <div class="output-note">edit가 허용 목록에 들어 있고 최종 결과가 edit입니다. 응답에 반영된 안내문도 읽어 보세요.</div>
+
+      <p>환불 카드를 연 뒤 같은 스레드에 새 채팅을 보내고 기존 카드 ID를 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 대기 중 추가 요청과 카드 보존 (셀 22)</span></div>
+      <pre><code># 3) user_chloe 환불 요청 → 승인 전 추가 채팅(409) 시 카드 보존 → 빈 스레드(404) 전환 시 숨김 → 재복원 후 reject
+async with api_client() as client:
+    chloe = dict(client=client, user_id="user_chloe")
+    await click_send(ui_flow, **chloe, thread_id="th_chloe_web_01", message="ORD-2026-1004 올리브오일 선물세트 미개봉 건 환불 진행해 주세요.")
+    chloe_intr_id = ui_flow.active_interrupt["interrupt_id"]
+    await click_send(ui_flow, **chloe, thread_id="th_chloe_web_01", message="승인 전에 다른 질문 먼저 할게요.")
+    kept_on_409 = ui_flow.card_open and ui_flow.active_interrupt["interrupt_id"] == chloe_intr_id
+print(f"409 배너 표시={'409' in ui_flow.error_banner} | 기존 카드 보존={kept_on_409}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 22 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>409 배너 표시=True | 기존 카드 보존=True
+</code></pre>
+      </div>
+      <div class="output-note">409 배너와 카드 보존 True가 함께 나옵니다. 카드가 열려 있고 원래 인터럽트 ID도 유지됐습니다.</div>
+
+      <p>대기가 없는 스레드로 옮겼다가 원래 스레드의 대기를 다시 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 빈 스레드로 전환한 뒤 복원 (셀 23)</span></div>
+      <pre><code>async with api_client() as client:
+    chloe = dict(client=client, user_id="user_chloe")
+    await restore_thread_state(ui_flow, **chloe, thread_id="th_empty_404")
+    hidden_on_404 = not ui_flow.card_open
+    restored_again = await restore_thread_state(ui_flow, **chloe, thread_id="th_chloe_web_01")
+print(f"빈 스레드 카드 숨김={hidden_on_404} | 원래 카드 재복원={restored_again}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 23 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>빈 스레드 카드 숨김=True | 원래 카드 재복원=True
+</code></pre>
+      </div>
+      <div class="output-note">빈 스레드에서 카드 숨김이 True이고 원래 스레드로 돌아오면 재복원도 True입니다.</div>
+
+      <p>복원한 카드에서 반려를 선택한 뒤 UI 관찰값과 실제 주문 상태를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 반려 후 주문 상태 검산 (셀 24)</span></div>
+      <pre><code>async with api_client() as client:
+    chloe = dict(client=client, user_id="user_chloe")
+    rej_res = await submit_decisions(ui_flow, **chloe, decisions=[{"type": "reject", "message": "단순 문의로 전환 요청"}])
+chloe_status = order_status("ORD-2026-1004")
+assert kept_on_409 and hidden_on_404 and restored_again
+assert rej_res["decision"] == "reject" and chloe_status == "DELIVERED"
+print(f"[409 보존·전환·Reject] 409 카드 보존={kept_on_409} | 404 숨김={hidden_on_404} | 재복원={restored_again} | 거절 후 상태={chloe_status}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 24 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[409 보존·전환·Reject] 409 카드 보존=True | 404 숨김=True | 재복원=True | 거절 후 상태=DELIVERED
+</code></pre>
+      </div>
+      
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 같은 카드 컴포넌트가 <code>allowed_decisions</code>만 보고 <code>edit</code> 버튼을 켜거나 껐고, 승인 대기 중 추가 채팅(<code>409</code>)에도 카드를 잃지 않았으며, 빈 스레드로 전환하면 숨겼다가 돌아오면 복원했습니다.
+      </div>
+
+      <p>실험 사용자와 메시지를 정해 요청하고 서버가 제시한 도구와 버튼을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 학생 실험의 승인 카드 (셀 25)</span></div>
+      <pre><code># === 학생 실험 파라미터 ===
+SIM_USER = "user_bob"
+SIM_THREAD = "th_bob_001"
+SIM_MESSAGE = "ORD-2026-1003 미개봉 보냉 텀블러 세트(B200) 반품 환불 진행해 주세요."
+SIM_DECISION_TYPE = "reject"  # "approve" 또는 "reject"
+
+# [실습 미션] 사용자·메시지·승인 결정을 바꿔 콘솔 화면 상태가 어떻게 바뀌는지 확인해 보세요.
+sim_ui = ConsoleUI()
+async with api_client() as client:
+    await click_send(sim_ui, client, user_id=SIM_USER, thread_id=SIM_THREAD, message=SIM_MESSAGE)
+    if sim_ui.card_open:
+        print(f"승인 카드 오픈: 도구={sim_ui.tool_name} | 허용 결정={sim_ui.allowed_decisions}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 25 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>승인 카드 오픈: 도구=execute_refund_ticket | 허용 결정=['approve', 'reject']
+</code></pre>
+      </div>
+      <div class="output-note">기본 환불 요청에는 approve와 reject만 보입니다. 다른 메시지로 카드가 열리지 않으면 이 출력은 생략됩니다.</div>
+
+      <p>카드가 열린 경우 선택한 결정을 제출하고 배너와 최종 화면 기록을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 직접 선택한 결정의 화면 결과 (셀 26)</span></div>
+      <pre><code>if sim_ui.card_open:
+    async with api_client() as client:
+        dec = {"type": "approve"} if SIM_DECISION_TYPE == "approve" else {"type": "reject", "message": "고객 요청으로 환불 보류"}
+        await submit_decisions(sim_ui, client, user_id=SIM_USER, decisions=[dec])
+print("에러 배너:", sim_ui.error_banner or "(없음)")
+print("최종 콘솔 화면:\n" + sim_ui.stream_output.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 26 · stdout)</span></div>
+        <pre class="nb-output-pre"><code>에러 배너: (없음)
+최종 콘솔 화면:
+[step] {"type": "step", "node": "session_guard", "detail": "user_bob 소유 스레드 검증 통과"}
+[step] {"type": "step", "node": "model", "detail": "model 실행"}
+[step] {"type": "step", "node": "HumanInTheLoopMiddleware.after_model", "detail": "HumanInTheLoopMiddleware.after_model 실행"}
+[tool] {"type": "tool", "tool": "get_order_detail", "order_id": "ORD-2026-1003", "injection_blocked": true}
+[step] {"type": "step", "node": "model", "detail": "model 실행"}
+[step] {"type": "step", "node": "HumanInTheLoopMiddleware.after_model", "detail": "HumanInTheLoopMiddleware.after_model 실행"}
+[tool] {"type": "tool", "tool": "search_care_manual", "order_id": null, "injection_blocked": false}
+[step] {"type": "step", "node": "model", "detail": "model 실행"}
+
+[interrupt] 8ba71ddca4f62501815f8ce1836898a6
+
+[HITL 재개 완료: reject]
+담당자 검토 결과 환불 실행이 반려되었습니다(사유: 고객 요청으로 환불 보류). 주문 ORD-2026-1003 원장은 변경 없이 기존 배송 완료(DELIVERED) 상태로 유지되며, 요청하신 내용에 따라 일반 상담·교환 안내로 도와드리겠습니다.
+[원장 상태] order_id=ORD-2026-1003, order_status=DELIVERED
+</code></pre>
+      </div>
+      <div class="output-note">기본 reject에서는 오류 배너가 비어 있고 마지막 원장 상태가 DELIVERED입니다. 화면 끝의 재개 결과를 확인하세요.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>백엔드에만 <code>AsyncPostgresSaver</code>를 붙이고 프론트엔드 초기 로드(<code>DOMContentLoaded</code>) 조회를 빼먹기</strong>: <span class="hl-red">브라우저 새로고침 한 번에 승인 카드가 사라져 사용자가 <code>409</code> 에러에 갇힙니다!</span> 항상 <code>GET /api/threads/&#123;thread_id&#125;/state</code> 초기 동기화를 연결하세요.</li>
+          <li><strong>고위험 금전 도구에도 무조건 <code>edit</code> 텍스트창을 열어 두기</strong>: 반드시 서버가 내려준 <code>review_configs[0].allowed_decisions</code> 배열을 기준으로 허용된 결정 컨트롤만 렌더링하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 &amp; 실제 브라우저 실습 미션</div>
+        <p>
+          터미널에서 <code>uv run uvicorn --app-dir apps/unit-09 care_agent_api:app --port 8009</code>를 실행한 뒤 브라우저에서 환불 요청으로 승인 카드를 띄우고 실제로 <code>F5</code> 새로고침을 눌러 카드가 그대로 복원되는지 확인해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

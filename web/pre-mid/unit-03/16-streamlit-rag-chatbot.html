@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>16. 통합 실습: 출처가 보이는 Streamlit RAG 챗봇 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/16-streamlit-rag-chatbot.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 24일차</span>
+        <span class="badge badge-time">6시간 · 16강</span>
+        <span class="badge badge-nb">notebooks/unit-03/16_streamlit_rag_chatbot.ipynb</span>
+      </div>
+
+<h1>16. 통합 실습: 출처가 보이는 Streamlit RAG 챗봇</h1>
+      <p class="lesson-lead">
+        Unit 03에서 배운 PDF 로딩·청킹·벡터 색인·출처 인용·답변 보류·3종 캐시를 <mark class="hl-yellow">약 110줄짜리 앱 <code>apps/unit-03/01_rag_chatbot.py</code></mark> 하나로 묶습니다. 초보자가 <strong>모든 줄을 읽을 수 있도록</strong> 지금까지 배운 문법만 썼어요.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 이 앱에 새로 나오는 것은 없습니다</div>
+        <ul>
+          <li><strong>캐시 2종</strong>: 15강의 <code>@st.cache_data</code>(PDF 읽기·청킹 결과)와 <code>@st.cache_resource</code>(임베딩·벡터 저장소 객체)를 그대로 씁니다.</li>
+          <li><strong>벡터 저장소</strong>: 파일로 저장하지 않는 <code>InMemoryVectorStore</code>를 써서 10강에서 경고한 pickle 역직렬화 위험이 처음부터 없습니다. (앱이 실행될 때마다 자기 색인을 메모리에 새로 만듭니다)</li>
+          <li><strong>1턴 RAG 함수</strong>: 11·12강의 "검색 → <code>format_docs_with_citations</code> → LLM" 흐름을 함수 하나(<code>run_rag_turn</code>)로 감쌌습니다.</li>
+        </ul>
+      </div>
+
+      <h2>1. 앱 구조 3단 지도</h2>
+      <p>앱 파일을 위에서부터 세 덩어리로 나눠 읽으면 됩니다. 줄 번호는 실제 파일 기준입니다.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>층</th><th>함수 (줄)</th><th>하는 일</th><th>연결 강의</th></tr></thead>
+          <tbody>
+            <tr><td><strong>① 캐시 2종</strong></td><td><code>load_and_split_pdfs</code> → <code>build_vectorstore</code> (33~46줄)</td><td>PDF 읽기·청킹 결과 저장(데이터 캐시) → 임베딩·벡터 저장소 1개를 모든 사용자가 공유(리소스 캐시)</td><td>05·07·09강, 15강</td></tr>
+            <tr><td><strong>② 1턴 RAG</strong></td><td><code>run_rag_turn</code> (50~63줄)</td><td>검색 → 출처 문맥 조립 → LLM 답변 + 화면용 근거 카드 정보 반환</td><td>11·12강</td></tr>
+            <tr><td><strong>③ 화면</strong></td><td><code>main()</code> (67~112줄)</td><td>사이드바 설정 · <code>st.session_state</code> 대화 기록 · <code>st.chat_input</code> 입력 → <code>st.rerun()</code></td><td>02-12·02-13강</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout callout-key">
+        <div class="callout-title">🌱 아직 앱에 넣지 않은 것 (뒤에서 배워요)</div>
+        <p>후속 질문("그럼 구약관은?")을 대화 이력으로 다시 쓰는 <strong>질의 재작성</strong>은 Unit 05에서, 함수 단위 추적 데코레이터 <code>@traceable</code>은 Unit 06-01에서, 하이브리드 검색·재정렬(13b·14강)을 앱에 붙이는 일은 중간 프로젝트에서 직접 해 봅니다.</p>
+      </div>
+
+      <h2>2. 노트북에서 앱 부품을 하나씩 꺼내 확인하기</h2>
+      <p>숫자로 시작하는 파일 이름(<code>01_rag_chatbot.py</code>)은 <code>import</code>로 못 불러오므로 강의 공용 헬퍼 <code>load_course_app</code> 한 줄을 씁니다(01-11강 심화 메모).</p>
+      <p>앱 모듈을 불러오고 사용할 PDF 파일을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 앱 모듈을 불러오고 사용할 PDF 파일을 확인 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 완성형 Streamlit RAG 앱 모듈을 불러옵니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import logging
+import os
+from streamlit.testing.v1 import AppTest
+from langchain_lecture.nb_helpers import load_course_app, soft_check
+
+os.environ["LANGSMITH_TRACING"] = "false"
+logging.disable(logging.WARNING)  # 노트북에서 Streamlit 함수를 부를 때 쏟아지는 경고 끄기
+
+APP_PATH = ROOT / "apps" / "unit-03" / "01_rag_chatbot.py"
+<span class="code-hl" data-tip="`apps/unit-03/01_rag_chatbot.py`를 모듈처럼 불러옵니다. 앱 파일 맨 아래 `if __name__ == &quot;__main__&quot;: main()` 덕분에 **화면 코드는 실행되지 않고 함수와 상수만** 꺼내 쓸 수 있어요.">rag_app = load_course_app("unit-03", "01_rag_chatbot.py")</span>  # 숫자로 시작하는 파일명도 한 줄로 불러오기 (01-11강 심화 메모)
+
+# 2) 앱의 PDF_CATALOG에 등록된 이용가이드 3종이 모두 디스크에 있는지 확인합니다.
+print("대상 앱 경로:", APP_PATH.relative_to(ROOT))
+for fname, info in rag_app.PDF_CATALOG.items():
+    pdf_exists = (get_data_dir() / "docs" / fname).exists()
+    print(f"  - {fname:&lt;32s} | 등급={info['product_model']} | 판본={info['version']} | 파일존재={pdf_exists}")
+    assert pdf_exists</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>대상 앱 경로: apps/unit-03/01_rag_chatbot.py
+  - freshmarket_p100_guide_v1.pdf    | 등급=P100 | 판본=v1.0 | 파일존재=True
+  - freshmarket_p100_guide_v2.pdf    | 등급=P100 | 판본=v2.0 | 파일존재=True
+  - freshmarket_b200_guide_v2.pdf    | 등급=B200 | 판본=v2.0 | 파일존재=True
+</code></pre>
+      </div>
+      <div class="output-note">세 파일 모두 파일존재=True여야 뒤의 비교를 진행할 수 있습니다. P100 구판·개정판과 B200의 등급과 판본을 구별하세요.</div>
+
+      <h3>2-1. 캐시 키 실험 — 인자가 바뀌면 새로 계산</h3>
+      <p>PDF 목록과 분할 설정에 따른 청크 수를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · PDF 목록과 분할 설정에 따른 청크 수를 비교 (셀 2)</span></div>
+      <pre><code># 1) @st.cache_data가 붙은 load_and_split_pdfs()에 서로 다른 PDF 튜플과 청크 크기를 넘겨 봅니다.
+<span class="code-hl" data-tip="`@st.cache_data`로 장식된 PDF 로딩·청킹 함수에 **파일명 튜플(끝의 쉼표 `,` 주의!)과 `(420, 90)` 인자**를 넘겨 인자 조합별로 결과를 안전하게 캐싱합니다. 만약 `list`로 넘기거나 함수 내부에서 전역 변수를 몰래 읽으면 캐시 해시 키가 꼬일 수 있으니 모든 설정을 함수 인자로 명시하세요!">chunks_420 = rag_app.load_and_split_pdfs(("freshmarket_p100_guide_v2.pdf",), 420, 90)</span>
+chunks_260 = rag_app.load_and_split_pdfs(("freshmarket_p100_guide_v2.pdf",), 260, 40)
+chunks_multi = rag_app.load_and_split_pdfs(("freshmarket_p100_guide_v1.pdf", "freshmarket_p100_guide_v2.pdf"), 420, 90)
+
+print(f"P100 v2.0 (420/90)        -&gt; {len(chunks_420)}개 청크")
+print(f"P100 v2.0 (260/40)        -&gt; {len(chunks_260)}개 청크")
+print(f"P100 v1.0 + v2.0 (420/90) -&gt; {len(chunks_multi)}개 청크")
+
+# 2) 인자(=캐시 키)가 바뀌면 새로 계산되므로 청크 수가 달라져야 합니다 (결정론적 → assert OK).
+assert len(chunks_260) &gt; len(chunks_420), "chunk_size를 줄이면 청크 수가 늘어나야 합니다."
+assert len(chunks_multi) &gt; len(chunks_420), "PDF를 추가하면 청크 수가 늘어나야 합니다."</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>P100 v2.0 (420/90)        -&gt; 5개 청크
+P100 v2.0 (260/40)        -&gt; 9개 청크
+P100 v1.0 + v2.0 (420/90) -&gt; 10개 청크
+</code></pre>
+      </div>
+      <div class="output-note">P100 개정판에서 청크를 줄이면 5개에서 9개로 늘어납니다. 420/90 조건에서 구판까지 추가하면 10개입니다.</div>
+
+      <h3>2-2. 1턴 RAG 함수 <code>run_rag_turn</code></h3>
+      <p>P100 색인에서 해동 질문의 답변과 근거 카드를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · P100 색인에서 해동 질문의 답변과 근거 카드를 읽기 (셀 3)</span></div>
+      <pre><code># 1) P100 개정약관 1종으로 벡터 저장소를 만들고(리소스 캐시), 질문 1건을 실행합니다.
+vs_p100, count_p100 = rag_app.build_vectorstore(("freshmarket_p100_guide_v2.pdf",), 420, 90)
+test_q = "프레시패스 P100 개정약관 v2.0 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동되어도 무상 환불이 되나요?"
+<span class="code-hl" data-tip="앱 화면에서 질문을 보낼 때 실행되는 바로 그 함수입니다. 돌려받는 딕셔너리에는 `answer`(답변), `candidates`(화면 근거 카드에 그릴 파일·판본·쪽·유사도), `usage`(토큰 사용량)가 들어 있어요.">result = rag_app.run_rag_turn(vs_p100, test_q, top_k=3)</span>
+
+# 2) 답변과 화면 근거 카드에 들어갈 정보(파일 · 판본 · 쪽 · 유사도)를 확인합니다.
+print(f"색인 청크 수: {count_p100}개")
+print("답변:", result["answer"])
+for c in result["candidates"]:
+    print(f"  📄 {c['source_file']} · {c['version']} · {c['page_num']}쪽 · 유사도 {c['score']}")
+print("토큰 사용량:", result["usage"]["total_tokens"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>색인 청크 수: 5개
+답변: 제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다.
+  📄 freshmarket_p100_guide_v2.pdf · v2.0 · 3쪽 · 유사도 0.6086
+  📄 freshmarket_p100_guide_v2.pdf · v2.0 · 2쪽 · 유사도 0.5826
+  📄 freshmarket_p100_guide_v2.pdf · v2.0 · 1쪽 · 유사도 0.5478
+토큰 사용량: 1106
+</code></pre>
+      </div>
+      <div class="output-note">이 실행은 3·2·1쪽 후보를 가져왔지만 답변은 보류였습니다. 가장 가까운 문서가 있다는 사실과 실제 생성 답변을 각각 확인하세요.</div>
+
+      <h3>2-3. 문서 선택이 답을 바꾸는 장면 (구약관 7일 vs 개정약관 14일)</h3>
+      <p>구약관만 선택한 앱에 반품 기한을 질문합니다.</p>
+      <div class="code-block-header"><span>Python · 구약관만 선택한 앱에 반품 기한을 질문하기 (셀 4)</span></div>
+      <pre><code># 1) 구약관(v1.0)만 색인한 저장소와 개정약관(v2.0)만 색인한 저장소에 같은 질문을 던집니다.
+q_return = "프레시패스 P100의 단순 변심 반품 신청 기한은 며칠인가요?"
+vs_v1, _ = rag_app.build_vectorstore(("freshmarket_p100_guide_v1.pdf",), 420, 90)
+ans_v1 = rag_app.run_rag_turn(vs_v1, q_return)["answer"]
+print("[v1.0만 색인]", ans_v1)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[v1.0만 색인] 프레시패스 P100의 단순 변심에 의한 반품 신청 기한은 상품 수령일로부터 7일 이내입니다. `[출처: freshmarket_p100_guide_v1.pdf, v1.0, 1쪽]`
+</code></pre>
+      </div>
+      <div class="output-note">답변에 7일이 나오고 인용 파일명이 v1인지 보세요. 다음 셀에서는 질문을 그대로 유지합니다.</div>
+      <p>개정약관에서 같은 질문의 답변을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 개정약관에서 같은 질문의 답변을 대조 (셀 5)</span></div>
+      <pre><code>ans_v2 = rag_app.run_rag_turn(vs_p100, q_return)["answer"]
+
+
+print("[v2.0만 색인]", ans_v2)
+passed = soft_check("7일" in ans_v1 and "14일" in ans_v2, "구약관 7일 · 개정약관 14일로 판본별 답이 갈림", label="판본")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[v2.0만 색인] 프레시패스 P100의 단순 변심 반품 신청 기한은 상품 수령일로부터 14일 이내입니다. 이는 2026년 9월 1일 이후 주문분부터 적용됩니다. 단, 외관 훼손이나 본품 개봉이 없는 미사용 일반 상품 기준입니다. 외포장 택배 박스 개봉만 한 미사용 상태는 14일 이내 반품 접수가 가능합니다.[출처: freshmarket_p100_guide_v2.pdf, v2.0, 1쪽]
+✅ [통과] 판본: 구약관 7일 · 개정약관 14일로 판본별 답이 갈림
+</code></pre>
+      </div>
+      <div class="output-note">v2.0 답변은 14일입니다. 통과 표시는 구판 답변에는 7일, 개정판 답변에는 14일이 포함됐다는 뜻입니다.</div>
+
+      <h2>3. <code>AppTest</code>로 실제 앱 스모크 검증</h2>
+      <p>브라우저 없이 앱을 실행해 <strong>초기 안내 → 첫 질문 인용 답변 → 문서 밖 질문 보류 → 대화 초기화</strong>를 차례로 확인합니다. 둘째 답변은 앱이 정의한 <code>rag_app.ABSTAIN</code>과 공백을 정리한 뒤 문장 전체를 대조합니다. 보류 문장 뒤에 임의의 월 구독료가 붙으면 검사 결과는 <code>False</code>입니다.</p>
+      <p>AppTest로 앱을 열고 초기 색인을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · AppTest로 앱을 열고 초기 색인을 확인 (셀 6)</span></div>
+      <pre><code># 1) AppTest로 실제 앱을 헤드리스 실행: 초기 화면 → 첫 질문 인용 답변 → 문서 밖 질문 보류 → 대화 초기화
+at = AppTest.from_file(str(APP_PATH), default_timeout=90).run()
+print("초기 안내:", at.info[0].value)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>초기 안내: 색인 완료: 13개 청크 (chunk_size=420, overlap=90)
+</code></pre>
+      </div>
+      <div class="output-note">첫 화면의 안내가 13개 청크와 420/90 설정을 보여 주는지 확인하세요.</div>
+      <p>첫 번째 채팅 턴에서 약관 답변과 토큰을 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 첫 번째 채팅 턴에서 약관 답변과 토큰을 읽기 (셀 7)</span></div>
+      <pre><code>at.chat_input[0].set_value("프레시패스 P100 개정약관 v2.0의 단순 변심 반품 신청 기한은 며칠인가요?").run()
+print("1턴 답변:", at.session_state["messages"][-1]["content"])
+print("사이드바 직전 턴 토큰:", at.sidebar.metric[0].value)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>1턴 답변: 프레시패스 P100 개정약관 v2.0의 단순 변심 반품 신청 기한은 상품 수령일로부터 14일 이내입니다.[출처: freshmarket_p100_guide_v2.pdf, v2.0, 1쪽]
+사이드바 직전 턴 토큰: 1074
+</code></pre>
+      </div>
+      <div class="output-note">답변은 개정약관의 14일을 인용하고, 사이드바에는 직전 턴 사용량 1,074토큰이 표시됐습니다.</div>
+      <p>문서 밖 구독료 질문으로 두 번째 턴을 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 문서 밖 구독료 질문으로 두 번째 턴을 실행하기 (셀 8)</span></div>
+      <pre><code>at.chat_input[0].set_value("프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료는 얼마인가요?").run()
+abstain_ans = at.session_state["messages"][-1]["content"]
+print("2턴 답변:", abstain_ans)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>2턴 답변: 제공된 문서에서 해당 정보를 확인할 수 없어 답변을 보류합니다.
+</code></pre>
+      </div>
+      <div class="output-note">답변이 표준 보류 문장인지 보세요. 세부 가격이나 지원 버전을 만들어 내지 않았는지는 뒤의 검사로 확인합니다.</div>
+      <p>대화 초기화 버튼을 누르고 세션을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 대화 초기화 버튼을 누르고 세션을 확인 (셀 9)</span></div>
+      <pre><code>at.sidebar.button[0].click().run()
+print("초기화 후 대화 수:", len(at.session_state["messages"]))
+
+assert not at.exception and at.session_state["messages"] == []  # 앱 오류 없음 · 초기화 동작은 결정론적</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>초기화 후 대화 수: 0
+</code></pre>
+      </div>
+      <div class="output-note">초기화 후 대화 수는 0이고 앱 예외도 없습니다. 미리 보관한 두 번째 답변은 별도로 검사할 수 있습니다.</div>
+      <p>보류 문장 뒤에 가격을 붙이는 반례를 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 보류 문장 뒤에 가격을 붙이는 반례를 검증 (셀 10)</span></div>
+      <pre><code>def is_standard_abstain(answer: str) -&gt; bool:
+    <span class="code-hl" data-tip="공백과 줄바꿈을 정리한 두 문장의 모든 단어를 검사합니다. 추측한 요금이 한 단어라도 붙으면 실패합니다.">return answer.split() == rag_app.ABSTAIN.split()</span>
+
+passed = soft_check(is_standard_abstain(abstain_ans), "2턴 답변 전체가 앱의 표준 보류 문장과 일치", label="Abstain")
+with_guess = rag_app.ABSTAIN + " 월 구독료는 9,900원입니다."
+print("표준 문장 뒤에 구독료 추측 추가 → 통과:", is_standard_abstain(with_guess))
+assert is_standard_abstain(rag_app.ABSTAIN) and not is_standard_abstain(with_guess)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] Abstain: 2턴 답변 전체가 앱의 표준 보류 문장과 일치
+표준 문장 뒤에 구독료 추측 추가 → 통과: False
+</code></pre>
+      </div>
+      <div class="output-note">실제 두 번째 답변은 통과하고, 같은 문장 뒤에 9,900원을 덧붙인 반례는 False입니다. 문장 전체가 일치해야 합니다.</div>
+
+      <h2>🧪 직접 값을 바꿔 실험해 보기</h2>
+      <p>선택한 PDF로 B200 무료 배송 기준을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 선택한 PDF로 B200 무료 배송 기준을 확인 (셀 11)</span></div>
+      <pre><code># 🎛️ SELECTED_PDFS, TOP_K, MY_QUESTION을 자유롭게 바꿔 프레시마켓 가이드에 질문해 보세요!
+SELECTED_PDFS = ("freshmarket_b200_guide_v2.pdf",)  # 또는 ("freshmarket_p100_guide_v1.pdf", "freshmarket_p100_guide_v2.pdf")
+TOP_K = 3
+MY_QUESTION = "일반택배 베이직 B200의 무료 배송 최소 주문 금액은 얼마인가요?"
+
+vs_custom, n_chunks = rag_app.build_vectorstore(SELECTED_PDFS, 420, 90)
+custom_turn = rag_app.run_rag_turn(vs_custom, MY_QUESTION, top_k=TOP_K)
+print(f"대상 문서: {SELECTED_PDFS} ({n_chunks}개 청크)")
+print("답변:", custom_turn["answer"])
+print("참고 후보 출처:", [(c["source_file"], c["page_num"], c["score"]) for c in custom_turn["candidates"]])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (16_streamlit_rag_chatbot.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>대상 문서: ('freshmarket_b200_guide_v2.pdf',) (3개 청크)
+답변: 일반택배 베이직 B200의 무료 배송 기준은 건당 30,000원 이상 주문 시 무료 배송입니다. `[출처: freshmarket_b200_guide_v2.pdf, v2.0, 1쪽]`
+참고 후보 출처: [('freshmarket_b200_guide_v2.pdf', 1, 0.6124), ('freshmarket_b200_guide_v2.pdf', 1, 0.5753), ('freshmarket_b200_guide_v2.pdf', 1, 0.4987)]
+</code></pre>
+      </div>
+      <div class="output-note">답변의 30,000원과 인용된 B200 1쪽을 보세요. 아래 후보 목록에서 같은 파일명과 쪽수를 찾을 수 있습니다.</div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">✨ 전반부 Part A (Unit 01~03) 완주! 다음 단원에서는 무엇을 해결할까요?</div>
+        <p>
+          축하합니다! 파이썬·Git 기초부터 OpenAI API, Streamlit UI, 그리고 출처 인용·보류까지 갖춘 프레시마켓 RAG 챗봇을 완성했습니다. 1차 검색 결과가 부족할 때 스스로 <strong>"질문을 고쳐 써서 다시 검색(재검색 루프)"</strong>하거나 조건에 따라 경로를 분기하려면 직선형 파이프(<code>|</code>)를 넘어선 제어 흐름이 필요합니다 — 바로 다음 <strong>Unit 04(에이전트 워크플로 패턴)</strong>와 <strong>Unit 05(LangGraph 자기교정 RAG)</strong>에서 이어집니다!
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 터미널 &amp; 노트북 통합 실습 미션</div>
+        <ol>
+          <li>터미널에서 <code>uv run streamlit run apps/unit-03/01_rag_chatbot.py</code>를 실행해 문서 선택과 <code>chunk_size</code> 슬라이더를 바꿔 가며 근거 카드가 어떻게 바뀌는지 확인하세요.</li>
+          <li>앱 파일을 열어 위 <strong>3단 지도</strong>의 줄 번호를 따라 읽고, <code>top_k</code> 기본값을 바꿔 다시 실행해 보세요.</li>
+          <li>도전: 13b강의 <code>reciprocal_rank_fusion</code>을 <code>run_rag_turn</code>에 붙여 하이브리드 검색 토글을 직접 추가해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

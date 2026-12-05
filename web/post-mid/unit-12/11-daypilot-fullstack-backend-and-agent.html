@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>11. DayPilot 실전 ① PostgreSQL · FastAPI · 에이전트 구축 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-12/11-daypilot-fullstack-backend-and-agent.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 12 (Special) · 86~87일차 심화 워크숍</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">apps/daypilot/ (실전 풀스택 · 3대 하네스 프로젝트)</span>
+      </div>
+
+      <h1>11. <code>DayPilot</code> 실전 ① PostgreSQL · FastAPI · 에이전트 구축</h1>
+      <p class="lesson-lead">
+        드디어 03~10강 동안 정성껏 조립한 <strong>헌법(<code>AGENTS.md</code>) · 명세(<code>SPEC-001</code>) · 4대 하네스(<code>Skills</code> · <code>MCP</code> · <code>Hooks</code> · <code>Subagents</code>)</strong>에 시동을 걸 시간입니다!
+        11강에서는 막연한 원샷 프롬프트 대신 <mark class="hl-yellow">백엔드 5계층 단방향 수직 슬라이스(<code>schemas -&gt; domain -&gt; infra -&gt; agents -&gt; api</code>)와 <code>DAYPILOT_LOCK_TESTS=1</code> TDD 잠금</mark>으로 <code>DayPilot</code> 백엔드와 내부 <span class="hl-green">LangChain v1 듀얼 모드 플래너 에이전트(<code>planner_agent.py</code>)</span>를 단계별로 구현하고 자동 검증합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — ‘코딩 에이전트’가 ‘서비스 속 AI 에이전트’를 짤 때 왜 환각이 가장 심할까요?</div>
+        <p>
+          오늘 실습의 백미는 <strong>Slice 3(Agent-building-Agent)</strong>입니다! 여러분의 터미널에 떠 있는 <strong>코딩 에이전트(Claude Code · Codex · Antigravity)</strong>가 <code>DayPilot</code> 웹 서비스 안에서 동작할 <strong>애플리케이션 에이전트(LangChain v1 <code>create_agent</code>)</strong>를 작성하죠.
+        </p>
+        <p>
+          하네스 없이 그냥 <em>“LangChain으로 할일 분해 에이전트 짜줘”</em>라고 시키면 10번 중 9번은 2년 전 폐기된 <code>initialize_agent</code>나 <code>LLMChain</code>을 들고 와서 <code>ImportError</code> 지옥에 빠집니다.
+          하지만 우리는 08강에서 장착한 <span class="hl-blue"><code>Context7</code> MCP(최신 LangChain v1 공식 문서 주입)</span>와 09강의 <span class="hl-red"><code>Stop</code> 품질 게이트(컴파일 · 계약 · <code>pytest</code> 자동 통과 강제)</span>가 있기 때문에 단 한 번의 슬라이스 주행으로 깔끔한 프로덕션 에이전트를 뽑아낼 수 있습니다!
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit12-daypilot-fullstack-workflow.svg" alt="DayPilot 풀스택 아키텍처 — React 19 대시보드에서 FastAPI, LangChain v1 플래너 에이전트, PostgreSQL 일괄 정리 2단계 확인 및 원자적 동시성 제어 원장까지 이어지는 전체 실행 흐름" />
+        <figcaption class="diagram-caption">그림 12-11. DayPilot 풀스택 데이터·제어 흐름 — 5계층 단방향 백엔드(schemas → domain → infra → agents → api)와 파괴적 일괄 정리 2단계 확인 · 원자적 상태 전이(409) 구조</figcaption>
+      </figure>
+
+      <h2>1. 원샷 모놀리스 vs 4단계 수직 슬라이스(Vertical Slice) 드라이빙</h2>
+      <p>
+        <code>apps/daypilot/AGENTS.md</code>에 못 박은 <strong>“모든 파일 300줄 미만 + 5계층 단방향 의존성”</strong> 규칙에 따라, 백엔드 전체를 한 입에 삼키지 않고 <strong>독립 검증이 가능한 4개의 슬라이스</strong>로 쪼개어 코딩 에이전트를 지휘합니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>슬라이스</th>
+              <th>대상 파일 (<code>backend/src/daypilot/</code>)</th>
+              <th>작동하는 핵심 하네스 무기</th>
+              <th>정량 완료 기준 (Gate)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Slice 1</strong><br />계약 &amp; 순수 도메인</td>
+              <td><code>schemas/models.py</code><br /><code>domain/scheduler.py</code></td>
+              <td><code>sdd-spec</code> + <code>DAYPILOT_LOCK_TESTS=1</code> <code>PreToolUse</code> 잠금</td>
+              <td><code>test_domain_tdd.py</code> 경계값(끝점 접촉·임계치 3건) <strong>0.02초 100% GREEN</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Slice 2</strong><br />비동기 DB &amp; 원자적 동시성 제어</td>
+              <td><code>infra/db.py</code><br /><code>infra/repository.py</code></td>
+              <td><code>daypilot-dev-inspector</code> MCP (DB 컬럼 조회)</td>
+              <td><code>X-User-Id</code> 로컬 데모 사용자 구분 기반 소유권 검사(<code>PermissionError</code>) 및 조건부 원자적 <code>UPDATE</code> 구현</td>
+            </tr>
+            <tr>
+              <td><strong>Slice 3</strong><br />LangChain v1 플래너</td>
+              <td><code>agents/planner_agent.py</code></td>
+              <td><strong><code>Context7</code> MCP</strong> (<code>create_agent</code> · <code>@tool</code> 최신 규격)</td>
+              <td><code>DAYPILOT_AGENT_MODE=deterministic|llm</code> 듀얼 모드 및 SSE 청크 생성</td>
+            </tr>
+            <tr>
+              <td><strong>Slice 4</strong><br />FastAPI &amp; 동시성 스모크</td>
+              <td><code>api/app.py</code><br /><code>tests/test_api_auth_and_concurrency.py</code></td>
+              <td><code>Stop</code> 품질 게이트 + <strong><code>qa-security-auditor</code> 감사관</strong></td>
+              <td>헤더 누락 <code>401</code> · 소유권 불일치 <code>403</code> + <code>asyncio.gather</code> 6중 동시 결재 <strong><code>[200, 409×5]</code> 확인</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>2. Slice 1 요약 &amp; Slice 2 — 비동기 PostgreSQL 소유권 검증(<code>403/404</code>) · 일괄 정리 2단계 확인 &amp; 원자적 동시성 제어(<code>409</code>)</h2>
+      <p>
+        <strong>Slice 1(<code>schemas/models.py</code> &amp; <code>domain/scheduler.py</code>)</strong>의 상세 코드는 이미 <a href="./05-practical-ddd-and-brownfield-refactoring.html"><strong>05강(Pydantic 계약 스키마)</strong></a>과 <a href="./06-agentic-tdd-and-anti-tampering.html"><strong>06강(순수 도메인 스케줄러 TDD)</strong></a>에서 완성했으므로 중복 수록을 생략하고, 계층 간 데이터 전달 전용 객체인 <strong>DTO(Data Transfer Object)</strong> 계약의 핵심 연결 규칙 세 가지만 짚고 곧바로 <strong>Slice 2(<code>infra/repository.py</code>)</strong>로 진입합니다(참고: 이 <code>bulk-clear</code> → <code>resolve</code> 흐름은 LLM이나 LangGraph <code>interrupt()</code>가 개입하지 않는 순수 웹 CRUD <strong>파괴적 작업 2단계 확인 + SQL <code>409</code> 동시성 제어</strong>이며, 진짜 AI 에이전트 HITL과의 차이는 12강에서 한 번 더 대조합니다):
+      </p>
+      <ul>
+        <li><strong>최소 노출 원칙(<code>ConfirmationRead.target_count</code>)</strong>: DB 테이블(<code>pending_confirmations</code>)은 삭제 대상 UUID 배열(<code>target_task_ids JSONB</code>)을 내부 보관하지만, 외부 응답 DTO인 <code>ConfirmationRead</code>는 건수 요약인 <code>target_count: int</code>만 노출합니다.</li>
+        <li><strong>요청 DTO ↔ 순수 도메인 위임</strong>: <code>BulkClearRequest.include_unfinished=True</code>일 때만 리포지토리가 순수 함수 <code>requires_bulk_confirmation(len(unfinished_ids))</code>를 호출해 미완료 3건 이상이면 삭제 대신 <code>PENDING</code> 레코드를 생성합니다.</li>
+        <li><strong>상위 엔티티 교차 테넌트 참조 차단(<code>404 / 403</code>)</strong>: <code>create_task(goal_id)</code>와 <code>create_time_block_and_check(task_id)</code>는 동일 트랜잭션 안에서 상위 엔티티 미존재(<code>NotFoundError -&gt; 404</code>)와 타 사용자 소유(<code>PermissionError -&gt; 403</code>)를 함께 검증합니다.</li>
+      </ul>
+
+      <div class="code-block-header"><span>Python · 핵심 원리 발췌 — 전체 실행 정본은 apps/daypilot/backend/src/daypilot/infra/repository.py 참조</span></div>
+      <pre><code>from typing import Literal
+from uuid import UUID
+from psycopg import sql
+from daypilot.schemas.models import ConfirmationRead, ConfirmationStatus, TaskCreate, TaskRead
+
+class NotFoundError(LookupError):
+    """요청한 리소스 ID가 존재하지 않을 때 발생한다 (HTTP 404 매핑)."""
+
+class ConfirmationConflictError(RuntimeError):
+    """이미 결재 처리된 Confirmation에 중복·동시 요청이 유입될 때 발생한다 (HTTP 409 매핑)."""
+
+# DayPilotRepository 핵심 메서드 발췌
+# ※ self._s = sql.Identifier(schema): 스키마명은 일반 %s 값 바인딩이 불가능하므로 인젝션 없이 안전하게 식별자를 조합하는 psycopg 전용 객체
+async def create_task(self, user_id: str, req: TaskCreate) -&gt; TaskRead:
+    goal_uuid = _parse_uuid(req.goal_id, "goal_id") if req.goal_id else None
+    async with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        if goal_uuid is not None:
+            # 상위 목표(goal_id)가 실제로 존재하는지와 현재 요청자(user_id) 소유인지 한 트랜잭션에서 검증합니다.
+            await cur.execute(sql.SQL("SELECT user_id FROM {}.goals WHERE id = %s").format(self._s), (goal_uuid,))
+            goal_row = await cur.fetchone()
+            if goal_row is None:
+                raise NotFoundError("존재하지 않는 goal_id입니다.")
+            <span class="code-hl" data-tip="하위 할일을 생성할 때 전달된 상위 `goal_id`의 소유자(`goal_row[0]`)가 요청자 `user_id`와 일치하는지 트랜잭션 내부에서 대조합니다. 타인의 목표 ID를 몰래 연결해 데이터를 오염시키는 **교차 테넌트 외래키 참조(IDOR) 취약점을 `403`으로 원천 차단**합니다.">if goal_row[0] != user_id:</span>
+                <span class="code-hl" data-tip="하위 할일을 생성할 때 전달된 상위 `goal_id`의 소유자(`goal_row[0]`)가 요청자 `user_id`와 일치하는지 트랜잭션 내부에서 대조합니다. 타인의 목표 ID를 몰래 연결해 데이터를 오염시키는 **교차 테넌트 외래키 참조(IDOR) 취약점을 `403`으로 원천 차단**합니다.">raise PermissionError("타 사용자의 상위 목표(goal_id)를 참조할 수 없습니다.")</span>
+        # ... INSERT INTO {}.tasks ... RETURNING ...</code></pre>
+
+      <div class="code-block-header"><span>Python · repository.py 발췌 (계속) — 조건부 UPDATE 한 번으로 403 · 404 · 409를 가르는 resolve_confirmation</span></div>
+      <pre><code># (앞 블록의 import · 예외 클래스 · self._s 를 그대로 사용합니다)
+async def resolve_confirmation(
+    self, user_id: str, confirmation_id: str, decision: Literal["approve", "reject"]
+) -&gt; ConfirmationRead:
+    c_uuid = _parse_uuid(confirmation_id, "confirmation_id")
+    next_status = ConfirmationStatus.APPROVED.value if decision == "approve" else ConfirmationStatus.REJECTED.value
+
+    # 상태 전이(PENDING -&gt; APPROVED/REJECTED)와 대상 할일 일괄 삭제를 단일 원자적 트랜잭션으로 묶습니다.
+    async with self.pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        <span class="code-hl" data-tip="`WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING ...` 조건부 갱신과 후속 할일 삭제를 하나의 `conn.transaction()` 안에 묶습니다. **소유권 검증 · 중복 결재 `409` 방어 · 삭제 원자성** 세 가지 요구사항을 단 한 번의 트랜잭션으로 완벽히 해결합니다.">await cur.execute(</span>
+            <span class="code-hl" data-tip="`WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING ...` 조건부 갱신과 후속 할일 삭제를 하나의 `conn.transaction()` 안에 묶습니다. **소유권 검증 · 중복 결재 `409` 방어 · 삭제 원자성** 세 가지 요구사항을 단 한 번의 트랜잭션으로 완벽히 해결합니다.">sql.SQL(f"UPDATE {{}}.pending_confirmations SET status = %s, resolved_at = NOW() WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING {CONF_COLS}").format(self._s),</span>
+            <span class="code-hl" data-tip="`WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING ...` 조건부 갱신과 후속 할일 삭제를 하나의 `conn.transaction()` 안에 묶습니다. **소유권 검증 · 중복 결재 `409` 방어 · 삭제 원자성** 세 가지 요구사항을 단 한 번의 트랜잭션으로 완벽히 해결합니다.">(next_status, c_uuid, user_id),</span>
+        <span class="code-hl" data-tip="`WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING ...` 조건부 갱신과 후속 할일 삭제를 하나의 `conn.transaction()` 안에 묶습니다. **소유권 검증 · 중복 결재 `409` 방어 · 삭제 원자성** 세 가지 요구사항을 단 한 번의 트랜잭션으로 완벽히 해결합니다.">)</span>
+        updated = await cur.fetchone()
+        if updated is None:
+            # 갱신 행이 없을 때만 사후 조회로 미존재(404) · 타인 소유(403) · 이미 결재됨(409) 사유를 정밀 분기합니다.
+            await cur.execute(sql.SQL("SELECT user_id, status FROM {}.pending_confirmations WHERE id = %s").format(self._s), (c_uuid,))
+            existing = await cur.fetchone()
+            if existing is None:
+                raise NotFoundError(f"승인 요청을 찾을 수 없습니다: {confirmation_id}")
+            if existing[0] != user_id:
+                raise PermissionError("타 사용자의 승인 요청을 결재할 수 없습니다.")
+            raise ConfirmationConflictError("이미 결재 완료되었거나 동시 처리된 승인 요청입니다.")
+
+        if decision == "approve":
+            target_uuids = [UUID(tid) for tid in (updated[3] or [])]
+            if target_uuids:
+                # id = ANY(%s): 파이썬 리스트에 담긴 여러 UUID를 한 번에 매칭해 원자적으로 삭제하는 PostgreSQL 배열 문법
+                await cur.execute(sql.SQL("DELETE FROM {}.tasks WHERE user_id = %s AND id = ANY(%s)").format(self._s), (user_id, target_uuids))
+        return _row_to_confirmation(updated)</code></pre>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🧩 그림으로 보기 — <code>sql.SQL(f"UPDATE {{}}.pending_confirmations … {CONF_COLS}")</code>의 이중 중괄호 <code>{{ }}</code></div>
+        <p>
+          한 줄 안에서 <strong>중괄호가 두 번 채워집니다</strong>. 파이썬 f-string은 <code>{이름}</code>을 값으로 바꾸고, <code>{{</code>·<code>}}</code>는 “진짜 중괄호 글자 하나”로 남깁니다. 남은 <code>{}</code>는 다음 단계의 <code>.format(self._s)</code>가 스키마 이름으로 안전하게 채웁니다.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>단계</th><th>그 시점의 문자열</th><th>누가 바꾸나?</th></tr></thead>
+            <tbody>
+              <tr><td><strong>① 소스 코드</strong></td><td><code>f"UPDATE {{}}.pending_confirmations … RETURNING {CONF_COLS}"</code></td><td>—</td></tr>
+              <tr><td><strong>② f-string 평가 직후</strong></td><td><code>"UPDATE {}.pending_confirmations … RETURNING id, user_id, action_type, …"</code></td><td>파이썬: <code>{CONF_COLS}</code> → 컬럼 목록, <code>{{}}</code> → <code>{}</code></td></tr>
+              <tr><td><strong>③ <code>.format(self._s)</code> 후</strong></td><td><code>UPDATE "daypilot_dev".pending_confirmations … RETURNING id, user_id, …</code></td><td>psycopg: <code>{}</code> → 따옴표로 감싼 안전한 스키마 식별자</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          <strong>왜 이렇게 번거롭게?</strong> 스키마 이름(<code>daypilot_dev</code>/<code>daypilot_test</code>)은 값이 아니라 <em>테이블 이름의 일부</em>라서 <code>%s</code> 값 바인딩을 쓸 수 없습니다. f-string으로 직접 끼우면 SQL 인젝션 구멍(01강 안티패턴)이 되므로 <code>sql.Identifier</code>에 맡깁니다.
+          <strong>Unit 03 프롬프트에서 본 같은 규칙</strong>: <code>ChatPromptTemplate</code>도 <code>{question}</code>은 변수로 채우고, 예시 JSON처럼 <em>글자 그대로의 중괄호</em>가 필요하면 <code>{{"title": "..."}}</code>로 두 번 씁니다.
+        </p>
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 취약 구현: <code>SELECT</code> 확인 후 별도 <code>UPDATE</code> (TOCTOU)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>동시 요청 2개가 모두 <code>status == 'PENDING'</code>을 읽고 통과하여 <code>[200, 200]</code> 중복 실행 발생</li>
+              <li><code>qa-security-auditor</code> 감사 시 즉시 <code>[CRITICAL]</code> 판정 반려</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 정본 구현: 단일 조건부 <code>UPDATE ... WHERE status = 'PENDING'</code></div>
+          <div class="io-panel-body">
+            <ul>
+              <li>PostgreSQL 행 수준 잠금(Row-Level Lock)으로 최초 1건만 행을 반환(<code>200 OK</code>)하고 할일 정리</li>
+              <li>후속 5개 병렬 요청은 모두 <code>updated is None</code>으로 빠져 <code>[200, 409, 409, 409, 409, 409]</code> 보장!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>4. Slice 3 — 바이브코딩으로 만드는 LangChain v1 플래너 에이전트(<code>planner_agent.py</code>)</h2>
+      <p>
+        이제 <code>Context7</code> MCP로 확인한 최신 <strong>LangChain v1 표준(<code>from langchain.agents import create_agent</code>, <code>@tool</code>)</strong>으로 목표 분해와 데일리 브리핑 SSE 스트리밍을 담당하는 <code>planner_agent.py</code>를 작성합니다.
+        <code>Unit 10B-03</code>에서 배운 <strong>비용 <code>$0</code> 결정론적 테스트 원칙</strong>에 따라 <code>DAYPILOT_AGENT_MODE</code> 환경변수로 <code>deterministic</code>(기본값 · CI/로컬 무과금 검증)과 <code>llm</code>(실제 <code>ChatOpenAI</code> 추론)을 매끄럽게 전환합니다!
+      </p>
+
+      <div class="code-block-header"><span>Python · 핵심 원리 발췌 — 전체 실행 정본은 apps/daypilot/backend/src/daypilot/agents/planner_agent.py 참조</span></div>
+      <pre><code># 폐기된 v0 체인 대신 LangChain v1 정본 create_agent와 @tool을 사용합니다.
+from langchain.agents import create_agent
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.tools import tool
+
+@tool
+def calculate_focus_budget(daily_focus_hours: float, subtask_count: int = 4) -&gt; str:
+    """일일 집중 가능 시간(시간 단위)을 하위 할일 수로 나누어 권장 소요 분(minutes) 예산을 계산한다."""
+    total_minutes = max(40, int(round(daily_focus_hours * 60)))
+    per_task = max(15, min(180, total_minutes // max(1, subtask_count)))
+    return json.dumps({"total_minutes": total_minutes, "per_task_minutes": per_task}, ensure_ascii=False)
+
+def _build_chat_model(mode: str) -&gt; BaseChatModel:
+    # deterministic 기본값일 때는 유료 API 호출 없이 @tool 호출과 정해진 JSON 응답을 재현하는 로컬 Fake 채팅 모델 사용!
+    if mode == "llm":
+        from langchain_openai import ChatOpenAI
+        return ChatOpenAI(model=os.environ.get("DAYPILOT_OPENAI_MODEL", "gpt-5-mini"), temperature=0.2)
+    return DeterministicDayPilotChatModel()
+
+# 목표 분해 요청을 받아 create_agent 실행 후 순수 도메인 마감일 불변식(validate_subtask_deadlines)까지 통과시켜 반환합니다.
+<span class="code-hl" data-tip="`Context7`로 확인한 최신 LangChain v1 `create_agent`를 구동하고, 반환된 하위 할일들을 순수 도메인 `validate_subtask_deadlines`에 한 번 더 통과시킵니다. **비결정적 LLM 출력 뒤에 결정론적 도메인 검증기를 배치**해 목표 마감일을 초과하는 환각 할일 유입을 봉쇄합니다.">async def decompose_goal_with_agent(req: GoalDecomposeRequest) -&gt; tuple[list[SuggestedSubtask], str]:</span>
+    mode = resolve_agent_mode()
+    <span class="code-hl" data-tip="`Context7`로 확인한 최신 LangChain v1 `create_agent`를 구동하고, 반환된 하위 할일들을 순수 도메인 `validate_subtask_deadlines`에 한 번 더 통과시킵니다. **비결정적 LLM 출력 뒤에 결정론적 도메인 검증기를 배치**해 목표 마감일을 초과하는 환각 할일 유입을 봉쇄합니다.">agent = create_agent(model=_build_chat_model(mode), tools=[calculate_focus_budget], system_prompt="...")</span>
+    result = await agent.ainvoke({"messages": [{"role": "user", "content": req.model_dump_json()}]})
+    parsed = json.loads(str(result["messages"][-1].content).strip())
+    subtasks = [SuggestedSubtask(**item) for item in parsed["subtasks"]]
+    return validate_subtask_deadlines(subtasks, req.target_date), mode
+
+async def stream_daily_briefing(user_id: str, focus_date: str, tasks: Sequence[TaskRead], blocks: Sequence[TimeBlockRead]) -&gt; AsyncIterator[str]:
+    # 해당 날짜 현황 집계 후 create_agent 브리핑 본문을 18자 청크 단위 SSE(token -&gt; summary -&gt; done)로 스트리밍
+    ...
+    for i in range(0, len(briefing_text), 18):
+        <span class="code-hl" data-tip="표준 SSE 프레임 규격(`event: token\ndata: {...}\n\n` 빈 줄 구분자)에 맞춰 브리핑 텍스트 조각을 비동기 제너레이터로 스트리밍합니다. 프론트엔드 `ReadableStream` 파서가 **중간 유실 없이 실시간 타이핑 효과와 최종 요약(`event: summary`)을 분리 렌더링**할 수 있게 합니다.">yield f"event: token\ndata: {json.dumps({'text': briefing_text[i : i + 18]}, ensure_ascii=False)}\n\n"</span>
+        await asyncio.sleep(0.005)
+    yield f"event: summary\ndata: {json.dumps(summary_payload, ensure_ascii=False)}\n\n"
+    yield f"event: done\ndata: {json.dumps({'status': 'completed'}, ensure_ascii=False)}\n\n"</code></pre>
+
+      <h2>5. Slice 4 — 로컬 데모 사용자 구분과 소유권 검사(<code>api/app.py</code>) 및 401 · 403 · 409 검증</h2>
+      <p>
+        마지막 슬라이스에서는 <strong><code>apps/daypilot/backend/src/daypilot/api/app.py</code></strong>에서 ① 프론트 개발 서버(<code>:5173</code>)와의 교차 출처 통신을 허용하는 <code>CORSMiddleware</code>, ② <code>X-User-Id</code> <strong>로컬 데모 사용자 구분</strong> 의존성(누락·공백 시 <code>401</code>), ③ 도메인·리포지토리 예외를 HTTP 상태 코드(<code>PermissionError -&gt; 403</code>, <code>LookupError -&gt; 404</code>, <code>ConfirmationConflictError -&gt; 409</code>)로 변환하는 전역 핸들러를 바인딩합니다.
+      </p>
+      <p>
+        <span class="hl-red"><strong>중요한 보안 경계 구분</strong>:</span> <code>require_user_id</code>가 확인하는 <code>X-User-Id</code>(<code>demo-alice</code> · <code>demo-bob</code>)는 클라이언트가 임의로 지정하는 <strong>로컬 데모 사용자 구분 헤더</strong>일 뿐 실제 사용자 본인 확인(인증)이 아닙니다. <strong>운영 환경에서는 클라이언트가 임의로 입력한 헤더를 신뢰하지 않고, 서버가 검증한 세션 쿠키나 서명된 토큰(JWT · OAuth)에서 사용자 주체(subject)를 도출</strong>해야 합니다. 아래 테스트의 세 상태 코드도 각각 다음 한 가지씩만 검사합니다:
+      </p>
+      <ul>
+        <li><strong><code>401</code> 테스트</strong>: 요청에 <code>X-User-Id</code> 헤더가 아예 없거나 공백뿐인 경우를 거절하는지 검사합니다(헤더 문자열의 진위나 본인 여부는 검증하지 않습니다).</li>
+        <li><strong><code>403</code> 테스트</strong>: 요청 사용자(<code>demo-bob</code>)와 DB 레코드 소유자(<code>demo-alice</code>)가 다를 때 리포지토리의 소유권 검사가 <code>PermissionError</code> → <code>403</code>으로 변경·승인을 차단하는지 검사합니다.</li>
+        <li><strong><code>409</code> 테스트</strong>: 동일 <code>PENDING</code> 승인 레코드에 6개 <code>approve</code> 요청을 동시에 보냈을 때 조건부 <code>UPDATE</code>가 최초 1건만 <code>200</code>, 나머지 5건은 <code>409 Conflict</code>로 처리하는지 검사합니다.</li>
+      </ul>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔁 Unit 09 <code>care_agent_api.py</code> ↔ <code>DayPilot</code> 백엔드 1:1 관용구 대응표 — 같은 일을 다르게 쓴 것뿐입니다</div>
+        <p>아래 <code>app.py</code>에는 Unit 09에서 쓰지 않은 모양이 몇 개 나옵니다. 새 개념이 아니라 <strong>같은 일을 대규모 앱에 맞게 다시 쓴 것</strong>이므로, 왼쪽 열(이미 아는 코드)과 짝지어 읽으세요.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>하는 일</th><th>Unit 09 <code>apps/unit-09/care_agent_api.py</code></th><th>DayPilot <code>backend/src/daypilot/</code></th><th>왜 바꿨나</th></tr></thead>
+            <tbody>
+              <tr><td><strong>앱 자원 준비·정리</strong></td><td><code>async def lifespan(app_instance)</code> + <code>yield</code></td><td>같음: <code>lifespan</code> → <code>app.state.pool</code>·<code>app.state.repo</code></td><td>변화 없음(05강 연결 박스)</td></tr>
+              <tr><td><strong>사용자 주체 추출 의존성</strong></td><td><code>user_id: str = Depends(require_user_session)</code>를 라우트마다 직접 적음</td><td><code>UserIdDep = Annotated[str, Depends(require_user_id)]</code> 별칭 → <code>user_id: UserIdDep</code></td><td>라우트 10개에 반복 선언을 줄이려고 별칭화 (DayPilot의 <code>X-User-Id</code>는 로컬 데모 사용자 구분용이며, 운영에서는 검증된 세션·토큰 검증 의존성으로 교체)</td></tr>
+              <tr><td><strong>오류 → HTTP 코드</strong></td><td>라우트·헬퍼 안에서 <code>raise HTTPException(status_code=403, ...)</code></td><td>리포지토리는 <code>PermissionError</code>·<code>NotFoundError</code>·<code>ConfirmationConflictError</code>만 던지고, <code>@app.exception_handler</code>가 403·404·409로 변환</td><td>DB 계층이 HTTP를 몰라도 되게(05강 단방향 계층)</td></tr>
+              <tr><td><strong>화면 파일 서빙</strong></td><td>같은 서버가 <code>app.mount("/static", StaticFiles(...))</code> + <code>FileResponse("index.html")</code></td><td>화면은 Vite(<code>:5173</code>)가 따로 서빙 → <code>CORSMiddleware(allow_origins=["http://localhost:5173", ...])</code></td><td>포트가 다르면 브라우저가 “다른 출처”로 보고 막기 때문(12강 0단계 트러블슈팅)</td></tr>
+              <tr><td><strong>SSE 이벤트 구분</strong></td><td><code>data: {"type": "token", "text": ...}</code> 한 종류 + <code>type</code> 필드</td><td><code>event: token</code> / <code>event: summary</code> / <code>event: done</code> 이름 붙은 이벤트 + <code>data:</code></td><td>프론트가 <code>event:</code> 줄만 보고 분기(12강 <code>client.ts</code>)</td></tr>
+              <tr><td><strong>SQL 테이블 이름</strong></td><td>고정 문자열 <code>"SELECT ... FROM thread_sessions WHERE thread_id = %s"</code></td><td><code>sql.SQL("... FROM {}.tasks ...").format(sql.Identifier(schema))</code></td><td>개발·테스트 스키마를 바꿔 끼우려고(위 <code>{{ }}</code> 그림)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="code-block-header"><span>Python · 핵심 원리 발췌 — 전체 실행 정본은 apps/daypilot/backend/src/daypilot/api/app.py 참조</span></div>
+      <pre><code>from typing import Annotated
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from daypilot.infra.repository import ConfirmationConflictError, DayPilotRepository, NotFoundError
+
+# lifespan 커넥션 풀 수명주기와 Vite 프론트엔드(:5173) 교차 출처(CORS) 허용 미들웨어를 등록합니다.
+app = FastAPI(title="DayPilot API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+)
+
+# 도메인·리포지토리 계층 예외를 HTTP 표준 상태 코드(403 · 404 · 409)로 일괄 매핑합니다.
+@app.exception_handler(PermissionError)
+async def _handle_permission_error(_request: Request, exc: PermissionError) -&gt; JSONResponse:
+    return JSONResponse(status_code=status.HTTP_403_FORBIDDEN, content={"detail": str(exc)})
+
+@app.exception_handler(LookupError)
+async def _handle_not_found_error(_request: Request, exc: LookupError) -&gt; JSONResponse:
+    return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+<span class="code-hl" data-tip="리포지토리 계층이 던진 도메인 예외 `ConfirmationConflictError`를 FastAPI 전역 핸들러에서 일괄 `HTTP 409 Conflict` JSON 응답으로 변환합니다. 라우터 함수마다 지저분한 `try/except`를 중복 작성하지 않고 **계층 간 관심사 분리와 일관된 에러 계약**을 유지합니다.">@app.exception_handler(ConfirmationConflictError)</span>
+<span class="code-hl" data-tip="리포지토리 계층이 던진 도메인 예외 `ConfirmationConflictError`를 FastAPI 전역 핸들러에서 일괄 `HTTP 409 Conflict` JSON 응답으로 변환합니다. 라우터 함수마다 지저분한 `try/except`를 중복 작성하지 않고 **계층 간 관심사 분리와 일관된 에러 계약**을 유지합니다.">async def _handle_conflict_error(_request: Request, exc: ConfirmationConflictError) -&gt; JSONResponse:</span>
+    <span class="code-hl" data-tip="리포지토리 계층이 던진 도메인 예외 `ConfirmationConflictError`를 FastAPI 전역 핸들러에서 일괄 `HTTP 409 Conflict` JSON 응답으로 변환합니다. 라우터 함수마다 지저분한 `try/except`를 중복 작성하지 않고 **계층 간 관심사 분리와 일관된 에러 계약**을 유지합니다.">return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"detail": str(exc)})</span>
+
+# 로컬 데모 사용자 구분 의존성: X-User-Id 헤더 누락·공백만 401로 차단합니다(운영에서는 검증된 세션·토큰으로 주체 도출).
+def require_user_id(x_user_id: Annotated[str | None, Header(alias="X-User-Id")] = None) -&gt; str:
+    if x_user_id is None or not x_user_id.strip():
+        <span class="code-hl" data-tip="로컬 데모에서 `X-User-Id` 헤더가 누락(`None`)되거나 공백(`not x_user_id.strip()`)인 요청을 `401`로 거절해 사용자 구분자 누락을 막습니다. 임의 입력 헤더 값을 그대로 읽으므로 **실제 사용자 본인 확인(인증)이 아니며**, 운영 서비스에서는 이 의존성 내부를 검증된 세션·토큰 해석 로직으로 교체해 사용자 주체를 도출해야 합니다.">raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="X-User-Id 헤더가 누락되었거나 비어 있습니다.")</span>
+    return x_user_id.strip()
+
+UserIdDep = Annotated[str, Depends(require_user_id)]
+RepoDep = Annotated[DayPilotRepository, Depends(get_repo)]
+
+@app.post("/api/tasks/bulk-clear", response_model=BulkClearResponse)
+async def bulk_clear_tasks(payload: BulkClearRequest, user_id: UserIdDep, repo: RepoDep) -&gt; BulkClearResponse:
+    return await repo.bulk_clear_tasks(user_id, payload)
+
+@app.post("/api/confirmations/{confirmation_id}/resolve", response_model=ConfirmationRead)
+async def resolve_confirmation(confirmation_id: str, payload: ConfirmationResolveRequest, user_id: UserIdDep, repo: RepoDep) -&gt; ConfirmationRead:
+    return await repo.resolve_confirmation(user_id, confirmation_id, payload.decision)</code></pre>
+
+      <div class="code-block-header"><span>Python · 핵심 원리 발췌 — 전체 실행 정본은 apps/daypilot/backend/tests/test_api_auth_and_concurrency.py 참조</span></div>
+      <pre><code>import asyncio
+import httpx
+import pytest
+
+
+# 실제 테스트 DB(daypilot_test) 위에서 교차 테넌트 403 방어와 6중 동시 확정 원자성([200, 409×5])을 검증합니다.
+@pytest.mark.asyncio
+async def test_bulk_confirm_and_six_way_concurrent_resolve_atomicity(api_client: httpx.AsyncClient) -&gt; None:
+    alice = {"X-User-Id": "demo-alice"}
+    bob = {"X-User-Id": "demo-bob"}
+
+    for idx in range(3):
+        resp = await api_client.post("/api/tasks", headers=alice, json={"title": f"중요 백엔드 작업 {idx + 1}", "priority": "HIGH", "estimated_minutes": 45})
+        assert resp.status_code == 201
+
+    clear_resp = await api_client.post("/api/tasks/bulk-clear", headers=alice, json={"include_unfinished": True, "reason": "스프린트 리셋"})
+    conf_id = clear_resp.json()["confirmation"]["id"]
+
+    # 타 사용자(demo-bob)가 demo-alice 소유 승인 건을 결재 시도 -&gt; 소유권 검사 PermissionError -&gt; 403 Forbidden
+    bob_attempt = await api_client.post(f"/api/confirmations/{conf_id}/resolve", headers=bob, json={"decision": "approve"})
+    <span class="code-hl" data-tip="로컬 데모 헤더가 `demo-bob`인 요청이 `demo-alice` 소유 승인 건을 결재하려 할 때, 리포지토리 소유권 검사의 `PermissionError`가 전역 예외 핸들러를 거쳐 `403`으로 반환되는지 확인합니다.">assert bob_attempt.status_code == 403</span>
+
+    # 소유자(demo-alice) 6개 동시 승인 발사 -&gt; 최초 1건만 200, 나머지 5건은 ConfirmationConflictError -&gt; 409
+    <span class="code-hl" data-tip="`asyncio.gather`로 동일 `PENDING` 승인 건에 6개 `approve` 요청을 동시 발사했을 때, 조건부 `UPDATE`에 의해 최초 1건만 `200 OK`, 나머지 5건은 `409 Conflict`로 응답하는지 검사합니다.">responses = await asyncio.gather(</span>
+        <span class="code-hl" data-tip="`asyncio.gather`로 동일 `PENDING` 승인 건에 6개 `approve` 요청을 동시 발사했을 때, 조건부 `UPDATE`에 의해 최초 1건만 `200 OK`, 나머지 5건은 `409 Conflict`로 응답하는지 검사합니다.">*[api_client.post(f"/api/confirmations/{conf_id}/resolve", headers=alice, json={"decision": "approve"}) for _ in range(6)]</span>
+    <span class="code-hl" data-tip="`asyncio.gather`로 동일 `PENDING` 승인 건에 6개 `approve` 요청을 동시 발사했을 때, 조건부 `UPDATE`에 의해 최초 1건만 `200 OK`, 나머지 5건은 `409 Conflict`로 응답하는지 검사합니다.">)</span>
+    <span class="code-hl" data-tip="`asyncio.gather`로 동일 `PENDING` 승인 건에 6개 `approve` 요청을 동시 발사했을 때, 조건부 `UPDATE`에 의해 최초 1건만 `200 OK`, 나머지 5건은 `409 Conflict`로 응답하는지 검사합니다.">assert sorted(r.status_code for r in responses) == [200, 409, 409, 409, 409, 409]</span>
+    assert (await api_client.get("/api/tasks", headers=alice)).json() == []</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 백엔드 전체 pytest 스위트 &amp; Stop 품질 게이트 실행 결과 (stdout)</span></div>
+        <pre class="nb-output-pre"><code>$ DAYPILOT_LOCK_TESTS=1 PYTHONPATH=backend/src uv run pytest backend/tests -v
+backend/tests/test_domain_tdd.py::test_adjacent_blocks_no_conflict PASSED
+backend/tests/test_domain_tdd.py::test_overlapping_1min_conflict PASSED
+backend/tests/test_domain_tdd.py::test_bulk_threshold_2_vs_3 PASSED
+backend/tests/test_api_auth_and_concurrency.py::test_missing_user_header_returns_401 PASSED
+backend/tests/test_api_auth_and_concurrency.py::test_bulk_confirm_and_six_way_concurrent_resolve_atomicity PASSED
+backend/tests/test_api_auth_and_concurrency.py::test_briefing_sse_stream_events PASSED
+============================== 6 passed in 0.48s ===============================
+[OK] API contract check passed: 3 enums &amp; 14 models 100% synchronized.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 이 결과는 각각 ① 도메인 경계값 3건, ② <code>X-User-Id</code> 헤더 누락 시 <code>401</code> 거절, ③ <code>demo-bob</code>의 타인 승인 요청 시 소유권 검사 <code>403</code> 차단 및 6중 동시 승인 시 <code>[200, 409×5]</code> 충돌 제어, ④ SSE 스트림 이벤트, ⑤ 3개 Enum·14개 모델의 이름·필드 일치를 <code>0.48초</code> 만에 확인한 것입니다. (운영 배포 시에는 <code>require_user_id</code>의 임의 <code>X-User-Id</code> 헤더 대신 검증된 세션·토큰 기반 본인 인증이 별도로 필요합니다.)
+      </div>
+
+      <h2>6. 에이전트별 백엔드 슬라이스 드라이빙 프롬프트 &amp; 모델·Effort 배분</h2>
+      <p>
+        실제 개발 세션에서 3대 코딩 에이전트에게 각 슬라이스를 어떻게 지시하고, 어느 슬라이스에 높은 추론 Effort를 배정해야 하는지 실전 레시피를 확인하세요.
+      </p>
+
+      <div class="agent-tabs" data-agent-tabs>
+        <div class="agent-tab-bar" role="tablist" aria-label="코딩 에이전트 선택">
+          <button type="button" class="agent-tab-btn active" role="tab" data-agent="claude" aria-selected="true">🟣 Claude Code</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="codex" aria-selected="false">🟢 OpenAI Codex</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="agy" aria-selected="false">🔵 Google Antigravity</button>
+        </div>
+
+        <div class="agent-tab-panel active" role="tabpanel" data-agent="claude">
+          <p>
+            <strong>Claude Code</strong>에서는 평소 <code>sonnet</code>(중간 Effort)으로 Slice 1·3·4를 빠르게 작성하되, <strong>Slice 2(PostgreSQL 원자적 트랜잭션)와 최종 보안 감사만 <code>opus</code></strong>에 맡기면 Pro 요금제 쿼터 소모를 최소화하면서 동시성 버그를 0건으로 잡을 수 있습니다.
+          </p>
+          <div class="code-block-header"><span>Bash · Claude Code TDD 잠금 구동 및 슬라이스 드라이빙 프롬프트</span></div>
+          <pre><code>cd apps/daypilot
+# PreToolUse 테스트 파일 변조 차단 가드를 활성화한 상태로 Claude Code 세션을 시작합니다.
+<span class="code-hl" data-tip="`DAYPILOT_LOCK_TESTS=1` 환경변수를 켜고 Claude Code를 기동해 09강에서 연결한 `pre_tool_guard.py`의 테스트 파일 수정 차단을 활성화합니다. 에이전트가 까다로운 6중 동시성 테스트를 만났을 때 **단언문을 완화하는 대신 정석 원자적 SQL을 구현하도록 물리적으로 강제**합니다.">DAYPILOT_LOCK_TESTS=1 claude</span>
+
+# [Slice 3 프롬프트 예시 — Context7 연동]
+# &gt; specs/SPEC-001-goal-decomposition/plan.md의 Slice 3 명세를 읽고,
+#   use context7로 최신 LangChain v1 create_agent 문법을 확인해서
+#   backend/src/daypilot/agents/planner_agent.py를 300줄 미만으로 구현해 줘.
+
+# [Slice 4 완료 직후 적대적 감사 호출]
+# &gt; qa-security-auditor 서브에이전트로 repository.py와 app.py의 401/403/409 불변식을 전수 감사해 줘.</code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="codex">
+          <p>
+            <strong>OpenAI Codex</strong>에서는 <code>/model</code>에서 기본 코딩 모델(<code>medium</code> effort)로 두고 <code>$fullstack-contract-sync</code> 스킬과 <code>Context7</code> MCP를 결합해 슬라이스를 전진시킨 뒤, <code>qa_security_auditor</code>(<code>high</code> effort, <code>read-only</code> 샌드박스)로 마무리합니다.
+          </p>
+          <div class="code-block-header"><span>Bash · OpenAI Codex 슬라이스 실행 및 계약·동시성 검증 프롬프트</span></div>
+          <pre><code>cd apps/daypilot
+# 동일하게 DAYPILOT_LOCK_TESTS=1 테스트 잠금을 켜고 Codex 세션을 구동합니다.
+<span class="code-hl" data-tip="Codex 역시 `DAYPILOT_LOCK_TESTS=1` 잠금 하에 구동하고 완료 직후 `$fullstack-contract-sync` 스킬로 프론트 계약까지 연쇄 검증합니다. **TDD 불변 잠금 + 스킬 기반 계약 검사**가 맞물려 한 번에 깨지지 않는 백엔드 슬라이스를 완성합니다.">DAYPILOT_LOCK_TESTS=1 codex</span>
+
+# [Slice 1~2 연속 드라이빙 프롬프트 예시]
+# &gt; @specs/SPEC-001-goal-decomposition/tasks.md 의 T-103과 T-202를 순서대로 구현해 줘.
+#   tests/ 파일은 수정하지 말고 scheduler.py와 repository.py만 작성해 pytest를 통과시킨 뒤
+#   $fullstack-contract-sync 로 스키마 계약을 검증해 줘.</code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="agy">
+          <p>
+            <strong>Google Antigravity</strong>에서는 채팅창 <code>@</code> 멘션으로 <code>@specs/SPEC-001-goal-decomposition/plan.md</code>를 컨텍스트에 정확히 꽂아 주고, <code>daypilot-dev</code> MCP(<code>daypilot-dev-inspector</code>)의 <code>inspect_db_schema_columns</code>로 테이블 생성 결과를 실시간 확인하며 슬라이스를 완주합니다.
+          </p>
+          <div class="code-block-header"><span>Bash · Google Antigravity 슬라이스 지시 및 /plan 연동 워크플로</span></div>
+          <pre><code># 1) 복잡한 Slice 2·4 진입 전 /plan 슬래시 명령으로 트랜잭션 경계 먼저 정렬:
+<span class="code-hl" data-tip="구현 난도가 가장 높은 동시성 슬라이스 진입 전 `/plan`과 `@specs/...` 파일 멘션으로 요구사항 `REQ-04`, `REQ-05`를 정확히 조준합니다. 사용자 `Proceed` 승인 후 구현이 끝나면 **`.agents/hooks.json`의 `Stop` 게이트가 자동으로 전체 테스트 통과를 최종 검증**합니다."># &gt; /plan @specs/SPEC-001-goal-decomposition/spec.md 의 REQ-04, REQ-05를 만족하는</span>
+#   repository.py 원자적 결재 쿼리와 6중 동시성 테스트 계획을 세워 줘.
+
+# 2) 승인(Proceed) 후 자동 구현 -&gt; 종료 시 .agents/hooks.json의 Stop 게이트가
+#    compileall -&gt; check_api_types.py -&gt; pytest를 자동 실행해 100% 통과 확인!</code></pre>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>로컬 데모용 <code>X-User-Id</code> 헤더를 운영 본인 인증으로 착각해 그대로 배포하기</strong>: <span class="hl-red">임의 입력 헤더는 요청자가 <code>demo-alice</code>든 누구든 마음대로 바꿔 넣을 수 있으므로 신원을 보증하지 못합니다!</span> <code>DayPilot</code>에서는 로컬 데모 사용자 구분과 소유권 검사(<code>403</code>) 실습용으로만 쓰고, 운영 서비스에서는 <code>require_user_id</code> 내부를 검증된 세션 쿠키나 서명된 JWT·OAuth 토큰 해석 로직으로 교체하세요.</li>
+          <li><strong><code>Context7</code> 없이 LangChain 에이전트 코드를 생성하게 방치하기</strong>: 모델이 구버전 <code>langchain.chains</code>나 <code>AgentExecutor</code>를 섞어 짜서 의존성 에러가 발생합니다. 항상 <code>from langchain.agents import create_agent</code> 정본 임포트를 명세나 <code>Context7</code>으로 고정하세요!</li>
+          <li><strong>승인 결재와 할일 삭제를 별도 커넥션(트랜잭션 바깥)으로 나눠 실행하기</strong>: <span class="hl-red">승인 상태는 <code>APPROVED</code>로 바뀌었는데 직후 네트워크 순단으로 할일 삭제가 실패하면 원장 불일치가 발생합니다!</span> 반드시 <code>async with conn.transaction():</code> 블록 하나 안에서 상태 변경과 삭제를 원자적으로 묶으세요.</li>
+          <li><strong>테스트 실행 시 로컬 개발 DB(<code>daypilot_dev</code>)를 그대로 덮어쓰기</strong>: 테스트 픽스처에서는 <code>DAYPILOT_DB_SCHEMA=daypilot_test</code>로 스키마를 분리해야 개발 중 입력해 둔 샘플 일정이 날아가지 않습니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 DayPilot 백엔드 직접 바꿔보기 실습 미션</div>
+        <p>
+          완성된 <code>DayPilot</code> 백엔드 서버를 로컬에서 띄우고 <code>daypilot-dev-inspector</code> MCP 및 SSE 스트림을 직접 확인해 보세요!
+        </p>
+        <ol>
+          <li>터미널에서 <code>PYTHONPATH=apps/daypilot/backend/src uv run uvicorn daypilot.api.app:app --port 8000 --reload</code>로 API 서버를 기동하세요(프론트엔드 기본 연결 포트 <code>:8000</code>과 100% 일치).</li>
+          <li>새 터미널에서 <code>curl -N -X POST http://127.0.0.1:8000/api/agent/briefing/stream -H "X-User-Id: demo-alice" -H "Content-Type: application/json" -d '{"focus_date": "2026-12-02"}'</code>를 실행해 <code>event: token</code> → <code>event: summary</code> → <code>event: done</code> 이벤트가 실시간으로 흘러나오는지 관찰해 보세요!</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

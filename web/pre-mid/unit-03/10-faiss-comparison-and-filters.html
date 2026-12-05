@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>10. 벡터 저장소 ② 동일 벡터 FAISS 비교와 필터링 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/10-faiss-comparison-and-filters.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 18일차</span>
+        <span class="badge badge-time">4시간 · 10강</span>
+        <span class="badge badge-nb">notebooks/unit-03/10_faiss_comparison_and_filters.ipynb</span>
+      </div>
+
+<h1>10. 벡터 저장소 ② 동일 벡터 FAISS 비교와 필터링</h1>
+      <p class="lesson-lead">
+        Chroma와 FAISS 중 무엇을 골라야 할지 감으로 찍지 않고, <mark class="hl-yellow">단 한 번 계산한 동일한 문서·질의 벡터를 양쪽에 주입</mark>해 검색 결과를 직접 비교합니다. 이어서 구약관·타 등급 오인용을 원천 차단하는 <strong>메타데이터 필터링(<code>product_model</code> · <code>version</code>)</strong>의 문법과 동작 차이를 익힙니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔍 개념 돋보기 — <code>HNSW</code>(계층형 근사 그래프 탐색) vs <code>IndexFlatL2</code>(전수 거리 계산)</div>
+        <ul>
+          <li><strong><code>HNSW</code> (Chroma 기본 · 근사 최근접 이웃 탐색, ANN)</strong>: 고속도로 이정표를 따라 목적지 근처 동네로 점프하듯, 다층 그래프 지름길을 따라 수백만 건의 <strong>코퍼스(Corpus, 검색 대상 전체 문서 집합)</strong>에서도 순식간에 가장 가까운 후보를 찾아냅니다.</li>
+          <li><strong><code>IndexFlatL2</code> (FAISS 기본 · 전수 거리 계산, Exact Search)</strong>: 지름길을 쓰지 않고 저장된 모든 문서 벡터와의 직선 거리를 처음부터 끝까지 빠짐없이 계산해 <strong>수학적으로 100% 정확한 1등</strong>을 뽑습니다(중·소규모 문서 코퍼스나 인메모리 실험에 매우 빠르고 정확합니다).</li>
+        </ul>
+      </div>
+
+      <h2>1. <code>NativeFAISSStore</code> 임포트 및 동일 벡터 주입 비교</h2>
+      <p>
+        외부에서 받은 파이썬 전용 직렬화 파일(<code>pickle</code>)을 그대로 읽으면 보안 위험이 있을 수 있으므로, 우리 과정의 <code>src/langchain_lecture/rag_baseline.py</code>에는 순수 <code>faiss.IndexFlatL2</code> 이진 인덱스와 안전한 <code>docstore.json</code> 텍스트만 저장하는 <strong><code>NativeFAISSStore</code></strong> 헬퍼가 준비되어 있습니다.
+      </p>
+      <p>Chroma와 FAISS 실습 환경을 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · Chroma와 FAISS 실습 환경을 불러오기 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 Chroma와 보안(무-pickle JSON 직렬화)을 지키는 NativeFAISSStore를 함께 임포트합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import os
+import shutil
+import time
+import numpy as np
+from langchain_chroma import Chroma
+from langchain_openai import OpenAIEmbeddings
+from langchain_lecture.rag_baseline import (
+    <span class="code-hl" data-tip="`NativeFAISSStore`는 공식 C++ `faiss.IndexFlatL2` 엔진과 안전한 `docstore.json`을 결합한 래퍼 클래스입니다. 레거시 `pickle` 역직렬화(`allow_dangerous_deserialization=True`)는 임의 코드 실행 보안 취약점이 있으므로 실무에서는 이처럼 인덱스 바이너리와 JSON 메타데이터를 분리 저장하는 패턴이 훨씬 안전합니다!">NativeFAISSStore,</span>
+    load_manual_pages,
+    split_manual_pages,
+)
+
+os.environ["LANGSMITH_TRACING"] = "false"
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+print("환경 및 NativeFAISSStore(faiss.IndexFlatL2 + docstore.json) 임포트 완료:", ROOT.name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>환경 및 NativeFAISSStore(faiss.IndexFlatL2 + docstore.json) 임포트 완료: langchain-lecture
+</code></pre>
+      </div>
+      <div class="output-note">NativeFAISSStore와 저장소 루트 이름이 나오면 JSON 문서 저장 방식을 쓰는 실습 도구를 불러온 것입니다.</div>
+      <p>두 엔진에서 공유할 임베딩을 한 번 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 두 엔진에서 공유할 임베딩을 한 번 계산 (셀 2)</span></div>
+      <pre><code># 1) 공정한 1:1 엔진 비교를 위해 프레시마켓 13개 청크의 임베딩 벡터(doc_vectors)를 단 1번만 사전 계산해 공유합니다!
+pages = load_manual_pages()
+chunks = split_manual_pages(pages, chunk_size=420, chunk_overlap=90)
+texts = [c.page_content for c in chunks]
+metadatas = [c.metadata for c in chunks]
+chunk_ids = [c.metadata["chunk_id"] for c in chunks]
+
+t0 = time.perf_counter()
+doc_vectors = embeddings.embed_documents(texts)
+embed_ms = (time.perf_counter() - t0) * 1000
+
+vec_arr = np.array(doc_vectors, dtype=np.float32)
+print(f"청크 수: {len(chunks)}개 | 벡터 배열 shape: {vec_arr.shape} | 임베딩 소요: {embed_ms:.1f} ms")
+print("앞 3개 벡터의 L2 길이(Norm):", np.round(np.linalg.norm(vec_arr[:3], axis=1), 6))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>청크 수: 13개 | 벡터 배열 shape: (13, 1536) | 임베딩 소요: 229.1 ms
+앞 3개 벡터의 L2 길이(Norm): [1.000165 1.000366 1.000081]
+</code></pre>
+      </div>
+      <div class="output-note">shape의 13은 청크 수, 1536은 청크 하나의 좌표 수입니다. 앞 세 벡터의 길이가 모두 1에 가까운지도 살펴보세요.</div>
+      <p>L2 거리로 검색할 Chroma 컬렉션을 만듭니다.</p>
+      <div class="code-block-header"><span>Python · L2 거리로 검색할 Chroma 컬렉션을 만들기 (셀 3)</span></div>
+      <pre><code>import chromadb
+
+# 1) 기존 잔여 폴더를 정리하고 Chroma 네이티브 PersistentClient(HNSW, L2 거리) 컬렉션을 생성합니다.
+chroma_dir = get_data_dir() / "chroma_u03_10"
+if chroma_dir.exists():
+    shutil.rmtree(chroma_dir)
+
+chroma_client = chromadb.PersistentClient(path=str(chroma_dir))
+chroma_col = chroma_client.get_or_create_collection(
+    name="freshmarket_guides",
+    metadata={"hnsw:space": "l2"},
+)</code></pre>
+      <p>빈 컬렉션에 다음 셀의 벡터와 문서 ID를 함께 넣습니다.</p>
+      <p>사전 계산한 벡터로 Chroma를 채웁니다.</p>
+      <div class="code-block-header"><span>Python · 사전 계산한 벡터로 Chroma를 채우기 (셀 4)</span></div>
+      <pre><code># 2) 사전 계산해 둔 동일한 doc_vectors를 그대로 주입해 LangChain Chroma 래퍼로 연결합니다.
+chroma_col.add(
+    ids=chunk_ids,
+    embeddings=doc_vectors,
+    documents=texts,
+    metadatas=metadatas,
+)
+chroma_db = Chroma(
+    client=chroma_client,
+    collection_name="freshmarket_guides",
+    embedding_function=embeddings,
+    collection_metadata={"hnsw:space": "l2"},
+)
+print("Chroma 저장 문서 수:", len(chroma_db.get()["ids"]))
+print("Chroma 파일:", sorted(p.name for p in chroma_dir.iterdir()))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Chroma 저장 문서 수: 13
+Chroma 파일: ['45ed0bf2-24a8-408a-93d1-66741c21e659', 'chroma.sqlite3']
+</code></pre>
+      </div>
+      <div class="output-note">저장된 문서 수 13을 벡터 배열의 행 수와 맞춰 보세요. 파일 목록에는 색인 디렉터리와 chroma.sqlite3가 생깁니다.</div>
+      <h3>🔥 워밍업: 날것의 FAISS 4줄 — "번호와 거리만 돌려준다"</h3>
+      <p><code>NativeFAISSStore</code>라는 헬퍼가 왜 필요한지, 먼저 FAISS 원본 라이브러리를 그대로 4줄만 써 봅니다. FAISS는 <strong>가까운 벡터의 '번호'와 '거리'만</strong> 돌려줄 뿐, 원문·메타데이터는 기억하지 않아요. 그래서 원문을 JSON으로 따로 저장해 짝지어 주는 헬퍼가 필요합니다.</p>
+      <p>FAISS가 돌려준 이웃 번호로 원문을 찾습니다.</p>
+      <div class="code-block-header"><span>Python · FAISS가 돌려준 이웃 번호로 원문을 찾기 (셀 5)</span></div>
+      <pre><code>import faiss
+
+# 1) 1,536칸짜리 빈 서랍장(IndexFlatL2)을 만들고 13개 청크 벡터를 넣습니다.
+raw_index = faiss.IndexFlatL2(vec_arr.shape[1])
+raw_index.add(vec_arr)
+
+# 2) 질문 벡터 1개로 가까운 3개를 찾으면 → 번호(I)와 거리(D)만 돌아옵니다.
+q_demo = np.array([embeddings.embed_query("단순 변심 반품 기한")], dtype=np.float32)
+D, I = raw_index.search(q_demo, 3)
+print("가까운 청크 번호:", I[0], "| L2² 거리:", np.round(D[0], 4))
+print("번호 → 원문은 우리가 따로 보관한 texts에서 찾아야 해요:", texts[I[0][0]][:40], "...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>가까운 청크 번호: [ 7 12  2] | L2² 거리: [0.7392 1.023  1.0879]
+번호 → 원문은 우리가 따로 보관한 texts에서 찾아야 해요: 단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일 ...
+</code></pre>
+      </div>
+      <div class="output-note">가장 가까운 번호는 7이고 거리는 0.7392입니다. 번호 7로 texts에서 찾은 문장에 반품 기한 14일이 있는지 보세요.</div>
+      <p>같은 벡터로 FAISS 인덱스를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 같은 벡터로 FAISS 인덱스를 만들기 (셀 6)</span></div>
+      <pre><code># 1) 동일한 사전 계산 벡터(doc_vectors)를 FAISS(IndexFlatL2) 인메모리 인덱스에 적재합니다.
+faiss_dir = get_data_dir() / "faiss_u03_10"
+if faiss_dir.exists():
+    shutil.rmtree(faiss_dir)
+
+<span class="code-hl" data-tip="이미 계산된 `doc_vectors`를 재사용해 API 추가 호출 없이 **초고속 인메모리 전수 거리 계산 인덱스(`faiss.IndexFlatL2`)**를 구성합니다. 주의할 점으로 `FAISS`는 `Chroma`와 달리 자동 디스크 동기화가 없으므로 메모리에서 만든 뒤 저장을 안 하면 프로세스 종료 시 인덱스가 사라집니다!">faiss_db = NativeFAISSStore.from_embeddings(</span>
+    texts=texts,
+    vectors=doc_vectors,
+    metadatas=metadatas,
+    embeddings=embeddings,
+)</code></pre>
+      <p>faiss_db가 메모리에 준비됐습니다. 다음 셀에서 디스크로 저장하고 다시 읽습니다.</p>
+      <p>디스크에서 FAISS를 다시 열어 벡터 수를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 디스크에서 FAISS를 다시 열어 벡터 수를 검사 (셀 7)</span></div>
+      <pre><code># 2) save_local()로 디스크(index.faiss + docstore.json)에 명시적 영속 저장 후 load_local()로 재로딩합니다.
+<span class="code-hl" data-tip="`.save_local()`을 명시적으로 호출해 벡터 행렬(`index.faiss`)과 문서 메타데이터(`docstore.json`)를 디스크에 기록합니다. 이후 새 프로세스에서는 `load_local()`로 수 밀리초 만에 메모리에 다시 적재할 수 있습니다.">faiss_db.save_local(faiss_dir)</span>
+reloaded_faiss = NativeFAISSStore.load_local(faiss_dir, embeddings)
+
+print("FAISS 인덱스 타입:", type(reloaded_faiss.index).__name__)
+print("FAISS 저장 벡터 수:", reloaded_faiss.index.ntotal)
+print("FAISS 디스크 파일:", sorted(p.name for p in faiss_dir.iterdir()))
+assert reloaded_faiss.index.ntotal == len(chunks) == 13</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>FAISS 인덱스 타입: IndexFlatL2
+FAISS 저장 벡터 수: 13
+FAISS 디스크 파일: ['docstore.json', 'index.faiss']
+</code></pre>
+      </div>
+      <div class="output-note">IndexFlatL2의 벡터 수가 13인지 확인하세요. index.faiss에는 벡터 인덱스가, docstore.json에는 원문과 메타데이터가 저장됩니다.</div>
+      <p>동일한 질문 벡터로 Chroma의 상위 이웃을 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 동일한 질문 벡터로 Chroma의 상위 이웃을 조회 (셀 8)</span></div>
+      <pre><code># 1) 질문 벡터(q_vec)까지 동일하게 고정해 Chroma(HNSW 그래프 탐색)와 FAISS(IndexFlatL2 전수 계산)의 Top-5를 대조합니다.
+compare_query = "프레시패스 P100에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요?"
+q_vec = embeddings.embed_query(compare_query)
+
+<span class="code-hl" data-tip="미리 계산한 질문 벡터 `q_vec`을 그대로 전달해 임베딩 API 미세 변동을 배제하고 **Chroma(HNSW 근사 탐색)의 검색 결과와 L2² 거리**를 관찰합니다. 동일 벡터 주입은 비교 조건을 맞추는 장치일 뿐, 코퍼스가 커지면 HNSW 근사 탐색은 전수 탐색과 이웃 목록이 달라질 수 있습니다.">chroma_res = chroma_db.similarity_search_by_vector_with_relevance_scores(q_vec, k=5)</span>
+
+
+print(f"질문: {compare_query}")
+print("[Chroma (HNSW 그래프 탐색)]")
+for rank, (doc, score) in enumerate(chroma_res[:3], 1):
+    m = doc.metadata
+    print(f"  #{rank} | L2^2={score:.6f} | {m['chunk_id']} ({m['product_model']} {m['version']} {m['page_num']}쪽)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>질문: 프레시패스 P100에서 다회용 알루미늄 보냉백 자동 회수를 지원하나요?
+[Chroma (HNSW 그래프 탐색)]
+  #1 | L2^2=0.896789 | freshmarket_p100_guide_v2_v2.0_p2_c008 (P100 v2.0 2쪽)
+  #2 | L2^2=0.939844 | freshmarket_p100_guide_v2_v2.0_p1_c006 (P100 v2.0 1쪽)
+  #3 | L2^2=1.038220 | freshmarket_p100_guide_v1_v1.0_p2_c003 (P100 v1.0 2쪽)
+</code></pre>
+      </div>
+      <div class="output-note">1위의 ID 끝자리 c008과 거리 0.896789를 기록해 두세요. 다음 셀에서 같은 질문으로 얻은 FAISS 순위와 대조합니다.</div>
+      <p>FAISS의 상위 세 이웃을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · FAISS의 상위 세 이웃을 확인 (셀 9)</span></div>
+      <pre><code><span class="code-hl" data-tip="동일한 `q_vec`으로 FAISS `IndexFlatL2`(전수 거리 계산)를 조회해 비교 조건을 맞춥니다. 이 13개 청크와 해당 질의에서는 두 엔진의 Top-5 순위가 일치하고 거리 차이도 `float32` 반올림 수준(`1e-5` 미만)으로 관찰되었지만, 대규모 코퍼스에서는 근사 탐색(HNSW)과 전수 탐색(IndexFlatL2)의 결과가 달라질 수 있습니다.">faiss_res = reloaded_faiss.similarity_search_with_score_by_vector(q_vec, k=5)</span>
+print("[FAISS (IndexFlatL2 전수 거리 계산)]")
+for rank, (doc, score) in enumerate(faiss_res[:3], 1):
+    m = doc.metadata
+    print(f"  #{rank} | L2^2={score:.6f} | {m['chunk_id']} ({m['product_model']} {m['version']} {m['page_num']}쪽)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[FAISS (IndexFlatL2 전수 거리 계산)]
+  #1 | L2^2=0.896789 | freshmarket_p100_guide_v2_v2.0_p2_c008 (P100 v2.0 2쪽)
+  #2 | L2^2=0.939844 | freshmarket_p100_guide_v2_v2.0_p1_c006 (P100 v2.0 1쪽)
+  #3 | L2^2=1.038220 | freshmarket_p100_guide_v1_v1.0_p2_c003 (P100 v1.0 2쪽)
+</code></pre>
+      </div>
+      <div class="output-note">1~3위의 ID와 거리 순서가 앞 표와 같습니다. 3위에는 구약관 v1.0 문서가 포함됐습니다.</div>
+      <p>다섯 이웃의 순위와 거리 오차를 검산합니다.</p>
+      <div class="code-block-header"><span>Python · 다섯 이웃의 순위와 거리 오차를 검산 (셀 10)</span></div>
+      <pre><code>chroma_ids = [d.metadata["chunk_id"] for d, _ in chroma_res]
+faiss_ids = [d.metadata["chunk_id"] for d, _ in faiss_res]
+max_l2_diff = max(abs(float(s1) - float(s2)) for (_, s1), (_, s2) in zip(chroma_res, faiss_res))
+assert chroma_ids == faiss_ids and max_l2_diff &lt; 1e-5
+print(f"Top-5 순위 완전 일치: {chroma_ids == faiss_ids} (소수점 미세 반올림 차이 &lt; 1e-5 확인 완료!)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Top-5 순위 완전 일치: True (소수점 미세 반올림 차이 &lt; 1e-5 확인 완료!)
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 같은 문서 벡터와 질문 벡터를 주입해 비교 조건을 맞춘 결과, <strong>이 13개 청크와 해당 질의에서는</strong> Chroma(HNSW)와 FAISS(IndexFlatL2)의 Top-5 순위가 일치하고 거리 차이도 <code>1e-5</code> 미만으로 관찰되었습니다. 다만 동일 벡터 주입은 비교 조건을 통제하는 장치이지 두 엔진의 Top-5 일치를 일반적으로 보장하지는 않으며, 코퍼스가 커지거나 HNSW 그래프 탐색 파라미터가 달라지면 근사 탐색(HNSW)과 전수 탐색(IndexFlatL2)의 이웃 목록은 달라질 수 있습니다.</div>
+      
+
+      <h2>2. Chroma vs FAISS 실무 선택 기준표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>선택 기준</th>
+              <th>Chroma (<code>langchain_chroma</code>)</th>
+              <th>FAISS (<code>faiss.IndexFlatL2</code> + JSON)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>검색 방식</strong></td>
+              <td><code>HNSW</code> 다층 그래프 근사 탐색 (ANN)</td>
+              <td><code>IndexFlatL2</code> 전수 정밀 거리 계산</td>
+            </tr>
+            <tr>
+              <td><strong>메타데이터 필터</strong></td>
+              <td><span class="hl-green">DB 내부 선필터링</span> (<code>$and</code>, <code>$or</code>, <code>$in</code>)</td>
+              <td>상위 <code>fetch_k</code>개 추출 후 파이썬 후처리 필터</td>
+            </tr>
+            <tr>
+              <td><strong>추천 상황</strong></td>
+              <td>문서 추가·삭제와 다중 조건 검색이 잦은 서비스</td>
+              <td>고정 코퍼스 고속 실험 · Streamlit 인메모리 캐시</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. 메타데이터 조건 검색 실습과 FAISS <code>fetch_k</code> 주의점</h2>
+      <p>
+        Chroma에서 조건 2개 이상을 동시에 걸 때는 반드시 <code>{"$and": [{...}, {...}]}</code> 연산자로 묶어야 하며, 후처리 필터 방식인 FAISS에서는 1차 후보 수(<code>fetch_k</code>)를 넉넉히 잡아야 조건에 맞는 문서가 누락되지 않습니다.
+      </p>
+      <p>필터 없이 반품 기한을 검색합니다.</p>
+      <div class="code-block-header"><span>Python · 필터 없이 반품 기한을 검색하기 (셀 11)</span></div>
+      <pre><code>filter_query = "단순 변심 반품 신청 기한은 며칠 이내인가요?"
+
+# (A) 필터 없이 검색: P100 구약관(v1.0, 7일)과 개정약관(v2.0, 14일), B200이 한꺼번에 섞여 들어옵니다!
+unfiltered = reloaded_faiss.similarity_search_with_score(filter_query, k=4)
+print("[필터 없음 — 구약관/개정약관/타 등급 혼재]")
+for rank, (doc, score) in enumerate(unfiltered, 1):
+    m = doc.metadata
+    print(f"  #{rank} | L2^2={score:.4f} | {m['source_file']} ({m['product_model']}, {m['version']}, {m['page_num']}쪽)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[필터 없음 — 구약관/개정약관/타 등급 혼재]
+  #1 | L2^2=0.7295 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 1쪽)
+  #2 | L2^2=0.9864 | freshmarket_b200_guide_v2.pdf (B200, v2.0, 1쪽)
+  #3 | L2^2=0.9971 | freshmarket_p100_guide_v1.pdf (P100, v1.0, 1쪽)
+  #4 | L2^2=1.3550 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 1쪽)
+</code></pre>
+      </div>
+      <div class="output-note">첫 후보는 P100 개정판이고 2위는 B200, 3위는 P100 구판입니다. 거리만으로는 질문에 적용할 약관을 고를 수 없습니다.</div>
+      <p>FAISS에서 등급과 판본으로 후보를 거릅니다.</p>
+      <div class="code-block-header"><span>Python · FAISS에서 등급과 판본으로 후보를 거르기 (셀 12)</span></div>
+      <pre><code># (B) FAISS 메타데이터 필터링: 평면 dict + 넉넉한 1차 후보군(fetch_k=13) 지정
+faiss_filtered = reloaded_faiss.similarity_search_with_score(
+    filter_query,
+    k=3,
+    fetch_k=13,
+    <span class="code-hl" data-tip="FAISS 래퍼에서는 파이썬 평면 딕셔너리(`{&#x27;키1&#x27;: 값1, &#x27;키2&#x27;: 값2}`)로 다중 일치 필터를 지정합니다. 단, FAISS 인덱스 자체에는 메타데이터 엔진이 없어 **먼저 `fetch_k`개를 뽑은 뒤 파이썬에서 걸러내는 후처리(Post-filtering)** 방식이므로 반드시 `fetch_k`를 넉넉히 함께 주어야 합니다!">filter={"product_model": "P100", "version": "v2.0"},</span>
+)
+print("\n[FAISS 필터 적용: {'product_model': 'P100', 'version': 'v2.0'}]")
+for rank, (doc, score) in enumerate(faiss_filtered, 1):
+    m = doc.metadata
+    print(f"  #{rank} | L2^2={score:.4f} | {m['source_file']} ({m['product_model']}, {m['version']}, {m['page_num']}쪽)")
+    assert m["product_model"] == "P100" and m["version"] == "v2.0"</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[FAISS 필터 적용: {'product_model': 'P100', 'version': 'v2.0'}]
+  #1 | L2^2=0.7295 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 1쪽)
+  #2 | L2^2=1.3550 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 1쪽)
+  #3 | L2^2=1.4720 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 3쪽)
+</code></pre>
+      </div>
+      <div class="output-note">세 결과의 괄호 안에 모두 P100과 v2.0이 표시되는지 보세요. 기존 2위였던 B200 문서는 빠집니다.</div>
+      <p>Chroma에 같은 두 조건을 적용하고 ID를 대조합니다.</p>
+      <div class="code-block-header"><span>Python · Chroma에 같은 두 조건을 적용하고 ID를 대조 (셀 13)</span></div>
+      <pre><code># (C) Chroma 메타데이터 필터링: 조건이 2개 이상일 때는 반드시 "$and" 연산자로 묶어야 합니다!
+chroma_filtered = chroma_db.similarity_search_with_score(
+    filter_query,
+    k=3,
+    <span class="code-hl" data-tip="Chroma에서 **2개 이상의 메타데이터 조건을 동시에 걸 때는 반드시 `{&#x27;$and&#x27;: [{조건1}, {조건2}]}` 명시적 연산자 문법**으로 감싸야 합니다! Chroma에 평면 딕셔너리 `{&#x27;product_model&#x27;: &#x27;P100&#x27;, &#x27;version&#x27;: &#x27;v2.0&#x27;}`을 그대로 넘기면 즉시 `ValueError`가 발생하니 가장 주의해야 할 차이점입니다.">filter={"$and": [{"product_model": "P100"}, {"version": "v2.0"}]},</span>
+)
+print("\n[Chroma 필터 적용: {'$and': [{'product_model': 'P100'}, {'version': 'v2.0'}]}]")
+for rank, (doc, score) in enumerate(chroma_filtered, 1):
+    m = doc.metadata
+    print(f"  #{rank} | L2^2={score:.4f} | {m['source_file']} ({m['product_model']}, {m['version']}, {m['page_num']}쪽)")
+    assert m["product_model"] == "P100" and m["version"] == "v2.0"
+
+assert [d.metadata["chunk_id"] for d, _ in faiss_filtered] == [d.metadata["chunk_id"] for d, _ in chroma_filtered]
+print("\n✅ FAISS와 Chroma 메타데이터 필터링 결과 완전 일치 PASS!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[Chroma 필터 적용: {'$and': [{'product_model': 'P100'}, {'version': 'v2.0'}]}]
+  #1 | L2^2=0.7295 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 1쪽)
+  #2 | L2^2=1.3550 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 1쪽)
+  #3 | L2^2=1.4720 | freshmarket_p100_guide_v2.pdf (P100, v2.0, 3쪽)
+
+✅ FAISS와 Chroma 메타데이터 필터링 결과 완전 일치 PASS!
+</code></pre>
+      </div>
+      <div class="output-note">Chroma의 1·2·3위 쪽수가 FAISS와 같이 1·1·3인지 보세요. PASS는 쪽수뿐 아니라 세 청크 ID의 순서까지 같다는 뜻입니다.</div>
+      <p>초기 후보 두 개에 FAISS 후처리 필터를 적용합니다.</p>
+      <div class="code-block-header"><span>Python · 초기 후보 두 개에 FAISS 후처리 필터를 적용하기 (셀 14)</span></div>
+      <pre><code># 1) FAISS 후처리 필터링(Post-filtering) 주의점: fetch_k가 너무 작으면 P100에 밀려 B200 후보가 잘릴 수 있습니다!
+b200_query = "일반 생활용품 무상 품질보증 기간과 단순 변심 반품 기한은 어떻게 되나요?"
+<span class="code-hl" data-tip="`fetch_k=2`로 1차 벡터 상위 2개만 먼저 꺼냈을 때 앞순위에 `P100` 청크가 끼어 있으면, 뒤늦게 `B200` 필터를 통과하는 문서가 줄어드는 **후처리 필터 기아(Starvation) 현상**이 발생합니다.">narrow = reloaded_faiss.similarity_search(b200_query, k=2, fetch_k=2, filter={"product_model": "B200"})</span>
+print(f"FAISS fetch_k=2  결과 수: {len(narrow)}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>FAISS fetch_k=2  결과 수: 1건
+</code></pre>
+      </div>
+      <div class="output-note">k=2여도 등급 필터를 통과한 결과는 1건입니다. 이 수를 다음 셀의 결과와 비교하세요.</div>
+      <p>초기 후보를 열세 개로 넓혀 B200 결과를 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 초기 후보를 열세 개로 넓혀 B200 결과를 대조 (셀 15)</span></div>
+      <pre><code><span class="code-hl" data-tip="`fetch_k=13`처럼 1차 후보 그물을 최종 목표 `k=2`보다 충분히 넓게(`k`의 4~10배) 펼쳐 주면 앞순위에 다른 등급 문서가 몰려 있어도 **`B200` 문서 2건을 안정적으로 회수**합니다. 반면 Chroma는 DB 엔진 내부에서 사전 필터링(Pre-filtering)을 수행하므로 별도 `fetch_k` 지정이 필요 없습니다.">wide = reloaded_faiss.similarity_search(b200_query, k=2, fetch_k=13, filter={"product_model": "B200"})</span>
+
+
+print(f"FAISS fetch_k=13 결과 수: {len(wide)}건")
+for i, d in enumerate(wide, 1):
+    print(f"  wide #{i}: {d.metadata['chunk_id']} | {d.metadata['source_file']} ({d.metadata['version']}, {d.metadata['page_num']}쪽)")
+assert len(wide) == 2 and len(wide) &gt;= len(narrow)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>FAISS fetch_k=13 결과 수: 2건
+  wide #1: freshmarket_b200_guide_v2_v2.0_p1_c012 | freshmarket_b200_guide_v2.pdf (v2.0, 1쪽)
+  wide #2: freshmarket_b200_guide_v2_v2.0_p1_c011 | freshmarket_b200_guide_v2.pdf (v2.0, 1쪽)
+</code></pre>
+      </div>
+      <div class="output-note">같은 k=2라도 초기 후보를 늘리면 조건에 맞는 B200 청크 두 개를 모두 채웁니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — Chroma 다중 조건 딕셔너리 에러</div>
+        <p>
+          Chroma에 <code>filter={"product_model": "P100", "version": "v2.0"}</code>처럼 키 2개를 나란히 넘기면 <code>ValueError</code>가 발생합니다. 반드시 <code>{"$and": [...]}</code>로 감싸 주세요!
+        </p>
+      </div>
+
+      <p>실습용 등급과 판본을 정하고 FAISS 후보를 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 실습용 등급과 판본을 정하고 FAISS 후보를 조회 (셀 16)</span></div>
+      <pre><code># 🎛️ TARGET_MODEL("P100"/"B200")과 TARGET_VERSION("v1.0"/"v2.0")을 바꿔 두 엔진 필터링을 실험해 보세요!
+TARGET_MODEL = "B200"   # "P100" 또는 "B200"
+TARGET_VERSION = "v2.0" # "v1.0" 또는 "v2.0"
+TEST_QUERY = "무료 배송 최소 주문 금액과 다회용 알루미늄 보냉백 지원 여부는 어떻게 되나요?"
+
+f_docs = reloaded_faiss.similarity_search(
+    TEST_QUERY,
+    k=2,
+    fetch_k=13,
+    filter={"product_model": TARGET_MODEL, "version": TARGET_VERSION},
+)
+print(f"필터 조건: product_model={TARGET_MODEL}, version={TARGET_VERSION}")
+print("FAISS  결과:", [(d.metadata["chunk_id"], d.metadata["page_num"]) for d in f_docs])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>필터 조건: product_model=B200, version=v2.0
+FAISS  결과: [('freshmarket_b200_guide_v2_v2.0_p1_c011', 1), ('freshmarket_b200_guide_v2_v2.0_p1_c012', 1)]
+</code></pre>
+      </div>
+      <div class="output-note">B200 v2.0 필터와 FAISS 결과 두 개가 나옵니다. 첫 청크 ID와 쪽수를 다음 셀의 Chroma 결과와 대조하세요.</div>
+      <p>Chroma 후보와 FAISS 후보의 ID와 본문을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · Chroma 후보와 FAISS 후보의 ID와 본문을 대조 (셀 17)</span></div>
+      <pre><code>c_docs = chroma_db.similarity_search(
+    TEST_QUERY,
+    k=2,
+    filter={"$and": [{"product_model": TARGET_MODEL}, {"version": TARGET_VERSION}]},
+)
+
+print("Chroma 결과:", [(d.metadata["chunk_id"], d.metadata["page_num"]) for d in c_docs])
+if f_docs:
+    print("Top-1 본문 발췌:", f_docs[0].page_content.replace("\n", " ")[:120], "...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (10_faiss_comparison_and_filters.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Chroma 결과: [('freshmarket_b200_guide_v2_v2.0_p1_c011', 1), ('freshmarket_b200_guide_v2_v2.0_p1_c012', 1)]
+Top-1 본문 발췌: 알루미늄 보냉백을 지원하지 않으며 일반 스티로폼·종이 택배 상자로만 발송됩니다. 항목 B200 (일반택배 B형 기준) 주의사항 배송 구분 B형 주간 일반택배 (베이직 B200, 출고 후 1~2일 내 택배 도착, 새벽 ...
+</code></pre>
+      </div>
+      <div class="output-note">B200 v2.0일 때 두 목록의 맨 앞 ID와 쪽수가 일치하는지 보세요. 첫 본문에는 알루미늄 보냉백을 지원하지 않는다는 규정이 나옵니다.</div>
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/10_faiss_comparison_and_filters.ipynb</code>의 셀 16에서 <code>TARGET_MODEL = "P100"</code>으로 설정하고 반품 기한을 묻는 <code>TEST_QUERY</code>를 작성하세요. <code>TARGET_VERSION</code>을 <code>"v1.0"</code>과 <code>"v2.0"</code>으로 번갈아 설정한 뒤 셀 17까지 실행해 반품 기한(7일 ↔ 14일) 전환을 확인하세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

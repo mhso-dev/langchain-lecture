@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>00. LLMOps와 LangSmith 핵심 개념 입문 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-06/index.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 06 · 40~42일차</span>
+        <span class="badge badge-time">24시간 · 11강</span>
+        <span class="badge badge-nb">notebooks/unit-06/01~10</span>
+      </div>
+
+      <h1>00. LLMOps와 LangSmith 핵심 개념 입문</h1>
+      <p class="lesson-lead">
+        Unit 03~05에서 우리는 Chroma 벡터 저장소, LCEL RAG 파이프, 그리고 LangGraph 자기교정(CRAG) 챗봇까지 만들었습니다.
+        그런데 챗봇을 팀 밖의 사용자에게 열기 직전, 가장 무서운 질문이 찾아옵니다.
+        <em>"프롬프트 한 줄을 고쳤는데, 어제 잘 되던 프레시패스 P100 상온 방치 해동 예외 질문이 갑자기 망가지진 않았을까?"</em>
+        Unit 06에서는 <mark class="hl-yellow">실행 추적(Tracing) · 골든 데이터셋(Dataset) · 자동 평가자(Evaluator) · 통제 실험(Experiment) · 회귀 게이트(Ship/Hold)</mark>로 이어지는 <span class="hl-blue">LangSmith RAG LLMOps</span> 전체 사이클을 완성합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 눈대중 시식("맛있네요!") vs 표준 레시피·검수표(LLMOps)</div>
+        <p>
+          요리사가 새 소스를 개발한 뒤 자기 입맛으로 한 숟갈만 떠먹고 <em>"오, 어제보다 맛있어진 것 같아! 오늘부터 전 지점 메뉴를 바꾸자"</em>라고 결정하면 어떤 일이 벌어질까요?
+          단골 손님 10명 중 3명에게는 너무 짜거나 알레르기 재료가 섞였을 수 있습니다.
+        </p>
+        <p>
+          일반 소프트웨어의 순수 함수(예: <code>add(2, 3) == 5</code>)는 입력이 같으면 출력이 100% 같아 <code>assert</code> 한 줄로 검증됩니다.
+          반면 RAG 파이프라인은 <strong>임베딩 검색 순위 · 청크 경계 · 프롬프트 문구 · 확률적 LLM 생성</strong>이 맞물려 동작하는 <mark class="hl-yellow">비결정적(Non-deterministic) 복합 시스템</mark>입니다.
+          따라서 <strong>① 내부 실행 과정을 엑스레이처럼 찍어 원인을 분리하고(Trace)</strong>, <strong>② 고정된 시험지(Dataset)에</strong>, <strong>③ 규칙+LLM 이중 채점관(Evaluator)으로</strong>, <strong>④ 변수 하나만 바꿔 실험(Experiment)한 뒤</strong>, <strong>⑤ 근거성 회귀가 0건일 때만 배포(SHIP)</strong>하는 체계가 바로 <span class="hl-green">LLMOps</span>입니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit06-langsmith-llmops-cycle.svg" alt="LangSmith RAG LLMOps 4단계 순환 구조: 실패 Trace X-Ray, Golden Dataset + Baseline, 단일 변수 통제 실험, Ship/Hold 배포 판단 및 회귀 등록" />
+        <figcaption class="diagram-caption">그림 6-0a. Unit 06 전체를 관통하는 RAG LLMOps 4단계 순환: ① 실패 Trace 진단 → ② 골든 데이터셋·기준선 → ③ 단일 변수 통제 실험 → ④ Ship/Hold 게이트 및 회귀 사례 등록</figcaption>
+      </figure>
+
+      <h2>1. 왜 순수 함수 단위 테스트만으로 RAG를 검증할 수 없을까?</h2>
+      <p>
+        전통적인 백엔드 개발에서는 함수의 입력과 출력이 정확히 일치하는지 <code>assert result == expected</code>로 검사합니다.
+        하지만 프레시마켓(FreshMarket) RAG 챗봇에서 <em>"프레시패스 P100 개정약관 반품 기한은 며칠인가요?"</em>라고 물었을 때(<code>freshmarket_p100_guide_v2.pdf</code> 1쪽 기준: <strong>상품 수령일로부터 14일</strong>),
+        <em>"수령일로부터 14일 이내에 신청할 수 있습니다"</em>와 <em>"상품을 받은 날(수령일)부터 14일 이내에 반품 접수하시면 됩니다"</em>는 문자열이 전혀 달라도 기산점이 같은 올바른 의역(정답)입니다.
+        반대로 <em>"주문 결제일로부터 14일 이내에 반품 가능합니다"</em>는 결제일과 실제 새벽배송 수령일이 달라질 수 있으므로 <span class="hl-red">기산점을 바꾼 미묘한 의미 왜곡(오답)</span>이며, <em>"14일 이내에 반품되며, 8시간 상온 방치로 해동된 냉동 식품도 무상 교환됩니다"</em>처럼 <strong>필수 키워드는 다 들어 있는데 치명적인 환각이 섞인 오답</strong>도 나옵니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 일반 순수 함수 테스트 (결정론적)</div>
+          <div class="io-panel-body">
+            <p><strong>검증 대상:</strong> <code>calc_return_days(version="v2.0")</code></p>
+            <p><strong>특성:</strong> 입력이 같으면 항상 <code>14</code> 반환</p>
+            <p style="margin-bottom:0;"><strong>검증 방법:</strong> <code>assert calc_return_days("v2.0") == 14</code> 한 줄로 완료</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 RAG 파이프라인 평가 (비결정적 · 다단계)</div>
+          <div class="io-panel-body">
+            <p><strong>검증 대상:</strong> 검색기(Retriever) + 문맥 포매터 + 프롬프트 + LLM 생성</p>
+            <p><strong>실패 지점:</strong> ① 검색 누락(P100 질문에 B200만 가져옴) vs ② 생성 오독(P100 2·3쪽을 받고도 상온 방치 해동 제외 오독) vs ③ 근거 없는 환각</p>
+            <p style="margin-bottom:0;"><span class="hl-green"><strong>해법:</strong> Trace로 실패 단계 분리 + 고정 Dataset + 코드·LLM 이중 평가 + 회귀 VETO 게이트</span></p>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. LangSmith 핵심 5대 개념 한눈에 정리하기</h2>
+      <p>
+        LangSmith 공식 문서와 대시보드에서 가장 자주 마주치는 5개 용어는 서로 계층적으로 연결되어 있습니다.
+        이 5개 용어의 경계를 정확히 잡아 두면 앞으로 01~10강 코드가 모두 자연스럽게 읽힙니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>핵심 개념</th>
+              <th>한 줄 정의 (쉬운 비유)</th>
+              <th>주요 Python API</th>
+              <th>실무에서 확인하는 항목</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><mark class="hl-yellow">Run (= Span)</mark></td>
+              <td>개별 작업 단계 1회(검색 1번, 프롬프트 조립 1번, LLM 호출 1번)의 기록 카드 — 최상위 입구 함수는 <code>Root Run</code>, 내부 호출 단계는 <code>Child Run(Span)</code></td>
+              <td><span class="hl-blue"><code>@traceable(run_type=...)</code></span></td>
+              <td>단계별 입력·출력, 소요 시간(ms), 토큰 수, 오류 스택</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">Trace</mark></td>
+              <td>사용자 질문 1건을 끝까지 처리하며 묶인 <strong>Root Run 1개 + 모든 Child Span의 전체 트리</strong> (<code>trace_id</code>로 하나로 묶임)</td>
+              <td><span class="hl-blue"><code>await client.runs.query(trace_id=...)</code></span></td>
+              <td>어느 단계(검색 vs 생성)에서 실패·병목이 시작됐는가</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">Dataset</mark></td>
+              <td>질문(<code>inputs</code>)과 채점 기준(<code>outputs</code>)을 묶은 고정 시험지(<code>dev</code> / <code>holdout</code>)</td>
+              <td><span class="hl-blue"><code>client.create_dataset</code>, <code>list_examples</code></span></td>
+              <td>기대 문서·모델·판본·쪽수·필수어·금지어·보류 여부</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">Evaluator</mark></td>
+              <td>실행 결과(<code>run</code>)와 정답 기준(<code>example</code>)을 받아 <code>0.0~1.0</code> 점수를 매기는 채점관</td>
+              <td><span class="hl-blue"><code>def evaluator(run, example) -&gt; dict</code></span></td>
+              <td>인용 정확도, 보류 정확도, MRR@K, LLM 근거성</td>
+            </tr>
+            <tr>
+              <td><mark class="hl-yellow">Experiment</mark></td>
+              <td>특정 RAG 버전(예: <code>k=2</code> vs <code>k=5</code>)을 고정 Dataset에 일괄 실행·채점한 성적표</td>
+              <td><span class="hl-blue"><code>langsmith.evaluation.evaluate(...)</code></span></td>
+              <td>버전 간 문항별 개선/회귀 비교, 평균 지연·토큰 예산</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block-header"><span>Python · LangSmith LLMOps 3대 핵심 API 미리보기</span></div>
+      <pre><code>from langsmith import Client, traceable
+from langsmith.evaluation import evaluate
+
+# 1) 실행 추적 (Trace): 바깥 함수를 Root Run으로 기록
+<span class="code-hl" data-tip="일반 파이썬 함수 위에 `@traceable`을 붙여 **입력·출력·지연 시간·오류 스택을 Root Run으로 기록하고 계측된 하위 호출들을 하나의 `trace_id` 트리로 자동 연결하는 데코레이터**입니다. `run_type='chain'`(`'retriever'`, `'llm'`, `'tool'`)을 정확히 구분해 두어야 LangSmith UI에서 단계별 아이콘과 토큰 집계가 올바르게 표시됩니다.">@traceable(name="rag_pipeline", run_type="chain")</span>
+def rag_pipeline(inputs: dict) -&gt; dict:
+    docs = retrieve_docs(inputs["question"])   # 검색 함수에도 @traceable(run_type="retriever")를 붙이면 자식 Run
+    answer = generate_answer(inputs["question"], docs)  # LLM 호출도 계측되어야 자식 Run으로 기록
+    return {"answer": answer, "context": format_docs(docs)}
+
+# 2) 고정 스냅샷 시험지(Dataset) + 이중 평가자(Evaluators)로 통제 실험(Experiment) 실행
+client = Client()
+<span class="code-hl" data-tip="데이터셋 문자열 이름 대신 **메모리에 정렬된 Example 객체 리스트(`pinned_examples`)로 스냅샷을 고정하는 실무 재현성 패턴**입니다. 실험 도중 다른 팀원이 원격 데이터셋에 문항을 추가·수정하더라도 대조군과 실험군이 100% 동일한 문항 집합 위에서 공정하게 채점되도록 보장합니다.">pinned_examples = sorted(client.list_examples(dataset_id=dev_ds.id), key=lambda e: str(e.id))</span>
+<span class="code-hl" data-tip="`langsmith.evaluation.evaluate()`로 **고정 시험지(`data`) 전체에 타깃 함수를 일괄 실행하고 결정론적 코드 평가자 2종과 LLM 근거성 심사관을 동시에 적용해 성적표(`Experiment`)를 생성하는 핵심 호출**입니다. 타깃 함수는 반드시 `dict` 입력을 받아 `dict` 출력을 반환하는 계약을 지켜야 합니다.">results = evaluate(rag_pipeline, data=pinned_examples, evaluators=[citation_accuracy, abstain_accuracy, llm_groundedness])</span></code></pre>
+
+      <p>추적을 켜고 바깥의 <code>rag_pipeline</code>만 계측하면 일반 Python 함수인 <code>retrieve_docs</code>는 트리에 따로 나타나지 않습니다. 검색 함수에도 <code>@traceable(run_type="retriever")</code>를 붙이면 부모 아래에 검색 시간과 반환 문서가 기록됩니다. <a href="01-langsmith-setup-and-first-trace.html">01강의 셀 5와 셀 14에서 검색 함수 설정과 실행 트리를 확인하세요.</a></p>
+
+      <h2>3. Trace 트리 관찰과 이중 채점(Dual Evaluation) 아키텍처</h2>
+      <p>
+        실무에서 가장 흔한 실수는 <strong>"LLM-as-a-Judge 하나만 믿고 규칙 평가자를 생략"</strong>하거나, 반대로 <strong>"키워드 일치만 보고 의미 왜곡을 놓치는 것"</strong>입니다.
+        <span class="hl-green">Trace로 "어디서 실패했는지"를 보고, 코드 평가자(비용 0원·정확한 인용/보류 검증)와 LLM 심사관(의미상 근거 충실도)을 결합해 "배포해도 안전한지(SHIP/HOLD)"를 결정</span>하는 것이 Unit 06의 표준 설계입니다.
+      </p>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/unit06-trace-tree-and-evaluators.svg" alt="LangSmith Root/Child Run 트레이스 트리 구조와 규칙 기반 코드 평가자 + LLM-as-a-Judge 이중 채점 결합 구조도" />
+        <figcaption class="diagram-caption">그림 6-0b. 왼쪽: 한 요청의 실행 트리(Root Run → retrieve_docs · format_prompt · ChatOpenAI), 오른쪽: 코드 평가자(인용·보류) + LLM-as-a-Judge(근거성) 이중 채점과 SHIP/HOLD 결합 기준</figcaption>
+      </figure>
+
+      <h2>4. Unit 06 전체 11강 학습 로드맵 (40~42일 · 24시간)</h2>
+      <p>
+        Unit 06은 <strong>Part 1(01~03강: 추적·태그·실패 진단)</strong> → <strong>Part 2(04~06강: 골든 데이터셋·이중 평가자)</strong> → <strong>Part 3(07~08강: 기준선 비교·단일 변수 통제 실험)</strong> → <strong>Part 4(09~10강: Ship/Hold 게이트·회귀 등록·중간 프로젝트 연결)</strong> 순서로 단계별로 쌓아 올립니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>단계</th>
+              <th>강의 (클릭 시 이동)</th>
+              <th>핵심 실습 결과물</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td rowspan="3"><strong>Part 1<br />실행 추적·진단</strong></td>
+              <td><a href="./01-langsmith-setup-and-first-trace.html">01. LangSmith 추적 기초 (@traceable · Run 트리)</a></td>
+              <td>환경변수 검증, 계층 Run Tree(<code>Trace</code> vs <code>Span</code>), <code>await ls_client.runs.query()</code> 조회</td>
+            </tr>
+            <tr>
+              <td><a href="./02-tags-metadata-and-filtering.html">02. 메타데이터 · 태그 기록과 실행 조건 필터링</a></td>
+              <td>색인 버전·모델·청크 크기 기록, <code>runs.query()</code> 전위 필터 DSL(<code>eq</code>·<code>and</code>·<code>has</code>)·오류·지연 조회</td>
+            </tr>
+            <tr>
+              <td><a href="./03-failure-trace-a-vs-b-diagnosis.html">03. 실패 Trace 진단: 검색 누락 vs 생성 오독</a></td>
+              <td>프레시마켓 P100 질문 → B200 검색 누락 vs 상온 방치 해동 제외 생성 오독 자동 분류 및 파라미터화 수정 검증</td>
+            </tr>
+            <tr>
+              <td rowspan="3"><strong>Part 2<br />데이터셋·평가자</strong></td>
+              <td><a href="./04-golden-dataset-design.html">04. 골든 데이터셋 설계와 dev / holdout 분리</a></td>
+              <td>12문항 스키마·층화 분리 해부, 멱등 동기화 <code>ensure_langsmith_dataset</code>, <code>pinned_examples</code></td>
+            </tr>
+            <tr>
+              <td><a href="./05-rule-based-evaluators.html">05. 자동 평가자 ① 코드 기반 인용·보류 정밀 채점</a></td>
+              <td><code>keyword_completeness</code>·<code>citation_accuracy</code>·<code>abstain_accuracy</code> + 대표 핵심 반례 검증</td>
+            </tr>
+            <tr>
+              <td><a href="./06-llm-as-judge-groundedness.html">06. 자동 평가자 ② LLM-as-Judge 근거성(Groundedness)</a></td>
+              <td><code>Groundedness vs Answer Relevance</code> 구분, 심사 편향 방지 + 인과 왜곡·환각 6종 검증</td>
+            </tr>
+            <tr>
+              <td rowspan="2"><strong>Part 3<br />기준선·통제 실험</strong></td>
+              <td><a href="./07-baseline-lcel-vs-langgraph.html">07. 기준선(Baseline) 측정: LCEL vs LangGraph CRAG</a></td>
+              <td>동일 색인·스냅샷 위 LCEL(<code>k=3</code>) vs Unit 05 CRAG(<code>k=2→4</code>) 성적표</td>
+            </tr>
+            <tr>
+              <td><a href="./08-controlled-experiment.html">08. 단일 변수 통제 실험과 정답 순위·토큰 비교</a></td>
+              <td><code>k=2</code> vs <code>k=5</code> 통제 실험, 문항별 <code>Best Rank / MRR@K</code>·토큰·VETO 비교</td>
+            </tr>
+            <tr>
+              <td rowspan="2"><strong>Part 4<br />배포 게이트·회귀</strong></td>
+              <td><a href="./09-ship-hold-decision-gate.html">09. 채택 판단(SHIP / HOLD) 게이트와 회귀 VETO</a></td>
+              <td>문항×지표 매트릭스, 근거성·핵심 인용 VETO + 지연(4s)·토큰(2,000) 예산 게이트</td>
+            </tr>
+            <tr>
+              <td><a href="./10-regression-registration-and-midterm-bridge.html">10. 신규 실패의 회귀 등록과 중간 프로젝트 연결</a></td>
+              <td><code>REG01</code>(도서·산간 종이 보냉박스 전환 예외) 회귀 9문항 + <code>holdout</code> 4문항 3단계 최종 승인 + 중간 프로젝트 체크리스트</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — LLMOps를 망치는 3가지 습관</div>
+        <ul>
+          <li><strong>"느낌상 좋아진 것 같아서 배포(Vibe Check)"</strong>: <span class="hl-red">질문 2~3개만 손으로 쳐 보고 프롬프트를 바꾸면, 보이지 않던 다른 5개 질문에서 출처 오류나 과보류 회귀가 조용히 발생합니다.</span></li>
+          <li><strong>"검색기 `k`와 프롬프트와 청크 크기를 한꺼번에 변경"</strong>: 점수가 올라도 무엇 때문에 올랐는지 알 수 없고, 점수가 내려가도 무엇을 되돌려야 할지 모르게 됩니다.</li>
+          <li><strong>"최종 시험지(`holdout`) 점수를 보고 프롬프트 반복 수정"</strong>: 시험 답안지를 외워서 점수를 올린 것과 같아 실제 운영 사용자의 새 질문에서 성능이 급락합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 첫 실습으로 출발하기 전에</div>
+        <p>
+          저장소 루트의 <code>.env</code> 파일에 <code>OPENAI_API_KEY</code>와 <code>LANGSMITH_API_KEY</code>가 들어 있는지 확인한 뒤,
+          <a href="./01-langsmith-setup-and-first-trace.html">01. LangSmith 추적 기초 (@traceable · Run 트리)</a>로 이동해
+          <code>notebooks/unit-06/01_langsmith_setup_and_first_trace.ipynb</code>를 열어 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

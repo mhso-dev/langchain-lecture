@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>09. 예외 처리(try/except)와 안전한 파일 입출력 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-01/09-exceptions-and-files.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 01 · 과정 A (4일차)</span>
+        <span class="badge badge-time">권장 학습 3시간 · 09강</span>
+        <span class="badge badge-nb">notebooks/unit-01/09_exceptions_and_files.ipynb</span>
+      </div>
+
+<h1>09. 예외 처리(<code>try/except</code>)와 안전한 파일 입출력</h1>
+      <p class="lesson-lead">
+        실제 서비스에서는 손님의 수량 오타 입력(<code>"두잔"</code>), 깨진 JSON 응답, 없는 메뉴판 파일 경로처럼 예상치 못한 문제가 매일 발생합니다.
+        <mark class="hl-yellow">에러 트레이스백을 읽고 <code>try / except</code>로 안전망을 세우며, <code>pathlib.Path</code>와 <code>with open()</code>으로 주문 로그 파일을 깔끔하게 읽고 쓰는 법</mark>을 익힙니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 예외(Exception)는 '키오스크의 입력 경고창'이자 '안전벨트'예요</div>
+        <p>
+          카페 키오스크 수량 칸에 숫자가 아닌 글자가 들어왔을 때, 안내 문구를 띄우고 기본값 <code>1잔</code>으로 되돌려 주는 것이 <strong>예외 처리</strong>입니다.
+          만약 안전장치가 전혀 없다면 작은 입력 오타 하나에도 주문 서버 전체가 즉시 멈춰 버립니다(크래시).
+        </p>
+        <p>
+          반대로 파일 입출력에서 <code>with open(...)</code>은 매장 영수증 기록장을 다 쓰고 나면 <strong>에러가 나든 안 나든 자동으로 파일을 닫아 잠금을 해제해 주는 시스템</strong>과 같습니다.
+        </p>
+      </div>
+
+      <h2>1. 파이썬 에러 트레이스백(Traceback) 읽는 법과 4대 핵심 예외</h2>
+      <p>
+        <span class="hl-green">트레이스백은 항상 맨 아랫줄(예외 이름 + 이유)부터 거꾸로 읽는 것</span>이 실무 정석입니다!
+        맨 아랫줄에서 <strong>"무슨 에러가 왜 났는지"</strong>를 파악하고, 바로 위 줄에서 <strong>"내 코드 몇 번째 줄에서 터졌는지"</strong>를 확인합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🔎 Traceback 구조 해부 (읽는 순서: ① 맨 아랫줄 → ② 내 코드 줄 번호)</div>
+        <pre><code>Traceback (most recent call last):
+  File "order_parser.py", line 14, in parse_cups
+    <span class="code-hl" data-tip="트레이스백 맨 아랫줄 바로 위에서 **내 프로젝트 파일명(`order_parser.py`), 줄 번호(`line 14`), 실제로 실행하다 멈춘 코드 줄**을 가리킵니다. 외부 라이브러리 내부 경로가 여러 줄 찍혀 있더라도 당황하지 말고 **내가 작성한 `.py`·셀 줄 번호**를 먼저 찾으세요.">return int(raw_value)                        # ② 내 코드의 어느 줄에서 터졌는가?</span>
+<span class="code-hl" data-tip="파이썬 에러 화면을 읽을 때 **가장 먼저 봐야 하는 맨 아랫줄**로, 예외 클래스(`ValueError`)와 구체적인 실패 원인(`'두잔'`은 10진 정수로 바꿀 수 없음)을 알려 줍니다. 트레이스백을 맨 윗줄부터 읽지 않고 맨 아랫줄부터 거꾸로 올라가면 디버깅 속도가 비약적으로 빨라집니다.">ValueError: invalid literal for int() with base 10: '두잔'   # ① 맨 아랫줄: 예외 종류 + 정확한 원인!</span></code></pre>
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 4):</strong> <code>json</code>과 <code>Path</code>를 불러오고, 실무에서 가장 자주 만나는 네 가지 에러 상황(숫자 변환 실패·없는 키·없는 파일·깨진 문자열 파싱)을 각각 일으키는 작은 함수 4개를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 4대 핵심 예외를 일으키는 함수 4개 정의하기 (셀 4)</span></div>
+      <pre><code>import json
+from pathlib import Path
+
+# 1) 키오스크·AI 서비스 실무에서 가장 자주 마주치는 4대 대표 예외 발생 함수를 정의합니다.
+def trigger_value_error():
+    return int("두잔")  # 숫자가 아닌 문자열을 정수로 변환 시도 -&gt; ValueError
+
+def trigger_key_error():
+    receipt = {"menu": "아이스 바닐라라떼", "payment": {"card_krw": 5000}}
+    return receipt["payment"]["coupon_krw"]  # 존재하지 않는 키 직접 조회 -&gt; KeyError
+
+def trigger_file_not_found():
+    return Path("존재하지_않는_메뉴판.json").read_text(encoding="utf-8")  # 없는 파일 읽기 -&gt; FileNotFoundError
+
+def trigger_json_decode_error():
+    broken_llm_output = '{"menu": "아이스 바닐라라떼", '  # 닫는 중괄호 누락! -&gt; JSONDecodeError
+    return json.loads(broken_llm_output)</code></pre>
+      <p>함수를 정의만 했으므로 아직 에러도, 화면에 찍히는 것도 없습니다. 위 셀을 실행해 네 함수를 메모리에 등록했다면, 바로 다음 셀에서 하나씩 호출해 어떤 예외가 나는지 확인합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 6):</strong> 앞 셀의 네 함수를 리스트에 담아 <code>for</code>로 하나씩 실행하고, 발생한 예외를 <code>except Exception as err</code>로 붙잡아 예외 클래스 이름과 원인 메시지를 한 줄씩 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 네 함수를 차례로 실행해 예외 이름과 원인 메시지 비교하기 (셀 6)</span></div>
+      <pre><code># 2) 주의: 함수 이름 뒤에 ()를 붙이지 않고 함수 객체 자체를 리스트에 담아 차례로 실행합니다.
+cases = [
+    ("1) 잘못된 수량 숫자 변환", trigger_value_error),
+    ("2) 없는 영수증 키 조회", trigger_key_error),
+    ("3) 없는 메뉴판 파일 열기", trigger_file_not_found),
+    ("4) 깨진 JSON 문자열 파싱", trigger_json_decode_error),
+]
+
+# 3) 각 예외를 포착해 예외 클래스 이름(type(err).__name__)과 상세 원인을 나란히 비교합니다.
+caught_names = []
+for label, fn in cases:
+    try:
+        fn()
+    except Exception as err:
+        caught_names.append(type(err).__name__)
+        <span class="code-hl" data-tip="`type(err).__name__`으로 포착된 예외의 **정확한 클래스 이름**(`ValueError`, `KeyError` 등)을 꺼내고 `{err}`로 원인 메시지를 함께 기록합니다. 실무에서 `except Exception:`으로 에러를 잡더라도 이처럼 예외 종류와 원인을 반드시 로깅해야 장애 원인을 추적할 수 있습니다.">print(f"{label:22s} -&gt; [{type(err).__name__}] {err}")</span>
+
+assert caught_names == ["ValueError", "KeyError", "FileNotFoundError", "JSONDecodeError"]
+print("\n✅ 4대 핵심 예외 이름과 원인 메시지 확인 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>1) 잘못된 수량 숫자 변환        -&gt; [ValueError] invalid literal for int() with base 10: '두잔'
+2) 없는 영수증 키 조회         -&gt; [KeyError] 'coupon_krw'
+3) 없는 메뉴판 파일 열기        -&gt; [FileNotFoundError] [Errno 2] No such file or directory: '존재하지_않는_메뉴판.json'
+4) 깨진 JSON 문자열 파싱      -&gt; [JSONDecodeError] Expecting property name enclosed in double quotes: line 1 column 23 (char 22)
+
+✅ 4대 핵심 예외 이름과 원인 메시지 확인 완료!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 각 예외 메시지 안에 이미 해결 단서가 다 들어 있어요! <code>KeyError</code>는 영수증에서 빠진 키 이름(<code>'coupon_krw'</code>)을, <code>FileNotFoundError</code>는 찾지 못한 파일명을, <code>JSONDecodeError</code>는 문법이 깨진 정확한 위치인 <strong>1행 23열(<code>line 1 column 23</code>)</strong>과 0부터 세는 문자 오프셋 22(<code>char 22</code>)를 친절하게 알려 줍니다. (아래 3절 셀 22의 깨진 설정 파일 예시에서 찍히는 <strong>1행 41열</strong>처럼 각 JSON 문자열의 오류 위치에 따라 줄·열 번호가 다르게 표시됩니다.) <strong>👀 여기를 중점적으로 보세요:</strong> 각 줄의 대괄호 <code>[...]</code> 안 예외 이름 4개를 먼저 읽고, 그 뒤 메시지에서 <strong>무엇이 문제인지 알려 주는 단어</strong>(<code>'두잔'</code>, <code>'coupon_krw'</code>, 파일명, <code>line 1 column 23</code>)를 하나씩 찾아보세요.
+      </div>
+
+      <h2>2. <code>try / except</code> 안전 복구와 <code>raise ValueError</code> 조기 차단</h2>
+      <p>
+        <code>int("-2")</code>는 파이썬 문법상 정상 정수 변환이지만, <strong>음료 주문 수량이 음수인 상태는 논리적으로 잘못된 값</strong>입니다.
+        <span class="hl-green">잘못된 입력은 깊은 곳까지 흘려보내지 말고 입구에서 <code>raise ValueError</code>로 즉시 차단(Fail-Fast)</span>해야 디버깅 시간이 10배 줄어듭니다.
+      </p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 8):</strong> 문자열을 주문 수량으로 바꾸는 <code>parse_cup_count()</code>를 정의합니다. 숫자가 아니거나 허용 범위(1~20잔)를 벗어나면 <code>ValueError</code>로 처리해 기본값으로 복구하도록 만들고, 정상값·오타·음수·초과값을 차례로 넣어 봅니다.</p>
+      <div class="code-block-header"><span>Python · 주문 수량 파서: try/except 복구와 raise ValueError 범위 차단 (셀 8)</span></div>
+      <pre><code># 1) 음료 주문 수량 파서: 문자열 변환 실패뿐 아니라 1회 주문 허용 범위(1~max_cups) 이탈도 즉시 차단합니다.
+def parse_cup_count(raw_value: str, default: int = 1, max_cups: int = 20) -&gt; int:
+    try:
+        cups = int(raw_value)
+        if cups &lt;= 0 or cups &gt; max_cups:
+            <span class="code-hl" data-tip="`int(&#x27;-2&#x27;)`처럼 파이썬 문법상 변환은 되지만 매장 주문 규칙(`1~max_cups`잔)에 어긋나는 값을 **입구에서 즉시 검출해 `raise ValueError`로 예외를 직접 발생**시킵니다. 잘못된 수량을 결제 단계까지 흘려보내면 음수 금액 버그로 이어질 수 있습니다.">raise ValueError(f"1회 주문 허용 수량(1~{max_cups}잔)을 벗어났습니다: {cups}")</span>
+        return cups
+    <span class="code-hl" data-tip="`int()`/`float()` 변환 오류와 직접 발생시킨 범위 초과 `ValueError`를 **구체적인 예외 타입으로만 포착**해 경고 로그를 남기고 안전한 기본값으로 복구합니다. 타입 없이 `except: pass`라고 쓰면 변수명 오타(`NameError`)까지 조용히 숨겨지니 절대 피하세요.">except ValueError as err:</span>
+        print(f"  [경고] 수량 입력={raw_value!r} -&gt; 기본값 {default}잔 복구 ({err})")
+        return default
+
+# 3) 정상 입력과 오타·음수·초과 경계값을 차례로 넣어 안전 복구 동작을 검증합니다.
+print("=== parse_cup_count 주문 수량 안전 복구 &amp; 범위 검증 ===")
+c1 = parse_cup_count("3")
+c2 = parse_cup_count("세잔")
+c3 = parse_cup_count("-2")
+c4 = parse_cup_count("99")
+print("반환 결과:", (c1, c2, c3, c4))
+
+assert (c1, c2, c3, c4) == (3, 1, 1, 1)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== parse_cup_count 주문 수량 안전 복구 &amp; 범위 검증 ===
+  [경고] 수량 입력='세잔' -&gt; 기본값 1잔 복구 (invalid literal for int() with base 10: '세잔')
+  [경고] 수량 입력='-2' -&gt; 기본값 1잔 복구 (1회 주문 허용 수량(1~20잔)을 벗어났습니다: -2)
+  [경고] 수량 입력='99' -&gt; 기본값 1잔 복구 (1회 주문 허용 수량(1~20잔)을 벗어났습니다: 99)
+반환 결과: (3, 1, 1, 1)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>'세잔'</code>, <code>'-2'</code>, <code>'99'</code> 같은 잘못된 주문 수량을 만나도 프로그램이 멈추지 않고 경고 로그를 남긴 뒤 기본값 <code>1</code>잔으로 안전하게 복구되었습니다. <strong>👀 여기를 중점적으로 보세요:</strong> 경고 3줄의 괄호 안 메시지가 서로 다르다는 점을 보세요. <code>'세잔'</code>은 <code>int()</code>가 낸 에러이고, <code>'-2'</code>·<code>'99'</code>는 우리가 <code>raise</code>로 직접 일으킨 에러입니다. 마지막 줄 <code>(3, 1, 1, 1)</code>에서 정상값 <code>3</code>만 그대로 통과했습니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 10):</strong> 같은 패턴을 실수 설정값에 적용한 <code>parse_temperature()</code>를 정의하고, 정상값(<code>"0.3"</code>)·범위 초과(<code>"2.8"</code>)·오타(<code>"높게"</code>)를 넣어 결과를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · temperature 파서: 0.0~2.0 범위를 벗어나면 조기 차단 (셀 10)</span></div>
+      <pre><code># 2) LLM temperature 파서: 0.0~2.0 범위를 벗어난 설정값을 입구에서 조기 차단(Fail-Fast)하고 기본값으로 복구합니다.
+def parse_temperature(raw_value: str, default: float = 0.2) -&gt; float:
+    try:
+        temp = float(raw_value)
+        if not (0.0 &lt;= temp &lt;= 2.0):
+            <span class="code-hl" data-tip="OpenAI API의 `temperature` 허용 구간(`0.0~2.0`)을 벗어난 실수 입력을 **`raise ValueError`로 조기 차단(Fail-Fast)**하고 원인 수치를 메시지에 남깁니다. 오류 메시지에 입력된 실제 값(`{temp}`)을 함께 적어 두면 운영 로그만으로 설정 실수를 즉시 교정할 수 있습니다.">raise ValueError(f"temperature는 0.0~2.0 범위여야 합니다: {temp}")</span>
+        return temp
+    <span class="code-hl" data-tip="`int()`/`float()` 변환 오류와 직접 발생시킨 범위 초과 `ValueError`를 **구체적인 예외 타입으로만 포착**해 경고 로그를 남기고 안전한 기본값으로 복구합니다. 타입 없이 `except: pass`라고 쓰면 변수명 오타(`NameError`)까지 조용히 숨겨지니 절대 피하세요.">except ValueError as err:</span>
+        print(f"  [경고] temperature={raw_value!r} -&gt; 기본값 {default} 적용 ({err})")
+        return default
+
+print("\n=== parse_temperature 범위 조기 차단 ===")
+t1 = parse_temperature("0.3")
+t2 = parse_temperature("2.8")
+t3 = parse_temperature("높게")
+print("반환 결과:", (t1, t2, t3))
+
+assert (t1, t2, t3) == (0.3, 0.2, 0.2)
+print("\n✅ try/except 및 raise ValueError 조기 차단 검증 완료!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+=== parse_temperature 범위 조기 차단 ===
+  [경고] temperature='2.8' -&gt; 기본값 0.2 적용 (temperature는 0.0~2.0 범위여야 합니다: 2.8)
+  [경고] temperature='높게' -&gt; 기본값 0.2 적용 (could not convert string to float: '높게')
+반환 결과: (0.3, 0.2, 0.2)
+
+✅ try/except 및 raise ValueError 조기 차단 검증 완료!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>"2.8"</code>은 <code>float()</code> 변환에는 성공했지만 범위 검사에서 <code>raise ValueError</code>로 차단되었고, <code>"높게"</code>는 변환 단계에서 실패했습니다. 두 경우 모두 기본값 <code>0.2</code>로 복구되었어요. <strong>👀 여기를 중점적으로 보세요:</strong> 마지막 반환 결과 <code>(0.3, 0.2, 0.2)</code>에서 정상값만 그대로이고 나머지는 기본값으로 바뀐 것을 확인하세요. 잘못된 값이 뒤쪽 코드로 흘러가지 않고 <strong>입구에서 걸러졌다</strong>는 뜻입니다.
+      </div>
+
+      <h3>중첩 딕셔너리에서 <code>KeyError</code> 안전 방어: 필수 키와 선택 키 구분</h3>
+      <p>
+        주문서나 API 응답처럼 일부 필드가 빠질 수 있는 딕셔너리에서는 <strong>필수 키는 대괄호 + <code>except KeyError</code></strong>로 명확히 잡아내고, <strong>선택 키는 <code>.get(키, 기본값)</code></strong>으로 처리합니다.
+      </p>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 12):</strong> 주문서 한 건을 받아 요약 딕셔너리로 바꾸는 <code>summarize_order()</code>를 정의합니다. 필수 키(<code>order_id</code>, <code>menu_text</code>)가 없으면 <code>KeyError</code>를 붙잡아 실패 결과를 돌려주고, 선택 키는 <code>.get()</code>으로 기본값 <code>0</code>을 씁니다.</p>
+      <div class="code-block-header"><span>Python · 필수 키는 KeyError로 잡고 선택 키는 .get()으로 처리하는 요약 함수 정의 (셀 12)</span></div>
+      <pre><code># 1) 필수 필드는 대괄호([]) + except KeyError로 명확히 잡아내고, 선택 필드는 .get(..., 0)으로 처리하는 요약 함수를 정의합니다.
+def summarize_order(order: dict) -&gt; dict:
+    try:
+        oid = order["order_id"]
+        menu_text = order["menu_text"]  # 필수 키! 없으면 KeyError로 명확히 잡아냄
+    except KeyError as missing_key:
+        return {"ok": False, "error": f"필수 키 누락: {missing_key}"}
+
+    pay = order.get("payment", {})
+    return {
+        "ok": True,
+        "order_id": oid,
+        "preview": menu_text[:15],
+        "paid_krw": pay.get("paid_krw", 0),
+        "tumbler_discount": pay.get("tumbler_discount", 0),  # 선택 키는 기본값 0원 적용
+    }</code></pre>
+      <p>함수 정의만 했으므로 화면에 찍히는 것이 없습니다. 위 셀을 실행해 <code>summarize_order</code>를 메모리에 등록했다면, 바로 다음 셀에서 주문서 3건을 넣어 결과를 확인합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 14):</strong> 정상 주문서, 선택 키가 빠진 주문서, 필수 키가 빠진 주문서 3건을 준비해 앞 셀의 함수에 차례로 넣고 결과 딕셔너리를 한 줄씩 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 정상·선택 키 생략·필수 키 누락 주문서 3건으로 검증하기 (셀 14)</span></div>
+      <pre><code># 2) 정상 주문서, 선택 키(tumbler_discount) 생략 주문서, 필수 키(menu_text) 누락 주문서 3건을 준비해 차례로 요약합니다.
+sample_orders = [
+    {"order_id": "ord-101", "menu_text": "아이스 바닐라라떼 1잔", "payment": {"paid_krw": 5000, "tumbler_discount": 500}},
+    {"order_id": "ord-102", "menu_text": "구운 소금빵 2개", "payment": {"paid_krw": 7600}},  # tumbler_discount 없음
+    {"order_id": "ord-103", "payment": {"paid_krw": 4500}},  # 필수 키 menu_text 누락!
+]
+
+results = [summarize_order(o) for o in sample_orders]
+for item in results:
+    print(" ", item)
+
+assert results[0]["tumbler_discount"] == 500
+assert results[1]["tumbler_discount"] == 0
+assert results[2]["ok"] is False and "menu_text" in results[2]["error"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  {'ok': True, 'order_id': 'ord-101', 'preview': '아이스 바닐라라떼 1잔', 'paid_krw': 5000, 'tumbler_discount': 500}
+  {'ok': True, 'order_id': 'ord-102', 'preview': '구운 소금빵 2개', 'paid_krw': 7600, 'tumbler_discount': 0}
+  {'ok': False, 'error': "필수 키 누락: 'menu_text'"}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 1번은 모든 값이 그대로 요약되었고, 2번은 빠져 있던 선택 키 <code>tumbler_discount</code>가 기본값 <code>0</code>으로 채워졌습니다. 필수 키 <code>menu_text</code>가 없는 3번은 <code>'ok': False</code>와 함께 빠진 키 이름이 담긴 에러 문구를 돌려받았어요. <strong>👀 여기를 중점적으로 보세요:</strong> 2번 줄의 <code>'tumbler_discount': 0</code>(선택 키 → 조용히 기본값)과 3번 줄의 <code>'ok': False</code>(필수 키 → 명확한 실패)를 대조하세요. 같은 "키 없음"이라도 중요도에 따라 다르게 처리했습니다.
+      </div>
+
+      <h2>3. <code>pathlib.Path</code>와 <code>with open(..., encoding="utf-8")</code> 파일 입출력</h2>
+      <p>
+        현대 Python 3에서는 표준 라이브러리 <span class="hl-blue"><code>from pathlib import Path</code></span>를 사용해 <code>base_dir / "logs" / "orders.jsonl"</code>처럼 슬래시(<code>/</code>) 연산자로 운영체제에 무관한 안전한 경로를 조립하고, <mark class="hl-yellow"><code>with open(path, mode, encoding="utf-8") as f:</code></mark>로 파일을 안전하게 열고 닫습니다.
+      </p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 16):</strong> 임시 폴더 안에 대화 기록 파일을 만들고, <code>"w"</code>(새로 쓰기) → <code>"a"</code>(이어 쓰기) → <code>"r"</code>(읽기) 순서로 파일을 열어 본 뒤 읽은 내용을 줄 번호와 함께 찍습니다. 전체가 <code>with tempfile.TemporaryDirectory()</code> 블록 하나이므로 셀을 나누지 않고 한 번에 실행합니다.</p>
+      <div class="code-block-header"><span>Python · TemporaryDirectory 컨텍스트 안에서 실습이 끝나면 임시 폴더가 자동 삭제되도록 구성합니다 (셀 16)</span></div>
+      <pre><code>import tempfile
+
+# 1) TemporaryDirectory 컨텍스트 안에서 실습이 끝나면 임시 폴더가 자동 삭제되도록 구성합니다.
+with tempfile.TemporaryDirectory(prefix="unit01_io_") as tmp_dir:
+    base = Path(tmp_dir)
+    log_file = base / "logs" / "cafe_chat_history.txt"
+    log_file.parent.mkdir(parents=True, exist_ok=True)  # 중첩 부모 폴더(logs/)를 한 번에 생성!
+
+    # 2) "w" 모드: 새 파일을 만들고 첫 줄 기록 (주의: 이미 파일이 있으면 기존 내용을 모두 덮어씀)
+    with open(log_file, "w", encoding="utf-8") as f:
+        f.write("[USER] 아이스 바닐라라떼에 텀블러 가져가면 할인되나요?\n")
+
+    # 3) "a" 모드(append): 기존 내용을 지우지 않고 파일 맨 끝에 다음 대화 줄을 안전하게 덧붙임
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write("[ASSISTANT] 네! 개인 텀블러 지참 시 500원 즉시 할인됩니다.\n")
+
+    # 4) "r" 모드로 한 줄씩 순회해 읽기 vs Path.read_text() 통째로 읽기 비교
+    with open(log_file, "r", encoding="utf-8") as f:
+        lines = [line.strip() for line in f]
+
+    full_text = log_file.read_text(encoding="utf-8")
+    print("생성된 경로:", log_file.relative_to(base))
+    print("줄 수:", len(lines))
+    for i, line in enumerate(lines, 1):
+        print(f"  {i}행: {line}")
+
+    assert len(lines) == 2
+    assert "500원 즉시 할인" in full_text
+print("\n✅ 임시 폴더 자동 정리 완료 &amp; UTF-8 텍스트 입출력 검증 통과!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>생성된 경로: logs/cafe_chat_history.txt
+줄 수: 2
+  1행: [USER] 아이스 바닐라라떼에 텀블러 가져가면 할인되나요?
+  2행: [ASSISTANT] 네! 개인 텀블러 지참 시 500원 즉시 할인됩니다.
+
+✅ 임시 폴더 자동 정리 완료 &amp; UTF-8 텍스트 입출력 검증 통과!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>"w"</code> 모드로 쓴 첫 줄 뒤에 <code>"a"</code> 모드로 쓴 둘째 줄이 덧붙어 파일에 2줄이 들어 있고, 한글도 깨지지 않고 그대로 읽혔습니다. 마지막 ✅ 줄은 <code>with</code> 블록을 빠져나온 뒤(임시 폴더가 지워진 뒤)에 찍힌 것입니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>줄 수: 2</code>를 확인하세요. 둘째 <code>open()</code>을 <code>"a"</code>가 아니라 <code>"w"</code>로 열었다면 첫 줄이 지워져 1줄만 남습니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 18):</strong> 설정 파일을 읽지 못했을 때 대신 쓸 기본 설정 <code>DEFAULT_CONFIG</code>를 정하고, 부모 폴더 생성·UTF-8 인코딩·한글 그대로 표기를 모두 갖춘 저장 함수 <code>save_json_utf8()</code>을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 기본 설정 상수와 UTF-8 제이슨 저장 함수 정의하기 (셀 18)</span></div>
+      <pre><code>import tempfile
+
+# 1) 설정 파일이 없거나 손상되었을 때 복구 기준으로 쓸 기본 설정 상수를 정의합니다.
+DEFAULT_CONFIG = {"model": "gpt-4o-mini", "temperature": 0.2, "tumbler_discount": 500}
+
+# 2) 부모 폴더 자동 생성 + UTF-8 인코딩 + 한글 보존(ensure_ascii=False)을 갖춘 JSON 저장 함수
+def save_json_utf8(path: Path, data: dict) -&gt; None:
+    <span class="code-hl" data-tip="저장할 파일의 상위 폴더(`path.parent`)가 아직 없더라도 **`parents=True`로 중간 경로까지 한 번에 만들고**, 이미 폴더가 있어도 **`exist_ok=True`로 에러 없이 통과**시킵니다. 이 한 줄이 없으면 하위 폴더에 로그나 설정을 처음 저장할 때 `FileNotFoundError`가 발생합니다.">path.parent.mkdir(parents=True, exist_ok=True)</span>
+    <span class="code-hl" data-tip="`with` 컨텍스트 매니저로 파일을 쓰기 모드(`&#x27;w&#x27;`)와 **`encoding=&#x27;utf-8&#x27;`**로 열어 블록 종료 시 예외 발생 여부와 무관하게 파일 핸들을 자동 반환합니다. `encoding=&#x27;utf-8&#x27;`을 생략하면 Windows(`cp949`)와 macOS/Linux 간에 한글 파일이 깨지는 `UnicodeDecodeError`가 단골로 발생합니다!">with open(path, "w", encoding="utf-8") as f:</span>
+        json.dump(data, f, ensure_ascii=False, indent=2)</code></pre>
+      <p>상수와 저장 함수를 준비만 했으므로 화면에 찍히는 것이 없습니다. 위 셀을 실행해 메모리에 등록했다면, 다음 셀에서 짝이 되는 <strong>안전한 읽기 함수</strong>를 이어서 정의합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 20):</strong> 파일을 읽다가 <code>FileNotFoundError</code>(파일 없음)와 <code>json.JSONDecodeError</code>(문법 오류)가 나면 각각 다른 안내를 찍고 기본 설정의 사본(<code>.copy()</code>)을 돌려주는 <code>load_json_safe()</code>를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 없는 파일·깨진 파일을 구분해 복구하는 안전 로더 정의하기 (셀 20)</span></div>
+      <pre><code># 3) 없는 파일(FileNotFoundError)과 깨진 JSON(JSONDecodeError)을 각각 분리 포착해 사본으로 복구하는 로더
+def load_json_safe(path: Path, default: dict) -&gt; dict:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        print(f"  [안내] 파일 없음({path.name}) -&gt; 기본 설정 사용")
+        return default.copy()
+    except json.JSONDecodeError as err:
+        print(f"  [경고] JSON 문법 오류({path.name}, {err.lineno}행 {err.colno}열) -&gt; 기본 설정 복구")
+        return default.copy()</code></pre>
+      <p>이 셀도 함수 정의뿐이라 화면에 찍히는 것이 없습니다. 저장 함수와 읽기 함수를 모두 메모리에 등록했다면, 바로 다음 셀에서 정상·깨진·없는 파일 3가지로 호출해 결과를 확인합니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 22):</strong> 임시 폴더에 정상 설정 파일과 일부러 문법을 깨뜨린 파일을 만들고, 존재하지 않는 경로까지 포함해 <code>load_json_safe()</code>를 세 번 호출한 결과를 차례로 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 정상·깨진·없는 파일 3가지로 저장과 안전 재로드 검증하기 (셀 22)</span></div>
+      <pre><code># 4) 임시 폴더에 정상 JSON과 일부러 문법을 깨뜨린 JSON을 만들고 3가지 케이스를 검증합니다.
+with tempfile.TemporaryDirectory(prefix="unit01_json_") as tmp_dir:
+    root = Path(tmp_dir)
+    ok_path = root / "config_ok.json"
+    broken_path = root / "config_broken.json"
+    missing_path = root / "config_missing.json"
+
+    save_json_utf8(ok_path, {"model": "gpt-4o-mini", "temperature": 0.1, "store_note": "연남 북카페 기본 설정"})
+    broken_path.write_text('{"model": "gpt-4o-mini", "temperature": }', encoding="utf-8")
+
+    res_ok = load_json_safe(ok_path, DEFAULT_CONFIG)
+    print("1) 정상 파일:", res_ok)
+    res_broken = load_json_safe(broken_path, DEFAULT_CONFIG)
+    print("2) 깨진 파일:", res_broken)
+    res_missing = load_json_safe(missing_path, DEFAULT_CONFIG)
+    print("3) 없는 파일:", res_missing)
+
+    assert res_ok["store_note"] == "연남 북카페 기본 설정"
+    assert res_broken == DEFAULT_CONFIG and res_missing == DEFAULT_CONFIG</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 22 stdout)</span></div>
+        <pre class="nb-output-pre"><code>1) 정상 파일: {'model': 'gpt-4o-mini', 'temperature': 0.1, 'store_note': '연남 북카페 기본 설정'}
+  [경고] JSON 문법 오류(config_broken.json, 1행 41열) -&gt; 기본 설정 복구
+2) 깨진 파일: {'model': 'gpt-4o-mini', 'temperature': 0.2, 'tumbler_discount': 500}
+  [안내] 파일 없음(config_missing.json) -&gt; 기본 설정 사용
+3) 없는 파일: {'model': 'gpt-4o-mini', 'temperature': 0.2, 'tumbler_discount': 500}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 1번 정상 파일은 <code>encoding="utf-8"</code>과 <code>ensure_ascii=False</code> 덕분에 한글 메모(<code>'연남 북카페 기본 설정'</code>)가 깨짐 없이 그대로 재로드되었고, 문법이 깨진 <code>config_broken.json</code>은 <strong>1행 41열</strong> 오류 위치를 알린 뒤 <code>DEFAULT_CONFIG</code> 사본을 안전하게 반환합니다. <strong>👀 여기를 중점적으로 보세요:</strong> 2번과 3번 결과가 <code>DEFAULT_CONFIG</code>와 똑같은 값(<code>temperature: 0.2</code>, <code>tumbler_discount: 500</code>)인지, 그리고 바로 위에 찍힌 <code>[경고]</code>와 <code>[안내]</code> 문구가 원인별로 다른지 확인하세요.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 24):</strong> 한 줄에 기록 1건씩 들어 있는 <code>.jsonl</code> 파일을 줄 단위로 읽으면서, 파싱에 실패한 줄은 건너뛰고 개수만 세어 두는 <code>load_jsonl_resilient()</code>를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 손상된 줄만 건너뛰는 줄 단위 기록 파일 복구 로더 정의하기 (셀 24)</span></div>
+      <pre><code># 1) 줄 단위 JSONL(.jsonl) 파일에서 손상된 줄만 건너뛰고 정상 기록을 끝까지 살려내는 복구 로더입니다.
+def load_jsonl_resilient(path: Path) -&gt; tuple[list[dict], int]:
+    records: list[dict] = []
+    skipped = 0
+    with open(path, "r", encoding="utf-8") as f:
+        for line_no, raw_line in enumerate(f, 1):
+            stripped = raw_line.strip()
+            if not stripped:  # 빈 줄은 조용히 무시
+                continue
+            try:
+                records.append(json.loads(stripped))
+            except json.JSONDecodeError:
+                skipped += 1
+                print(f"  [복구] {line_no}행 손상된 JSON 건너뜀 -&gt; {stripped!r}")
+    return records, skipped</code></pre>
+      <p>함수 정의만 했으므로 화면에 찍히는 것이 없습니다. 위 셀을 실행해 로더를 메모리에 등록했다면, 바로 다음 셀에서 깨진 줄이 섞인 파일을 만들어 읽어 봅니다.</p>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 26):</strong> 임시 폴더에 3줄짜리 주문 로그를 만들되 2번째 줄은 일부러 중간에서 끊어 두고, 앞 셀의 로더로 읽어 정상 건수와 건너뛴 건수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 깨진 줄이 섞인 주문 로그에서 정상 기록만 복구하기 (셀 26)</span></div>
+      <pre><code># 2) 2번째 줄이 네트워크 중단으로 잘린 .jsonl 주문 로그 파일을 만들어 부분 복구를 검증합니다.
+with tempfile.TemporaryDirectory(prefix="unit01_jsonl_") as tmp_dir:
+    jsonl_path = Path(tmp_dir) / "cafe_orders.jsonl"
+    raw_lines = [
+        json.dumps({"menu": "아이스 바닐라라떼", "paid_krw": 5000}, ensure_ascii=False),
+        '{"menu": "중간에 전송이 끊긴 깨진 주문 줄...',
+        json.dumps({"menu": "구운 소금빵 세트", "paid_krw": 7600}, ensure_ascii=False),
+    ]
+    jsonl_path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+
+    valid_records, bad_count = load_jsonl_resilient(jsonl_path)
+    print(f"정상 복구: {len(valid_records)}건, 건너뛴 손상 행: {bad_count}건")
+    for rec in valid_records:
+        print(" ", rec)
+
+    assert len(valid_records) == 2 and bad_count == 1</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 26 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  [복구] 2행 손상된 JSON 건너뜀 -&gt; '{"menu": "중간에 전송이 끊긴 깨진 주문 줄...'
+정상 복구: 2건, 건너뛴 손상 행: 1건
+  {'menu': '아이스 바닐라라떼', 'paid_krw': 5000}
+  {'menu': '구운 소금빵 세트', 'paid_krw': 7600}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 2번째 줄에서 파싱이 실패했지만 프로그램은 멈추지 않고 <code>[복구]</code> 안내만 남긴 뒤 계속 읽어, 1번째와 3번째 주문 2건을 정상적으로 복구했습니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>정상 복구: 2건, 건너뛴 손상 행: 1건</code>의 두 숫자를 확인하세요. 파일 전체를 <code>json.load()</code> 한 번으로 읽는 방식이었다면 깨진 한 줄 때문에 3건 모두 잃습니다.
+      </div>
+      <p><strong>▶ 이번 셀에서 할 일 (셀 28):</strong> 수량 상한 <code>MAX_CUPS</code>와 시험할 입력값 목록, 로그 샘플 줄을 정한 뒤, 먼저 수량 후보 5개를 <code>parse_cup_count()</code>에 한꺼번에 넣어 결과를 딕셔너리로 모아 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 실험 값 설정과 주문 수량 일괄 검사 (셀 28)</span></div>
+      <pre><code># 🎛️ 아래 1회 최대 주문 수량(MAX_CUPS), 테스트 입력값, JSONL 샘플 줄을 자유롭게 바꿔 실행해 보세요!
+MAX_CUPS = 10
+TEST_CUPS = ["2", "0", "10", "25", "다섯잔"]
+TEST_TEMPS = ["0.0", "0.7", "2.5", "-0.2", "높음"]
+SAMPLE_LOG_LINES = [
+    json.dumps({"user": "민수", "order": "아이스 바닐라라떼 텀블러 할인"}, ensure_ascii=False),
+    '{"user": "지영", "order": "닫는 중괄호 빠짐"',
+    json.dumps({"user": "서연", "order": "스탬프 10개 쿠폰 아메리카노"}, ensure_ascii=False),
+]
+
+# 1) 음료 주문 수량 후보들을 일괄 파싱해 정상 통과값과 기본값(1잔) 복구 결과를 비교합니다.
+print(f"=== 음료 수량 검사 (상한={MAX_CUPS}잔) ===")
+parsed_cups = {raw: parse_cup_count(raw, default=1, max_cups=MAX_CUPS) for raw in TEST_CUPS}
+print("요약:", parsed_cups)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 28 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== 음료 수량 검사 (상한=10잔) ===
+  [경고] 수량 입력='0' -&gt; 기본값 1잔 복구 (1회 주문 허용 수량(1~10잔)을 벗어났습니다: 0)
+  [경고] 수량 입력='25' -&gt; 기본값 1잔 복구 (1회 주문 허용 수량(1~10잔)을 벗어났습니다: 25)
+  [경고] 수량 입력='다섯잔' -&gt; 기본값 1잔 복구 (invalid literal for int() with base 10: '다섯잔')
+요약: {'2': 2, '0': 1, '10': 10, '25': 1, '다섯잔': 1}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 상한이 10잔이므로 <code>'2'</code>와 <code>'10'</code>만 그대로 통과했고, <code>'0'</code>·<code>'25'</code>는 범위 이탈, <code>'다섯잔'</code>은 변환 실패로 각각 경고를 남긴 뒤 기본값 <code>1</code>이 되었습니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>요약:</code> 줄에서 입력 문자열(키)과 최종 수량(값)을 짝지어 보세요. 경계값 <code>'10'</code>은 통과하고 <code>'0'</code>은 차단됩니다. <code>MAX_CUPS</code>를 <code>30</code>으로 바꾸면 <code>'25'</code>도 통과합니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 30):</strong> 이번에는 temperature 후보 5개를 <code>parse_temperature()</code>에 넣어 0.0~2.0 범위 검증 결과를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · temperature 후보 일괄 검사 (셀 30)</span></div>
+      <pre><code># 2) temperature 후보들을 일괄 파싱해 0.0~2.0 범위 검증 결과를 확인합니다.
+print("\n=== temperature 검사 ===")
+parsed_temps = {raw: parse_temperature(raw, default=0.2) for raw in TEST_TEMPS}
+print("요약:", parsed_temps)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 30 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+=== temperature 검사 ===
+  [경고] temperature='2.5' -&gt; 기본값 0.2 적용 (temperature는 0.0~2.0 범위여야 합니다: 2.5)
+  [경고] temperature='-0.2' -&gt; 기본값 0.2 적용 (temperature는 0.0~2.0 범위여야 합니다: -0.2)
+  [경고] temperature='높음' -&gt; 기본값 0.2 적용 (could not convert string to float: '높음')
+요약: {'0.0': 0.0, '0.7': 0.7, '2.5': 0.2, '-0.2': 0.2, '높음': 0.2}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 경계값 <code>'0.0'</code>과 범위 안의 <code>'0.7'</code>은 그대로 통과했고, <code>'2.5'</code>·<code>'-0.2'</code>는 범위 이탈, <code>'높음'</code>은 변환 실패로 기본값 <code>0.2</code>가 적용되었습니다. <strong>👀 여기를 중점적으로 보세요:</strong> <code>'0.0': 0.0</code>이 기본값 <code>0.2</code>로 바뀌지 않고 그대로 통과한 점을 확인하세요. <code>0.0</code>은 Falsy이지만 유효한 설정값이며, 범위 검사는 <code>0.0 &lt;= temp</code>로 올바르게 포함합니다.
+      </div>
+
+      <p><strong>▶ 이번 셀에서 할 일 (셀 32):</strong> 첫 셀에서 정한 <code>SAMPLE_LOG_LINES</code>를 임시 파일로 저장한 뒤 <code>load_jsonl_resilient()</code>로 읽어, 정상 건수와 건너뛴 건수, 복구된 손님 이름을 찍습니다.</p>
+      <div class="code-block-header"><span>Python · 손상된 줄이 섞인 로그 복구 실험 (셀 32)</span></div>
+      <pre><code># 3) 손상된 줄이 섞인 JSONL 로그에서 정상 손님 주문 레코드만 복구되는지 확인합니다.
+print("\n=== JSONL 복구 실험 ===")
+with tempfile.TemporaryDirectory(prefix="unit01_exp_") as tmp_dir:
+    p = Path(tmp_dir) / "custom_orders.jsonl"
+    p.write_text("\n".join(SAMPLE_LOG_LINES) + "\n", encoding="utf-8")
+    recs, skipped = load_jsonl_resilient(p)
+    print(f"정상 로드 {len(recs)}건 / 손상 건너뜀 {skipped}건 -&gt; {[r['user'] for r in recs]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_exceptions_and_files.ipynb · 셀 32 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+=== JSONL 복구 실험 ===
+  [복구] 2행 손상된 JSON 건너뜀 -&gt; '{"user": "지영", "order": "닫는 중괄호 빠짐"'
+정상 로드 2건 / 손상 건너뜀 1건 -&gt; ['민수', '서연']</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 닫는 중괄호가 빠진 2번째 줄(지영)만 건너뛰고 민수·서연의 주문 2건이 정상 로드되었습니다. <strong>👀 여기를 중점적으로 보세요:</strong> 마지막 줄의 <code>['민수', '서연']</code>에 <code>지영</code>이 없는지 확인하세요. <code>SAMPLE_LOG_LINES</code>의 깨진 줄 끝에 <code>}</code>를 붙여 고치면 3건 모두 로드됩니다.
+      </div>
+
+      <h2>4. 파일 열기 모드와 <code>Path</code> 주요 메서드 한눈에 비교</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>기능 / 모드</th>
+              <th>코드 예시</th>
+              <th>동작 특징 및 주의사항</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>읽기 (<code>"r"</code>)</td>
+              <td><code>with open(p, "r", encoding="utf-8") as f:</code></td>
+              <td>파일이 없으면 <code>FileNotFoundError</code> 발생</td>
+            </tr>
+            <tr>
+              <td>덮어쓰기 (<code>"w"</code>)</td>
+              <td><code>with open(p, "w", encoding="utf-8") as f:</code></td>
+              <td>파일이 없으면 새로 만들고, 있으면 <strong>기존 내용을 모두 비우고</strong> 작성</td>
+            </tr>
+            <tr>
+              <td>이어쓰기 (<code>"a"</code>)</td>
+              <td><code>with open(p, "a", encoding="utf-8") as f:</code></td>
+              <td>기존 내용 맨 끝에 한 줄씩 추가 (주문·대화 로그 <code>.jsonl</code> 기록에 적합)</td>
+            </tr>
+            <tr>
+              <td>JSON Lines (<code>.jsonl</code>)</td>
+              <td>한 줄당 JSON 객체 1개씩 기록</td>
+              <td>중간 한 줄이 깨져도 나머지 정상 주문·평가 기록을 살려낼 수 있는 표준 로그 형식</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>except: pass</code>와 <code>encoding="utf-8"</code> 누락</div>
+        <ul>
+          <li><strong>맨손 <code>except: pass</code> 금지!</strong> 예외 타입을 적지 않고 조용히 삼켜 버리면 변수 오타(<code>NameError</code>)까지 숨겨집니다. 반드시 구체적인 예외만 잡고 원인 로그를 남기세요.</li>
+          <li><strong><code>encoding="utf-8"</code> 생략 금지!</strong> Windows 환경의 기본 인코딩(<code>cp949</code>) 충돌로 한글 파일이 깨지는 사고를 막으려면 항상 명시하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-01/09_exceptions_and_files.ipynb</code>를 열고 4대 예외 비교, 음료 수량·온도 <code>raise ValueError</code> 검증, 임시 폴더 기반 카페 대화 텍스트·JSON·JSONL 손상 복구 셀을 차례로 실행해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

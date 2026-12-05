@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03b. 미들웨어 훅 생명주기와 체이닝·동적 라우팅 워크플로 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 54일차</span>
+        <span class="badge badge-time">4시간 · 03b강</span>
+        <span class="badge badge-nb">notebooks/unit-07/03b_agentic_workflows_5stages_with_create_agent.ipynb</span>
+      </div>
+
+      <h1>03b. 미들웨어 훅 생명주기와 체이닝·동적 라우팅 워크플로</h1>
+      <p class="lesson-lead">
+        Unit 04에서 파이썬 함수로 직접 짰던 워크플로 패턴을 이제 <code>create_agent</code> + 미들웨어로 다시 만듭니다.
+        이번 강의의 질문은 하나입니다 — <mark class="hl-yellow">"Unit 04에서 손으로 짠 것을 <code>create_agent</code>가 어떻게 흡수하는가?"</mark>
+        오전 07-03에서 배운 <a href="03-toolnode-and-create-agent.html">🗺️ 미들웨어 훅 생명주기 지도</a>를 펴 놓고, 그중 <span class="hl-blue">① Prompt Chaining</span>(구조화 출력 + 파이썬 게이트)과
+        <span class="hl-blue">② Routing</span>(🗺️ 훅 지도 ③ <code>@wrap_model_call</code>) 두 패턴만 깊게 익힙니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 Unit 04 ↔ Unit 07 대응표 — 5가지 패턴은 어디서 다시 만나나?</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Unit 04 (손으로 짠 워크플로)</th><th>Unit 07에서 다시 만나는 곳</th><th>왜 그때인가</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>04-01 Prompt Chaining</td><td><strong>07-03b ① (이번 강의)</strong> — <code>response_format</code> + 파이썬 게이트</td><td><code>create_agent</code> 하나만 알면 충분</td></tr>
+              <tr><td>04-03 Routing</td><td><strong>07-03b ② (이번 강의)</strong> — <code>@wrap_model_call</code></td><td>07-03의 양파 모델 <code>(request, handler)</code> 그대로</td></tr>
+              <tr><td>04-06 Parallelization</td><td><a href="12b-parallel-and-orchestrator-workflows.html">07-12b</a> — <code>asyncio.gather</code> · 병렬 도구 호출</td><td>여러 에이전트를 동시에 다루는 감각이 필요</td></tr>
+              <tr><td>04-07~08 Orchestrator-Workers</td><td><a href="12b-parallel-and-orchestrator-workflows.html">07-12b</a> — <code>@tool</code> 워커 에이전트</td><td>07-11 서브에이전트 위임을 배운 뒤라야 이해됨</td></tr>
+              <tr><td>04-09 Evaluator-Optimizer</td><td><a href="15-gev-verification-and-typesafe-contracts.html">07-15 방식 2</a> — <code>@after_model(can_jump_to=["model"])</code></td><td>07-14에서 <code>jump_to</code>를 먼저 배움</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>이렇게 나누면 <strong>아직 배우지 않은 개념(서브에이전트·<code>jump_to</code>·<code>TodoListMiddleware</code>)을 미리 당겨 쓰는 일이 0건</strong>이 됩니다.</p>
+      </div>
+
+      <h2>1. 실습 준비 — 모델 · 장소 데이터 · 조회 도구 2개</h2>
+      <p>
+        <code>SPOT-101</code> 성수 빛의 미술관, <code>SPOT-102</code> 북촌 루프탑(우천 예보), <code>SPOT-103</code> 연남 필름 사진전(지난 시즌권), <code>SPOT-104</code> 망원 강변 브런치 4곳과 읽기 전용 도구 2개를 준비합니다.
+        각 셀은 <strong>그 셀에서 쓰는 것만 import</strong>합니다.
+      </p>
+      <!--nb:1:begin-->
+      <p>강의 설정을 적용하고 실습에서 사용할 모델 이름을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 기본 모델 준비 (셀 1)</span></div>
+      <pre><code>import os
+
+from langchain_lecture import load_course_env
+from langchain_openai import ChatOpenAI
+
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+print("기본 모델:", llm.model_name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [1] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>기본 모델: gpt-4o-mini
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 저장된 실행에서 기본 모델은 gpt-4o-mini입니다.</div>
+      <!--nb:1:end-->
+      <!--nb:2:begin-->
+      <p>장소별 사실과 시즌별 규정을 별도 사전에 입력합니다.</p>
+      <div class="code-block-header"><span>Python · 장소 원장과 운영 규정 준비 (셀 2)</span></div>
+      <pre><code><span class="code-hl" data-tip="복잡한 외부 DB·벡터스토어 설정 없이 4곳의 주말 맛집·전시회 인메모리 데이터만으로 워크플로의 제어 문법에 집중합니다.">OUTING_SPOTS = {</span>
+    "SPOT-101": {"name": "성수 빛의 미술관", "category": "exhibition", "season": "2026-봄", "wait_min": 15, "price_krw": 22000, "is_indoor": True, "weather_issue": "clear"},
+    "SPOT-102": {"name": "북촌 루프탑 가든 다이닝", "category": "dining", "season": "2026-봄", "wait_min": 40, "price_krw": 38000, "is_indoor": False, "weather_issue": "rain"},
+    "SPOT-103": {"name": "연남 필름 사진전", "category": "exhibition", "season": "2025-겨울", "wait_min": 10, "price_krw": 16000, "is_indoor": True, "weather_issue": "clear"},
+    "SPOT-104": {"name": "망원 강변 브런치", "category": "dining", "season": "2026-봄", "wait_min": 20, "price_krw": 19000, "is_indoor": True, "weather_issue": "clear"},
+}
+CURATION_GUIDES = {
+    ("exhibition", "2026-봄"): "[전시규정 2026-봄 §1] 관람 2시간 전까지 무료 일정 변경·전액 취소. [전시규정 2026-봄 §2] 실내라 우천에도 정상 운영.",
+    ("dining", "2026-봄"): "[맛집규정 2026-봄 §1] 방문 하루 전까지 인원 변경. [맛집규정 2026-봄 §3] 우천 시 루프탑석은 1층 실내 온실석으로 무료 전환, 웰컴 음료 바우처 8,000원 제공.",
+    ("exhibition", "2025-겨울"): "[전시규정 2025-겨울 §1] 지난 시즌 얼리버드 관람권은 만료되어 현장 입장·연장 불가, 신규 예매 필수.",
+}
+print(f"장소 {len(OUTING_SPOTS)}곳 | 운영 규정 {len(CURATION_GUIDES)}종")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [2] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>장소 4곳 | 운영 규정 3종
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 장소 4곳과 규정 3종은 서로 다른 집합입니다. 규정의 키에는 카테고리와 시즌이 함께 들어갑니다.</div>
+      <!--nb:2:end-->
+      <!--nb:3:begin-->
+      <p>장소 코드 하나를 받아 가격·시즌 등의 사실을 반환하는 도구를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 장소 사실 조회 도구 등록 (셀 3)</span></div>
+      <pre><code>import json
+from typing import Literal
+
+from langchain_core.tools import tool
+
+
+@tool
+def get_spot_facts(spot_id: str) -&gt; str:
+    """장소 코드(예: SPOT-101)로 장소명·카테고리·시즌·대기 시간(분)·1인 금액(원)·실내 여부·기상 이슈를 조회합니다."""
+    spot = OUTING_SPOTS.get(spot_id.strip().upper())
+    if spot is None:
+        return json.dumps({"exists": False, "spot_id": spot_id, "price_krw": 0}, ensure_ascii=False)
+    return json.dumps({"exists": True, "spot_id": spot_id.upper(), **spot}, ensure_ascii=False)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘시즌별 운영 규정 조회 도구 등록’입니다.</p>
+      <!--nb:3:end-->
+      <!--nb:4:begin-->
+      <p>원장에서 찾은 카테고리와 시즌으로 규정 원문을 조회합니다.</p>
+      <div class="code-block-header"><span>Python · 시즌별 운영 규정 조회 도구 등록 (셀 4)</span></div>
+      <pre><code>@tool
+def lookup_curation_guide(spot_id: str) -&gt; str:
+    """장소 원장에 등록된 카테고리와 시즌으로 해당 장소의 규정 원문을 조회합니다."""
+    spot = OUTING_SPOTS.get(spot_id.strip().upper())
+    if not spot:
+        return "미등록 장소"
+    return CURATION_GUIDES.get((spot["category"], spot["season"]), "일치하는 운영 규정 없음")</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘지난 시즌 안내 검토 함수 구성’입니다.</p>
+      <!--nb:4:end-->
+      <!--nb:5:begin-->
+      <p>지난 시즌 안내를 해당 규정 원문과 대조하는 함수를 정의하고 조회 도구 이름을 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 지난 시즌 안내 검토 함수 구성 (셀 5)</span></div>
+      <pre><code>def reviewed_notice(spot_id: str, draft: str) -&gt; str:
+    """지난 시즌에는 검증된 원문 그대로만 발행합니다. 자유 서술은 보류합니다."""
+    spot = OUTING_SPOTS.get(spot_id.strip().upper())
+    if not spot:
+        return "[초안 보류] 미등록 장소"
+    if spot["season"] != "2025-겨울":
+        return draft
+    guide = lookup_curation_guide.invoke({"spot_id": spot_id})
+    if draft.strip() == guide:
+        return guide
+    return f"[초안 보류 · 확인된 규정] {guide}"
+
+
+print("조회 도구:", [get_spot_facts.name, lookup_curation_guide.name])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [5] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>조회 도구: ['get_spot_facts', 'lookup_curation_guide']
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 목록의 두 항목은 모델이 호출할 수 있는 조회 도구입니다. reviewed_notice는 파이썬에서 직접 쓰는 검토 함수입니다.</div>
+      <!--nb:5:end-->
+
+      <h2>2. [패턴 ①] Prompt Chaining — 구조화 출력 → 파이썬 게이트 → 다음 에이전트</h2>
+      <p>↩️ Unit 04-01에서는 1단계 LLM 출력을 파이썬으로 검사한 뒤 2단계 LLM을 불렀습니다. 같은 구조를 <code>create_agent</code> 두 개로 만듭니다.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>단계</th><th>누가</th><th>핵심 문법</th></tr></thead>
+          <tbody>
+            <tr><td>1. 추출</td><td><code>fact_extractor_agent</code></td><td><code>response_format=SpotFactSheet</code> → <code>result["structured_response"]</code></td></tr>
+            <tr><td>2. 게이트</td><td>파이썬 <code>if</code> 문</td><td>미등록 장소면 2단계를 부르지 않음 (LLM 비용 0원)</td></tr>
+            <tr><td>3. 작성</td><td><code>guide_writer_agent</code></td><td>검증된 팩트시트 JSON만 받아 안내문 작성</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>먼저 1단계 결과가 어떤 모양이어야 하는지 Pydantic 스키마로 정합니다.</p>
+      <!--nb:6:begin-->
+      <p>추출 에이전트가 채울 Pydantic 모델을 정의하고 필드 목록을 살펴봅니다.</p>
+      <div class="code-block-header"><span>Python · 사실 추출 결과의 필드 확인 (셀 6)</span></div>
+      <pre><code>from pydantic import BaseModel, Field
+
+
+class SpotFactSheet(BaseModel):
+    """1단계 추출 에이전트가 돌려줄 장소 요약 스키마."""
+
+    exists: bool = Field(description="장소 코드가 실제로 존재하는지")
+    spot_id: str = Field(description="조회한 장소 코드")
+    name: str = Field(default="", description="장소명")
+    category: str = Field(default="", description="exhibition 또는 dining")
+    season: str = Field(default="", description="2025-겨울 또는 2026-봄")
+    price_krw: int = Field(default=0, description="1인 금액(원)")
+    weather_issue: str = Field(default="clear", description="clear 또는 rain")
+
+
+print("SpotFactSheet 필드:", list(SpotFactSheet.model_fields))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [6] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>SpotFactSheet 필드: ['exists', 'spot_id', 'name', 'category', 'season', 'price_krw', 'weather_issue']
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · exists와 spot_id는 장소 확인에, season과 가격 필드는 뒤 단계의 안내 근거에 쓰입니다.</div>
+      <!--nb:6:end-->
+      <!--nb:7:begin-->
+      <p>사실을 구조화하는 에이전트와 규정을 바탕으로 안내하는 에이전트를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 사실 추출과 안내 작성 에이전트 구성 (셀 7)</span></div>
+      <pre><code>from langchain.agents import create_agent
+
+fact_extractor_agent = create_agent(
+    model=llm,
+    tools=[get_spot_facts],
+    system_prompt="반드시 get_spot_facts를 호출해 추측 없이 SpotFactSheet를 채우세요.",
+    <span class="code-hl" data-tip="`create_agent`에 `response_format`을 주면 마지막 결과가 자유 텍스트가 아니라 타입 검증된 Pydantic 객체로 `result[&quot;structured_response&quot;]`에 담깁니다.">response_format=SpotFactSheet,  # 결과를 정해진 모양의 객체로 받습니다.</span>
+)
+
+guide_writer_agent = create_agent(
+    model=llm,
+    tools=[lookup_curation_guide],
+    system_prompt=(
+        "전달받은 팩트시트의 spot_id로 lookup_curation_guide를 호출한 뒤, "
+        "2025-겨울이면 안내문 전체에 규정 원문만 그대로 쓰세요. 그 밖에는 장소명·일정 변경 가능 여부·근거 조항 코드(예: 전시규정 2026-봄 §1)·1인 금액을 2문장으로 안내하세요."
+    ),
+)
+print("에이전트 2개 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [7] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>에이전트 2개 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 준비 완료의 2개는 파이프라인의 두 역할입니다. 아직 특정 장소의 안내를 생성하지 않았습니다.</div>
+      <!--nb:7:end-->
+      <!--nb:8:begin-->
+      <p>사실 추출 결과로 다음 에이전트 호출 여부를 결정하는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 장소 확인 게이트 연결 (셀 8)</span></div>
+      <pre><code>from langchain_core.messages import HumanMessage
+
+
+def run_prompt_chaining(spot_id: str) -&gt; dict:
+    """1단계 추출 → 파이썬 게이트 → 2단계 안내문 순서로 실행합니다."""
+    step1 = fact_extractor_agent.invoke({"messages": [HumanMessage(content=f"장소 {spot_id}의 팩트시트를 추출하세요.")]})
+    <span class="code-hl" data-tip="1단계 결과에서 정형 `SpotFactSheet` 객체만 꺼내 다음 단계로 넘깁니다. 중간 대화 문맥을 통째로 넘기지 않아 단계가 깔끔하게 분리됩니다.">facts = step1["structured_response"]</span>
+
+    <span class="code-hl" data-tip="두 에이전트 사이의 결정론적 파이썬 게이트입니다. 미등록 장소(`SPOT-999`)면 2단계 LLM을 부르지 않아 비용이 0원입니다.">if not facts.exists or facts.price_krw &lt;= 0:  # 파이썬 게이트: 2단계 호출 차단</span>
+        return {"gate_passed": False, "facts": facts, "notice": f"[게이트 차단] {spot_id} 미등록 → 2단계 생략"}
+
+    step2 = guide_writer_agent.invoke(
+        {"messages": [HumanMessage(content=f"검증된 팩트시트: {facts.model_dump_json()}\n안내문을 작성하세요.")]}
+    )
+    return {"gate_passed": True, "facts": facts, "notice": reviewed_notice(spot_id, step2["messages"][-1].content.strip())}
+
+
+print("파이프라인 함수 준비 완료: run_prompt_chaining()")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [8] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>파이프라인 함수 준비 완료: run_prompt_chaining()
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · run_prompt_chaining이 등록됐습니다. 다음 실험에서 반환되는 gate_passed를 확인하세요.</div>
+      <!--nb:8:end-->
+      <!--nb:9:begin-->
+      <p>SPOT-101로 체인을 실행해 추출 사실과 안내문을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 등록 장소의 체이닝 결과 확인 (셀 9)</span></div>
+      <pre><code>from langchain_lecture.nb_helpers import soft_check
+
+chain_ok = run_prompt_chaining("SPOT-101")
+print("[SPOT-101] 게이트 통과:", chain_ok["gate_passed"])
+print("  추출 팩트:", chain_ok["facts"].name, "|", chain_ok["facts"].season, "|", f"{chain_ok['facts'].price_krw:,}원")
+print("  최종 안내:", chain_ok["notice"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [9] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[SPOT-101] 게이트 통과: True
+  추출 팩트: 성수 빛의 미술관 | 2026-봄 | 22,000원
+  최종 안내: 성수 빛의 미술관의 관람 일정은 관람 2시간 전까지 무료로 변경 가능하며, 우천 시에도 정상 운영됩니다. 1인 금액은 22,000원입니다.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 게이트가 True이고 추출한 시즌은 2026-봄입니다. 장소명과 가격이 실제 등록 정보에서 왔는지 보세요.</div>
+      <!--nb:9:end-->
+      <!--nb:10:begin-->
+      <p>SPOT-999를 입력해 두 번째 단계가 생략되는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 미등록 장소 차단 확인 (셀 10)</span></div>
+      <pre><code>chain_blocked = run_prompt_chaining("SPOT-999")
+print("\n[SPOT-999] 게이트 통과:", chain_blocked["gate_passed"])
+print("  차단 사유:", chain_blocked["notice"])
+soft_check(chain_ok["gate_passed"] and not chain_blocked["gate_passed"], "정상은 통과, 미등록은 차단", label="체이닝 게이트")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [10] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[SPOT-999] 게이트 통과: False
+  차단 사유: [게이트 차단] SPOT-999 미등록 → 2단계 생략
+✅ [통과] 체이닝 게이트: 정상은 통과, 미등록은 차단
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · False와 ‘미등록 → 2단계 생략’이 함께 보입니다. 비교 검사는 정상 장소와 미등록 장소의 결과를 모두 사용합니다.</div>
+      <!--nb:10:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>SPOT-101</code>은 정형 팩트시트(<code>22,000원</code>, <code>2026-봄</code>)를 거쳐 조항 코드가 들어간 안내문까지 완성되었고, <code>SPOT-999</code>는 파이썬 게이트에서 막혀 2단계 에이전트를 아예 호출하지 않았습니다.
+      </div>
+
+      <h2>3. [패턴 ②] Routing — <code>@wrap_model_call</code>로 모델·프롬프트·도구를 실시간 교체</h2>
+      <p>
+        ↩️ Unit 04-03에서는 분류 결과에 따라 <code>if/else</code>로 다른 함수를 불렀습니다. <code>create_agent</code>에서는 <strong>🗺️ 훅 지도 ③ <code>wrap_model_call</code></strong>이 매 모델 호출 직전에 끼어들어 요청서(<code>request</code>)를 바꿔치기합니다.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>07-03 양파 워밍업</th><th>07-03b 라우터</th></tr></thead>
+          <tbody>
+            <tr><td><code>def wrap_tool_call_demo(req, handler):</code></td><td><code>@wrap_model_call</code><br><code>def route_by_intent(request, handler):</code></td></tr>
+            <tr><td><code>result = handler(req)</code> — 안쪽 도구 실행</td><td><code>return handler(routed)</code> — <strong>바뀐 요청서</strong>로 안쪽 모델 호출</td></tr>
+            <tr><td>(요청 그대로)</td><td><code>routed = request.override(model=..., system_prompt=..., tools=...)</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:11:begin-->
+      <p>대기 시간 질문과 우천·규정 질문을 처리할 모델과 프롬프트를 지정합니다.</p>
+      <div class="code-block-header"><span>Python · 두 트랙의 모델과 키워드 설정 (셀 11)</span></div>
+      <pre><code># 트랙별 모델: 빠른 트랙은 가벼운 모델, 심층 트랙은 더 큰 모델을 씁니다.
+# (모델 교체 자리) 비용을 아끼려면 deep_llm도 "gpt-4o-mini"로 바꿔도 라우팅 동작은 똑같습니다.
+fast_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, max_tokens=120)
+deep_llm = ChatOpenAI(model="gpt-4o", temperature=0, max_tokens=300)
+
+FAST_WAIT_PROMPT = (
+    "당신은 빠른 현장 대기 안내 에이전트입니다. "
+    "get_spot_facts만 호출해 장소명, 실내 여부, 예상 대기 시간만 1문장으로 답하세요."
+)
+DEEP_WEATHER_PROMPT = (
+    "당신은 우천·일정 변경 전담 큐레이터입니다. 반드시 get_spot_facts와 lookup_curation_guide를 모두 호출한 뒤, "
+    "2025-겨울이면 규정 원문만 그대로 답하세요. 그 밖에는 조항 코드와 우천 시 좌석 전환·바우처 혜택을 2문장 이내로 답하세요."
+)
+GUIDE_KEYWORDS = ("우천", "비", "취소", "변경", "규정", "루프탑", "만료")
+print("빠른 트랙:", fast_llm.model_name, "| 심층 트랙:", deep_llm.model_name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [11] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>빠른 트랙: gpt-4o-mini | 심층 트랙: gpt-4o
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 빠른 트랙은 gpt-4o-mini, 심층 트랙은 gpt-4o로 설정됐습니다.</div>
+      <!--nb:11:end-->
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 모델 교체 자리</div>
+        <p>
+          빠른 트랙은 <code>gpt-4o-mini</code>(답변 120토큰 제한), 심층 트랙은 <code>gpt-4o</code>(300토큰)로 <strong>실제로 다른 모델</strong>을 씁니다. 비용을 아끼려면 <code>deep_llm</code>도 <code>"gpt-4o-mini"</code>로 바꿔도 라우팅 동작(프롬프트·도구 교체)은 똑같습니다.
+        </p>
+      </div>
+      <!--nb:12:begin-->
+      <p>호출 직전 질문에 맞는 모델과 프롬프트, 허용 도구를 선택하도록 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 의도에 따라 요청을 바꾸는 훅 정의 (셀 12)</span></div>
+      <pre><code>from langchain.agents.middleware import wrap_model_call
+
+routing_log: list[dict] = []
+
+
+<span class="code-hl" data-tip="매 모델 호출 직전의 요청서(`ModelRequest`)를 가로채, 별도 그래프 분기 없이 이번 호출에 쓸 모델·프롬프트·도구를 바꿉니다.">@wrap_model_call  # 🗺️ 훅 지도 ③: 모델 호출을 감싸는 (request, handler) 훅</span>
+def route_by_intent(request, handler):
+    """가장 최근 사용자 질문에 규정 키워드가 있으면 심층 트랙, 없으면 빠른 트랙으로 보냅니다."""
+    question = next(m.content for m in reversed(request.messages) if m.type == "human")
+    if any(kw in question for kw in GUIDE_KEYWORDS):
+        route = "심층 우천·규정 트랙"
+        <span class="code-hl" data-tip="`request.override(...)`는 원래 요청서를 고치지 않고 바꿀 항목만 다른 새 요청서를 돌려줍니다. 규정 키워드가 있으면 심층 모델·프롬프트·도구 2개를 엽니다.">routed = request.override(model=deep_llm, system_prompt=DEEP_WEATHER_PROMPT, tools=[get_spot_facts, lookup_curation_guide])</span>
+    else:
+        route = "빠른 대기 안내 트랙"
+        routed = request.override(model=fast_llm, system_prompt=FAST_WAIT_PROMPT, tools=[get_spot_facts])
+
+    if request.messages[-1].type == "human":  # 질문당 첫 모델 호출만 기록
+        routing_log.append({"route": route, "model": routed.model.model_name, "tools": [t.name for t in routed.tools]})
+    return handler(routed)  # 바뀐 요청서로 실제 모델 호출</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘라우팅 에이전트 생성’입니다.</p>
+      <!--nb:12:end-->
+      <!--nb:13:begin-->
+      <p>앞에서 작성한 훅을 연결해 실제 질문을 받을 에이전트를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 라우팅 에이전트 생성 (셀 13)</span></div>
+      <pre><code>routed_agent = create_agent(model=llm, tools=[get_spot_facts, lookup_curation_guide], middleware=[route_by_intent])
+print("라우팅 에이전트 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [13] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>라우팅 에이전트 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 준비 메시지는 훅이 연결된 시점입니다. 어떤 트랙이 선택됐는지는 질문 실행 기록에서 드러납니다.</div>
+      <!--nb:13:end-->
+      <!--nb:14:begin-->
+      <p>각 요청의 모델, 노출 도구, 실행한 도구와 응답을 같은 형식으로 읽는 함수를 만듭니다.</p>
+      <div class="code-block-header"><span>Python · 라우팅 결과 표시 함수 정의 (셀 14)</span></div>
+      <pre><code>def tool_names(result: dict) -&gt; list[str]:
+    """결과 메시지에서 실제로 실행된 도구 이름만 순서대로 뽑습니다."""
+    return [m.name for m in result["messages"] if m.type == "tool"]
+
+def show_route(label, res, log):
+    print(f"[{label}] {log['route']} | 모델={log['model']} | 노출 도구={log['tools']} | 실행 도구={tool_names(res)}")
+    print("   응답:", res["messages"][-1].content.strip()[:120])</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘단순 대기 문의 실행’입니다.</p>
+      <!--nb:14:end-->
+      <!--nb:15:begin-->
+      <p>망원 브런치 매장의 예상 대기 시간을 물어 첫 트랙의 실행 기록을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 단순 대기 문의 실행 (셀 15)</span></div>
+      <pre><code>routing_log.clear()
+res_fast = routed_agent.invoke({"messages": [HumanMessage(content="SPOT-104 브런치 매장의 예상 대기 시간과 실내 여부만 알려 주세요.")]})
+show_route("단순 대기", res_fast, routing_log[0])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [15] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[단순 대기] 빠른 대기 안내 트랙 | 모델=gpt-4o-mini | 노출 도구=['get_spot_facts'] | 실행 도구=['get_spot_facts']
+   응답: 망원 강변 브런치 매장은 실내이며, 예상 대기 시간은 20분입니다.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · gpt-4o-mini에 장소 조회 도구 하나만 노출됐고, 응답에는 실내 여부와 대기 20분이 나옵니다.</div>
+      <!--nb:15:end-->
+      <!--nb:16:begin-->
+      <p>루프탑 좌석 질문을 실행하고 첫 요청과 다른 트랙인지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 우천 규정 문의 실행 (셀 16)</span></div>
+      <pre><code># 두 번째 질문을 다시 실행해도 첫 질문과 이번 실행을 비교합니다.
+del routing_log[1:]
+res_deep = routed_agent.invoke({"messages": [HumanMessage(content="SPOT-102 주말에 비 예보가 있는데 루프탑 좌석 규정과 대체 혜택을 알려 주세요.")]})
+show_route("우천 규정", res_deep, routing_log[1])
+soft_check(routing_log[0]["route"] != routing_log[1]["route"], "두 질문이 서로 다른 트랙으로 갔는가", label="동적 라우팅")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [16] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[우천 규정] 심층 우천·규정 트랙 | 모델=gpt-4o | 노출 도구=['get_spot_facts', 'lookup_curation_guide'] | 실행 도구=['get_spot_facts', 'lookup_curation_guide']
+   응답: 맛집규정 2026-봄 §3에 따라, 북촌 루프탑 가든 다이닝은 우천 시 루프탑석을 1층 실내 온실석으로 무료 전환하며, 웰컴 음료 바우처 8,000원을 제공합니다.
+✅ [통과] 동적 라우팅: 두 질문이 서로 다른 트랙으로 갔는가
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 두 번째 모델은 gpt-4o입니다. 사실 조회와 규정 조회가 모두 실행됐는지 보고 마지막 검사 결과를 확인하세요.</div>
+      <!--nb:16:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 같은 에이전트인데도 단순 대기 질문은 <code>gpt-4o-mini</code> + 도구 1개, "비·루프탑·규정" 질문은 <code>gpt-4o</code> + 도구 2개로 실행되었습니다. 그래프에 분기 간선을 하나도 추가하지 않고 미들웨어 한 개로 라우팅한 것입니다.
+      </div>
+      <div class="callout callout-key">
+        <div class="callout-title">🔗 이어서 — 키워드 규칙 대신 확률 판단 모델로 라우팅하기 (07-15c <code>ModelRouterMiddleware</code>)</div>
+        <p>
+          위 <code>route_by_intent</code>는 <code>if</code> 키워드 규칙으로 트랙을 골랐습니다. 규칙은 투명하지만 표현이 조금만 달라져도 빗나갑니다.
+          <a href="15b-typesafe-jev-basics-and-langchain-decisions.html">07-15b</a>에서 TypeSafe <code>Jev</code>의 <code>Choice</code>(후보별 확률 + <code>confidence</code>)를 익힌 뒤, <a href="15c-typesafe-jev-langgraph-and-agent-middleware.html">07-15c</a>에서는 이 수동 <code>@wrap_model_call</code> 라우터를 내장 <code>ModelRouterMiddleware(choices={"fast": ModelChoice(...), "deep": ModelChoice(...)}, classifier=...)</code> 한 줄로 바꿉니다. 같은 <code>wrap_model_call</code> 훅 위에서 동작하므로, 오늘 배운 <code>request.override(model=...)</code> 원리가 그대로 쓰입니다.
+        </p>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <ol>
+          <li>실험 셀(<code>In [17]</code>)에서 <code>EXP_SPOT_ID</code>를 <code>"SPOT-102"</code>로, <code>EXP_QUESTION</code>을 "대기 시간만 알려 주세요"처럼 규정 키워드 없는 문장으로 바꿔 라우팅 트랙이 바뀌는지 확인해 보세요.</li>
+          <li><code>In [11]</code>의 <code>GUIDE_KEYWORDS</code>에 <code>"예약"</code>을 추가하고, "SPOT-104 예약 가능해요?"가 어느 트랙으로 가는지 비교해 보세요.</li>
+          <li><code>In [8]</code>의 게이트 조건에 <code>facts.season == "2025-겨울"</code>을 추가해 지난 시즌 장소도 2단계 전에 막아 보세요.</li>
+        </ol>
+      </div>
+      <!--nb:17:begin-->
+      <p>지난 시즌 전시를 지정해 체인의 게이트와 규정 검토 결과를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 지난 시즌 장소의 체이닝 확인 (셀 17)</span></div>
+      <pre><code># [직접 실험] 아래 두 값을 바꿔 실행해 보세요!
+EXP_SPOT_ID = "SPOT-103"
+EXP_QUESTION = f"{EXP_SPOT_ID} 지난 시즌 관람권으로 이번 주말 입장이 가능한가요? 만료 규정도 알려 주세요."
+
+exp_chain = run_prompt_chaining(EXP_SPOT_ID)
+print(f"① 체이닝 | 게이트 통과={exp_chain['gate_passed']} | 시즌={exp_chain['facts'].season}")
+print("   안내:", exp_chain["notice"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [17] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>① 체이닝 | 게이트 통과=True | 시즌=2025-겨울
+   안내: [초안 보류 · 확인된 규정] [전시규정 2025-겨울 §1] 지난 시즌 얼리버드 관람권은 만료되어 현장 입장·연장 불가, 신규 예매 필수.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 게이트 True는 장소가 존재한다는 뜻입니다. 2025-겨울 규정에 맞는 안내인지도 따로 확인하세요.</div>
+      <!--nb:17:end-->
+      <!--nb:18:begin-->
+      <p>같은 장소의 관람권 만료 질문을 라우터에 보내 사용한 도구를 추적합니다.</p>
+      <div class="code-block-header"><span>Python · 만료 질문의 라우팅 확인 (셀 18)</span></div>
+      <pre><code>routing_log.clear()
+exp_route = routed_agent.invoke({"messages": [HumanMessage(content=EXP_QUESTION)]})
+print(f"② 라우팅 | {routing_log[0]['route']} | 실행 도구={tool_names(exp_route)}")
+if routing_log[0]["route"] == "심층 우천·규정 트랙":
+    print("   규정 검토:", reviewed_notice(EXP_SPOT_ID, exp_route["messages"][-1].content))
+else:
+    print("   대기 안내:", exp_route["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [18] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>② 라우팅 | 심층 우천·규정 트랙 | 실행 도구=['get_spot_facts', 'lookup_curation_guide']
+   규정 검토: [전시규정 2025-겨울 §1] 지난 시즌 얼리버드 관람권은 만료되어 현장 입장·연장 불가, 신규 예매 필수.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 심층 우천·규정 트랙이 선택됐고 최종 검토가 지난 시즌 원문을 사용했는지 보세요.</div>
+      <!--nb:18:end-->
+      <!--nb:19:begin-->
+      <p>지난 시즌 장소의 안내에 봄 규정을 넣고 검토 함수의 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 잘못 인용한 시즌 규정 검토 (셀 19)</span></div>
+      <pre><code>wrong = "[전시규정 2026-봄 §1] 관람 2시간 전까지 무료 일정 변경·전액 취소."
+print("③ SPOT-103 봄 규정 오인용:", reviewed_notice("SPOT-103", wrong))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [19] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>③ SPOT-103 봄 규정 오인용: [초안 보류 · 확인된 규정] [전시규정 2025-겨울 §1] 지난 시즌 얼리버드 관람권은 만료되어 현장 입장·연장 불가, 신규 예매 필수.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · ‘초안 보류’ 뒤에 해당 장소의 겨울 규정이 돌아옵니다. 잘못 인용한 봄 규정이 배포되지 않는지 보세요.</div>
+      <!--nb:19:end-->
+      <p>심층 트랙 선택과 규정 검토는 별개의 판정입니다. SPOT-103의 장소 원장은 2025-겨울이므로 두 경로 모두 만료·신규 예매 조항을 안내합니다. 봄 전액 취소 초안은 보류하고 확인된 겨울 조항을 표시합니다.</p>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🚀 남은 세 패턴은 어디서?</div>
+        <ul>
+          <li><strong>병렬화 · 오케스트레이터-워커</strong> → 07-11~12에서 서브에이전트 위임을 배운 뒤 <a href="12b-parallel-and-orchestrator-workflows.html">07-12b</a>에서 만듭니다.</li>
+          <li><strong>평가자-최적화(자동 재검증 루프)</strong> → 07-14에서 <code>jump_to</code>를 배운 뒤 <a href="15-gev-verification-and-typesafe-contracts.html">07-15 방식 2</a>에서 <code>@after_model(can_jump_to=["model"])</code>로 만듭니다.</li>
+          <li><strong>라우팅 심화(확률 판단 모델)</strong> → <a href="15c-typesafe-jev-langgraph-and-agent-middleware.html">07-15c</a>에서 TypeSafe <code>Jev</code> 기반 <code>ModelRouterMiddleware</code>로 확장합니다.</li>
+        </ul>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

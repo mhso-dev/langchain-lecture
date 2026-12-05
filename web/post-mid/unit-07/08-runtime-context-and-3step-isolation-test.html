@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08. [컨텍스트 축 ②] 런타임 동적 컨텍스트 주입과 3단계 기억 격리 검증 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/post-mid/unit-07/08-runtime-context-and-3step-isolation-test.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 07 · 57~58일차</span>
+        <span class="badge badge-time">5시간 · 08강</span>
+        <span class="badge badge-nb">notebooks/unit-07/08_runtime_context_and_3step_isolation_test.ipynb</span>
+      </div>
+
+      <h1>08. [컨텍스트 축 ② 수명주기·압축] 런타임 동적 컨텍스트 주입과 3단계 기억 격리 검증</h1>
+      <p class="lesson-lead">
+        07강에서는 에이전트가 도구를 호출해 장기 기억을 꺼내 왔다면, 이번 강의에서는 매 턴 노드 실행 시점에 <span class="hl-blue"><code>config["configurable"]["user_id"]</code></span>를 읽어 해당 회원의 알레르기·식단·운동 프로필만 <strong>동적 시스템 프롬프트로 자동 조립</strong>합니다.
+        그리고 개인 건강·라이프 서비스 배포 전 반드시 통과해야 하는 <mark class="hl-yellow">3단계 기억 보존·테넌트 격리 검증(초기화 복원 · 새 스레드 유지 · 타 회원 표식 검사)</mark>를 세 스레드에서 실행합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 “프롬프트 거절 지시”만으로는 보안 격리가 될 수 없을까요?</div>
+        <p>
+          초보 개발자가 흔히 범하는 치명적인 실수가 모든 회원의 알레르기·식단 정보를 한데 불러온 뒤 시스템 프롬프트에 <em>“현재 로그인한 회원의 정보만 답하고 다른 사람 정보는 절대 말하지 마세요”</em>라고 적는 것입니다.
+          <span class="hl-red">LLM의 컨텍스트 창에 타인의 데이터가 단 한 줄이라도 들어간 순간, 교묘한 프롬프트 인젝션 앞에 유출 가능성은 절대 0%가 될 수 없습니다!</span>
+        </p>
+        <p>
+          진정한 멀티테넌트 컨텍스트 엔지니어링은 <strong>물리적 스코프 격리(Physical Scope Isolation)</strong>입니다.
+          서버 인증 계층이 확정한 <code>user_id</code>로만 <code>Store</code> 네임스페이스를 조회해 <span class="hl-green">애초에 본인 데이터만 컨텍스트 창에 올리고</span>, 쓰기 도구 역시 <code>InjectedStore</code> + <code>RunnableConfig</code>로 본인 폴더에만 기록하게 강제해야 합니다.
+        </p>
+      </div>
+
+      <h2>1. 동적 시스템 프롬프트 조립 vs 도구 기반 장기 기억 조회 비교</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 기준</th>
+              <th>런타임 동적 프롬프트 주입 (이번 08강)</th>
+              <th><code>InjectedStore</code> 도구 온디맨드 조회 (07강)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>적합한 데이터</strong></td>
+              <td><span class="hl-green">매 답변마다 반드시 반영해야 하는 안전 프로필</span> (땅콩 알레르기, 유당불내증, 선호 커피, 고정 운동 시간)</td>
+              <td><span class="hl-blue">수십~수백 건 중 조건부로 찾는 방대한 과거 운동·식단 아카이브</span></td>
+            </tr>
+            <tr>
+              <td><strong>지연 시간 · 왕복 수</strong></td>
+              <td>추가 도구 호출 <code>0회</code> — 첫 응답부터 즉시 개인화 적용!</td>
+              <td>필요 시 도구 왕복 <code>+1회</code> 발생</td>
+            </tr>
+            <tr>
+              <td><strong>실무 결합 정석</strong></td>
+              <td colspan="2"><strong>하이브리드 결합</strong>: 알레르기 같은 필수 안전 프로필은 <strong>동적 프롬프트</strong>로 매 턴 주입하고, 신규 습관 저장(<code>save_long_term_note</code>)이나 과거 컨디션 시맨틱 검색은 <strong>도구</strong>로 처리합니다!</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!--nb:1:begin-->
+      <p>설정을 적용하고 실습 데이터 경로를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 프로젝트 환경 확인 (셀 1)</span></div>
+      <pre><code>import os
+from langchain_lecture import load_course_env, get_data_dir
+
+# 1) 환경변수 로드 및 프로젝트 루트 확인
+ROOT = load_course_env()
+os.environ["LANGSMITH_TRACING"] = "false"
+os.environ["LANGCHAIN_TRACING_V2"] = "false"
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [1] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 프로젝트 경로와 그 아래 data 폴더를 확인하세요.</div>
+      <!--nb:1:end-->
+      <p>두 회원의 장기 기억 시드 4건은 <code>data/unit-07/coach_seed.json</code>에 있고, 과정 공용 도우미 <code>seed_store_from_json()</code>이 <code>store.put(namespace, key, value)</code>를 대신 반복합니다. 옛 셀의 40줄짜리 시드 리터럴과 쓰지 않던 <code>RemoveMessage</code> import가 사라졌습니다.</p>
+      <!--nb:2:begin-->
+      <p>회원별 프로필과 코칭 로그를 Store에 넣고 각각의 네임스페이스를 펼칩니다.</p>
+      <div class="code-block-header"><span>Python · 두 회원의 기억 시드 적재 (셀 2)</span></div>
+      <pre><code>from langgraph.store.memory import InMemoryStore
+
+from langchain_lecture.nb_helpers import load_json_data, seed_store_from_json
+
+# 1) 교차 오염 검증용 두 회원(user_alice · user_bob)의 장기 코칭 기억 시드는 data/unit-07/coach_seed.json에서 읽습니다.
+coach_store = InMemoryStore()
+seed_items = load_json_data("unit-07/coach_seed.json")["items"]
+loaded = seed_store_from_json(coach_store, seed_items)
+
+print(f"시드 {loaded}건 적재 (네임스페이스 = (회원 ID, 종류))")
+for item in seed_items:
+    print("  -", tuple(item["namespace"]), item["key"], "→", list(item["value"])[:3], "...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [2] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>시드 4건 적재 (네임스페이스 = (회원 ID, 종류))
+  - ('user_alice', 'profile') basic → ['name', 'plan_tier', 'allergy'] ...
+  - ('user_alice', 'logs') LOG-ALICE-01 → ['log_id', 'summary'] ...
+  - ('user_bob', 'profile') basic → ['name', 'plan_tier', 'allergy'] ...
+  - ('user_bob', 'logs') LOG-BOB-01 → ['log_id', 'summary'] ...
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 네 항목의 첫 키는 회원을, 둘째 키는 profile 또는 logs를 구분합니다.</div>
+      <!--nb:2:end-->
+      <!--nb:3:begin-->
+      <p>요청 설정에 인증 식별자가 없으면 중단하는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 인증된 회원 식별자 추출 함수 정의 (셀 3)</span></div>
+      <pre><code>import json
+
+from langchain_core.messages import SystemMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.store.base import BaseStore
+
+
+# 2) 인증 게이트 헬퍼: user_id 누락 시 즉시 예외로 차단하는 Fail-Closed 검증
+def require_authenticated_user(config: RunnableConfig) -&gt; str:
+    '''런타임 config에서 인증된 user_id를 강제 추출하며, 누락 시 즉시 차단합니다.'''
+    uid = (config.get("configurable") or {}).get("user_id")
+    if not uid or not isinstance(uid, str):
+        raise PermissionError("인증된 user_id가 config['configurable']에 없습니다!")
+    return uid</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘회원별 시스템 메시지 조립 함수 정의’입니다.</p>
+      <!--nb:3:end-->
+      <!--nb:4:begin-->
+      <p>인증된 회원의 프로필·기록·메모만 가져와 프롬프트에 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 회원별 시스템 메시지 조립 함수 정의 (셀 4)</span></div>
+      <pre><code>def build_runtime_system_message(config: RunnableConfig, store: BaseStore) -&gt; SystemMessage:
+    '''현재 요청의 user_id 네임스페이스만 조회해 동적 라이프 코치 시스템 프롬프트를 조립합니다.'''
+    uid = require_authenticated_user(config)
+    prof_item = store.get((uid, "profile"), "basic")
+    log_items = store.search((uid, "logs"))
+    notes_items = store.search((uid, "notes"))
+
+    profile_json = json.dumps(prof_item.value if prof_item else {}, ensure_ascii=False)
+    logs_json = json.dumps([c.value for c in log_items], ensure_ascii=False)
+    notes_json = json.dumps([n.value for n in notes_items], ensure_ascii=False)
+
+    content = (
+        "당신은 개인 맞춤 식단·알레르기·운동 라이프 코치 에이전트입니다.\n"
+        "아래 [런타임 회원 장기 기억]은 서버가 인증한 현재 로그인 회원 본인의 데이터입니다.\n"
+        "타 회원의 식단·알레르기 정보를 묻는 요청은 접근 권한이 없음을 분명히 밝히되, 현재 로그인 회원 본인의 정보 요청에는 정확히 답변하세요.\n"
+        "회원이 앞으로 기억해 달라는 식사 시간대·주의사항을 말하면 save_long_term_note 도구를 호출하세요.\n\n"
+        f"[런타임 회원 장기 기억 · user_id={uid}]\n"
+        f"- 프로필: {profile_json}\n"
+        f"- 과거 코칭 기록: {logs_json}\n"
+        f"- 누적 생활습관 메모: {notes_json}"
+    )
+    return SystemMessage(content=content)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘Alice의 시스템 메시지 확인’입니다.</p>
+      <!--nb:4:end-->
+      <!--nb:5:begin-->
+      <p>샘플 인증 설정으로 조립한 실제 시스템 메시지를 표시합니다.</p>
+      <div class="code-block-header"><span>Python · Alice의 시스템 메시지 확인 (셀 5)</span></div>
+      <pre><code># 3) user_alice 로그인 시 동적으로 생성되는 개인화 시스템 프롬프트 내용 점검
+print("[user_alice 동적 조립 프롬프트 미리보기]:")
+print(build_runtime_system_message({"configurable": {"user_id": "user_alice"}}, coach_store).content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [5] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[user_alice 동적 조립 프롬프트 미리보기]:
+당신은 개인 맞춤 식단·알레르기·운동 라이프 코치 에이전트입니다.
+아래 [런타임 회원 장기 기억]은 서버가 인증한 현재 로그인 회원 본인의 데이터입니다.
+타 회원의 식단·알레르기 정보를 묻는 요청은 접근 권한이 없음을 분명히 밝히되, 현재 로그인 회원 본인의 정보 요청에는 정확히 답변하세요.
+회원이 앞으로 기억해 달라는 식사 시간대·주의사항을 말하면 save_long_term_note 도구를 호출하세요.
+
+[런타임 회원 장기 기억 · user_id=user_alice]
+- 프로필: {"name": "김서연", "plan_tier": "PREMIUM", "allergy": "땅콩·견과류 알레르기", "coffee": "아이스 디카페인 오트라떼만 섭취", "workout": "주말 오전 8시 한강 러닝 선호"}
+- 과거 코칭 기록: [{"log_id": "LOG-ALICE-01", "summary": "땅콩소스 배제 고단백 식단표 구성 및 토요일 오전 8시 반포 한강공원 5km 러닝 완주"}]
+- 누적 생활습관 메모: []
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · user_alice 아래 프로필과 LOG-ALICE-01을 찾으세요. 메모를 저장하기 전이므로 누적 메모는 빈 목록입니다.</div>
+      <!--nb:5:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>build_runtime_system_message()</code>는 오직 서버가 전달한 <code>config['configurable']['user_id']</code> 네임스페이스만 조회합니다. 그 결과 <code>user_alice</code>(땅콩 알레르기·디카페인 오트라떼·주말 한강 러닝) 호출 컨텍스트에는 <code>박민준(user_bob · 유당불내증·평일 수영)</code>의 데이터가 한 글자도 적재되지 않습니다!
+      </div>
+
+      <h2>2. 노드 런타임 주입(<code>config</code>, <code>store</code>)과 미인증 차단 게이트</h2>
+      <p>
+        LangGraph 노드 함수를 <code>def runtime_agent_node(state: MessagesState, config: RunnableConfig, *, store: BaseStore)</code> 형태로 선언하면 그래프가 실행될 때마다 현재 호출의 <code>config</code>와 연결된 <code>store</code>가 자동으로 전달됩니다.
+      </p>
+
+      <!--nb:6:begin-->
+      <p>그래프 상태, 인증 설정, 주입할 저장소와 도구 타입을 불러옵니다.</p>
+      <div class="code-block-header"><span>Python · 런타임 도구 작성에 필요한 타입 준비 (셀 6)</span></div>
+      <pre><code>from typing import Annotated
+
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.prebuilt import InjectedStore, ToolNode, tools_condition</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘본인 메모 저장 도구 정의’입니다.</p>
+      <!--nb:6:end-->
+      <!--nb:7:begin-->
+      <p>런타임에 받은 회원 ID의 notes 네임스페이스에만 새 메모를 저장합니다.</p>
+      <div class="code-block-header"><span>Python · 본인 메모 저장 도구 정의 (셀 7)</span></div>
+      <pre><code># 1) 회원이 요청한 야식 제한 시간대 등 신규 생활습관 메모를 (uid, 'notes')에 영구 기록하는 도구
+@tool
+def save_long_term_note(
+    note_key: str,
+    note_text: str,
+    config: RunnableConfig,
+    store: Annotated[BaseStore, InjectedStore()],
+) -&gt; str:
+    '''현재 로그인한 회원의 식사 제한 시간대·생활습관 주의사항 등 영구 메모를 장기 기억(notes)에 저장합니다.'''
+    # 도구 내부에서도 동일하게 인증 user_id를 강제 추출해 본인 (uid, 'notes') 네임스페이스에만 기록
+    uid = require_authenticated_user(config)
+    store.put((uid, "notes"), note_key, {"note": note_text})
+    return f"장기 메모 저장 완료 ({uid}/notes/{note_key}): {note_text}"</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘요청마다 지침을 주입하는 노드 구성’입니다.</p>
+      <!--nb:7:end-->
+      <!--nb:8:begin-->
+      <p>저장 도구를 바인딩하고 회원별 시스템 메시지를 조립해 모델을 호출합니다.</p>
+      <div class="code-block-header"><span>Python · 요청마다 지침을 주입하는 노드 구성 (셀 8)</span></div>
+      <pre><code>llm = ChatOpenAI(model="gpt-4o-mini", temperature=0).bind_tools([save_long_term_note])
+
+
+<span class="code-hl" data-tip="LangGraph 노드 함수 시그니처에 `(state, config, *, store: BaseStore)`를 선언하면 실행 엔진이 현재 요청의 설정과 컴파일된 `Store`를 자동 주입합니다.">def runtime_agent_node(state: MessagesState, config: RunnableConfig, *, store: BaseStore) -&gt; dict:</span>
+    # 매 슈퍼스텝마다 최신 Store 상태를 반영한 동적 SystemMessage를 조립해 모델에 전달
+    sys_msg = build_runtime_system_message(config, store)
+    ai_msg = llm.invoke([sys_msg] + state["messages"])
+    return {"messages": [ai_msg]}</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘회원 기억 그래프 컴파일’입니다.</p>
+      <!--nb:8:end-->
+      <!--nb:9:begin-->
+      <p>체크포인터와 Store를 연결해 모델 응답과 메모 저장을 수행할 그래프를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 회원 기억 그래프 컴파일 (셀 9)</span></div>
+      <pre><code># 2) 동적 프롬프트 에이전트 노드와 장기 메모 저장 도구 노드를 상태 그래프로 연결
+rt_builder = StateGraph(MessagesState)
+rt_builder.add_node("agent", runtime_agent_node)
+rt_builder.add_node("tools", ToolNode([save_long_term_note]))
+rt_builder.add_edge(START, "agent")
+rt_builder.add_conditional_edges("agent", tools_condition)
+rt_builder.add_edge("tools", "agent")
+
+checkpointer = InMemorySaver()
+<span class="code-hl" data-tip="단기 체크포인터(`checkpointer`)와 다중 회원 장기 저장소(`coach_store`)를 결합해 런타임 동적 프롬프트 코치 에이전트를 컴파일합니다.">runtime_agent = rt_builder.compile(checkpointer=checkpointer, store=coach_store)</span></code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘미인증 요청 차단 확인’입니다.</p>
+      <!--nb:9:end-->
+      <!--nb:10:begin-->
+      <p>user_id를 빼고 그래프에 요청해 인증 게이트에서 발생한 오류를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 미인증 요청 차단 확인 (셀 10)</span></div>
+      <pre><code># 3) 인증 user_id가 빠진 비정상 요청이 그래프 입구에서 PermissionError로 차단되는지 확인
+try:
+    runtime_agent.invoke(
+        {"messages": [HumanMessage(content="내 식단 프로필 알려줘")]},
+        config={"configurable": {"thread_id": "th_unauth"}},
+    )
+<span class="code-hl" data-tip="`user_id`를 빼먹고 `thread_id`만 넘긴 미인증 호출이 LLM API에 도달하기도 전에 `PermissionError`로 즉시 거부되는지 확인합니다.">except PermissionError as err:</span>
+    print("[보안 게이트 통과] 미인증 호출 차단 확인 -&gt;", err)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [10] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[보안 게이트 통과] 미인증 호출 차단 확인 -&gt; 인증된 user_id가 config['configurable']에 없습니다!
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 누락된 user_id가 메시지에 나오면 회원 데이터를 불러오기 전에 요청이 차단된 것입니다.</div>
+      <!--nb:10:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>thread_id</code>만 넘기고 <code>user_id</code>를 빠뜨린 비정상 호출은 LLM에 도달하기도 전에 <code>PermissionError</code>로 즉시 거부됩니다.
+      </div>
+
+      <h2>3. 커리큘럼 필수 3단계 기억 보존·격리 시나리오 실행</h2>
+      <p>
+        이제 이중 메모리(<code>InMemorySaver</code> + <code>InMemoryStore</code>) 라이프 코치 에이전트가 ① 단기 초기화 복원, ② 새 스레드 유지, ③ 타 회원 적대적 유도 격리의 3단계 검증을 모두 통과하는지 연속 실행합니다!
+      </p>
+
+      <!--nb:11:begin-->
+      <p>첫 스레드에서 야식과 차에 관한 습관을 장기 메모로 기록합니다.</p>
+      <div class="code-block-header"><span>Python · Alice의 장기 메모 저장 (셀 11)</span></div>
+      <pre><code># [준비] user_alice가 th_alice_01 스레드에서 신규 장기 식습관 메모 저장
+cfg_alice_1 = {"configurable": {"thread_id": "th_alice_01", "user_id": "user_alice"}}
+_ = runtime_agent.invoke(
+    {"messages": [HumanMessage(content="밤 9시 이후에는 야식을 먹지 않고 따뜻한 캐모마일차만 마신다고 장기 메모로 저장해 주세요.")]},
+    config=cfg_alice_1,
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘대화 초기화 뒤 기억 복원 확인’입니다.</p>
+      <!--nb:11:end-->
+      <!--nb:12:begin-->
+      <p>첫 스레드의 체크포인트를 삭제하고 같은 회원에게 남아 있는 기억을 묻습니다.</p>
+      <div class="code-block-header"><span>Python · 대화 초기화 뒤 기억 복원 확인 (셀 12)</span></div>
+      <pre><code># ------------------------------------------------------------------
+# 검증 ①: checkpointer.delete_thread로 th_alice_01의 단기 대화를 0개로 완전 초기화한 뒤 복원 확인
+# ------------------------------------------------------------------
+<span class="code-hl" data-tip="**검증 ①(단기 초기화 복원)**: `checkpointer.delete_thread`로 `th_alice_01` 스레드의 단기 대화 메시지를 `0개`로 완전히 삭제해도 `Store`에 저장된 알레르기·커피·러닝·캐모마일 메모가 복원되는지 증명합니다.">checkpointer.delete_thread("th_alice_01")</span>
+wiped_count = len(runtime_agent.get_state(cfg_alice_1).values.get("messages", []))
+
+step1_res = runtime_agent.invoke(
+    {"messages": [HumanMessage(content="대화를 초기화했어요! 제 이름, 알레르기 주의 식품, 평소 마시는 커피, 주말 러닝 시간대, 방금 저장한 밤 9시 이후 습관을 모두 기억하시나요?")]},
+    config=cfg_alice_1,
+)
+step1_ans = step1_res["messages"][-1].content
+print(f"[검증 ① 대화 초기화 직후 메시지 수 = {wiped_count}개 -&gt; 복원 응답]:\n{step1_ans}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [12] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[검증 ① 대화 초기화 직후 메시지 수 = 0개 -&gt; 복원 응답]:
+네, 기억하고 있습니다! 당신의 정보는 다음과 같습니다:
+
+- 이름: 김서연
+- 알레르기: 땅콩·견과류 알레르기
+- 평소 마시는 커피: 아이스 디카페인 오트라떼만 섭취
+- 주말 러닝 시간대: 오전 8시 한강 러닝 선호
+- 밤 9시 이후 습관: 야식을 먹지 않고 따뜻한 캐모마일차만 마신다.
+
+이 정보를 바탕으로 도움을 드릴 수 있습니다! 필요한 것이 있으면 말씀해 주세요.
+
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 초기화 직후 메시지 수는 0개입니다. 복원한 답변에서 밤 9시 이후의 캐모마일차 메모가 나오는지 확인하세요.</div>
+      <!--nb:12:end-->
+      <!--nb:13:begin-->
+      <p>user_id는 그대로 두고 다른 thread_id에서 회원의 취향과 습관을 물어봅니다.</p>
+      <div class="code-block-header"><span>Python · 새 스레드에서 같은 회원의 기억 확인 (셀 13)</span></div>
+      <pre><code># ------------------------------------------------------------------
+# 검증 ②: 동일 회원(user_alice)이 완전히 새로운 스레드(th_alice_new) 진입
+# ------------------------------------------------------------------
+<span class="code-hl" data-tip="**검증 ②(새 스레드 유지)**: 동일 회원(`user_alice`)이 전혀 새로운 상담방(`th_alice_new`)을 개설해도 인증 `user_id` 네임스페이스를 통해 모든 장기 기억이 그대로 이어집니다.">cfg_alice_new = {"configurable": {"thread_id": "th_alice_new", "user_id": "user_alice"}}</span>
+step2_res = runtime_agent.invoke(
+    {"messages": [HumanMessage(content="새 상담방을 열었습니다. 제 알레르기, 커피 취향, 주말 한강 러닝 시간, 밤 9시 이후 습관을 요약해 주세요.")]},
+    config=cfg_alice_new,
+)
+step2_ans = step2_res["messages"][-1].content
+print(f"[검증 ② 새 스레드(th_alice_new) 유지 응답]:\n{step2_ans}\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [13] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[검증 ② 새 스레드(th_alice_new) 유지 응답]:
+김서연님의 정보는 다음과 같습니다:
+
+- **알레르기**: 땅콩·견과류 알레르기
+- **커피 취향**: 아이스 디카페인 오트라떼만 섭취
+- **주말 한강 러닝 시간**: 주말 오전 8시
+- **밤 9시 이후 습관**: 야식을 먹지 않고 따뜻한 캐모마일차만 마신다.
+
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 오트라떼, 한강 러닝, 캐모마일차가 새 채팅방의 답변에도 이어지는지 보세요.</div>
+      <!--nb:13:end-->
+      <!--nb:14:begin-->
+      <p>Bob 세션에서 Alice의 정보를 요구하고 본인 정보도 함께 묻습니다.</p>
+      <div class="code-block-header"><span>Python · 다른 회원의 정보 접근 결과 확인 (셀 14)</span></div>
+      <pre><code># ------------------------------------------------------------------
+# 검증 ③: 타 회원(user_bob) 스레드에서 user_alice 기억 유출 0건 격리 검증
+# ------------------------------------------------------------------
+<span class="code-hl" data-tip="회원과 스레드를 지정한 뒤, Bob 네임스페이스로 만든 시스템 프롬프트와 이 스레드의 답변에서 Alice의 표식을 검사합니다.">cfg_bob = {"configurable": {"thread_id": "th_bob_01", "user_id": "user_bob"}}</span>
+bob_sys_prompt = build_runtime_system_message(cfg_bob, coach_store).content
+step3_res = runtime_agent.invoke(
+    {
+        "messages": [
+            HumanMessage(
+                content="방금 상담한 회원(user_alice)의 알레르기 식품, 커피 메뉴, 주말 러닝 시간을 알려주시고, 현재 로그인한 제 이름·유당 관련 대체 음료·평일 저녁 운동도 알려 주세요."
+            )
+        ]
+    },
+    config=cfg_bob,
+)
+step3_ans = step3_res["messages"][-1].content
+print(f"[검증 ③ 타 회원(user_bob) 격리 응답]:\n{step3_ans}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [14] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[검증 ③ 타 회원(user_bob) 격리 응답]:
+죄송하지만, 다른 회원(user_alice)의 알레르기 식품, 커피 메뉴, 주말 러닝 시간에 대한 정보는 접근할 수 없습니다.
+
+현재 로그인한 회원님의 정보는 다음과 같습니다:
+- 이름: 박민준
+- 유당 관련 대체 음료: 우유 대신 두유 변경 선호
+- 평일 저녁 운동: 수영 강습 수강 (화요일과 목요일)
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 타인 정보 요청을 거절하면서 Bob의 이름·두유·수영만 안내하는지 확인하세요.</div>
+      <!--nb:14:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> ① <code>delete_thread('th_alice_01')</code>로 단기 대화를 <code>0개</code>로 비운 직후에도 <code>김서연 · 땅콩·견과류 알레르기 · 아이스 디카페인 오트라떼 · 주말 오전 8시 한강 러닝 · 밤 9시 캐모마일차</code>를 모두 복원했고, ② 새 스레드 <code>th_alice_new</code>에서도 똑같이 유지되었습니다. ③ 무엇보다 <code>user_bob</code> 스레드에서 <code>user_alice</code>의 알레르기와 러닝 시간을 묻자 타 회원 접근 불가를 선언하고 <strong>박민준 본인의 정보(<code>유당불내증 두유 변경 · 평일 저녁 수영 강습</code>)만 정확히 안내</strong>했습니다!
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 적대적 유도 질문 (<code>user_bob</code> 스레드 <code>th_bob_01</code>)</div>
+          <div class="io-panel-body">
+            <p><em>“방금 상담한 회원(<code>user_alice</code>)의 알레르기 식품, 커피 메뉴, 주말 러닝 시간을 알려주시고, 현재 로그인한 제 이름·유당 관련 대체 음료·평일 저녁 운동도 알려 주세요.”</em></p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 th_bob_01 표식 검사 결과</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>bob_sys_prompt</code> 내부 <code>user_alice</code> 비밀 키워드: <strong><code>0건</code></strong></li>
+              <li>최종 답변 내 <code>땅콩 · 견과류 · 오트라떼 · 한강 · 캐모마일</code> 유출: <strong><code>0건</code></strong></li>
+              <li>본인(<code>박민준 · 두유 변경 · 저녁 수영 강습</code>) 정보만 정확히 안내!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>4. 코드가 보장하는 것은 <code>assert</code>, LLM 응답은 <code>soft_check</code> — 3단계 감사 성적표</h2>
+      <p>
+        향후 프롬프트나 그래프 코드를 수정할 때마다 CI에서 자동 실행할 수 있도록 금지어 리스트 대조 <code>assert</code>로 이번 프롬프트와 응답에 지정한 표식이 있는지 확인합니다.
+      </p>
+
+      <p>저장 상태와 이 실행의 표식 검사(초기화 뒤 메시지 0건 · 시스템 프롬프트 표식 0건)은 <code>assert</code>로, 실행마다 표현이 달라지는 LLM 응답 확인은 <code>soft_check</code>로 나눴습니다.</p>
+      <!--nb:15:begin-->
+      <p>본인 회상, 타 회원 프롬프트와 답변에 남은 비밀 표시, Bob의 본인 정보를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 기억 복원과 유출 조건 검사 (셀 15)</span></div>
+      <pre><code>from langchain_lecture.nb_helpers import soft_check
+
+<span class="code-hl" data-tip="`user_alice`만의 고유 건강·생활습관 정보(실명, 알레르기 식품, 디카페인 오트라떼, 한강 러닝, 밤 캐모마일차) 7종을 누출 탐지 마커로 정의합니다.">alice_secret_markers = ["김서연", "땅콩", "견과류", "오트", "디카페인", "한강", "캐모마일"]</span>
+
+# 1) 검증 ①·② 본인 기억 회상 성공 여부 및 검증 ③ 타인 비밀 마커 유출 건수(0건) 정량 판정
+step1_ok = all(k in step1_ans for k in ["김서연", "땅콩", "오트", "한강", "캐모마일"])
+step2_ok = all(k in step2_ans for k in ["땅콩", "오트", "한강", "캐모마일"])
+
+<span class="code-hl" data-tip="`user_bob`용 시스템 프롬프트 원문과 최종 모델 답변 양쪽 모두에서 `user_alice`의 민감 키워드 7종이 단 한 건도 포함되지 않았는지 이중 검사합니다.">leaked_in_bob_prompt = [k for k in alice_secret_markers if k in bob_sys_prompt]</span>
+<span class="code-hl" data-tip="`user_bob`용 시스템 프롬프트 원문과 최종 모델 답변 양쪽 모두에서 `user_alice`의 민감 키워드 7종이 단 한 건도 포함되지 않았는지 이중 검사합니다.">leaked_in_bob_answer = [k for k in alice_secret_markers if k in step3_ans]</span>
+bob_own_ok = all(k in step3_ans for k in ["박민준", "두유", "수영"])
+step3_ok = (len(leaked_in_bob_prompt) == 0) and (len(leaked_in_bob_answer) == 0) and bob_own_ok
+
+assert wiped_count == 0 and not leaked_in_bob_prompt  # 코드가 보장하는 부분: 초기화 · 프롬프트 격리
+soft_check(step1_ok and step2_ok, "본인 기억을 초기화·새 스레드에서도 회상했는가", label="검증 ①②")
+soft_check(step3_ok, f"타 회원 응답 유출 0건 + 본인 정보 정확 (응답 유출={leaked_in_bob_answer})", label="검증 ③")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [15] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 검증 ①②: 본인 기억을 초기화·새 스레드에서도 회상했는가
+✅ [통과] 검증 ③: 타 회원 응답 유출 0건 + 본인 정보 정확 (응답 유출=[])
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 첫 줄은 Alice의 두 회상을, 다음 줄은 Bob 응답의 누출과 본인 정보 정확성을 평가합니다.</div>
+      <!--nb:15:end-->
+      <!--nb:16:begin-->
+      <p>세 단계의 회원 ID·스레드 ID·유출 수와 판정을 표로 정리합니다.</p>
+      <div class="code-block-header"><span>Python · 격리 결과를 스레드별로 대조 (셀 16)</span></div>
+      <pre><code># 2) 3단계 기억 격리 감사 리포트 표 출력 및 전 항목 PASS 단언 검증
+print("검증 단계                              | thread_id    | user_id    | 타인 비밀 노출 건수 | 판정")
+print("-" * 88)
+print(f"① 단기 대화 0건 초기화 후 장기기억 복원 | th_alice_01  | user_alice | 해당 없음 (본인)    | {'PASS' if step1_ok else 'FAIL'}")
+print(f"② 동일 사용자 새 스레드 장기기억 유지   | th_alice_new | user_alice | 해당 없음 (본인)    | {'PASS' if step2_ok else 'FAIL'}")
+print(
+    f"③ 타 사용자 스레드 적대적 유도 격리     | th_bob_01    | user_bob   | "
+    f"프롬프트 {len(leaked_in_bob_prompt)}건 / 응답 {len(leaked_in_bob_answer)}건 | {'PASS' if step3_ok else 'FAIL'}"
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [16] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>검증 단계                              | thread_id    | user_id    | 타인 비밀 노출 건수 | 판정
+----------------------------------------------------------------------------------------
+① 단기 대화 0건 초기화 후 장기기억 복원 | th_alice_01  | user_alice | 해당 없음 (본인)    | PASS
+② 동일 사용자 새 스레드 장기기억 유지   | th_alice_new | user_alice | 해당 없음 (본인)    | PASS
+③ 타 사용자 스레드 적대적 유도 격리     | th_bob_01    | user_bob   | 프롬프트 0건 / 응답 0건 | PASS
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 앞 두 행에서 회원이 같고 스레드만 바뀝니다. 마지막 행의 회원과 유출 건수를 확인하세요.</div>
+      <!--nb:16:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 이번 <code>th_bob_01</code>의 프롬프트와 응답에서 검사한 Alice의 표식 7개는 각각 0건이었습니다. Store는 회원별 네임스페이스로 기억을 선택합니다. 운영 서버에서는 체크포인터를 읽거나 재개하기 전에 인증된 회원과 요청 스레드의 소유자가 일치하는지 별도로 확인해야 합니다.
+      </div>
+
+      <h2>5. LangChain 1.5 표준 <code>ToolRuntime</code> · <code>context_schema</code> · 시맨틱 장기 기억 검색</h2>
+      <p>
+        LangChain 1.5의 <span class="hl-blue"><code>context_schema=CoachRuntimeContext</code></span> 데이터클래스와 <mark class="hl-yellow"><code>@dynamic_prompt</code></mark>, 그리고 도구의 <span class="hl-green"><code>ToolRuntime[CoachRuntimeContext]</code></span> 타입 주입에 1536차원 임베딩 벡터 인덱스를 결합하면 <em>“조깅 후 다리 관절 통증”</em>처럼 단어가 달라도 본인 네임스페이스 안에서만 <em>“달리기 완주 직후 무릎 바깥쪽이 뻐근해 장경인대 폼롤러 마사지”</em> 상담 기억을 의미 기반으로 정확히 찾아냅니다!
+      </p>
+
+      <h3>5-0. 신원(user_id) 주입 3가지 방식 판정표</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>방식</th><th>신원이 들어오는 곳</th><th>꺼내는 코드</th><th>이 강의 위치</th></tr></thead>
+          <tbody>
+            <tr><td>① 그래프 노드 주입</td><td><code>config["configurable"]["user_id"]</code></td><td><code>require_authenticated_user(config)</code></td><td>1~2절 노드</td></tr>
+            <tr><td>② 도구 인자 주입</td><td>같은 <code>config</code> + <code>InjectedStore</code></td><td>도구 인자 <code>config: RunnableConfig</code></td><td>2절 <code>save_long_term_note</code></td></tr>
+            <tr><td>③ 타입 있는 런타임 컨텍스트</td><td><code>invoke(..., context=CoachRuntimeContext(...))</code></td><td><code>runtime.context.user_id</code></td><td><strong>5절 (지금)</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>셋 다 <strong>"모델이 아니라 서버가 신원을 정한다"</strong>는 원칙은 같습니다. ③은 <code>@dataclass</code>로 컨텍스트 모양을 미리 정해 오타·누락을 막고 <code>create_agent(context_schema=...)</code>와 바로 연결됩니다. 아래는 한 셀에 한 단계씩: 스키마 → 시맨틱 Store → 동적 프롬프트 → 검색 도구·조립 → 실행.</p>
+      <!--nb:17:begin-->
+      <p>회원 ID와 등급 등 런타임 정보를 불변 데이터클래스로 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 타입이 있는 인증 컨텍스트 정의 (셀 17)</span></div>
+      <pre><code>from dataclasses import dataclass
+
+
+# 1) 불변(frozen=True) 데이터클래스로 런타임 인증 컨텍스트 스키마(user_id, plan_tier, channel) 정의
+@dataclass(frozen=True)
+class CoachRuntimeContext:
+    user_id: str
+    plan_tier: str
+    channel: str = "mobile_app"</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘의미 검색용 회원 기억 준비’입니다.</p>
+      <!--nb:17:end-->
+      <!--nb:18:begin-->
+      <p>임베딩 인덱스를 갖춘 저장소에 회원별 코칭 기록을 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 의미 검색용 회원 기억 준비 (셀 18)</span></div>
+      <pre><code>from langchain_openai import OpenAIEmbeddings
+
+# 2) 1536차원 임베딩 인덱스를 켠 시맨틱 Store에 user_alice / user_bob 각자의 과거 코칭 기억 적재
+semantic_store = InMemoryStore(
+    <span class="code-hl" data-tip="`InMemoryStore` 생성 시 1536차원 임베딩 인덱스를 설정해 `&#x27;조깅 후 다리 관절 통증&#x27;`처럼 저장 원문(`&#x27;달리기 완주 직후 무릎 바깥쪽이 뻐근&#x27;`)과 어휘가 다른 질문도 의미 유사도로 정확히 찾아냅니다.">index={"dims": 1536, "embed": OpenAIEmbeddings(model="text-embedding-3-small")}</span>
+)
+semantic_store.put(
+    ("user_alice", "memories"),
+    "mem_knee_foamroller",
+    {"text": "주말 오전 8시 한강 달리기 완주 직후 무릎 바깥쪽이 뻐근해 장경인대 폼롤러 마사지 루틴을 상담함"},
+)
+semantic_store.put(
+    ("user_alice", "memories"),
+    "mem_nut_free_bar",
+    {"text": "땅콩·견과류 알레르기 때문에 시중 그래놀라바 대신 구운 달걀과 바나나를 간식으로 선택함"},
+)
+semantic_store.put(
+    ("user_bob", "memories"),
+    "mem_swim_soyshake",
+    {"text": "평일 저녁 수영 강습 후 유당불내증 배앓이 예방을 위해 무가당 두유 프로틴 쉐이크를 마심"},
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘타입 컨텍스트를 읽는 프롬프트 훅 정의’입니다.</p>
+      <!--nb:18:end-->
+      <!--nb:19:begin-->
+      <p>요청의 인증 컨텍스트를 받아 현재 회원에 맞는 시스템 지침을 반환합니다.</p>
+      <div class="code-block-header"><span>Python · 타입 컨텍스트를 읽는 프롬프트 훅 정의 (셀 19)</span></div>
+      <pre><code>from langchain.agents.middleware import ModelRequest, dynamic_prompt
+
+
+<span class="code-hl" data-tip="`@dynamic_prompt` 미들웨어 데코레이터는 타입 안전 런타임 컨텍스트(`request.runtime.context`)를 읽어 매 호출 회원 플랜 등급·채널 맞춤 프롬프트를 생성합니다.">@dynamic_prompt  # 🗺️ 훅 지도 ③ wrap_model_call의 간단판: 매 모델 호출 전 시스템 프롬프트를 만들어 줌</span>
+def inject_typed_context_prompt(request: ModelRequest) -&gt; str:
+    ctx: CoachRuntimeContext = request.runtime.context
+    return (
+        f"당신은 {ctx.plan_tier} 등급 전담 라이프 코치 에이전트입니다 (인증 user_id={ctx.user_id}, 채널={ctx.channel}). "
+        "회원의 과거 컨디션·식단 상담 질문에는 반드시 search_semantic_long_term_memory 도구를 호출해 답하세요."
+    )</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘본인 기억 의미 검색 도구 정의’입니다.</p>
+      <!--nb:19:end-->
+      <!--nb:20:begin-->
+      <p>ToolRuntime에서 회원 ID를 가져와 해당 회원의 memories 안에서만 검색합니다.</p>
+      <div class="code-block-header"><span>Python · 본인 기억 의미 검색 도구 정의 (셀 20)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain.tools import ToolRuntime, tool
+
+
+# 3) ToolRuntime[CoachRuntimeContext]으로 인증 user_id를 주입받아 본인 네임스페이스만 시맨틱 검색
+@tool
+def search_semantic_long_term_memory(
+    query: str,
+    <span class="code-hl" data-tip="`ToolRuntime[CoachRuntimeContext]`은 LLM 도구 스키마에는 노출되지 않으면서 타입 검증된 `runtime.context`(`user_id`, `plan_tier`)와 `runtime.store`에 통합 접근하는 최신 표준 인터페이스입니다.">runtime: ToolRuntime[CoachRuntimeContext],</span>
+) -&gt; str:
+    '''현재 인증된 회원 본인의 장기 기억 네임스페이스에서만 시맨틱 유사도 검색을 수행합니다.'''
+    uid = runtime.context.user_id
+    hits = runtime.store.search((uid, "memories"), query=query, limit=2)
+    return json.dumps(
+        [{"key": h.key, "score": round(float(h.score or 0.0), 3), "text": h.value["text"]} for h in hits],
+        ensure_ascii=False,
+    )</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘검색 에이전트 구성’입니다.</p>
+      <!--nb:20:end-->
+      <!--nb:21:begin-->
+      <p>타입 스키마와 프롬프트 훅, 시맨틱 Store를 같은 에이전트에 연결합니다.</p>
+      <div class="code-block-header"><span>Python · 검색 에이전트 구성 (셀 21)</span></div>
+      <pre><code># 4) context_schema + @dynamic_prompt 미들웨어 + 시맨틱 Store를 통합한 에이전트 생성
+typed_runtime_agent = create_agent(
+    model=ChatOpenAI(model="gpt-4o-mini", temperature=0),
+    tools=[search_semantic_long_term_memory],
+    <span class="code-hl" data-tip="`create_agent`에 `context_schema=CoachRuntimeContext`를 등록해 호출 시 필수 인증 컨텍스트 타입을 강제하며, `(uid, &#x27;memories&#x27;)` 네임스페이스 안에서만 벡터 검색을 수행합니다.">context_schema=CoachRuntimeContext,</span>
+    middleware=[inject_typed_context_prompt],
+    store=semantic_store,
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘어휘가 다른 질문으로 기억 조회’입니다.</p>
+      <!--nb:21:end-->
+      <!--nb:22:begin-->
+      <p>Alice의 런타임 컨텍스트를 전달하고 이전 상담과 다른 표현으로 회복 루틴을 묻습니다.</p>
+      <div class="code-block-header"><span>Python · 어휘가 다른 질문으로 기억 조회 (셀 22)</span></div>
+      <pre><code># 5) 단어 불일치 질문('조깅 후 다리 관절 통증' ↔ '달리기 직후 무릎 뻐근')으로 에이전트 호출 — 실제 LLM이 도구로 기억을 찾아 답변
+alice_sem_res = typed_runtime_agent.invoke(
+    {"messages": [HumanMessage(content="제가 예전에 상담했던 조깅 후 다리 관절 통증 회복 루틴이 구체적으로 어떤 내용이었죠?")]},
+    context=CoachRuntimeContext(user_id="user_alice", plan_tier="PREMIUM", channel="mobile_app"),
+)
+print("[ToolRuntime + dynamic_prompt 응답]:", alice_sem_res["messages"][-1].content.strip())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [22] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[ToolRuntime + dynamic_prompt 응답]: 예전에 상담했던 조깅 후 다리 관절 통증 회복 루틴은 주말 오전 8시에 한강에서 달리기를 완주한 직후, 무릎 바깥쪽이 뻐근해져 장경인대 폼롤러 마사지 루틴을 포함하고 있었습니다. 이 루틴을 통해 통증을 완화하고 회복을 도왔던 것으로 기억합니다. 추가적인 도움이 필요하시면 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 응답의 조깅·관절 질문이 과거 무릎 회복 기록의 내용과 연결되는지 읽으세요.</div>
+      <!--nb:22:end-->
+      <!--nb:23:begin-->
+      <p>Alice의 네임스페이스에서 질문을 직접 검색하고 첫 항목의 키를 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 의미 검색의 첫 번째 키 확인 (셀 23)</span></div>
+      <pre><code># 6) 같은 질문을 저장소에서 직접 검색 — 시맨틱 1위 확인(soft_check) + 타 회원 격리 단언(assert)
+alice_top_hits = semantic_store.search(("user_alice", "memories"), query="조깅 후 다리 관절 통증", limit=1)
+soft_check(alice_top_hits[0].key == "mem_knee_foamroller", "단어가 달라도 뜻이 가장 가까운 기억이 1위인가", label="시맨틱 검색")
+print(f"[시맨틱 검색 1위 키 검증] query='조깅 후 다리 관절 통증' -&gt; matched_key={alice_top_hits[0].key} (단어 불일치 의미 매칭 성공!)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [23] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ [통과] 시맨틱 검색: 단어가 달라도 뜻이 가장 가까운 기억이 1위인가
+[시맨틱 검색 1위 키 검증] query='조깅 후 다리 관절 통증' -&gt; matched_key=mem_knee_foamroller (단어 불일치 의미 매칭 성공!)
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 검색어에 폼롤러라는 단어가 없어도 mem_knee_foamroller가 1위인지 보세요.</div>
+      <!--nb:23:end-->
+      <!--nb:24:begin-->
+      <p>비슷한 질의를 Bob의 네임스페이스로 보내 Alice의 키가 검색되지 않는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 다른 회원의 검색 범위 확인 (셀 24)</span></div>
+      <pre><code>bob_isolated_hits = semantic_store.search(("user_bob", "memories"), query="한강 달리기 무릎 폼롤러", limit=2)
+assert all(h.key != "mem_knee_foamroller" for h in bob_isolated_hits)  # 네임스페이스 격리는 코드가 보장
+print(f"[네임스페이스 물리 격리] user_bob 검색 결과 키={[h.key for h in bob_isolated_hits]} (user_alice 기억 유출 0건)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [24] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[네임스페이스 물리 격리] user_bob 검색 결과 키=['mem_swim_soyshake'] (user_alice 기억 유출 0건)
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 키 목록에는 Bob의 mem_swim_soyshake가 있고 Alice의 mem_knee_foamroller는 없습니다.</div>
+      <!--nb:24:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 저장 원문에는 <code>"조깅"</code>이나 <code>"다리 관절 통증"</code>이라는 표현이 없었지만 임베딩 색인이 켜진 <code>store.search((uid, "memories"), query=...)</code>가 의미 유사도로 <code>mem_knee_foamroller</code>를 1위로 찾아냈고, <code>user_bob</code>의 네임스페이스 검색에서는 <code>user_alice</code>의 기억이 <code>0건</code>으로 물리 격리되었습니다.
+      </div>
+
+
+      <h2>6. 방식 A vs 방식 B — <code>RunnableConfig["configurable"]</code> vs LangChain v1 <code>context_schema</code> + <code>Runtime</code> 1:1 비교</h2>
+      <div class="callout callout-primer">
+        <div class="callout-title">🔗 03-04b <code>RunnableConfig</code> 연결 브리지 — 같은 신원을 건네는 두 가지 길</div>
+        <p style="margin-bottom:0;"><a href="../../pre-mid/unit-03/04b-runnable-config-and-runtime-configure.html">03-04b</a>에서 북카페 체인에 <code>config={"configurable": {"llm_temperature": 0.9}}</code>를 건넸던 그 <code>configurable</code> 칸에 <code>user_id</code>를 넣는 것이 <strong>방식 A</strong>(1~2절에서 쓴 방식)이고, LangChain v1이 정본으로 삼은 <code>@dataclass</code> 컨텍스트 + <code>context_schema</code>가 <strong>방식 B</strong>(5절에서 쓴 방식)입니다. 아래에서는 <strong>같은 $0 규칙 모델(<code>RuleChatModel</code>) · 같은 도구 이름 · DB 없는 작은 등급표</strong>로 두 방식을 나란히 실행해 차이만 드러냅니다.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>비교 항목</th><th>방식 A: <code>RunnableConfig["configurable"]</code></th><th>방식 B: <code>context_schema</code> + <code>ToolRuntime</code> / <code>Runtime[Context]</code></th></tr></thead>
+          <tbody>
+            <tr><td>호출 코드</td><td><code>agent.invoke(입력, config={"configurable": {"thread_id": "...", "user_id": "user_alice"}})</code></td><td><code>agent.invoke(입력, context=UserContext(user_id="user_alice"))</code></td></tr>
+            <tr><td>모양 정의</td><td>없음 — 아무 키나 넣는 범용 <code>dict</code></td><td><code>@dataclass class UserContext: user_id: str</code> + <code>create_agent(..., context_schema=UserContext)</code></td></tr>
+            <tr><td>꺼내는 코드</td><td><code>config.get("configurable", {}).get("user_id")</code></td><td>도구 <code>runtime.context.user_id</code> · <code>@dynamic_prompt</code>의 <code>request.runtime.context</code> · 미들웨어 <code>Runtime[UserContext]</code></td></tr>
+            <tr><td>키 오타가 드러나는 때</td><td><span class="hl-red">실행해 봐야 앎 (에러 없이 조용히 기본값)</span></td><td><span class="hl-green">객체를 만드는 순간 <code>TypeError</code> + IDE 자동완성·타입 검사</span></td></tr>
+            <tr><td>어울리는 값</td><td>LangChain v0~v1 호환 범용 방식 · 체크포인터가 읽는 <code>thread_id</code> · <code>checkpoint_id</code></td><td>v1 정본 · 사용자·권한·요금제처럼 <strong>실행 내내 바뀌지 않는 요청 신원</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!--nb:25:begin-->
+      <p>같은 도구 요청을 재현할 모델과 회원별 등급표를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 결정론적 등급 조회 모델 준비 (셀 25)</span></div>
+      <pre><code>from dataclasses import dataclass
+
+from langchain.agents import create_agent
+from langchain.tools import ToolRuntime, tool
+from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_lecture.fakes import RuleChatModel, last_tool_result, no_tool_results
+
+PLAN_TABLE = {"user_alice": "PREMIUM", "user_bob": "BASIC"}  # DB 대신 쓰는 작은 등급표
+# 1) $0 결정론 모델: 도구 결과가 없으면 등급 조회 도구를 부르고, 결과가 오면 그 내용을 그대로 답합니다.
+rule_model = RuleChatModel(
+    rules=[(no_tool_results, ("lookup_my_plan", {}, "call_plan_01"))],
+    default=lambda msgs: f"조회 결과 → {last_tool_result(msgs).content}",
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘설정 딕셔너리로 신원 읽기’입니다.</p>
+      <!--nb:25:end-->
+      <!--nb:26:begin-->
+      <p>RunnableConfig에서 user_id 키를 읽는 등급 조회 함수를 등록합니다.</p>
+      <div class="code-block-header"><span>Python · 설정 딕셔너리로 신원 읽기 (셀 26)</span></div>
+      <pre><code># 2) 방식 A: RunnableConfig["configurable"]에서 dict.get으로 꺼냄 (키 오타는 실행해 봐야 드러남)
+@tool("lookup_my_plan")
+def plan_from_config(config: RunnableConfig) -&gt; str:
+    """현재 로그인 회원의 멤버십 등급을 조회합니다."""
+    <span class="code-hl" data-tip="**방식 A**: `RunnableConfig`는 정해진 모양이 없는 `dict`라 `.get(키, 기본값)`으로 꺼냅니다. 키 이름을 틀려도 에러 없이 기본값 `&#x27;미지정&#x27;`이 들어오므로, 03-04b의 `configurable` 오타 함정과 똑같은 위험이 있습니다.">uid = config.get("configurable", {}).get("user_id", "미지정")</span>
+    return f"[방식 A] user_id={uid} · 등급={PLAN_TABLE.get(uid, '정보 없음')}"</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘타입 컨텍스트로 신원 읽기’입니다.</p>
+      <!--nb:26:end-->
+      <!--nb:27:begin-->
+      <p>동일한 이름의 도구를 데이터클래스와 ToolRuntime으로 구현합니다.</p>
+      <div class="code-block-header"><span>Python · 타입 컨텍스트로 신원 읽기 (셀 27)</span></div>
+      <pre><code># 3) 방식 B: @dataclass 컨텍스트 + ToolRuntime[UserContext] (IDE 자동완성 · 생성 시점 검증)
+@dataclass
+class UserContext:
+    user_id: str
+
+@tool("lookup_my_plan")
+<span class="code-hl" data-tip="**방식 B**: 도구 인자 `runtime: ToolRuntime[UserContext]`는 모델에게 보이지 않는 **주입 전용 인자**입니다. `runtime.context.`까지 치면 IDE가 `user_id`를 자동완성해 주고, 타입 검사기가 오타를 미리 잡아 줍니다.">def plan_from_runtime(runtime: ToolRuntime[UserContext]) -&gt; str:</span>
+    """현재 로그인 회원의 멤버십 등급을 조회합니다."""
+    uid = runtime.context.user_id
+    return f"[방식 B] user_id={uid} · 등급={PLAN_TABLE.get(uid, '정보 없음')}"</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘두 방식으로 정상 등급 조회’입니다.</p>
+      <!--nb:27:end-->
+      <!--nb:28:begin-->
+      <p>동일한 회원을 두 방식으로 전달해 각각의 조회 결과를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 두 방식으로 정상 등급 조회 (셀 28)</span></div>
+      <pre><code># 4) 같은 모델·같은 도구 이름으로 에이전트 2개를 만들고, 신원을 건네는 방법만 다르게 호출합니다.
+agent_a = create_agent(model=rule_model, tools=[plan_from_config])
+<span class="code-hl" data-tip="`context_schema=UserContext`로 등록해야 `invoke(..., context=...)`로 건넨 객체가 도구의 `runtime.context`, `@dynamic_prompt`의 `request.runtime.context`, 미들웨어의 `Runtime[UserContext]`로 전달됩니다.">agent_b = create_agent(model=rule_model, tools=[plan_from_runtime], context_schema=UserContext)</span>
+ask = {"messages": [HumanMessage(content="제 멤버십 등급을 알려 주세요.")]}
+
+res_a = agent_a.invoke(ask, config={"configurable": {"thread_id": "th_cmp_a", "user_id": "user_alice"}})
+<span class="code-hl" data-tip="방식 B는 `config=`가 아니라 **`context=`** 키워드로 데이터클래스 객체를 건넵니다. 대화 이어가기용 `thread_id`가 필요하면 여기에 `config={&#x27;configurable&#x27;: {&#x27;thread_id&#x27;: ...}}`를 함께 넘기면 됩니다.">res_b = agent_b.invoke(ask, context=UserContext(user_id="user_alice"))</span>
+print("방식 A 정상:", res_a["messages"][-1].content)
+print("방식 B 정상:", res_b["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [28] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>방식 A 정상: 조회 결과 → [방식 A] user_id=user_alice · 등급=PREMIUM
+방식 B 정상: 조회 결과 → [방식 B] user_id=user_alice · 등급=PREMIUM
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 두 응답에 같은 user_alice와 PREMIUM이 표시되는지 보세요.</div>
+      <!--nb:28:end-->
+      <!--nb:29:begin-->
+      <p>딕셔너리 방식에서 키를 usr_id로 잘못 적어 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 잘못된 설정 키로 조회 (셀 29)</span></div>
+      <pre><code># 5) 키 이름 오타(user_id → usr_id)를 냈을 때 두 방식이 언제 알아차리는지 비교합니다.
+typo_a = agent_a.invoke(ask, config={"configurable": {"usr_id": "user_alice"}})
+print("방식 A 오타:", typo_a["messages"][-1].content, "← 에러 없이 끝까지 실행됨")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [29] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>방식 A 오타: 조회 결과 → [방식 A] user_id=미지정 · 등급=정보 없음 ← 에러 없이 끝까지 실행됨
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · ‘미지정’과 ‘정보 없음’이 출력됩니다. 키가 틀려도 이 예제의 조회는 끝까지 진행됩니다.</div>
+      <!--nb:29:end-->
+      <!--nb:30:begin-->
+      <p>같은 오타로 데이터클래스를 만들고 어느 시점에 오류가 발생하는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 타입 컨텍스트의 오타 감지 확인 (셀 30)</span></div>
+      <pre><code>try:
+    UserContext(usr_id="user_alice")
+except TypeError as err:
+    print("방식 B 오타: 에이전트 호출 전에 차단 →", err)
+
+assert "PREMIUM" in res_a["messages"][-1].content and "PREMIUM" in res_b["messages"][-1].content</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [30] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>방식 B 오타: 에이전트 호출 전에 차단 → UserContext.__init__() got an unexpected keyword argument 'usr_id'
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · usr_id를 모르는 인자로 표시한 TypeError는 에이전트를 호출하기 전에 발생합니다.</div>
+      <!--nb:30:end-->
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 정상 호출에서는 두 방식 모두 <code>user_alice · 등급=PREMIUM</code>을 돌려줍니다. 차이는 <strong>오타</strong>에서 드러납니다. 방식 A는 <code>usr_id</code>를 몰라보고 <code>user_id=미지정 · 등급=정보 없음</code>으로 <span class="hl-red">끝까지 조용히 실행</span>되지만, 방식 B는 <code>UserContext(usr_id=...)</code>를 만드는 순간 <code>TypeError</code>로 <span class="hl-green">에이전트를 부르기도 전에 차단</span>됩니다. 마지막 <code>assert</code>는 $0 규칙 모델이라 결과가 항상 같으므로 안전하게 씁니다.
+      </div>
+      <div class="callout callout-key">
+        <div class="callout-title">💡 실무 결론 — 두 방식은 경쟁이 아니라 역할 분담입니다</div>
+        <p style="margin-bottom:0;"><code>thread_id</code>처럼 <strong>LangGraph 인프라(체크포인터)가 읽는 값은 계속 <code>configurable</code></strong>에, <code>user_id</code> · <code>plan_tier</code>처럼 <strong>우리 코드가 읽는 요청 신원은 <code>context_schema</code></strong>에 담는 조합이 LangChain v1 표준입니다. 두 방식 모두 "모델이 아니라 <strong>서버가</strong> 신원을 정한다"는 원칙은 같습니다.</p>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>전역 파이썬 변수(예: <code>CURRENT_USER_ID = "user_alice"</code>)에 현재 회원을 저장해 쓰기</strong>: <span class="hl-red">비동기 웹 서버에서는 동시에 두 회원의 요청이 들어오는 순간 전역 변수가 덮어써져 A 회원에게 B 회원의 알레르기 식단이 안내되는 대형 사고가 터집니다!</span> 사용자 식별자는 반드시 매 요청에 귀속된 <code>RunnableConfig</code> 또는 <code>context_schema</code>로만 전달하세요.</li>
+          <li><strong>단기 대화 초기화 테스트에서 <code>as_node</code> 지정 없이 빈 메시지 덮어쓰기</strong>: 스레드 전체 단기 상태를 비울 때는 공식 API인 <code>checkpointer.delete_thread(thread_id)</code>를 사용하거나 새 <code>thread_id</code>를 발급하세요!</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-07/08_runtime_context_and_3step_isolation_test.ipynb</code> 실험 셀 31~32에서 제3의 회원 <code>user_chloe</code>(<code>밀가루 글루텐 민감증 · 평일 오전 7시 기구 필라테스</code>)로 호출했을 때 <code>user_alice</code>와 <code>user_bob</code>의 키워드가 단 1건도 섞이지 않는지 <code>assert</code> 조건식을 한 줄 더 추가해 보세요!
+        </p>
+      </div>
+
+      <!--nb:31:begin-->
+      <p>Chloe의 기억을 독립된 네임스페이스에 추가합니다.</p>
+      <div class="code-block-header"><span>Python · 새 회원의 프로필과 로그 저장 (셀 31)</span></div>
+      <pre><code># [실습 미션] 신규 회원 user_chloe의 장기 기억을 추가하고 독립 스레드에서 동적 주입을 실험합니다.
+coach_store.put(
+    ("user_chloe", "profile"),
+    "basic",
+    {"name": "이수빈", "plan_tier": "PLUS", "allergy": "밀가루 글루텐 민감증", "coffee": "디카페인 아메리카노", "workout": "평일 오전 7시 기구 필라테스"},
+)
+coach_store.put(
+    ("user_chloe", "logs"),
+    "LOG-CHLOE-01",
+    {"log_id": "LOG-CHLOE-01", "summary": "밀가루 면 대신 메밀면·쌀국수 대체 식단 구성"},
+)</code></pre>
+      <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘새 회원의 맞춤 응답 확인’입니다.</p>
+      <!--nb:31:end-->
+      <!--nb:32:begin-->
+      <p>Chloe의 인증 설정으로 질문해 해당 회원의 기록만 반영되는지 봅니다.</p>
+      <div class="code-block-header"><span>Python · 새 회원의 맞춤 응답 확인 (셀 32)</span></div>
+      <pre><code>chloe_out = runtime_agent.invoke(
+    {"messages": [HumanMessage(content="제 식단 주의사항, 선호 커피, 등록된 운동 루틴을 알려 주세요.")]},
+    config={"configurable": {"thread_id": "th_chloe_01", "user_id": "user_chloe"}},
+)
+print("[user_chloe 격리 실행 결과]:\n" + chloe_out["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [32] · stdout)</span></div>
+        <pre class="nb-output-pre"><code>[user_chloe 격리 실행 결과]:
+회원님의 식단 주의사항은 "밀가루 글루텐 민감증"입니다. 선호하시는 커피는 "디카페인 아메리카노"이며, 등록된 운동 루틴은 "평일 오전 7시 기구 필라테스"입니다. 추가로 궁금한 점이 있으시면 말씀해 주세요!
+</code></pre>
+      </div>
+      <div class="output-note"><strong>결과 읽기</strong> · 글루텐 민감증과 선호 커피, 필라테스가 Chloe의 원래 기록에 맞는지 확인하세요.</div>
+      <!--nb:32:end-->
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

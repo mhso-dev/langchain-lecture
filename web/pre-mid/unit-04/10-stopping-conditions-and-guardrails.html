@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>10. 평가자–최적화 ② 3가지 종료 조건과 안전장치 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-04/10-stopping-conditions-and-guardrails.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 04 · 30일차</span>
+        <span class="badge badge-time">6시간</span>
+        <span class="badge badge-nb">notebooks/unit-04/10_stopping_conditions_and_guardrails.ipynb</span>
+      </div>
+
+      <h1>10. 평가자–최적화 ② 3가지 종료 조건과 안전장치</h1>
+      <p class="lesson-lead">
+        종료 조건이 부실한 평가자–최적화 루프는 모순된 요청 하나에 걸려 <strong>API 요금과 응답 시간을 무한정 폭주</strong>시킬 수 있습니다. 당근마켓 판매글과 모임 초대장 첨삭 루프 위에 <mark class="hl-yellow">3대 종료 조건(<code>PASS</code> · <code>MAX_ITERS</code> · <code>NO_IMPROVEMENT</code> 정체 가드)</mark>과 <span class="hl-blue">토큰 예산 가드레일</span>, <strong>Fail-Fast 사전 검증</strong>을 실측 데이터와 함께 완성합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 <code>while not passed:</code>는 실무에서 절대 금지일까요?</div>
+        <p>
+          사용자가 실수로 <em>"판매글을 최소 180자 이상 아주 상세히 쓰되, 반드시 60자 이내로 줄여 주세요"</em> 같은 <strong>충족 불가능한 모순 조건</strong>을 넣었다고 상상해 보세요. <code>while not verdict.passed:</code>로 짠 루프는 영원히 탈출하지 못하고, 매 반복마다 누적 피드백 이력이 눈덩이처럼 커져 불과 몇 분 만에 수십만 토큰을 태워 버립니다!
+        </p>
+        <p>
+          그래서 실무 AI 엔지니어는 평가자–최적화 루프를 작성할 때 반드시 <mark class="hl-yellow">① 루브릭 통과(<code>PASS</code>), ② 최대 반복 상한(<code>MAX_ITERS</code>), ③ 점수 정체 조기 종료(<code>NO_IMPROVEMENT</code>)</mark>의 <strong>3대 종료 조건</strong>과 토큰 예산 가드레일을 기본 탑재합니다.
+        </p>
+      </div>
+
+      <h2>1. 3대 종료 조건(<code>PASS</code> · <code>MAX_ITERS</code> · <code>NO_IMPROVEMENT</code>)과 가드레일 엔진</h2>
+      <p>
+        루프가 끝났을 때 단순히 최종 문자열만 돌려주면, 운영자는 그 판매글이 <em>"처음부터 통과한 합격본"</em>인지 <em>"상한이나 정체에 걸려 불합격 채로 멈춘 초안"</em>인지 구분할 수 없습니다. <span class="hl-blue"><code>run_guarded_optimizer()</code></span>는 모든 실행에서 정확한 <code>stop_reason</code>과 누적 토큰·호출 횟수를 함께 반환합니다.
+      </p>
+
+      <p>과정 환경을 불러오고 프로젝트 루트와 데이터 폴더 위치를 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 경로 확인 (셀 1)</span></div>
+      <pre data-cell="9805fd63"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+print("프로젝트 루트:", ROOT)
+print("데이터 폴더:", get_data_dir())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="9805fd63"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
+</code></pre>
+      </div>
+      <div class="output-note">첫 줄의 프로젝트 폴더 아래에 두 번째 줄의 data 폴더가 있는지 확인하세요. 경로 앞부분은 컴퓨터마다 달라집니다.</div>
+      <p>공용 평가 함수를 가져오고 짧은 판매글을 하드 규칙에 대입합니다.</p>
+      <div class="code-block-header"><span>Python · 판매글 사전 검사 (셀 2)</span></div>
+      <pre data-cell="d1d60a13"><code>import time
+from typing import List, Optional
+from langchain_lecture.workflow_lab import EvaluationResult, evaluate_draft, generate_draft, hard_check_draft, with_usage
+
+BRIEF_NORMAL = """
+캠핑용 접이식 우드 테이블 당근마켓 판매글을 불릿(-) 형식으로 70~190자 사이로 친근하게 작성해 주세요.
+[반드시 포함할 거래 정보]
+- 희망 가격: 45,000원
+- 직거래 희망 장소: 합정역 3번 출구
+- 사용감 솔직 표기: 상판 모서리 미세 스크래치 있음
+필수 포함 단어: '45,000원', '합정역', '스크래치'
+""".strip()
+KEYWORDS = ["45,000원", "합정역", "스크래치"]
+
+# 09강 하드 규칙 검사기는 API 없이 바로 쓸 수 있습니다 (결정론적)
+print(hard_check_draft("합정역에서 팔아요", KEYWORDS, min_chars=70, max_chars=190))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="d1d60a13"><code>["필수 항목 누락: '45,000원'", "필수 항목 누락: '스크래치'", '글자 수 부족: 현재 9자 (최소 70자 이상)', '불릿(-) 형식 누락']
+</code></pre>
+      </div>
+      <div class="output-note">합정역은 들어 있지만 가격과 스크래치가 빠졌습니다. 길이와 불릿 위반도 따로 표시됩니다.</div>
+      <div class="callout callout-key">
+        <div class="callout-title">📦 09강 이름 그대로 — 개명 재작성 없이 import 후 조건을 하나씩 추가</div>
+        <p>예전 버전은 09강 코드를 <code>EvalVerdict</code>·<code>failed_rules</code>처럼 <strong>새 이름으로 다시 써서</strong> 191줄짜리 셀 하나에 담았습니다. 이제 <code>generate_draft</code> · <code>evaluate_draft</code> · <code>EvaluationResult</code>를 공용 모듈 <code>workflow_lab</code>에서 그대로 가져오고, <strong>[1-1] 골격(PASS·MAX_ITERS)</strong> → <strong>[1-2] 완성형(+정체 가드 +토큰 예산)</strong> 순서로 조건을 하나씩 더합니다. 토큰은 <code>with_usage(fn)</code> 계측 래퍼가 <code>(결과, 입력 토큰, 출력 토큰)</code>으로 돌려줍니다.</p>
+      </div>
+      <p>합격과 반복 상한만 있는 루프를 실행해 회차별 점수를 봅니다.</p>
+      <div class="code-block-header"><span>Python · 두 종료 조건의 기본 루프 (셀 3)</span></div>
+      <pre data-cell="0f61a3ee"><code># [1-1] 골격 v1 — 종료 조건 2개만: ① PASS(합격) ② MAX_ITERS(반복 상한). 09강 루프에 for + 상한만 씌운 모양입니다
+def run_optimizer_v1(brief, keywords, min_chars, max_chars, max_iters=3, force_weak_first=False) -&gt; dict:
+    feedback_history, trace = [], []
+    stop_reason = "max_iters_reached"  # for문을 끝까지 돌면 '상한 도달'
+    for attempt in range(1, max_iters + 1):
+        draft = generate_draft(brief, feedback_history, force_weak_first=force_weak_first)
+        verdict: EvaluationResult = evaluate_draft(draft, keywords, min_chars, max_chars)
+        trace.append({"attempt": attempt, "score": verdict.score, "passed": verdict.passed})
+        if verdict.passed:  # ① PASS
+            stop_reason = "pass_first_try" if attempt == 1 else "pass_after_revision"
+            break
+        feedback_history.append(f"[시도 {attempt} · {verdict.score}점] 초안: {draft}\n피드백: {verdict.specific_feedback}")
+    return {"stop_reason": stop_reason, "trace": trace}
+
+
+v1 = run_optimizer_v1(BRIEF_NORMAL, KEYWORDS, 70, 190, force_weak_first=True)
+print("골격 v1:", v1["stop_reason"], "| (시도, 점수) =", [(t["attempt"], t["score"]) for t in v1["trace"]])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="0f61a3ee"><code>골격 v1: pass_after_revision | (시도, 점수) = [(1, 65), (2, 95)]
+</code></pre>
+      </div>
+      <div class="output-note">첫 65점이 두 번째 95점으로 오른 뒤 pass_after_revision이 표시되는 순서를 따라가세요.</div>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 클램프와 정체 감지의 관계</div>
+        <p><code>evaluate_draft</code>는 하드 규칙(글자 수·불릿·필수 단어) 위반이 있으면 LLM이 합격이라 해도 <code>passed=False</code>로 뒤집고 점수를 <strong>65점 이하로 눌러 둡니다(클램프)</strong>. 모순 조건(180자 이상 + 60자 이하)에서는 어떤 초안도 하드 규칙을 지킬 수 없어 점수가 낮게 고정되고, 그래서 <code>NO_IMPROVEMENT</code> 정체 가드가 잘 걸립니다. 즉 정체 감지는 "점수가 진짜로 안 오를 때"를 잡는 장치이지, 클램프가 없는 평가자에서도 항상 같은 회차에 걸린다는 보장은 없습니다.</p>
+      </div>
+      <p>생성과 평가 함수를 각각 감싸 호출마다 사용량을 반환하게 합니다.</p>
+      <div class="code-block-header"><span>Python · 호출별 토큰 계측 (셀 4)</span></div>
+      <pre data-cell="89b0930c"><code>measured_generate = with_usage(generate_draft)  # (결과, 입력 토큰, 출력 토큰)을 돌려주는 계측판
+measured_evaluate = with_usage(evaluate_draft)</code></pre>
+      <p><code>measured_generate</code> 준비가 끝났습니다. 셀 6에서 이 이름을 사용합니다.</p>
+
+      <p>이번 평가가 통과했는지, 정체 중단을 켠 상태에서 점수가 오르지 않았는지 순서대로 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 평가 직후의 중단 판단 (셀 5)</span></div>
+      <pre data-cell="ce03b8954942"><code>def stop_after_evaluation(verdict, attempt, stop_on_stagnation, prev_score):
+    if verdict.passed:
+        return "pass_first_try" if attempt == 1 else "pass_after_revision"
+    <span class="code-hl" data-tip="직전 시도 점수(`prev_score`) 대비 **이번 회차 점수가 전혀 오르지 않았을 때(`verdict.score &lt;= prev_score`) `stop_reason=&#x27;no_improvement&#x27;`로 조기 종료시키는 점수 정체(Stagnation) 가드**입니다. 모순된 조건 때문에 50점 제자리걸음을 반복할 때 남은 3~5회차 토큰 낭비를 선제적으로 아껴 줍니다.">if stop_on_stagnation and prev_score is not None and verdict.score &lt;= prev_score:</span>  # ← 추가 ③ 점수 정체
+        return "no_improvement"
+    return None</code></pre>
+      <p><code>stop_after_evaluation</code> 준비가 끝났습니다. 셀 6에서 이 이름을 사용합니다.</p>
+
+      <p>합격, 반복 상한, 점수 정체, 토큰 예산을 검사하고 회차별 실행 이력을 남깁니다.</p>
+      <div class="code-block-header"><span>Python · 종료 조건을 결합한 루프 (셀 6)</span></div>
+      <pre data-cell="f2afcf2dcdb9"><code># [1-2] 완성형 = v1 골격 + ← 추가 ③ NO_IMPROVEMENT(점수 정체) + ← 추가 ④ 토큰 예산
+<span class="code-hl" data-tip="`while not passed:` 무한 루프 대신 **루브릭 통과(`PASS`), 최대 반복(`MAX_ITERS`), 점수 정체(`NO_IMPROVEMENT`), 다음 회차 시작을 막는 누적 사용량 기준(`max_total_tokens`) 다중 안전장치를 탑재한 프로덕션 첨삭 엔진**입니다. 루프가 왜 멈췄는지를 표준 `stop_reason` 코드로 구분해 반환하므로 하위 UI가 합격본과 강제 종료본을 혼동하지 않습니다.">def run_guarded_optimizer(</span>brief, required_keywords, min_chars, max_chars, must_have_bullets=True, max_iters=3,
+                          max_total_tokens: Optional[int] = None, force_weak_first=False, stop_on_stagnation=False) -&gt; dict:
+    t0, feedback_history, trace = time.perf_counter(), [], []
+    stop_reason, final_draft, prev_score = "max_iters_reached", "", None
+    total_in = total_out = api_calls = 0
+    for attempt in range(1, max_iters + 1):
+        if max_total_tokens is not None and total_in + total_out &gt;= max_total_tokens:  # ← 추가 ④ 시작 전 예산 검사
+            <span class="code-hl" data-tip="새 회차의 생성·평가 호출을 시작하기 직전 **누적 토큰(`total_in + total_out`)이 기준(`max_total_tokens`) 이상이면 `token_budget_exceeded`를 기록하고 새 회차를 시작하지 않는 차단기**입니다. 이미 실행한 회차의 사용량은 취소되지 않으므로 기준 이하 지출을 보장하지는 않습니다. 피드백 이력이 길어질수록 회차당 입력 토큰이 눈덩이처럼 불어나므로 횟수 상한과 토큰 예산을 함께 걸어야 안전합니다.">stop_reason = "token_budget_exceeded"</span>
+            break
+        draft, g_in, g_out = measured_generate(brief, feedback_history, force_weak_first=force_weak_first)
+        verdict, e_in, e_out = measured_evaluate(draft, required_keywords, min_chars, max_chars, must_have_bullets)
+        total_in, total_out, api_calls = total_in + g_in + e_in, total_out + g_out + e_out, api_calls + 2
+        trace.append({"attempt": attempt, "char_count": len(draft), "passed": verdict.passed, "score": verdict.score,
+                      "feedback": verdict.specific_feedback, "cum_tokens": total_in + total_out})
+        final_draft = draft
+        reason = stop_after_evaluation(verdict, attempt, stop_on_stagnation, prev_score)
+        if reason:
+            stop_reason = reason
+            break
+        prev_score = verdict.score
+        feedback_history.append(f"[시도 {attempt} 실패 · {verdict.score}점]\n- 이전 초안: {draft}\n- 평가 피드백: {verdict.specific_feedback}")
+    return {"stop_reason": stop_reason, "attempts": len(trace), "max_iters": max_iters, "api_calls": api_calls,
+            "input_tokens": total_in, "output_tokens": total_out, "total_tokens": total_in + total_out,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1), "final_draft": final_draft, "trace": trace}
+
+
+print("run_guarded_optimizer() 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="f2afcf2dcdb9"><code>run_guarded_optimizer() 준비 완료
+</code></pre>
+      </div>
+      <div class="output-note">준비 문구는 함수 등록 결과입니다. 다음 실험에서 어떤 조건이 실제로 먼저 충족되는지 확인합니다.</div>
+
+      <p>정상 기준 두 건과 길이 조건이 모순인 두 건을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 네 가지 종료 실험 설정 (셀 7)</span></div>
+      <pre data-cell="0057b266"><code>CONTRADICTION = " (주의: 매우 상세히 180자 이상 쓰되 60자 이내로 줄이세요.)"
+
+# 시나리오 4개를 '설정 dict 목록'으로 적고, 같은 함수로 차례대로 실행합니다
+SCENARIOS = [
+    ("시나리오 ① 처음부터 통과 (PASS)", dict(brief=BRIEF_NORMAL, min_chars=70, max_chars=190, max_iters=3)),
+    ("시나리오 ② 수정 후 통과 (PASS)", dict(brief=BRIEF_NORMAL, min_chars=70, max_chars=190, max_iters=3, force_weak_first=True)),
+    ("시나리오 ③ 모순 조건 상한 도달 (MAX_ITERS)", dict(brief=BRIEF_NORMAL + CONTRADICTION, min_chars=180, max_chars=60, max_iters=3)),
+    ("시나리오 ④ 점수 정체 조기 종료 (NO_IMPROVEMENT)",
+     dict(brief=BRIEF_NORMAL + CONTRADICTION, min_chars=180, max_chars=60, max_iters=5, stop_on_stagnation=True)),
+]</code></pre>
+      <p><code>SCENARIOS</code> 준비가 끝났습니다. 셀 9에서 이 이름을 사용합니다.</p>
+
+      <p>설정 한 건을 실행해 종료 사유, 호출 수, 각 회차의 피드백을 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 종료 사유 기록 함수 (셀 8)</span></div>
+      <pre data-cell="853b37b9e3fd"><code>def run_scenario(title, cfg):
+    r = run_guarded_optimizer(required_keywords=KEYWORDS, **cfg)
+    print(f"================ [{title}] ================")
+    print(f"stop_reason: 👉 {r['stop_reason']} | 시도 {r['attempts']}/{r['max_iters']}회 | API 호출 {r['api_calls']}회 | 총 {r['total_tokens']} tok | {r['elapsed_ms']} ms")
+    for s in r["trace"]:
+        badge = "PASS ✅" if s["passed"] else "FAIL ❌"
+        print(f"  - 시도 {s['attempt']}: {badge} ({s['score']}점, {s['char_count']}자, 누적 {s['cum_tokens']} tok) | {s['feedback'][:90]}")
+    print()
+    return r</code></pre>
+      <p><code>run_scenario</code> 준비가 끝났습니다. 셀 9에서 이 이름을 사용합니다.</p>
+
+      <p>정상 기준에서 첫 초안의 품질을 달리해 두 가지 합격 경로를 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 처음 합격과 수정 후 합격 (셀 9)</span></div>
+      <pre data-cell="8ad4f04ff7fd"><code>case1 = run_scenario(*SCENARIOS[0])
+case2 = run_scenario(*SCENARIOS[1])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="8ad4f04ff7fd"><code>================ [시나리오 ① 처음부터 통과 (PASS)] ================
+stop_reason: 👉 pass_first_try | 시도 1/3회 | API 호출 2회 | 총 1152 tok | 4565.9 ms
+  - 시도 1: PASS ✅ (95점, 139자, 누적 1152 tok) | 전체적으로 잘 작성된 판매글입니다. 가격, 직거래 장소, 사용감이 명확하게 표기되어 있어 좋습니다. 친근한 말투와 이모티콘 사용이 긍정적입니다. 다만, 사용감에 
+
+================ [시나리오 ② 수정 후 통과 (PASS)] ================
+stop_reason: 👉 pass_after_revision | 시도 2/3회 | API 호출 4회 | 총 2461 tok | 9756.5 ms
+  - 시도 1: FAIL ❌ (65점, 111자, 누적 1084 tok) | 판매글을 불릿(-) 형식으로 정리해 주세요. 예를 들어, 가격, 직거래 장소, 사용감 등을 각각의 항목으로 나누어 작성하면 가독성이 좋아집니다. 다음과 같이 수정
+  - 시도 2: PASS ✅ (90점, 143자, 누적 2461 tok) | 가격, 직거래 장소, 사용감이 잘 표기되어 있고, 친근한 말투로 작성되었습니다. 다만, 불릿 정리에서 사용감 부분을 좀 더 명확하게 표현하면 좋겠습니다. 예를 들
+
+</code></pre>
+      </div>
+      <div class="output-note">첫 시도 합격은 API 두 번, 수정 후 합격은 네 번입니다. 생성과 평가가 회차마다 한 번씩 실행됩니다.</div>
+
+      <p>모순된 기준에서 정체 중단을 끈 경우와 켠 경우를 각각 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 반복 상한과 점수 정체 (셀 10)</span></div>
+      <pre data-cell="09706867ac0d"><code>case3 = run_scenario(*SCENARIOS[2])
+case4 = run_scenario(*SCENARIOS[3])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="09706867ac0d"><code>================ [시나리오 ③ 모순 조건 상한 도달 (MAX_ITERS)] ================
+stop_reason: 👉 max_iters_reached | 시도 3/3회 | API 호출 6회 | 총 4664 tok | 18227.1 ms
+  - 시도 1: FAIL ❌ (60점, 138자, 누적 1275 tok) | 글자 수가 부족합니다. 최소 180자 이상으로 작성해 주세요. 추가적으로, 글의 길이를 늘리기 위해 제품의 특징이나 사용 예시를 더 자세히 설명해 보세요. 예를 
+  - 시도 2: FAIL ❌ (60점, 247자, 누적 2844 tok) | 제목을 60자 이하로 줄여주세요. 예를 들어, '캠핑용 접이식 우드 테이블 판매합니다'와 같이 간결하게 작성할 수 있습니다. 나머지 내용은 잘 작성되었으니 제목만
+  - 시도 3: FAIL ❌ (60점, 233자, 누적 4664 tok) | 제목이 너무 길어 60자 이하로 줄여주세요. 예를 들어, '캠핑용 접이식 우드 테이블'과 같이 간결하게 수정할 수 있습니다. 또한, 사용감에 대한 설명은 좋지만,
+
+================ [시나리오 ④ 점수 정체 조기 종료 (NO_IMPROVEMENT)] ================
+stop_reason: 👉 no_improvement | 시도 2/5회 | API 호출 4회 | 총 2884 tok | 12800.3 ms
+  - 시도 1: FAIL ❌ (60점, 139자, 누적 1305 tok) | 글자 수가 부족합니다. 최소 180자 이상으로 작성해 주세요. 제품의 특징이나 추가 정보를 더해 내용을 풍부하게 만들어 보세요. 예를 들어, 테이블의 크기, 재질
+  - 시도 2: FAIL ❌ (60점, 206자, 누적 2884 tok) | 글자 수가 60자를 초과했습니다. 판매글을 간결하게 줄여주세요. 예를 들어, 사용감 설명을 간단히 하고, 테이블의 특징을 요약하여 60자 이내로 맞춰보세요. 예시
+
+</code></pre>
+      </div>
+      <div class="output-note">세 번을 채운 max_iters_reached와 두 번째 60점에서 멈춘 no_improvement를 비교하세요.</div>
+      <p>실험별 종료 사유를 기대값과 비교한 뒤 전체 점검 결과를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 네 종료 사유 검산 (셀 11)</span></div>
+      <pre data-cell="fa75cb6d"><code>from langchain_lecture import soft_check, soft_check_report
+
+# 생성·평가 모두 LLM이라 실행마다 회차가 달라질 수 있으므로 assert 대신 soft_check로 확인합니다
+soft_check(case1["stop_reason"] == "pass_first_try", case1["stop_reason"], label="①")
+soft_check(case2["stop_reason"] == "pass_after_revision", case2["stop_reason"], label="②")
+soft_check(case3["stop_reason"] == "max_iters_reached", case3["stop_reason"], label="③")
+soft_check(case4["stop_reason"] == "no_improvement" and case4["attempts"] &lt; 5, f"{case4['stop_reason']} ({case4['attempts']}회)", label="④")
+_ = soft_check_report()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="fa75cb6d"><code>✅ [통과] ①: pass_first_try
+✅ [통과] ②: pass_after_revision
+✅ [통과] ③: max_iters_reached
+✅ [통과] ④: no_improvement (2회)
+📊 soft_check 일치율: 4/4
+</code></pre>
+      </div>
+      <div class="output-note">네 번째 사례에서 no_improvement와 5회 미만 중단을 함께 검사합니다. 저장 결과의 일치율은 4/4입니다.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> 시나리오 ③과 ④의 대조가 핵심입니다! 모순 조건(<code>min_chars=180, max_chars=60</code>)에서 정체 가드를 끈 시나리오 ③은 <code>60점 → 60점 → 60점</code>으로 제자리걸음하며 3회(<code>4,664 tok</code>, <code>18.2초</code>)를 다 소진한 뒤에야 <code>max_iters_reached</code>로 멈췄습니다. 반면 <code>stop_on_stagnation=True</code>를 켠 시나리오 ④는 <code>max_iters=5</code>였음에도 2회차에 점수 정체(<code>60점 → 60점</code>)를 즉시 감지하고 <strong><code>no_improvement</code>로 조기 종료(<code>2,884 tok</code>, 3~5회차 호출 6회 절약!)</strong>했습니다.
+      </p>
+
+      <p>종료 사유와 시도, 호출, 누적 토큰, 시간을 표로 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 종료 사유별 비용 비교 (셀 12)</span></div>
+      <pre data-cell="838d85b9"><code># 4개 종료 시나리오의 시도 횟수 · API 호출 수 · 누적 입출력 토큰 · 소요 시간을 한눈에 비교합니다
+print(f"{'시나리오':&lt;30} | {'stop_reason':&lt;20} | {'시도':&lt;6} | {'호출':&lt;6} | {'입력 tok':&lt;9} | {'출력 tok':&lt;9} | {'총 토큰':&lt;9} | {'소요(ms)'}")
+print("-" * 116)
+for name, r in [
+    ("① 처음부터 통과", case1),
+    ("② 피드백 반영 후 통과", case2),
+    ("③ 모순 조건 상한 도달", case3),
+    ("④ 점수 정체 조기 종료", case4),
+]:
+    print(
+        f"{name:&lt;30} | {r['stop_reason']:&lt;20} | {r['attempts']}/{r['max_iters']}회  | {r['api_calls']:&gt;3}회  | "
+        f"{r['input_tokens']:&gt;8} | {r['output_tokens']:&gt;8} | {r['total_tokens']:&gt;8} | {r['elapsed_ms']:&gt;7.1f}"
+    )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="838d85b9"><code>시나리오                           | stop_reason          | 시도     | 호출     | 입력 tok    | 출력 tok    | 총 토큰      | 소요(ms)
+--------------------------------------------------------------------------------------------------------------------
+① 처음부터 통과                      | pass_first_try       | 1/3회  |   2회  |      952 |      200 |     1152 |  4565.9
+② 피드백 반영 후 통과                  | pass_after_revision  | 2/3회  |   4회  |     2054 |      407 |     2461 |  9756.5
+③ 모순 조건 상한 도달                  | max_iters_reached    | 3/3회  |   6회  |     3874 |      790 |     4664 | 18227.1
+④ 점수 정체 조기 종료                  | no_improvement       | 2/5회  |   4회  |     2333 |      551 |     2884 | 12800.3
+</code></pre>
+      </div>
+      <div class="output-note">시도 한 번당 호출은 두 번입니다. 시도 수가 같아도 생성한 본문과 평가에 따라 총 토큰은 달라질 수 있습니다.</div>
+      <h2>2. 4가지 시나리오 실측 비교: 종료 사유 · 호출 횟수 · 누적 토큰</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>실행 시나리오</th>
+              <th><code>stop_reason</code></th>
+              <th>시도 / API 호출</th>
+              <th>입력 / 출력 / 총 토큰</th>
+              <th>총 소요 시간</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>① 처음부터 통과 (<code>PASS</code>)</strong></td>
+              <td><span class="hl-green"><code>pass_first_try</code></span></td>
+              <td>1/3회 (2호출)</td>
+              <td>952 / 200 / <strong>1,152 tok</strong></td>
+              <td>4,565.9 ms</td>
+            </tr>
+            <tr>
+              <td><strong>② 피드백 반영 후 통과 (<code>PASS</code>)</strong></td>
+              <td><span class="hl-blue"><code>pass_after_revision</code></span></td>
+              <td>2/3회 (4호출)</td>
+              <td>2,054 / 407 / <strong>2,461 tok</strong></td>
+              <td>9,756.5 ms</td>
+            </tr>
+            <tr>
+              <td><strong>③ 모순 조건 상한 도달 (<code>MAX_ITERS</code>)</strong></td>
+              <td><span class="hl-red"><code>max_iters_reached</code></span></td>
+              <td>3/3회 (6호출)</td>
+              <td>3,874 / 790 / <strong>4,664 tok</strong></td>
+              <td>18,227.1 ms</td>
+            </tr>
+            <tr>
+              <td><strong>④ 점수 정체 조기 종료 (<code>NO_IMPROVEMENT</code>)</strong></td>
+              <td><span class="hl-yellow"><code>no_improvement</code></span></td>
+              <td>2/5회 (4호출)</td>
+              <td>2,333 / 551 / <strong>2,884 tok</strong></td>
+              <td>12,800.3 ms</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 시나리오 ③ · ④ 입력 (충족 불가능한 모순 조건)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>min_chars = 180</code> (최소 180자 이상) &amp; <code>max_chars = 60</code> (최대 60자 이하)</li>
+              <li>시나리오 ③: <code>max_iters=3, stop_on_stagnation=False</code></li>
+              <li>시나리오 ④: <code>max_iters=5, stop_on_stagnation=True</code></li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 상한 도달 vs 점수 정체 조기 종료 비교</div>
+          <div class="io-panel-body">
+            <pre>시나리오 ③: 3/3회 (6호출 · 4,664 tok) → max_iters_reached
+시나리오 ④: 2/5회 (4호출 · 2,884 tok) → no_improvement</pre>
+            <p style="margin-top:8px;">이번 실행에서 시나리오 ④는 ③보다 1,780토큰(약 38%) 적게 사용했습니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <h2>3. 추가 실무 안전장치 2종: 토큰 예산 차단 + Fail-Fast 사전 검증</h2>
+
+      <p>900토큰 기준선과 최대 다섯 회를 설정해 어느 시점에 다음 회차 시작이 차단되는지 봅니다.</p>
+      <div class="code-block-header"><span>Python · 토큰 예산으로 멈추기 (셀 13)</span></div>
+      <pre data-cell="54d72c55"><code># max_iters=5까지 허용했더라도 1회차 종료 후 누적 사용량이 900토큰 기준을 넘겼는지 확인해 다음 회차(2회차) 시작을 차단하는지 검증합니다
+case_budget = run_guarded_optimizer(
+    brief=BRIEF_NORMAL + " (모순 조건 예산 테스트)",
+    required_keywords=["45,000원", "합정역", "스크래치"],
+    min_chars=180,
+    max_chars=60,
+    max_iters=5,
+    <span class="code-hl" data-tip="각 회차 시작 전에 이전까지 쓴 입력·출력 토큰의 합을 비교합니다. 누적량이 900 이상이면 다음 회차를 시작하지 않습니다. 실행 중인 회차는 900을 넘길 수 있습니다.">max_total_tokens=900,  # 다음 회차 시작을 막는 900토큰 기준선 (지출 상한 보장 아님)</span>
+)
+
+print("예산 가드레일 stop_reason:", case_budget["stop_reason"])
+print(f"실제 시도 횟수: {case_budget['attempts']}/{case_budget['max_iters']}회 | 총 토큰: {case_budget['total_tokens']} tok")
+_ = soft_check(case_budget["stop_reason"] == "token_budget_exceeded" and case_budget["attempts"] &lt; 5, "5회 폭주 전 예산 가드레일로 조기 차단", label="토큰 예산")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="54d72c55"><code>예산 가드레일 stop_reason: token_budget_exceeded
+실제 시도 횟수: 1/5회 | 총 토큰: 1227 tok
+✅ [통과] 토큰 예산: 5회 폭주 전 예산 가드레일로 조기 차단
+</code></pre>
+      </div>
+      <div class="output-note">첫 회차 뒤 누적 1227 tok가 됩니다. 다음 회차 시작 전에 검사하므로 900을 넘긴 상태에서 token_budget_exceeded로 멈춥니다.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> <code>max_iters=5</code>로 풀어 두었지만 1회차 종료 시점에 누적 토큰(<code>1,227 tok</code>)이 예산 기준선(<code>900 tok</code>)을 넘기자, 2회차 진입 직전 검사가 작동해 <code>token_budget_exceeded</code>로 2회차를 시작하지 않았습니다. 이미 사용한 1,227토큰은 그대로 집계되며 기준을 넘긴 327토큰도 취소되지 않습니다.
+      </p>
+
+      <p>최소 180자와 최대 60자를 동시에 지정해 호출 전 검증 예외를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 모순 조건 사전 차단 (셀 14)</span></div>
+      <pre data-cell="01e68fc6"><code># LLM API를 단 1번도 호출하기 전에 불가능한 파라미터 모순을 0초·0원에 잡아내는 사전 검증기입니다
+<span class="code-hl" data-tip="고비용 LLM 루프에 진입하기 전 **입력 파라미터의 논리적 정합성과 허용 범위(`1~10회`)를 입구에서 먼저 검사하는 Fail-Fast 사전 검증 함수**입니다. 잘못된 설정값 때문에 어차피 실패할 루프를 여러 번 돌리고 나서야 알아채는 토큰·시간 낭비를 원천 차단합니다.">def validate_constraints(min_chars: int, max_chars: int, max_iters: int) -&gt; None:</span>
+    <span class="code-hl" data-tip="최소 글자 수(`min_chars`)가 최대 글자 수(`max_chars`)보다 큰 **물리적 달성 불가능 조건을 즉시 `ValueError`로 거부하는 결정론적 방어 조건**입니다. UI 슬라이더나 외부 API 요청에서 상·하한이 뒤집혀 들어오는 실수는 매우 흔하므로 API 호출 전에 막아야 합니다.">if min_chars &gt; max_chars:</span>
+        raise ValueError(f"설정 모순: min_chars({min_chars})가 max_chars({max_chars})보다 클 수 없습니다!")
+    if not (1 &lt;= max_iters &lt;= 10):
+        raise ValueError(f"max_iters({max_iters})는 1~10 사이로 제한해야 안전합니다.")
+
+
+try:
+    validate_constraints(min_chars=180, max_chars=60, max_iters=3)
+except ValueError as err:
+    print("✅ Fail-Fast 사전 검증으로 API 비용 0원에 모순 차단:", err)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="01e68fc6"><code>✅ Fail-Fast 사전 검증으로 API 비용 0원에 모순 차단: 설정 모순: min_chars(180)가 max_chars(60)보다 클 수 없습니다!
+</code></pre>
+      </div>
+      <div class="output-note">오류에 두 상한·하한 값이 함께 나옵니다. 이 예외는 API 호출을 시작하기 전에 발생합니다.</div>
+      <p>
+        <strong>🔍 출력 결과 읽기:</strong> Python <code>validate_constraints()</code> 두 줄을 루프 입구에 두면 물리적으로 불가능한 모순 조건을 <strong>소요 시간 0초 · API 비용 0원</strong>에 즉시 걸러냅니다. 결정론적으로 걸러낼 수 있는 오류는 절대 LLM 루프 안으로 흘려보내지 마세요!
+      </p>
+
+      <p>러닝 모임 초대장을 생성하며 종료 사유와 점수 변화를 기록합니다.</p>
+      <div class="code-block-header"><span>Python · 러닝 초대장의 회차 기록 (셀 15)</span></div>
+      <pre data-cell="c11d9160"><code># [직접 실험] 한강 러닝 번개 모임 초대장에 대해 가드레일 옵션을 조정하며 종료 사유를 관찰합니다
+exp = run_guarded_optimizer(
+    brief="수요일 저녁 여의나루역 러닝 번개 모임 초대장을 불릿(-) 형식으로 작성해 주세요. 참가비 무료, 준비물 러닝화·생수.",
+    required_keywords=["여의나루역", "무료", "러닝화"],
+    min_chars=60,
+    max_chars=180,
+    must_have_bullets=True,
+    max_iters=4,
+    max_total_tokens=2500,
+    force_weak_first=True,
+    stop_on_stagnation=True,
+)
+print(f"실험 stop_reason: {exp['stop_reason']} | {exp['attempts']}/{exp['max_iters']}회 | 총 {exp['total_tokens']} tok")
+for s in exp["trace"]:
+    print(f"  [시도 {s['attempt']}] passed={s['passed']} ({s['score']}점) | {s['feedback'][:90]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="c11d9160"><code>실험 stop_reason: no_improvement | 2/4회 | 총 2251 tok
+  [시도 1] passed=False (65점) | 모임 정보를 불릿(-) 형식으로 정리해 주세요. 예를 들어, '• 일시: 수요일 저녁
+• 장소: 여의나루역
+• 참가비: 무료
+• 준비물: 러닝화, 생수'와 같이 
+  [시도 2] passed=False (65점) | 글자 수가 180자를 초과했습니다. 내용을 간결하게 줄여서 180자 이하로 수정해 주세요. 예를 들어, '수요일 저녁에 러닝 번개 모임을 개최합니다!'를 '수요일
+</code></pre>
+      </div>
+      <div class="output-note">65점이 두 번 이어져 2/4회에 멈췄습니다. 2251토큰과 no_improvement를 함께 읽으세요.</div>
+
+      <p>마지막으로 생성된 초대장을 읽고 마지막 회차의 피드백과 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 중단된 최종 초안 (셀 16)</span></div>
+      <pre data-cell="7b49ce30adf9"><code>print("\n최종 출력:\n" + exp["final_draft"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <pre class="nb-output-pre" data-cell="7b49ce30adf9"><code>
+최종 출력:
+안녕하세요, 이웃 여러분! 😊
+
+수요일 저녁에 러닝 번개 모임을 개최합니다! 함께 달리며 건강도 챙기고, 좋은 사람들과 소통해요. 아래 정보를 참고해 주세요!
+
+- • 일시: 수요일 저녁
+- • 장소: 여의나루역
+- • 참가비: 무료
+- • 준비물: 러닝화, 생수
+
+많은 참여 부탁드려요! 함께 달리며 즐거운 시간 보내요! 🏃‍♂️🏃‍♀️
+</code></pre>
+      </div>
+      <div class="output-note">장소와 준비물은 포함돼 있지만 평가자가 길이 초과를 지적했습니다. 종료된 마지막 초안도 합격 여부를 따로 봐야 합니다.</div>
+      <h2>4. <code>stop_reason</code>별 서비스 후속 처리 전략</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><code>stop_reason</code></th>
+              <th>의미</th>
+              <th>권장 서비스 후속 처리</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="hl-green"><code>pass_first_try</code></span></td>
+              <td>1회차에 모든 루브릭 기준 충족</td>
+              <td>즉시 사용자에게 완성된 판매글·초대장 반환 (최적 상태)</td>
+            </tr>
+            <tr>
+              <td><span class="hl-blue"><code>pass_after_revision</code></span></td>
+              <td>피드백 반영 수정 후 기준 충족</td>
+              <td>응답 반환 + 1회차 실패 원인을 로그로 모아 기본 프롬프트 개선에 활용</td>
+            </tr>
+            <tr>
+              <td><span class="hl-yellow"><code>no_improvement</code></span></td>
+              <td>재작성에도 점수가 오르지 않고 정체됨</td>
+              <td><strong>자동 게시 보류!</strong> 조건 충돌 여부를 안내하고 최고 점수 초안을 편집 창에 제시</td>
+            </tr>
+            <tr>
+              <td><span class="hl-red"><code>max_iters_reached</code></span></td>
+              <td>최대 반복까지 통과 실패</td>
+              <td><strong>자동 게시 금지!</strong> 미달 항목 배지와 함께 사람 직접 수정 모드로 전환</td>
+            </tr>
+            <tr>
+              <td><span class="hl-red"><code>token_budget_exceeded</code></span></td>
+              <td>다음 회차 시작 전 누적 사용량이 기준 이상</td>
+              <td>다음 회차를 생략하고 이미 사용한 토큰과 종료 사유를 표시</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 비통과 결과를 그대로 자동 게시하기</div>
+        <ul>
+          <li><strong><code>max_iters_reached</code>나 <code>no_improvement</code> 초안을 합격본처럼 노출</strong>: <span class="hl-red">두 코드는 모두 "루브릭을 통과하지 못한 채 멈췄다"는 뜻입니다.</span> 반드시 <code>stop_reason</code>을 검사해 사람 검토로 넘기세요.</li>
+          <li><strong>피드백 이력을 무한정 이어 붙이기</strong>: 반복이 길어지면 누적 입력 토큰이 급증합니다. 실무에서는 <code>max_iters = 2~3</code>으로 제한하고 정체 조기 종료를 함께 켭니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-04/10_stopping_conditions_and_guardrails.ipynb</code>의 <strong>직접 값을 바꿔 실험해 보기</strong>의 셀 15~16(여의나루역 러닝 번개 모임 초대장)에서 다음을 실험해 보세요.
+        </p>
+        <ol>
+          <li><code>max_iters=1</code>로 줄이고 <code>force_weak_first=True</code>로 실행했을 때 첫 시도가 실패했을 때 <code>stop_reason</code>이 <code>max_iters_reached</code>인지 확인해 보세요.</li>
+          <li><code>trace</code> 기록 중에서 마지막 초안 대신 가장 점수가 높았던 초안(<code>max(trace, key=lambda x: x['score'])</code>)을 <code>best_draft</code>로 함께 반환하도록 함수를 개선해 보세요.</li>
+        </ol>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>

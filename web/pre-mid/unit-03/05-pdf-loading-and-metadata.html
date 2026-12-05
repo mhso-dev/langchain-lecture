@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05. Document 구조와 PDF 로딩 · 메타데이터 보존 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/pre-mid/unit-03/05-pdf-loading-and-metadata.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 15일차</span>
+        <span class="badge badge-time">4시간 · 05강</span>
+        <span class="badge badge-nb">notebooks/unit-03/05_pdf_loading_and_metadata.ipynb</span>
+      </div>
+
+<h1>05. <code>Document</code> 구조와 PDF 로딩 · 메타데이터 보존</h1>
+      <p class="lesson-lead">
+        RAG 오프라인 색인(Indexing)의 첫 관문입니다. 표준 데이터 컨테이너 <mark class="hl-yellow"><code>Document(page_content, metadata)</code></mark>를 익히고, <span class="hl-blue"><code>pypdf.PdfReader</code></span>로 프레시마켓 이용가이드 3종 PDF를 직접 읽어 <strong>반복 머리글(<code>[반복 머리글] 프레시마켓...</code>) 노이즈와 평탄화된 <code>P100</code> · <code>B200</code> 사양표 원문</strong>을 눈으로 관찰한 뒤 <strong>문서명·등급·판본·1-기반 쪽수(<code>page_num</code>)</strong>를 꼬리표로 보존합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 05강에서는 <code>pypdf.PdfReader</code>를 직접 쓰고, 06강부터는 <code>load_manual_pages()</code>를 쓸까요?</div>
+        <p>
+          <strong>① 원문 해부용 직접 파싱(<code>pypdf.PdfReader</code>)</strong>: 이번 05강(과 07강)에서는 PDF 페이지마다 끼어 있는 반복 머리글과 납작하게 풀린 사양표를 직접 정제하기 위해 파이썬 PDF 표준 엔진인 <code>pypdf.PdfReader</code>를 직접 다룹니다.<br />
+          <strong>② 공통 유틸리티 래퍼(<code>rag_baseline.load_manual_pages()</code>)</strong>: 이어지는 <code>06~16강</code>과 <code>Unit 05·06</code>에서는 매번 로더 코드를 반복 작성하지 않도록 <code>PyPDFLoader</code> 기본 래퍼로 동일한 7쪽 메타데이터 규격을 돌려주는 공통 함수를 호출해 실험에 집중합니다!
+        </p>
+      </div>
+
+      <h2>1. LangChain의 기본 데이터 단위: <code>Document(page_content, metadata)</code></h2>
+      <p>PDF 읽기 도구를 불러오고 data/docs에서 사용할 파일을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 PDF 위치 확인 (셀 1)</span></div>
+      <pre><code># 1) 환경 로드 후 pypdf.PdfReader 기반 경량 PDF 페이지 로더와 이용가이드 카탈로그 메타데이터를 준비합니다.
+from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import os
+from pathlib import Path
+from pypdf import PdfReader
+from langchain_core.documents import Document
+from langchain_lecture.rag_baseline import MANUAL_METADATA
+
+os.environ["LANGSMITH_TRACING"] = "false"
+DOCS_DIR = get_data_dir() / "docs"
+print("이용가이드 폴더:", DOCS_DIR.relative_to(ROOT))
+print("보유 PDF 목록:", sorted(p.name for p in DOCS_DIR.glob("*.pdf")))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 1 stdout)</span></div>
+        <pre class="nb-output-pre"><code>이용가이드 폴더: data/docs
+보유 PDF 목록: ['freshmarket_b200_guide_v2.pdf', 'freshmarket_p100_fee_and_chart_v2.pdf', 'freshmarket_p100_guide_v1.pdf', 'freshmarket_p100_guide_v2.pdf', 'spri_ai_brief_2023_12.pdf']
+</code></pre>
+      </div>
+      <div class="output-note">목록에서 P100 구약관·개정약관과 B200 가이드 파일명을 찾아보세요. 뒤에서 파일명을 이용해 원하는 문서만 선택합니다.</div>
+
+      <p>PDF를 순회하며 각 쪽의 본문과 원래 페이지 인덱스를 하나의 Document로 묶는 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 페이지 단위 PDF 로더 정의 (셀 2)</span></div>
+      <pre><code>def load_pdf_pages(pdf_path: Path) -&gt; list[Document]:
+    """pypdf.PdfReader로 페이지별 텍스트와 원본 메타데이터를 읽어 LangChain Document 리스트로 반환합니다."""
+    reader = PdfReader(str(pdf_path))
+    raw_meta = reader.metadata or {}
+    total = len(reader.pages)
+    labels = getattr(reader, "page_labels", []) or []
+    docs: list[Document] = []
+    for idx, page in enumerate(reader.pages):
+        docs.append(
+            Document(
+                page_content=page.extract_text(),  # 페이지 본문 텍스트 추출
+                metadata={
+                    "producer": str(raw_meta.get("/Producer", "")),
+                    "source": str(pdf_path.relative_to(ROOT)),  # 저장소 기준 상대 경로
+                    "total_pages": total,
+                    "page": idx,  # 주의: pypdf 원본 인덱스는 0부터 시작!
+                    "page_label": str(labels[idx]) if idx &lt; len(labels) else str(idx + 1),
+                },
+            )
+        )
+    return docs</code></pre>
+      <p>load_pdf_pages가 등록되었습니다. 먼저 Document의 두 필드를 직접 채워 보고 실제 PDF에도 적용합니다.</p>
+      <p>반품 안내 한 문장과 출처 사전을 넣어 Document를 만들고 두 필드를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · 예시 Document 만들기 (셀 3)</span></div>
+      <pre><code># 1) LangChain RAG 전체에서 문서를 담는 표준 그릇 Document(본문 page_content + 꼬리표 metadata)를 직접 만들어 봅니다.
+<span class="code-hl" data-tip="`langchain_core.documents.Document`는 **임베딩·검색 대상 본문인 `page_content`(`str`)와 출처·필터링 정보를 담는 `metadata`(`dict`)** 두 필드로 구성된 표준 객체입니다. 주의할 점으로 `Chroma` 등 벡터 저장소에 적재할 때 `metadata` 값에는 중첩 딕셔너리 대신 `str`, `int`, `float`, `bool` 평면 스칼라 값만 넣어야 호환성 에러가 나지 않습니다!">sample_doc = Document(</span>
+    page_content="프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다.",
+    metadata={
+        "source_file": "freshmarket_p100_guide_v2.pdf",
+        "product_model": "P100",
+        "version": "v2.0",
+        "page_num": 1,
+    },
+)
+
+print("타입:", type(sample_doc).__name__)
+print("page_content:", sample_doc.page_content)
+print("metadata:", sample_doc.metadata)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 3 stdout)</span></div>
+        <pre class="nb-output-pre"><code>타입: Document
+page_content: 프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다.
+metadata: {'source_file': 'freshmarket_p100_guide_v2.pdf', 'product_model': 'P100', 'version': 'v2.0', 'page_num': 1}
+</code></pre>
+      </div>
+      <div class="output-note">14일이라는 본문은 page_content에, 근거를 다시 찾는 파일명·판본·쪽수는 metadata에 있습니다.</div>
+
+      <h2>2. PDF 페이지 로드와 0-기반 <code>page</code> 인덱스 주의점</h2>
+      <p>
+        파이썬 인덱스는 <code>0</code>부터 시작하므로 PDF 1쪽이 <code>page=0</code>으로 기록됩니다. 그대로 화면에 보여 주면 실제 PDF 쪽수와 1쪽씩 어긋나므로 반드시 <code>page_num = int(doc.metadata["page"]) + 1</code>로 <strong>1-기반 정수 쪽수</strong>를 만들어 저장해야 합니다.
+      </p>
+      <p>P100 개정판을 읽고 첫 Document의 메타데이터 항목을 펼칩니다.</p>
+      <div class="code-block-header"><span>Python · 첫 PDF 페이지의 원본 정보 읽기 (셀 4)</span></div>
+      <pre><code># 1) 실제 프레시마켓 P100 개정약관 PDF를 페이지 단위로 읽어 원본 메타데이터와 쪽 번호 체계를 확인합니다.
+p100_v2_path = DOCS_DIR / "freshmarket_p100_guide_v2.pdf"
+<span class="code-hl" data-tip="PDF 파일 1권을 읽어 **페이지마다 1개씩 `Document` 객체로 분리된 리스트(`list[Document]`)**를 생성합니다. 일반 텍스트 추출기(`pypdf`)는 텍스트 레이어만 읽으므로 스캔 이미지 PDF나 차트 그림 내부 수치는 빈 문자열로 빠진다는 한계도 함께 기억해 두세요(`14b`강 Vision RAG에서 해결).">raw_pages = load_pdf_pages(p100_v2_path)</span>
+
+print(f"파일명: {p100_v2_path.name} | 추출된 Document(페이지) 수: {len(raw_pages)}개")
+print("\n[1번째 페이지의 원본 metadata]")
+for k, v in raw_pages[0].metadata.items():
+    print(f"  {k:16s}: {v}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>파일명: freshmarket_p100_guide_v2.pdf | 추출된 Document(페이지) 수: 3개
+
+[1번째 페이지의 원본 metadata]
+  producer        : ReportLab PDF Library - (opensource)
+  source          : data/docs/freshmarket_p100_guide_v2.pdf
+  total_pages     : 3
+  page            : 0
+  page_label      : 1
+</code></pre>
+      </div>
+      <div class="output-note">세 페이지 중 첫 페이지의 page는 0, page_label은 1입니다. source는 저장소 기준 경로입니다.</div>
+
+      <p>각 페이지의 내부 인덱스와 표시 쪽수, 추출된 본문 길이를 표기합니다.</p>
+      <div class="code-block-header"><span>Python · 페이지 번호와 본문 길이 대조 (셀 5)</span></div>
+      <pre><code># 2) 중요 관찰: 개발자용 인덱스 page(0부터 시작)와 사람이 읽는 쪽수(1부터 시작)의 1쪽 오프셋 차이를 대조합니다!
+print("\n[페이지별 0-기반 page vs 1-기반 page_label &amp; 글자 수]")
+for d in raw_pages:
+    print(
+        f"  page(0-based)={d.metadata['page']} | page_label={d.metadata.get('page_label')} "
+        f"| 글자 수={len(d.page_content)}자"
+    )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[페이지별 0-기반 page vs 1-기반 page_label &amp; 글자 수]
+  page(0-based)=0 | page_label=1 | 글자 수=898자
+  page(0-based)=1 | page_label=2 | 글자 수=387자
+  page(0-based)=2 | page_label=3 | 글자 수=321자
+</code></pre>
+      </div>
+      <div class="output-note">page가 0, 1, 2일 때 표시 쪽수는 1, 2, 3입니다. 첫 페이지의 898자는 쪽 번호와 별개의 본문 길이입니다.</div>
+
+      <h2>3. 실무 PDF 추출 현장 관찰: 반복 머리글과 <code>P100</code> · <code>B200</code> 사양표 정돈</h2>
+      <p>
+        추출된 원문을 읽어 보면 ① 매 페이지 상단에 <code>[반복 머리글] 프레시마켓 프레시패스 P100 이용가이드...</code>가 반복되고, ② 표의 테두리 선이 사라지면서 <code>(프레시패스 P100)동일</code>처럼 칸 경계가 붙어 버리는 현상이 보입니다. 열 구조가 단순한 사양표는 아래처럼 간단한 문자열 정리만으로 깔끔한 Markdown 표(<code>| 항목 | 기준 및 변경점 |</code>)로 정돈할 수 있습니다.
+      </p>
+      <p>머리글과 쪽 번호 패턴에 해당하는 줄만 건너뛰는 함수를 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 반복 머리글 제거 함수 정의 (셀 6)</span></div>
+      <pre><code>import re
+
+# 1) 각 페이지 상단에 반복 등장하는 '[반복 머리글] 프레시마켓...'과 '- N쪽 -' 노이즈를 확인하고 제거합니다.
+def strip_repeated_header(text: str) -&gt; str:
+    """매 페이지 반복되는 머리글('[반복 머리글] ...')과 쪽수 표기('- N쪽 -')를 제거합니다."""
+    kept = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if s.startswith("[반복 머리글]") or re.match(r"^-\s*\d+쪽\s*-$", s):
+            continue
+        <span class="code-hl" data-tip="머리글과 쪽 번호 이외의 줄은 원래 줄바꿈 순서대로 보존합니다. 예외 조항도 이 본문에 남습니다.">kept.append(ln)</span>
+    return "\n".join(kept).strip()</code></pre>
+      <p>다음 셀에서 이 함수를 세 페이지에 적용해 정제 전후의 첫 줄을 비교합니다.</p>
+
+      <p>각 페이지에 정제 함수를 적용하고 원본 세 줄과 정제된 첫 줄을 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 페이지별 정제 전후 비교 (셀 7)</span></div>
+      <pre><code>for d in raw_pages:
+    lines = d.page_content.splitlines()
+    p_num = d.metadata["page"] + 1
+    cleaned = strip_repeated_header(d.page_content)
+    print(f"=== P100 v2.0 · {p_num}쪽 첫 3줄 (정제 전 {len(d.page_content)}자 -&gt; 정제 후 {len(cleaned)}자) ===")
+    for ln in lines[:3]:
+        print("  [원본]", ln)
+    print("  [정제 첫 줄]", cleaned.splitlines()[0])
+    assert "[반복 머리글]" not in cleaned
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>=== P100 v2.0 · 1쪽 첫 3줄 (정제 전 898자 -&gt; 정제 후 837자) ===
+  [원본] [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (개정약관 v2.0 · 2026.09)
+  [원본] - 1쪽 -
+  [원본] 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 —
+  [정제 첫 줄] 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 —
+
+=== P100 v2.0 · 2쪽 첫 3줄 (정제 전 387자 -&gt; 정제 후 326자) ===
+  [원본] [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (개정약관 v2.0 · 2026.09)
+  [원본] - 2쪽 -
+  [원본] 3. 다회용 알루미늄 보냉백 자동 회수 조건 (에코백 v2.4 규격)
+  [정제 첫 줄] 3. 다회용 알루미늄 보냉백 자동 회수 조건 (에코백 v2.4 규격)
+
+=== P100 v2.0 · 3쪽 첫 3줄 (정제 전 321자 -&gt; 정제 후 260자) ===
+  [원본] [반복 머리글] 프레시마켓 프레시패스 P100 이용가이드 (개정약관 v2.0 · 2026.09)
+  [원본] - 3쪽 -
+  [원본] 단, 앞 쪽의 무상 교환·환불 원칙에도 불구하고 ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ②
+  [정제 첫 줄] 단, 앞 쪽의 무상 교환·환불 원칙에도 불구하고 ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ②
+
+</code></pre>
+      </div>
+      <div class="output-note">첫 페이지는 898자에서 837자로 줄었습니다. 셋째 페이지에서는 머리글이 사라지고 예외를 설명하는 ‘단,’이 남는지 보세요.</div>
+
+      <p>세 가이드의 첫 페이지에서 주요 항목 이름을 포함한 줄을 추립니다.</p>
+      <div class="code-block-header"><span>Python · PDF 사양표 원문 관찰 (셀 8)</span></div>
+      <pre><code># 1) 3종 이용가이드(P100 구약관 v1.0 / P100 개정약관 v2.0 / B200 v2.0) 1쪽 사양표가 pypdf에서 어떻게 평탄화되었는지 관찰합니다.
+target_files = [
+    "freshmarket_p100_guide_v1.pdf",
+    "freshmarket_p100_guide_v2.pdf",
+    "freshmarket_b200_guide_v2.pdf",
+]
+
+for fname in target_files:
+    p1 = load_pdf_pages(DOCS_DIR / fname)[0]
+    print(f"================ {fname} (1쪽 사양표 구간) ================")
+    for line in p1.page_content.splitlines():
+        if any(k in line for k in ["항목", "배송 구분", "다회용 알루미늄", "무료 새벽배송", "무료 배송", "신선도 보장", "일반 생활용품 품질보증", "단순 변심"]):
+            print("  ", line)
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>================ freshmarket_p100_guide_v1.pdf (1쪽 사양표 구간) ================
+   항목 P100 (구약관 v1.0 기준) 비고
+   배송 구분 P형 새벽배송 멤버십 (프레시패스 P100, 밤 11시 마감 → 익일 오전 7시 전 문 앞 도착)수도권·충청권
+   다회용 알루미늄 보냉백 미지원 (일회용 종이 보냉박스 배송만 제공) v1.0 제한사항
+   무료 새벽배송 기준 건당 20,000원 이상 주문 시 무료 배송 미만 시 3,000원
+   신선도 보장 기간 수령 후 48시간 이내 접수 (결제일로부터 멤버십 약관 유효 1년)사진 증빙 필수
+   단순 변심 반품 기한 상품 수령일로부터 7일 이내 밀봉 개봉 시 불가
+   주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀봉
+
+================ freshmarket_p100_guide_v2.pdf (1쪽 사양표 구간) ================
+   다회용 알루미늄 보냉백 자동 회수 서비스가 새롭게 지원되며 무료 새벽배송 기준도 완화되었습니다.
+   항목 P100 (개정약관 v2.0 현행 기준) 구약관 대비 변경점
+   배송 구분 P형 새벽배송 멤버십 (프레시패스 P100, 밤 11시 마감 → 익일 오전 7시 전 문 앞 도착)동일
+   다회용 알루미늄 보냉백 지원 (다음 주문 시 문 앞에 두면 자동 무료 회수) v2.0 신규 도입
+   무료 새벽배송 기준 건당 15,000원 이상 주문 시 무료 배송 기존 20,000원에서 15,000원으로 완화
+   신선도 보장 접수 수령 후 48시간 이내 앱 사진 접수 (에코백 v2.4 보냉 기준)동일
+   단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장
+   소비자 권익 강화를 위해 2026년 9월 1일 이후 주문분부터 단순 변심 반품 기한이 상품 수령일로부터 14일
+
+================ freshmarket_b200_guide_v2.pdf (1쪽 사양표 구간) ================
+   항목 B200 (일반택배 B형 기준) 주의사항
+   배송 구분 B형 주간 일반택배 (베이직 B200, 출고 후 1~2일 내 택배 도착, 새벽배송 미지원)주간 일반택배 전용
+   다회용 알루미늄 보냉백 미지원 (일반 스티로폼·종이 택배 상자 전용, 문 앞 자동 회수 불가)P100과 혼동 주의
+   무료 배송 기준 건당 30,000원 이상 주문 시 무료 배송 P100(15,000원)과 다름
+   일반 생활용품 품질보증 결제일로부터 6개월 (소모성 주방용품은 3개월) P100(1년)과 다름
+   단순 변심 반품 기한 수령일로부터 14일 이내 가능하나 왕복 반품 택배비 6,000원 부과미개봉 상품 기준
+   베이직 B200은 전국 위탁 택배망으로 운영되므로 문 앞 다회용 알루미늄 보냉백 대여나 자동 회수 기능을
+   지원하지 않습니다. 익일 오전 7시 전 새벽배송, 건당 15,000원 이상 무료 배송, 다회용 알루미늄 보냉백 자동
+   B200 역시 2026년 9월 기준 수령일로부터 14일 이내 미개봉 상품의 단순 변심 반품이 가능하나 왕복 반품
+
+</code></pre>
+      </div>
+      <div class="output-note">P100 개정판의 배송 구분 줄에서는 닫는 괄호에 ‘동일’이 붙습니다. 보냉백이 들어간 본문 줄도 있어 단순 키워드만으로 표 행을 고르기 어렵습니다.</div>
+
+      <p>두 등급의 표에서 인식할 항목을 SPEC_KEYS에 모읍니다.</p>
+      <div class="code-block-header"><span>Python · 사양표 항목 이름 정리 (셀 9)</span></div>
+      <pre><code>import re
+
+# 1) PDF 표 머리글("항목 ...")부터 다음 번호 섹션("2. ...") 전까지만 파싱해 본문 서술문이 표 행으로 섞이는 것을 막습니다.
+SPEC_KEYS = (
+    "배송 구분",
+    "다회용 알루미늄 보냉백",
+    "무료 새벽배송 기준",
+    "무료 배송 기준",
+    "신선도 보장 접수",
+    "일반 생활용품 품질보증",
+    "단순 변심 반품 기한",
+)</code></pre>
+      <p>다음 함수가 이 이름들을 각 줄의 시작 부분과 대조하여 표의 행을 찾습니다.</p>
+
+      <p>표 머리글부터 다음 절 직전까지만 읽어 항목과 값을 두 열로 나눕니다.</p>
+      <div class="code-block-header"><span>Python · 원문을 마크다운 표로 바꾸는 함수 정의 (셀 10)</span></div>
+      <pre><code><span class="code-hl" data-tip="표 머리글(`항목 `)이 나온 뒤부터 다음 번호 섹션(`2. ...`) 전까지만 파싱해 본문 서술문(`다회용 알루미늄 보냉백 자동 회수 서비스가 새롭게 지원되며...`)이 중복 표 행으로 섞이는 것을 차단합니다. 복잡한 병합 셀 단가표는 `14b`강 멀티모달 Vision 파싱을 적용합니다.">def simple_spec_to_markdown(raw_text: str, col_header: str = "현행 기준 및 변경점") -&gt; str:</span>
+    rows = [f"| 항목 | {col_header} |", "| --- | --- |"]
+    in_table = False
+    for line in raw_text.splitlines():
+        <span class="code-hl" data-tip="정규표현식 전방탐색 `(?=\S)`로 닫는 괄호 `)` 바로 뒤에 공백 없이 글자가 달라붙은 PDF 셀 추출 아티팩트(`&#x27;)동일&#x27;`)를 찾아 공백 한 칸(`&#x27;) 동일&#x27;`)을 복원합니다. 전처리 단계에서 이런 미세 붙임 현상을 다듬어 주어야 키워드 토크나이저(BM25) 적중률도 함께 살아납니다.">cleaned = re.sub(r"\)(?=\S)", ") ", line.strip())  # ')동일' -&gt; ') 동일' 처럼 붙어버린 셀 경계 공백 보정</span>
+        if not in_table:
+            if cleaned.startswith("항목 "):
+                in_table = True
+            continue
+        if re.match(r"^\d+\.\s", cleaned):  # 표 다음 본문 번호 섹션 시작 시 파싱 종료
+            break
+        for key in SPEC_KEYS:
+            if cleaned.startswith(key + " "):
+                rows.append(f"| {key} | {cleaned[len(key):].strip()} |")
+                break
+    return "\n".join(rows)</code></pre>
+      <p>다음 셀에서 P100 개정판의 실제 페이지를 넣어 어떤 행이 만들어지는지 확인합니다.</p>
+
+      <p>P100 첫 페이지를 변환하고 항목과 값의 경계를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · P100 개정판 사양표 변환 (셀 11)</span></div>
+      <pre><code>p100_md_table = simple_spec_to_markdown(raw_pages[0].page_content, "P100 v2.0 현행 기준 및 변경점")
+print("[변환 후: 항목과 사양이 구분된 Markdown 표 (P100 v2.0 1쪽)]")
+print(p100_md_table)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[변환 후: 항목과 사양이 구분된 Markdown 표 (P100 v2.0 1쪽)]
+| 항목 | P100 v2.0 현행 기준 및 변경점 |
+| --- | --- |
+| 배송 구분 | P형 새벽배송 멤버십 (프레시패스 P100, 밤 11시 마감 → 익일 오전 7시 전 문 앞 도착) 동일 |
+| 다회용 알루미늄 보냉백 | 지원 (다음 주문 시 문 앞에 두면 자동 무료 회수) v2.0 신규 도입 |
+| 무료 새벽배송 기준 | 건당 15,000원 이상 주문 시 무료 배송 기존 20,000원에서 15,000원으로 완화 |
+| 신선도 보장 접수 | 수령 후 48시간 이내 앱 사진 접수 (에코백 v2.4 보냉 기준) 동일 |
+| 단순 변심 반품 기한 | 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장 |
+</code></pre>
+      </div>
+      <div class="output-note">보냉백 행에 자동 무료 회수가, 무료 새벽배송 기준 행에 15,000원이 있습니다. 두 조건이 각각 한 행에 놓입니다.</div>
+
+      <p>같은 함수에 B200 첫 페이지와 이 등급의 열 제목을 전달합니다.</p>
+      <div class="code-block-header"><span>Python · B200 사양표 변환 (셀 12)</span></div>
+      <pre><code>b200_pages = load_pdf_pages(DOCS_DIR / "freshmarket_b200_guide_v2.pdf")
+b200_md_table = simple_spec_to_markdown(b200_pages[0].page_content, "B200 v2.0 일반택배 기준 및 주의사항")
+print("\n[변환 후: 항목과 사양이 구분된 Markdown 표 (B200 v2.0 1쪽)]")
+print(b200_md_table)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+[변환 후: 항목과 사양이 구분된 Markdown 표 (B200 v2.0 1쪽)]
+| 항목 | B200 v2.0 일반택배 기준 및 주의사항 |
+| --- | --- |
+| 배송 구분 | B형 주간 일반택배 (베이직 B200, 출고 후 1~2일 내 택배 도착, 새벽배송 미지원) 주간 일반택배 전용 |
+| 다회용 알루미늄 보냉백 | 미지원 (일반 스티로폼·종이 택배 상자 전용, 문 앞 자동 회수 불가) P100과 혼동 주의 |
+| 무료 배송 기준 | 건당 30,000원 이상 주문 시 무료 배송 P100(15,000원) 과 다름 |
+| 일반 생활용품 품질보증 | 결제일로부터 6개월 (소모성 주방용품은 3개월) P100(1년) 과 다름 |
+| 단순 변심 반품 기한 | 수령일로부터 14일 이내 가능하나 왕복 반품 택배비 6,000원 부과미개봉 상품 기준 |
+</code></pre>
+      </div>
+      <div class="output-note">보냉백 행은 미지원이고 무료 배송 기준은 30,000원입니다. P100 표와 다른 값을 찾아보세요.</div>
+
+      <p>등급별 예상 항목의 횟수를 세고 P100 보냉백 사양 문구가 보존됐는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 표 항목의 유일성과 보냉백 값 검증 (셀 13)</span></div>
+      <pre><code>P100_EXPECTED = ("배송 구분", "다회용 알루미늄 보냉백", "무료 새벽배송 기준", "신선도 보장 접수", "단순 변심 반품 기한")
+B200_EXPECTED = ("배송 구분", "다회용 알루미늄 보냉백", "무료 배송 기준", "일반 생활용품 품질보증", "단순 변심 반품 기한")
+assert all(p100_md_table.count(f"| {k} |") == 1 for k in P100_EXPECTED), "P100 예상 항목은 각 1회씩만 나타나야 합니다."
+assert "지원 (다음 주문 시 문 앞에 두면 자동 무료 회수)" in p100_md_table
+assert all(b200_md_table.count(f"| {k} |") == 1 for k in B200_EXPECTED), "B200 예상 항목은 각 1회씩만 나타나야 합니다."
+print("\n✅ 예상 항목 1회 출현 및 P100 보냉백 사양 행 보존 검증 통과!")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>
+✅ 예상 항목 1회 출현 및 P100 보냉백 사양 행 보존 검증 통과!
+</code></pre>
+      </div>
+      <div class="output-note">통과 문구는 두 표에서 예상 행이 각 한 번씩 나왔고 P100 자동 무료 회수 문구도 남았다는 뜻입니다. 표 위 본문에도 보냉백이 나오므로, 머리글 전 설명이 표에 들어왔다면 같은 항목이 두 번 나올 수 있습니다.</div>
+      
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔭 실무 문서 파서 선택 가이드 &amp; 14b강 멀티모달 확장 연결</div>
+        <ul>
+          <li><strong>단순 줄글·기본 표 PDF</strong>: <code>pypdf.PdfReader</code> / <code>pymupdf</code>로 가볍고 빠르게 추출합니다.</li>
+          <li><strong>가로·세로로 합쳐진 칸(셀 병합, <code>rowspan</code>/<code>colspan</code>)이 복잡한 커머스·금융 약관 수수료표</strong>: <code>Docling</code>, <code>PyMuPDF4LLM</code>, <code>Upstage Document Parse</code> 등 레이아웃 보존 파서를 권장합니다.</li>
+          <li><strong>복합 병합 수수료 단가표 + PNG 차트 이미지가 결합된 PDF(<code>freshmarket_p100_fee_and_chart_v2.pdf</code>)</strong>: 텍스트 추출기만으로는 차트 속 숫자가 100% 사라지므로, 기본 RAG와 검색 고도화를 마친 뒤 <a href="./14b-multimodal-vision-pdf-table-chart-rag.html">14b. 멀티모달 Vision PDF 표 · 차트 RAG</a>에서 <code>Responses API</code>로 완벽히 복원합니다!</li>
+        </ul>
+      </div>
+
+      <h2>4. 3종 프레시마켓 이용가이드 메타데이터 태깅과 주의점</h2>
+      <p>카탈로그의 등급과 판본을 각 페이지에 복사하고 사람이 읽는 page_num을 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 페이지에 판본과 출처 태깅 (셀 14)</span></div>
+      <pre><code># 1) 색인 전 가장 중요한 실무 습관: 문서명·등급·판본·최신여부·1-기반 쪽수(page_num)를 metadata에 표준 태깅합니다!
+enriched_docs = []
+
+for fname, meta_info in MANUAL_METADATA.items():
+    pages = load_pdf_pages(DOCS_DIR / fname)
+    for doc in pages:
+        <span class="code-hl" data-tip="`pypdf`와 `PyPDFLoader`의 원본 `metadata[&#x27;page&#x27;]`는 **`0`부터 시작(`0`쪽 = 실제 `1`쪽)**하므로 반드시 `+ 1`을 더해 사람 기준 쪽수(`page_num`)를 별도 저장합니다! 이 보정을 빼먹으면 챗봇이 `1`쪽 내용을 보고 `&#x27;0쪽 참고&#x27;`라고 안내하는 단골 출처 오기 사고가 발생합니다.">page_num = int(doc.metadata.get("page", 0)) + 1  # 0-기반 인덱스를 1-기반 실제 쪽수로 보정!</span>
+        <span class="code-hl" data-tip="청킹 분할(`split_documents`)을 하기 **전의 부모 페이지 `Document`에 배송 등급(`product_model`), 판본(`version`), 최신 여부(`is_latest`) 메타데이터를 미리 심어 둡니다**. 이렇게 부모에 태깅해 두면 이후 수십 개 청크로 쪼개져도 모든 자식 청크가 이 꼬리표를 100% 자동 상속받습니다!">doc.metadata.update({</span>
+            "source_file": fname,
+            "doc_title": meta_info["doc_title"],
+            "product_model": meta_info["product_model"],
+            "model_group": meta_info["model_group"],
+            "version": meta_info["version"],
+            "published_at": meta_info["published_at"],
+            "is_latest": meta_info["is_latest"],
+            "page_num": page_num,
+        })
+        enriched_docs.append(doc)</code></pre>
+      <p>태깅한 Document가 enriched_docs에 모였습니다. 다음 셀에서 파일과 쪽수별로 내용을 비교합니다.</p>
+
+      <p>파일명, 등급, 판본, 최신 여부와 쪽수를 행별로 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 태깅한 일곱 페이지 확인 (셀 15)</span></div>
+      <pre><code># 2) 3종 PDF 7쪽 전체에 표준 출처·판본 꼬리표가 빠짐없이 부여되었는지 요약표로 확인합니다.
+print(f"총 적재 페이지 수: {len(enriched_docs)}쪽 (3개 PDF)\n")
+print(f"{'파일명':31s} | {'등급':4s} | {'판본':4s} | {'최신':5s} | {'쪽':3s} | {'글자수':6s}")
+print("-" * 73)
+for d in enriched_docs:
+    m = d.metadata
+    print(
+        f"{m['source_file']:31s} | {m['product_model']:4s} | {m['version']:4s} | "
+        f"{str(m['is_latest']):5s} | {m['page_num']:2d}쪽 | {len(d.page_content):5d}자"
+    )</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>총 적재 페이지 수: 7쪽 (3개 PDF)
+
+파일명                             | 등급   | 판본   | 최신    | 쪽   | 글자수   
+-------------------------------------------------------------------------
+freshmarket_p100_guide_v1.pdf   | P100 | v1.0 | False |  1쪽 |   754자
+freshmarket_p100_guide_v1.pdf   | P100 | v1.0 | False |  2쪽 |   396자
+freshmarket_p100_guide_v1.pdf   | P100 | v1.0 | False |  3쪽 |   322자
+freshmarket_p100_guide_v2.pdf   | P100 | v2.0 | True  |  1쪽 |   898자
+freshmarket_p100_guide_v2.pdf   | P100 | v2.0 | True  |  2쪽 |   387자
+freshmarket_p100_guide_v2.pdf   | P100 | v2.0 | True  |  3쪽 |   321자
+freshmarket_b200_guide_v2.pdf   | B200 | v2.0 | True  |  1쪽 |  1032자
+</code></pre>
+      </div>
+      <div class="output-note">P100 v1.0 세 행은 False, v2.0 세 행은 True입니다. 마지막 B200 한 행까지 더하면 7쪽입니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 메타데이터 시점과 자료형 규칙</div>
+        <ul>
+          <li><strong>메타데이터는 반드시 청킹 전에 심으세요</strong>: 잘게 쪼개진 뒤에는 어느 파일 몇 쪽이었는지 되찾기 어렵습니다. 로딩 직후에 달아 두면 <code>split_documents()</code>가 모든 자식 청크에 자동 복사해 줍니다.</li>
+          <li><strong>메타데이터 값에는 단순 기본값 타입(문자열 <code>str</code>, 정수 <code>int</code>, 실수 <code>float</code>, 참/거짓 <code>bool</code>)만 넣으세요</strong>: Chroma 같은 벡터 DB에 중첩 딕셔너리나 리스트를 그대로 넣으면 저장 시 타입 에러가 발생합니다.</li>
+        </ul>
+      </div>
+
+      <p>공통 함수로 다시 읽고 일곱 페이지 각각이 필수 메타데이터 키를 갖는지 검사합니다.</p>
+      <div class="code-block-header"><span>Python · 표준 로더의 페이지 수와 필드 검증 (셀 16)</span></div>
+      <pre><code># 1) 이후 단원들에서 공통으로 재사용할 표준 로더(load_manual_pages)와 방금 만든 결과를 대조 검증합니다.
+from langchain_lecture.rag_baseline import load_manual_pages
+
+baseline_pages = load_manual_pages()
+
+assert len(baseline_pages) == len(enriched_docs) == 7
+required_keys = {
+    "source_file", "doc_title", "product_model", "model_group",
+    "version", "published_at", "is_latest", "page_num",
+}
+for d in baseline_pages:
+    assert required_keys.issubset(d.metadata.keys())</code></pre>
+      <p>assert를 통과하면 메시지 없이 끝납니다. 다음 셀에서 검사한 판본과 등급 필드를 사용합니다.</p>
+
+      <p>등급과 최신 여부를 동시에 만족하는 페이지를 추려 두 번째 페이지의 출처를 읽습니다.</p>
+      <div class="code-block-header"><span>Python · P100 최신판만 선택 (셀 17)</span></div>
+      <pre><code># 2) 메타데이터 필터링 미리 맛보기: 구약관(v1.0)과 타 등급(B200)을 빼고 P100 최신판(is_latest=True)만 정확히 추려냅니다.
+p100_latest = [
+    d for d in baseline_pages
+    if d.metadata["product_model"] == "P100" and d.metadata["is_latest"]
+]
+print("전체 페이지 수:", len(baseline_pages), "| P100 최신판 페이지 수:", len(p100_latest))
+print("P100 최신판 2쪽 메타데이터 요약:", {k: p100_latest[1].metadata[k] for k in sorted(required_keys)})</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>전체 페이지 수: 7 | P100 최신판 페이지 수: 3
+P100 최신판 2쪽 메타데이터 요약: {'doc_title': '프레시마켓 프레시패스 P100 이용가이드', 'is_latest': True, 'model_group': 'P형', 'page_num': 2, 'product_model': 'P100', 'published_at': '2026-09', 'source_file': 'freshmarket_p100_guide_v2.pdf', 'version': 'v2.0'}
+</code></pre>
+      </div>
+      <div class="output-note">전체 7쪽에서 3쪽이 남습니다. 두 번째 레코드의 page_num은 2이고 is_latest는 True입니다.</div>
+
+      <p>검색 조건을 정한 뒤 등급·최신 여부·본문 키워드 조건에 맞는 페이지 수를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 반품 키워드로 일치 페이지 찾기 (셀 18)</span></div>
+      <pre><code># 🎛️ TARGET_MODEL("P100"/"B200"/None), ONLY_LATEST(True/False), SEARCH_KEYWORD를 자유롭게 바꿔 검색해 보세요!
+TARGET_MODEL = "P100"       # "P100", "B200", 또는 None(전체)
+ONLY_LATEST = False         # True로 바꾸면 구약관(v1.0)을 제외합니다.
+SEARCH_KEYWORD = "반품"     # 찾고 싶은 키워드
+
+# 1) 메타데이터 조건과 본문 키워드를 결합해 일치하는 페이지만 필터링합니다.
+matched_pages = [
+    d for d in baseline_pages
+    if (TARGET_MODEL is None or d.metadata["product_model"] == TARGET_MODEL)
+    and (not ONLY_LATEST or d.metadata["is_latest"])
+    and (SEARCH_KEYWORD in d.page_content)
+]
+
+print(f"조건 일치 페이지: {len(matched_pages)}건 (등급={TARGET_MODEL}, 최신만={ONLY_LATEST}, 키워드='{SEARCH_KEYWORD}')\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code>조건 일치 페이지: 6건 (등급=P100, 최신만=False, 키워드='반품')
+
+</code></pre>
+      </div>
+      <div class="output-note">P100의 구판까지 포함한 기본 설정에서는 ‘반품’이 있는 페이지가 6건입니다.</div>
+
+      <p>앞서 찾은 페이지에서 키워드가 있는 줄만 출처와 함께 표시합니다.</p>
+      <div class="code-block-header"><span>Python · 판본별 검색 근거 읽기 (셀 19)</span></div>
+      <pre><code>for d in matched_pages:
+    m = d.metadata
+    print(f"[{m['source_file']} | {m['version']} | {m['page_num']}쪽 | is_latest={m['is_latest']}]")
+    for line in d.page_content.splitlines():
+        if SEARCH_KEYWORD in line:
+            print("  -&gt;", line)
+    print()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05_pdf_loading_and_metadata.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[freshmarket_p100_guide_v1.pdf | v1.0 | 1쪽 | is_latest=False]
+  -&gt; 단순 변심 반품 기한 상품 수령일로부터 7일 이내 밀봉 개봉 시 불가
+  -&gt; 2. 교환·반품 정책 (2025년 구약관 v1.0 기준)
+  -&gt; 주문 후 단순 변심에 의한 환불 및 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀봉
+
+[freshmarket_p100_guide_v1.pdf | v1.0 | 2쪽 | is_latest=False]
+  -&gt; 4. 100% 신선도 보장 무상 반품·교환 원칙 (쪽 경계 주의 조항)
+
+[freshmarket_p100_guide_v1.pdf | v1.0 | 3쪽 | is_latest=False]
+  -&gt; 소비·분리한 경우, ③ 지정 회수 장소 외 임의 폐기로 실물 회수가 불가능한 경우에는 무상 반품 대상에서
+  -&gt; 제외되어 유상 회수비 또는 반품 불가가 적용됩니다.
+
+[freshmarket_p100_guide_v2.pdf | v2.0 | 1쪽 | is_latest=True]
+  -&gt; 단순 변심 반품 기한 상품 수령일로부터 14일 이내 기존 7일에서 14일로 연장
+  -&gt; 2. 교환·반품 정책 (2026년 개정약관 v2.0 현행 기준)
+  -&gt; 소비자 권익 강화를 위해 2026년 9월 1일 이후 주문분부터 단순 변심 반품 기한이 상품 수령일로부터 14일
+  -&gt; 개봉만 한 미사용 상태는 14일 이내 반품 접수가 가능합니다.
+
+[freshmarket_p100_guide_v2.pdf | v2.0 | 2쪽 | is_latest=True]
+  -&gt; 4. 신선도 보장 및 무상 반품·교환 원칙 (본문 — 다음 쪽 예외 필독)
+
+[freshmarket_p100_guide_v2.pdf | v2.0 | 3쪽 | is_latest=True]
+  -&gt; 보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.
+
+</code></pre>
+      </div>
+      <div class="output-note">구판 1쪽의 7일과 개정판 1쪽의 14일을 비교하세요. 같은 검색어라도 판본에 따라 답이 달라집니다.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-03/05_pdf_loading_and_metadata.ipynb</code>의 셀 18~19에서 <code>ONLY_LATEST</code>를 <code>False</code> → <code>True</code>로 바꿔 구약관(v1.0) 반품 7일 조항이 어떻게 걸러지는지 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v13"></script>
+</body>
+</html>
