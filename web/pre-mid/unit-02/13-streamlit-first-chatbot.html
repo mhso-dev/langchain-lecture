@@ -46,7 +46,7 @@
         <li><strong>클라이언트 캐싱 (<code>@st.cache_resource</code>)</strong>: 매 Rerun마다 <code>OpenAI()</code> 연결 객체를 새로 만들지 않고 캐시에 보관한 객체를 재사용합니다.</li>
         <li><strong>API 페이로드 정제 (<code>build_api_input</code>)</strong>: 화면 표시용 <code>warning</code>(잘림 경고) 키는 빼고 Responses API가 요구하는 <code>{"role", "content"}</code>만 골라 전달합니다.</li>
         <li><strong>바다코끼리 연산자 원샷 가드 (<code>if prompt := st.chat_input(...):</code>)</strong>: <code>:=</code> 기호는 <strong>채팅 입력값을 <code>prompt</code> 변수에 대입하는 동시에 비어 있지 않은 질문 문자열일 때만 <code>if</code> 블록 안으로 진입</strong>하는 1줄 파이썬 문법(Unit 01-11 브리지)입니다!</li>
-        <li><strong>잘림 경고</strong>: <code>response.status == "incomplete"</code>이면 경고 문구를 답변과 함께 <code>messages</code>에 저장해 두고, 대화를 다시 그릴 때 <code>st.warning()</code> 배너로 보여 줍니다.</li>
+        <li><strong>잘림 경고</strong>: <code>response.status == "incomplete"</code>이면 <code>response.incomplete_details.reason</code>을 확인해 사유에 맞는 경고 문구(<code>max_output_tokens</code>면 한도 상향 안내, 그 밖의 사유면 입력 점검 안내)를 답변과 함께 <code>messages</code>에 저장해 두고, 대화를 다시 그릴 때 <code>st.warning()</code> 배너로 보여 줍니다. 05강의 <code>answer_grounded()</code>는 미완료 답을 아예 버렸지만(엄격 차단), 사람이 직접 읽는 챗봇 화면에서는 잘린 답과 경고 배너를 함께 보여 주는 쪽을 택했습니다. 정책이 어긋난 것이 아니라 의도적인 UX 차이입니다.</li>
       </ol>
 
 
@@ -58,10 +58,12 @@ from langchain_lecture import load_course_env, get_data_dir
 ROOT = load_course_env()
 
 import os
-import logging
 import streamlit as st
-# 2) 노트북에서 st.* 를 부르면 "브라우저로 실행하세요" 경고가 쏟아집니다. 실습과 무관하니 경고 출력을 끕니다.
-logging.disable(logging.WARNING)
+from streamlit import logger as st_logger
+# 2) 노트북에서 st.* 를 부르면 "브라우저로 실행하세요" 경고가 쏟아집니다. 프로세스 전체 로그를 끄는
+#    logging.disable(...) 대신, Streamlit 로거의 수준만 ERROR로 올립니다(다른 라이브러리 경고는 그대로 보입니다).
+st.get_option("logger.level")     # Streamlit 설정을 먼저 읽어 둡니다(생략하면 아래 지정이 기본값으로 되돌아갑니다).
+st_logger.set_log_level("ERROR")  # 되돌리려면 st_logger.set_log_level("INFO")
 from openai import OpenAI
 
 CHATBOT_APP = ROOT / "apps" / "unit-02" / "03_first_chatbot.py"
@@ -142,32 +144,47 @@ for event, prompt in zip(events, chat_input_returns):
         <strong>출력 읽기</strong> 세 줄은 <strong>모의 호출(실제 API 호출·과금 없음)</strong> 결과입니다. 마지막 줄의 3회와 1회는 각각 입력 조건 바깥과 안쪽에서 카운터를 올린 횟수입니다.</div>
 
       <h3>실제 앱에서 요청이 일어나는 위치</h3>
+      <p>아래 코드에서 질문은 <code>user_msg</code> 변수에만 담아 두었다가, <strong>호출이 성공한 뒤</strong> 답변과 한 쌍으로 <code>messages</code>에 저장합니다. 호출 전에 먼저 <code>append</code>해 두면 네트워크 오류·요청 한도 초과 같은 예외가 났을 때 답이 없는 user 턴만 기록에 남아, 다음 요청에 user 메시지가 연달아 전송됩니다. 08강 <code>send_turn()</code>에서 지킨 "성공한 턴만 저장" 원칙을 화면 앱에도 그대로 적용한 것입니다. 호출이 실패하면 <code>st.error()</code>로 알리고 <code>st.stop()</code>으로 이번 실행을 끝냅니다.</p>
       <div class="io-grid">
         <div class="io-panel">
           <div class="io-panel-header input">📥 03_first_chatbot.py 핵심 채팅 처리 구조</div>
           <div class="io-panel-body">
             <pre><code>if prompt := st.chat_input("메시지를 입력하세요..."):
-    st.session_state["messages"].append({"role": "user", "content": prompt})
+    user_msg = {"role": "user", "content": prompt}  # 아직 대화 기록에는 넣지 않습니다(호출 성공 후 한 쌍으로 저장).
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        with st.spinner("답변을 만들고 있어요..."):
-            response = get_openai_client().responses.create(
-                model=model_name,
-                instructions=instructions,
-                input=build_api_input(st.session_state["messages"]),
-                temperature=temperature,
-                max_output_tokens=max_output_tokens,
-            )
+        try:
+            with st.spinner("답변을 만들고 있어요..."):
+                response = get_openai_client().responses.create(
+                    model=model_name,
+                    instructions=instructions,
+                    input=build_api_input(st.session_state["messages"] + [user_msg]),
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                )
+        except OpenAIError as error:
+            # 호출이 실패하면 user 턴을 저장하지 않으므로, 답이 없는 '고립 user 턴'이 기록에 남지 않습니다(08강과 같은 원칙).
+            st.error(f"API 호출에 실패해 이번 질문은 대화 기록에 저장하지 않았습니다. 다시 보내 주세요. ({type(error).__name__})")
+            st.stop()
         st.markdown(response.output_text)
 
-    # 최대 출력 토큰에서 답이 잘렸다면(status="incomplete") 경고 문구를 함께 저장합니다.
+    # 답이 중간에 끊겼다면(status="incomplete") 사유(incomplete_details.reason)에 맞는 경고 문구를 함께 저장합니다.
+    # 05강의 answer_grounded()는 미완료 답을 버렸지만, 이 챗봇은 잘린 답과 경고 배너를 함께 보여 줍니다(의도적인 UX 차이).
     warning = None
     if response.status == "incomplete":
-        warning = "⚠️ 최대 출력 토큰에 도달해 답이 잘렸습니다. 사이드바에서 한도를 늘려 보세요."
+        reason = getattr(response.incomplete_details, "reason", None)
+        if reason == "max_output_tokens":
+            warning = "⚠️ 최대 출력 토큰에 도달해 답이 잘렸습니다. 사이드바에서 한도를 늘려 보세요."
+        else:
+            warning = f"⚠️ 답변이 완결되지 않았습니다(사유: {reason}). 한도를 늘려도 해결되지 않을 수 있으니 질문·지시문을 점검하세요."
 
-    st.session_state["messages"].append({"role": "assistant", "content": response.output_text, "warning": warning})
+    # 호출이 성공한 뒤에야 user·assistant 두 턴을 한 쌍으로 저장합니다.
+    st.session_state["messages"].extend([
+        user_msg,
+        {"role": "assistant", "content": response.output_text, "warning": warning},
+    ])
     st.session_state["api_call_count"] += 1
     st.session_state["total_tokens"] += response.usage.total_tokens
     st.rerun()  # 사이드바 숫자를 최신 값으로 바로 갱신</code></pre>
@@ -262,8 +279,13 @@ else:
             </tr>
             <tr>
               <td>출력 잘림 안내</td>
-              <td><code>status == "incomplete"</code> → <code>st.warning()</code></td>
-              <td><code>max_output_tokens</code> 도달로 끊긴 답변을 명확히 고지</td>
+              <td><code>status == "incomplete"</code> + <code>incomplete_details.reason</code> → <code>st.warning()</code></td>
+              <td>끊긴 답변을 사유(<code>max_output_tokens</code> 도달 / 그 밖의 중단)와 함께 고지</td>
+            </tr>
+            <tr>
+              <td>고립 user 턴 방지</td>
+              <td>호출 성공 후 <code>messages.extend([user_msg, assistant_msg])</code></td>
+              <td>호출이 예외로 끝나면 질문을 기록에 남기지 않아, 답 없는 user 턴이 다음 요청에 섞이지 않음(08강과 같은 원칙)</td>
             </tr>
           </tbody>
         </table>

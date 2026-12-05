@@ -23,7 +23,7 @@
       <h1>15c. [의사결정 모델 ② 실전] LangGraph <code>Jev</code> 조건부 라우팅과 <code>AutoMode</code> · <code>ModelRouter</code> 미들웨어</h1>
       <p class="lesson-lead">
         <a href="15b-typesafe-jev-basics-and-langchain-decisions.html">15b</a>에서 <code>Jev</code>의 질문 4종과 <code>Runnable</code> 사용법을 익혔습니다. 이번에는 같은 <code>TypeSafeClassifier</code>를 프레시마켓 고객센터 에이전트의 <strong>세 곳</strong>에 꽂습니다.
-        <span class="hl-blue">① LangGraph <code>StateGraph</code>의 트리아지 노드</span>(라우팅에 생성형 LLM 토큰 0개), <span class="hl-green">② <code>create_agent</code>의 <code>ModelRouterMiddleware</code></span>(질문 난이도별 모델 자동 선택),
+        <span class="hl-blue">① LangGraph <code>StateGraph</code>의 트리아지 노드</span>(라우팅 판단에 생성형 LLM 토큰 0개 · Jev 분류 호출은 별도 과금), <span class="hl-green">② <code>create_agent</code>의 <code>ModelRouterMiddleware</code></span>(질문 난이도별 모델 자동 선택),
         <mark class="hl-yellow">③ <code>AutoModeMiddleware</code></mark>(도구 실행 직전 위험 판정 + 원장 2차 방어) — 그리고 마지막으로 이 판단들을 버튼 하나로 체험하는 Streamlit 놀이터를 실행합니다.
       </p>
 
@@ -31,7 +31,7 @@
         <div class="callout-title">💡 개념 먼저 잡기 — "판단은 Jev가, 행동은 코드가, 최종 금전 처리는 원장이"</div>
         <p>
           15b의 핵심 규칙은 <strong>"확신이 낮으면 사람에게"</strong>였습니다. 실전 아키텍처에서는 이 규칙을 세 층으로 나눕니다.
-          ① 어디로 보낼지(<code>Choice</code> + <code>confidence</code>)는 <code>Jev</code>가 0.2초 안에 판단하고, ② 그 판단을 보고 <strong>어느 노드·모델·도구로 갈지는 파이썬 코드</strong>(<code>route_by_jev</code>, 미들웨어)가 결정하며,
+          ① 어디로 보낼지(<code>Choice</code> + <code>confidence</code>)는 <code>Jev</code>가 호출당 약 0.2초에 판단하고, ② 그 판단을 보고 <strong>어느 노드·모델·도구로 갈지는 파이썬 코드</strong>(<code>route_by_jev</code>, 미들웨어)가 결정하며,
           ③ 돈이 움직이는 최종 단계는 <span class="hl-red">확률이 아니라 승인 원장과의 정확한 대조</span>로 지킵니다. 확률 모델은 1차 방어, 결정론적 검사는 마지막 방어선입니다.
         </p>
       </div>
@@ -90,6 +90,13 @@ print("실행 모드:", JEV_MODE, "| 트리아지 질문:", list(TRIAGE_QUESTION
         ↩️ Unit 05-04에서 <code>add_conditional_edges</code>로 분기를 배웠습니다. 그때는 분기 함수가 키워드나 LLM 출력을 보고 다음 노드를 골랐습니다. 이번에는 분기 판단을 <strong><code>Jev</code> 노드 하나</strong>에 맡기고, 라우터 함수는 그 결과를 읽기만 합니다.
         규칙은 단순합니다 — <mark class="hl-yellow">확신이 부족하거나(<code>confidence &lt; 0.60</code>) 상담원 이관 확률이 높으면(<code>≥ 0.5</code>) 안전한 기본값 <code>human_desk</code>로</mark>, 아니면 부서별 봇으로 보냅니다.
       </p>
+      <div class="callout callout-key">
+        <div class="callout-title">🎬 구현 범위 — 봇 노드는 고정 안내 스텁, “토큰 0개”는 “비용 0”이 아닙니다</div>
+        <ul>
+          <li><strong>봇 노드는 스텁입니다.</strong> <code>fast_shipping_bot</code>·<code>coldchain_priority_bot</code>·<code>policy_rag_bot</code>·<code>human_desk</code>는 분기 결과를 눈으로 확인하고 분류 호출의 지연을 재기 위한 <strong>고정 안내 문구 노드</strong>입니다. 배송 API 조회, 사진 업로드 링크 발송, 약관 RAG 검색을 실제로 수행하지 않습니다. 아래 표의 “이유” 열은 실제 서비스에서 그 자리에 올 기능을 가리키며, 실제 구현은 도구 호출(07-02~04)·RAG 노드(Unit 05)로 바꿔 끼웁니다.</li>
+          <li><strong>“생성형 LLM 토큰 0개”는 라우팅 판단에 문장 생성 모델을 쓰지 않았다는 뜻입니다.</strong> 문의 1건마다 <code>Jev</code> 분류 API를 1회 호출하므로 호출 비용과 지연(셀 5에서 합계 초 단위로 측정)은 따로 발생합니다. 비용을 비교할 때는 “생성 토큰 비용 + 분류 호출 비용”을 함께 계산하세요.</li>
+        </ul>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th><code>route_by_jev</code> 조건</th><th>다음 노드</th><th>이유</th></tr></thead>
@@ -146,21 +153,23 @@ print("자동 처리 최소 confidence:", CONFIDENCE_FLOOR, "| 부서별 봇:", 
       <div class="output-note"><p>최소 confidence는 0.6입니다. 자동으로 처리할 때 선택할 세 봇 이름을 확인하세요.</p></div>
       <!--nb:3:end-->
       <!--nb:4:begin-->
-      <p>트리아지 노드와 담당자 노드를 조건부 간선으로 연결해 컴파일합니다.</p>
+      <p>트리아지 노드와 담당자 노드를 조건부 간선으로 연결해 컴파일합니다. 담당자 노드는 <code>BOT_REPLIES</code>의 고정 문구를 <code>[노드명 · 스텁]</code> 머리표와 함께 돌려주는 스텁입니다.</p>
       <div class="code-block-header"><span>Python · 상담 그래프 조립 (셀 4)</span></div>
       <pre><code>from langgraph.graph import END, START, StateGraph
 
+# 🎬 교육용 스텁: 봇 노드는 분기 결과를 확인하기 위한 고정 안내 문구만 돌려줍니다.
+# 배송 API 조회·사진 링크 발송·약관 RAG를 실제로 수행하지 않습니다(실제 서비스에서는 도구·RAG 노드로 교체).
 BOT_REPLIES = {
-    "fast_shipping_bot": "배송 조회 API로 도착 예정 시각을 바로 안내합니다.",
-    "coldchain_priority_bot": "신선식품 우선 처리 큐에 접수하고 사진 업로드 링크를 보냅니다.",
-    "policy_rag_bot": "약관 RAG로 개정 전후 조항을 찾아 근거와 함께 답합니다.",
-    "human_desk": "확신이 부족하거나 위험해 상담원에게 넘깁니다.",
+    "fast_shipping_bot": "배송 조회 담당 자리 (실제 서비스: 배송 조회 API 호출)",
+    "coldchain_priority_bot": "신선식품 클레임 담당 자리 (실제 서비스: 우선 처리 큐 접수 · 사진 업로드 링크 발송)",
+    "policy_rag_bot": "약관 분쟁 담당 자리 (실제 서비스: 약관 RAG로 근거 조항 검색)",
+    "human_desk": "상담원 이관 자리 (확신이 부족하거나 위험한 문의)",
 }
 
 builder = StateGraph(FreshTriageState)
 builder.add_node("jev_triage", jev_triage_node)
 for name, reply in BOT_REPLIES.items():
-    builder.add_node(name, lambda state, n=name, msg=reply: {"reply": f"[{n}] {msg}"})
+    builder.add_node(name, lambda state, n=name, msg=reply: {"reply": f"[{n} · 스텁] {msg}"})
     builder.add_edge(name, END)
 builder.add_edge(START, "jev_triage")
 <span class="code-hl" data-tip="세 번째 인자에 갈 수 있는 노드 목록을 주면 그래프 그림과 검증에 분기 대상이 명시됩니다.">builder.add_conditional_edges("jev_triage", route_by_jev, list(BOT_REPLIES))</span>
@@ -174,37 +183,44 @@ print("노드:", list(triage_graph.get_graph().nodes))</code></pre>
       <div class="output-note"><p>노드 목록에 자동 처리 봇 세 개뿐 아니라 human_desk도 있어야 애매한 문의를 넘길 수 있습니다.</p></div>
       <!--nb:4:end-->
       <!--nb:5:begin-->
-      <p>배송 조회, 모호한 요청, 냉장 클레임을 보내 분류 점수와 최종 목적지를 비교합니다.</p>
+      <p>배송 조회, 모호한 요청, 냉장 클레임을 보내 분류 점수와 최종 목적지를 비교하고, 세 번의 <code>Jev</code> 분류 호출에 걸린 시간을 합산합니다.</p>
       <div class="code-block-header"><span>Python · 세 문의의 실제 분기 (셀 5)</span></div>
-      <pre><code>graph_inquiries = [
+      <pre><code>import time
+
+graph_inquiries = [
     "새벽배송 주문한 거 언제 도착하나요? 송장 조회 부탁드려요.",                  # 정상 배송 조회
     "저번에 그거 어떻게 됐어요? 좀 이상한데",                                      # 모호한 문의
     "냉장 연어가 상온에 방치돼 녹아서 도착했어요. 오늘 저녁 파티용이라 급합니다. 환불해 주세요.",  # 긴급 냉장 클레임
 ]
+jev_seconds = 0.0
 for text in graph_inquiries:
-    out = triage_graph.invoke({"inquiry": text})
+    t0 = time.perf_counter()
+    out = triage_graph.invoke({"inquiry": text})  # 봇 노드는 스텁이라 소요 시간은 거의 Jev 호출 1회분
+    jev_seconds += time.perf_counter() - t0
     print(f"문의: {text}")
     print(f"  Jev  → route={out['route']} (confidence {out['confidence']:.2f}) | 상담원 필요 확률 {out['needs_human']:.2f}")
     print(f"  분기 → {out['reply']}\n")
-print("라우팅 판단에 쓴 생성형 LLM 토큰: 0개 (판단은 전부 Jev)")</code></pre>
+print(f"생성형 LLM 토큰: 0개 | Jev 분류 호출: {len(graph_inquiries)}회 · 합계 {jev_seconds:.2f}초 ({JEV_MODE})")
+print("→ '토큰 0개'는 문장 생성 비용이 없다는 뜻입니다. Jev 분류 호출의 과금·지연은 따로 계산합니다.")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
         <pre class="nb-output-pre"><code>문의: 새벽배송 주문한 거 언제 도착하나요? 송장 조회 부탁드려요.
-  Jev  → route=shipping_lookup (confidence 1.00) | 상담원 필요 확률 0.25
-  분기 → [fast_shipping_bot] 배송 조회 API로 도착 예정 시각을 바로 안내합니다.
+  Jev  → route=shipping_lookup (confidence 1.00) | 상담원 필요 확률 0.27
+  분기 → [fast_shipping_bot · 스텁] 배송 조회 담당 자리 (실제 서비스: 배송 조회 API 호출)
 
 문의: 저번에 그거 어떻게 됐어요? 좀 이상한데
-  Jev  → route=coldchain_claim (confidence 0.24) | 상담원 필요 확률 0.65
-  분기 → [human_desk] 확신이 부족하거나 위험해 상담원에게 넘깁니다.
+  Jev  → route=coldchain_claim (confidence 0.33) | 상담원 필요 확률 0.65
+  분기 → [human_desk · 스텁] 상담원 이관 자리 (확신이 부족하거나 위험한 문의)
 
 문의: 냉장 연어가 상온에 방치돼 녹아서 도착했어요. 오늘 저녁 파티용이라 급합니다. 환불해 주세요.
-  Jev  → route=coldchain_claim (confidence 1.00) | 상담원 필요 확률 0.42
-  분기 → [coldchain_priority_bot] 신선식품 우선 처리 큐에 접수하고 사진 업로드 링크를 보냅니다.
+  Jev  → route=coldchain_claim (confidence 1.00) | 상담원 필요 확률 0.46
+  분기 → [coldchain_priority_bot · 스텁] 신선식품 클레임 담당 자리 (실제 서비스: 우선 처리 큐 접수 · 사진 업로드 링크 발송)
 
-라우팅 판단에 쓴 생성형 LLM 토큰: 0개 (판단은 전부 Jev)
+생성형 LLM 토큰: 0개 | Jev 분류 호출: 3회 · 합계 0.51초 (LIVE_API)
+→ '토큰 0개'는 문장 생성 비용이 없다는 뜻입니다. Jev 분류 호출의 과금·지연은 따로 계산합니다.
 </code></pre>
       </div>
-      <div class="output-note"><p>배송 조회와 냉장 클레임은 <code>confidence 1.00</code>으로 각자의 봇에 자동 배정되었습니다. "저번에 그거 어떻게 됐어요?"는 1등 부서의 <code>confidence</code>가 <code>0.2</code>대이고 상담원 필요 확률도 <code>0.6</code>대라서 <code>human_desk</code>로 갔습니다. <span class="hl-green">세 건 모두 라우팅에 쓴 생성형 LLM 토큰은 0개</span>입니다.</p></div>
+      <div class="output-note"><p>배송 조회와 냉장 클레임은 <code>confidence 1.00</code>으로 각자의 봇에 자동 배정되었습니다. "저번에 그거 어떻게 됐어요?"는 1등 부서의 <code>confidence</code>가 <code>0.33</code>으로 기준 <code>0.60</code>에 못 미치고 상담원 필요 확률도 <code>0.65</code>라서 <code>human_desk</code>로 갔습니다. 분기 줄의 <code>· 스텁</code> 표시는 그 노드가 실제 업무(배송 조회·큐 접수)를 수행하지 않고 고정 안내만 돌려준다는 뜻입니다.</p><p><span class="hl-green">세 건 모두 라우팅 판단에 쓴 생성형 LLM 토큰은 0개</span>이지만 공짜는 아닙니다. 이 실행에서는 <code>Jev</code> 분류 API를 3회 호출했고 합계 <code>0.51초</code>가 걸렸습니다(네트워크 상태에 따라 달라집니다). 분류 호출의 요금과 지연은 생성 토큰 비용과 별도로 계산해야 합니다.</p></div>
       <!--nb:5:end-->
       
 
@@ -300,7 +316,7 @@ for q in router_questions:
 
 질문: 정기배송 해지 위약금 약관이 개정 전후로 어떻게 달라졌는지 조항별로 비교·분석해 주세요.
   Jev route=deep {'fast': 0.01, 'deep': 0.99} conf=0.98 → 실제 호출 모델 gpt-4o-2024-08-06
-  답변: 개정 전에는 정기배송을 해지할 경우 남은 금액의 10%를 위약금으로 지불해야 했습니다. 2026년 11월 개정 후에는 첫 배송 이후 정기배송을 해지해도 위약금이 
+  답변: 2026년 10월까지는 정기배송 해지 시 남은 금액의 10%가 위약금으로 부과되었으나, 2026년 11월부터는 첫 배송 이후 해지해도 위약금이 없습니다.
 
 </code></pre>
       </div>
@@ -527,7 +543,7 @@ print("같은 승인 재시도:", retry, "| 환불 기록", len(REFUND_LOG), "�
             <tr><td>무엇을 막나</td><td>민감한 Write 도구 실행</td><td>잘못된 답변·정산서 초안</td><td>잘못된 경로·모델·위험한 도구 호출</td></tr>
             <tr><td>판단 시점</td><td>도구 실행 직전(일시 정지)</td><td>생성 <strong>후</strong>(사후 검증)</td><td>생성·실행 <strong>전</strong>(사전 결정)</td></tr>
             <tr><td>판단 주체</td><td>사람(approve·edit·reject)</td><td>결정론적 계약 + 독립 평가자 LLM</td><td>보정된 확률 모델(System 1)</td></tr>
-            <tr><td>속도·비용</td><td>사람이 응답할 때까지 대기</td><td>재생성 루프만큼 LLM 토큰</td><td>약 0.2초, 문장 생성 없음</td></tr>
+            <tr><td>속도·비용</td><td>사람이 응답할 때까지 대기</td><td>재생성 루프만큼 LLM 토큰</td><td>호출당 약 0.2초, 문장 생성 토큰 없음(분류 API 호출 비용은 별도)</td></tr>
             <tr><td>잘 맞는 곳</td><td>고액 환불·공지 덮어쓰기처럼 되돌리기 어려운 작업</td><td>숫자·출처가 정확해야 하는 답변 품질 보증</td><td>대량 트리아지·모델 라우팅·인젝션 1차 차단</td></tr>
             <tr><td>함께 쓰기</td><td colspan="3"><strong>Jev로 사전 분류·차단 → 애매하거나 고위험이면 HITL 승인 → 생성된 답변은 GEV로 검증 → 돈은 원장 대조</strong>의 다층 방어가 실무 정석입니다.</td></tr>
           </tbody>
@@ -582,7 +598,7 @@ lab = triage_graph.invoke({"inquiry": EXP_INQUIRY})
 print(f"① 그래프 분기: route={lab['route']} (conf {lab['confidence']:.2f}) → {lab['reply']}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
-        <pre class="nb-output-pre"><code>① 그래프 분기: route=coldchain_claim (conf 1.00) → [coldchain_priority_bot] 신선식품 우선 처리 큐에 접수하고 사진 업로드 링크를 보냅니다.
+        <pre class="nb-output-pre"><code>① 그래프 분기: route=coldchain_claim (conf 1.00) → [coldchain_priority_bot · 스텁] 신선식품 클레임 담당 자리 (실제 서비스: 우선 처리 큐 접수 · 사진 업로드 링크 발송)
 </code></pre>
       </div>
       <div class="output-note"><p>냉동 만두 예시는 confidence 1.00으로 coldchain_priority_bot에 도착합니다.</p></div>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -73,6 +73,22 @@ def test_one_minute_overlap_and_contained_interval_detected() -> None:
     )
     assert [c.existing_block_id for c in spanning_both] == ["blk-1", "blk-2"]
     assert [c.overlap_minutes for c in spanning_both] == [30, 15]
+
+
+def test_fractional_second_overlap_rounds_up_to_next_minute() -> None:
+    existing = [_make_block("blk-1", "설계 리뷰", "10:00", "11:00")]
+    block_end = datetime(2026, 12, 1, 11, 0, tzinfo=KST)
+    after_block = datetime(2026, 12, 1, 11, 30, tzinfo=KST)
+
+    # (겹친 초, 올림한 분): 정수 초 가정 수식 (seconds + 59) // 60 은 60.5초를 1분으로 잘못 계산한다.
+    cases = [(0.5, 1), (60.0, 1), (60.5, 2), (120.000001, 3)]
+    for overlap_seconds, expected_minutes in cases:
+        conflicts = detect_time_conflicts(
+            block_end - timedelta(seconds=overlap_seconds),
+            after_block,
+            existing,
+        )
+        assert [c.overlap_minutes for c in conflicts] == [expected_minutes], overlap_seconds
 
 
 def test_invalid_or_naive_datetimes_raise_value_error() -> None:

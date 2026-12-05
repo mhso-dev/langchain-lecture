@@ -11,7 +11,7 @@
   4. `agents/planner_agent.py`: LangChain v1 `create_agent` + `@tool` 기반 듀얼 모드(`deterministic` / `llm`) 플래너·브리핑 에이전트
   5. `api/app.py`: FastAPI 엔드포인트, `X-User-Id` 헤더 검증, 도메인 예외(`PermissionError` -> `403`, 경합 -> `409`) 매핑, SSE 응답
 - **프론트엔드 (`frontend/src/`)**:
-  1. `types/api.ts`: 백엔드 스키마와 100% 동기화되는 TypeScript 타입 정의
+  1. `types/api.ts`: 백엔드 스키마와 필드명 1:1로 동기화되는 TypeScript 타입 정의 (`scripts/check_api_types.py`로 검사)
   2. `api/client.ts`: REST 호출 및 `fetch` `ReadableStream` 기반 SSE 청크 파서
   3. `components/`: `GoalDecomposerCard`, `KanbanBoard`, `TimeBlockConflictPanel`, `DailyBriefingDrawer`, `BulkConfirmModal` + `App.tsx`
 
@@ -37,7 +37,7 @@
 | 메서드 | 경로 | 요청 바디 | 응답 모델 / 포맷 | 핵심 동작 및 상태 코드 |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | - | `{"status": "ok", ...}` | 서버·스키마·에이전트 모드 상태 점검 (`200`) |
-| `POST` | `/api/goals/decompose` | `GoalDecomposeRequest` | `GoalDecomposeResponse` | 에이전트 목표 분해 후 `Goal` + 하위 `Task` 일괄 저장 (`201`/`200`) |
+| `POST` | `/api/goals/decompose` | `GoalDecomposeRequest` | `GoalDecomposeResponse` | 에이전트 목표 분해 후 `Goal` + 하위 `Task` 일괄 저장 (`200`) |
 | `GET` | `/api/tasks` | - | `list[TaskRead]` | 현재 `X-User-Id` 소유 할일 목록 조회 (`200`) |
 | `POST` | `/api/tasks` | `TaskCreate` | `TaskRead` | 단일 할일 직접 생성 (`201`) |
 | `PATCH` | `/api/tasks/{task_id}/status` | `TaskStatusUpdate` | `TaskRead` | 할일 상태 변경 (`200`, 타인 소유 `403`, 미존재 `404`) |

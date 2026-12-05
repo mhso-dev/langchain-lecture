@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 실행·검증 명령 표준
+## 1. 실행·검증 명령 표준 & 기술 스택
 
 코드를 생성하거나 수정한 직후에는 반드시 아래 3단계 표준 검증 명령을 실행해 `exit 0` 통과를 확인해야 합니다.
 
@@ -21,6 +21,8 @@
   cd frontend && npx tsc --noEmit
   ```
 
+- **기술 스택**: 백엔드는 Python 3.12(`uv`) · FastAPI(async) · PostgreSQL(`psycopg_pool.AsyncConnectionPool`) · LangChain v1(`langchain.agents.create_agent`), 프론트엔드는 React 19 · Vite · TypeScript(`strict: true`) · Tailwind CSS입니다. 폐기된 LangChain v0 API(`LLMChain`, `initialize_agent`, `langgraph.prebuilt.create_react_agent`)는 사용하지 않습니다.
+
 로컬 개발 시 PostgreSQL 스키마는 `DAYPILOT_DB_SCHEMA`(기본값 `daypilot_dev`, 자동화 테스트 시 `daypilot_test`)로 격리하며, 에이전트 모드는 `DAYPILOT_AGENT_MODE`(`deterministic` 기본, 유료 모델 연동 시 `llm`)로 제어합니다.
 
 ---
@@ -35,7 +37,7 @@
 | **OpenAI Codex** | `ChatGPT Plus` ($20/월) | 주력 코딩 모델(`gpt-6-astra` 등) + `medium` | `gpt-6-astra` + `high` (`model_reasoning_effort = "high"`) |
 | **Google Antigravity** | `Google AI Pro` ($19.99/월) | `Gemini 4 Hydrogen` / `Carbon` (`medium` / `high`) | `Gemini 4 Neon (High)` 또는 `Orchestrator (Neon)` |
 
-- 명세 수립(`SDD`), DB 동시성 잠금(`409 Conflict`), 멀티테넌트 인가(`403 Forbidden`), 최종 QA 감사는 반드시 상위 추론 모드(`high`) 또는 전용 읽기 전용 감사 서브에이전트(`qa-security-auditor`)에 위임합니다.
+- 명세 수립(`SDD`), DB 동시성 잠금(`409 Conflict`), 멀티테넌트 인가(`403 Forbidden`), 최종 QA 감사는 반드시 상위 추론 모드(`high`) 또는 전용 감사 서브에이전트(`qa-security-auditor` — 파일 편집 도구 미부여, Codex는 읽기 전용 샌드박스)에 위임합니다.
 
 ---
 
@@ -52,7 +54,7 @@
 
 ---
 
-## 4. 디렉터리 · 모듈 단방향 경계 (단일 파일 300줄 상한)
+## 4. 디렉터리 · 모듈 단방향 경계 (단일 파일 300줄 미만)
 
 컨텍스트 오염과 스파게티 결합을 방지하기 위해 **모든 백엔드(`backend/src`) 및 프론트엔드(`frontend/src`) 소스 파일은 반드시 단일 파일 300줄 미만**으로 유지합니다.
 
@@ -60,7 +62,8 @@
 ```text
 schemas -> domain -> infra -> agents -> api
 ```
-1. `schemas` (`daypilot/schemas/models.py`): 순수 Pydantic 입출력 계약 및 Enum 정의. 하위 계층만 참조하며 DB나 HTTP 프레임워크를 임포트하지 않습니다.
+화살표 읽는 법: `A -> B`는 **B가 A를 임포트할 수 있다**(데이터·의존이 왼쪽에서 오른쪽으로 흐른다)는 뜻입니다. 왼쪽 계층은 자기보다 오른쪽에 있는 계층을 절대 임포트하지 않습니다.
+1. `schemas` (`daypilot/schemas/models.py`): 순수 Pydantic 입출력 계약 및 Enum 정의. 가장 왼쪽 계층이므로 다른 DayPilot 계층을 참조하지 않으며 DB나 HTTP 프레임워크도 임포트하지 않습니다.
 2. `domain` (`daypilot/domain/scheduler.py`): 외부 I/O가 전혀 없는 순수 비즈니스 규칙(시간 충돌 판정, 마감일 검증, 일괄 정리 2단계 확인 임계치 계산).
 3. `infra` (`daypilot/infra/db.py`, `repository.py`): `psycopg_pool.AsyncConnectionPool` 기반 PostgreSQL 영속성 및 원자적 상태 전이 쿼리.
 4. `agents` (`daypilot/agents/planner_agent.py`): LangChain v1 `create_agent` 및 `@tool` 기반 목표 분해·데일리 브리핑 스트리밍 에이전트.
@@ -71,7 +74,7 @@ schemas -> domain -> infra -> agents -> api
 types -> api -> components
 ```
 1. `types` (`src/types/api.ts`): 백엔드 JSON 계약(`snake_case`)과 1:1 대응하는 TypeScript 인터페이스 및 유니온 타입.
-2. `api` (`src/api/client.ts`): `X-User-Id` 헤더 주입 REST 호출기 및 `ReadableStream` 기반 SSE 이벤트 파서.
+2. `api` (`src/api/client.ts`, `src/api/guards.ts`): `X-User-Id` 헤더 주입 REST 호출기, 응답 JSON 런타임 타입 가드, `ReadableStream` 기반 SSE 이벤트 파서.
 3. `components` (`src/components/*.tsx`, `App.tsx`): 상태 표시 및 사용자 상호작용 UI 컴포넌트.
 
 ---
@@ -91,6 +94,9 @@ types -> api -> components
    - `.env`, `.pem`, `.key`, `secrets.*` 등 비밀정보 파일 열람·출력 및 셸 유출(`cat .env` 등)을 절대 금지합니다.
    - 사전 승인되지 않은 임의 외부 패키지 설치 및 파괴적 명령(`git push --force`, `DROP SCHEMA`, `TRUNCATE TABLE`, `rm -rf /`)을 금지합니다.
    - TDD `GREEN` 구현 단계(`DAYPILOT_LOCK_TESTS=1`)에서는 `tests/` 디렉터리나 `test_*.py` 테스트 코드를 임의로 수정·삭제해 테스트를 통과시키는 행위를 엄격히 금지합니다.
+5. **프론트엔드 타입 안전 경계 (`any` · 비검증 `as` 금지)**:
+   - `any`와 비검증 타입 단언(`as T`, `as unknown as T`)을 쓰지 않습니다(`as const`만 허용). `tsconfig.json`의 `strict: true`는 암시적 `any`만 막을 뿐 명시적 `any`·`as` 단언은 통과시키므로, 이 규칙은 리뷰와 테스트(`test_f06_frontend_isolation_guards_and_source_line_cap`)로 점검합니다.
+   - HTTP 응답·SSE 이벤트처럼 프로그램 밖에서 들어온 JSON은 `unknown`으로 받아 `src/api/guards.ts`의 런타임 타입 가드를 통과한 뒤에만 `src/types/api.ts` 타입으로 사용합니다. 가드 실패는 `ApiContractError`로 드러냅니다.
 
 ---
 
@@ -98,7 +104,7 @@ types -> api -> components
 
 PR 생성 및 완료 보고 전 `qa-security-auditor` 또는 작성자는 아래 항목을 전수 점검합니다.
 
-1. **계약 일치성**: `scripts/check_api_types.py`가 `0`으로 통과하며, JSON 직렬화 필드명이 백엔드·프론트엔드 모두 `snake_case`로 일치하는가?
+1. **계약 일치성**: `scripts/check_api_types.py`가 `0`으로 통과하며, JSON 직렬화 필드명이 백엔드·프론트엔드 모두 `snake_case`로 일치하는가? 응답 타입을 추가·변경했다면 `src/api/guards.ts`의 가드도 함께 갱신했는가?
 2. **권한 우회 차단**: 모든 변경/삭제 쿼리가 소유자 검증 후 실행되며, 교차 테넌트 접근 시 `404` 은닉이나 `200` 오동작 없이 명확히 `403 Forbidden`을 반환하는가?
 3. **경합 안전성**: `Confirmation` 승인 시 할일 삭제와 상태 갱신이 단일 트랜잭션 내부에서 원자적으로 처리되는가?
 4. **경계값 테스트**: 시간 블록 끝점 접촉, 마감일 초과 하위 할일, 미완료 `2건` vs `3건` 임계치가 자동화 테스트로 검증되었는가?

@@ -36,9 +36,7 @@
       </div>
 
       <h2>1. 루브릭 기반 구조화 평가 스키마 (<code>EvaluationResult</code>)</h2>
-      <p>
-        평가자가 단순히 <em>"조금 아쉽습니다. 더 정성껏 써 보세요."</em>처럼 모호한 평을 남기면 생성자는 무엇을 고쳐야 할지 헤맵니다(실제 노트북 <code>셀 19~20</code> 대조 실험에서 모호한 피드백 수정본은 216자로 글자 수를 초과해 <code>65점 FAIL</code>, 구체적 피드백 수정본은 <code>90점 PASS</code>를 기록했습니다!). <span class="hl-green">실행 가능한 수정 지시를 뽑아내려면 평가 결과를 4개 필드로 구조화</span>해야 합니다.
-      </p>
+      <p>구체적인 피드백은 수정할 항목을 명시하는 데 도움이 됩니다. 다만 이번 대조 실행에서는 모호한 피드백도 95점 PASS, 구체적 피드백은 90점 PASS였으므로 한 번의 결과로 우열을 일반화할 수 없습니다. 같은 조건의 반복 평가가 필요합니다.</p>
 
       <p>과정 환경을 불러오고 프로젝트 루트와 데이터 폴더 위치를 출력합니다.</p>
       <div class="code-block-header"><span>Python · 실습 경로 확인 (셀 1)</span></div>
@@ -91,7 +89,7 @@ print("EvaluationResult 필드:", list(EvaluationResult.model_fields.keys()))</c
 
 
 # ① Python 결정적 사전 검사(API 0회): 필수 정보 토큰·글자 수·불릿 규칙 위반 목록을 돌려줍니다
-def hard_checks(draft: str, required_tokens: List[str], min_chars: int = 80, max_chars: int = 210, must_have_bullets: bool = True) -&gt; List[str]:
+def hard_checks(draft: str, required_tokens: List[str], min_chars: int = 80, max_chars: int = 200, must_have_bullets: bool = True) -&gt; List[str]:
     failures: List[str] = []
     for tok in required_tokens:
         if not _contains_token(draft, tok):
@@ -131,21 +129,26 @@ print(hard_checks(weak_sample, ["45,000원", "합정역", "스크래치", "수�
       <p>위반 목록이 남아 있는데 모델이 통과시킨 경우 실패 판정과 수정 지시를 반환합니다.</p>
       <div class="code-block-header"><span>Python · 하드 규칙 위반 처리 (셀 6)</span></div>
       <pre data-cell="823285addb51"><code>def enforce_hard_rules(verdict: EvaluationResult, hard_failures: List[str]) -&gt; EvaluationResult:
-    # 3) Python 최종 안전장치: 하드 규칙 위반 시 모델의 오판(True) 강제 차단
-    if hard_failures and verdict.passed:
-        verdict = EvaluationResult(
-            passed=False,
-            score=min(verdict.score, 65),
-            missing_items=hard_failures,
-            specific_feedback="다음 위반 항목을 반드시 수정하세요: " + "; ".join(hard_failures),
-        )
-    return verdict</code></pre>
+    """하드 실패·점수·누락 항목과 passed를 일관되게 정규화합니다."""
+    missing = list(dict.fromkeys([*hard_failures, *verdict.missing_items]))
+    score = min(verdict.score, 65) if hard_failures else verdict.score
+    if missing:
+        score = min(score, 84)
+    feedback = verdict.specific_feedback
+    if hard_failures:
+        feedback += "\nPython 검사: " + "; ".join(hard_failures)
+    return EvaluationResult(
+        passed=score &gt;= 85 and not missing,
+        score=score,
+        missing_items=missing,
+        specific_feedback=feedback,
+    )</code></pre>
       <p><code>enforce_hard_rules</code> 준비가 끝났습니다. 셀 7에서 이 이름을 사용합니다.</p>
 
       <p>하드 규칙 위반을 모델에 전달하고 통과 오판을 Python으로 다시 검사합니다.</p>
       <div class="code-block-header"><span>Python · 루브릭 평가 함수 (셀 7)</span></div>
       <pre data-cell="a88da73083db"><code># ② LLM 루브릭 채점 + Python 최종 안전장치: 하드 규칙 위반 목록을 참고 자료로 함께 넘깁니다
-def evaluate_draft(draft: str, required_tokens: List[str], min_chars: int = 80, max_chars: int = 210, must_have_bullets: bool = True) -&gt; EvaluationResult:
+def evaluate_draft(draft: str, required_tokens: List[str], min_chars: int = 80, max_chars: int = 200, must_have_bullets: bool = True) -&gt; EvaluationResult:
     hard_failures = hard_checks(draft, required_tokens, min_chars, max_chars, must_have_bullets)
     # 2) LLM 루브릭 채점 및 구체적 수정 피드백 작성: 사전 검사 위반 목록을 참고 자료로 함께 넘깁니다
     parsed = client.responses.parse(
@@ -175,17 +178,23 @@ _ = soft_check(not weak_verdict.passed and weak_verdict.score &lt;= 70, f"불합
         <pre class="nb-output-pre" data-cell="279e454d"><code>부실 판매글 평가 결과:
 {
   "passed": false,
-  "score": 60,
+  "score": 65,
   "missing_items": [
+    "필수 항목 누락: '45,000원'",
+    "필수 항목 누락: '합정역'",
+    "필수 항목 누락: '스크래치'",
+    "필수 항목 누락: '수납가방'",
+    "글자 수 부족: 현재 44자 (최소 80자 이상)",
+    "불릿(-) 형식 누락",
     "가격: '45,000원'",
     "직거래 희망 장소: '합정역'",
     "사용감: '스크래치'",
     "포함 품목: '수납가방'",
     "불릿(-) 형식"
   ],
-  "specific_feedback": "판매글에 필수 항목이 누락되었습니다. 가격, 직거래 희망 장소, 사용감, 포함 품목을 추가해 주세요. 또한, 글자 수가 부족하므로 내용을 더 추가하여 80자 이상으로 늘려야 합니다. 불릿(-) 형식으로 정리해 주세요."
+  "specific_feedback": "판매글에 가격, 직거래 희망 장소, 사용감, 포함 품목을 명시해 주세요. 또한, 글자 수가 부족하니 80자 이상으로 늘리고, 각 항목을 불릿(-) 형식으로 정리해 주세요.\nPython 검사: 필수 항목 누락: '45,000원'; 필수 항목 누락: '합정역'; 필수 항목 누락: '스크래치'; 필수 항목 누락: '수납가방'; 글자 수 부족: 현재 44자 (최소 80자 이상); 불릿(-) 형식 누락"
 }
-✅ [통과] 부실 판매글: 불합격 · 60점
+✅ [통과] 부실 판매글: 불합격 · 65점
 </code></pre>
       </div>
       <div class="output-note">60점과 passed=false를 먼저 보고, 구체적인 누락 항목이 수정 지시에도 등장하는지 살펴보세요.</div>
@@ -247,7 +256,7 @@ print("generate_draft() 준비 완료")</code></pre>
       <p>가격, 장소, 사용감, 구성품이 담긴 판매글 요청과 필수 표기 네 개를 준비합니다.</p>
       <div class="code-block-header"><span>Python · 판매글 요구사항 (셀 11)</span></div>
       <pre data-cell="d570c79b"><code>BRIEF = """
-캠핑용 접이식 우드 테이블 당근마켓 중고거래 판매글을 불릿(-) 형식으로 친근하게 80~210자 사이로 작성해 주세요.
+캠핑용 접이식 우드 테이블 당근마켓 중고거래 판매글을 불릿(-) 형식으로 친근하게 80~200자 사이로 작성해 주세요.
 - 판매 가격: 45,000원
 - 거래 희망 장소: 합정역 3번 출구 직거래
 - 사용감 솔직 표기: 상판 모서리에 미세 생활 스크래치 있음 (기능 이상 없음)
@@ -303,7 +312,7 @@ def feedback_attempts(brief: str, required_tokens: List[str], max_iters: int = 3
 print(first_draft)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="552c4209079d"><code>안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 가격은 45,000원이고, 합정역 3번 출구에서 직거래 가능해요. 상판 모서리에 미세한 스크래치가 있지만 기능은 전혀 문제없어요. 전용 수납가방도 포함되어 있어요. 필요하신 분 연락주세요!
+        <pre class="nb-output-pre" data-cell="552c4209079d"><code>안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 가격은 45,000원이고, 합정역 3번 출구에서 직거래 가능해요. 사용감은 있지만 기능은 완벽해요. 상판 모서리에 미세한 스크래치가 있어요. 전용 수납가방도 함께 드려요. 관심 있으시면 연락 주세요!
 </code></pre>
       </div>
       <div class="output-note">가격, 장소, 사용감, 구성품을 한 단락에서 찾아보고 요청한 불릿 형식도 갖췄는지 직접 판단하세요.</div>
@@ -314,18 +323,15 @@ print(first_draft)</code></pre>
 loop_log = [next(attempts)]</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="2e0332dcca55"><code>================ [시도 1] ❌ FAIL | 점수: 65/100 (134자) ================
-안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 가격은 45,000원이고, 합정역 3번 출구에서 직거래 가능해요. 상판 모서리에 미세한 스크래치가 있지만 기능은 전혀 문제없어요. 전용 수납가방도 포함되어 있어요. 필요하신 분 연락주세요!
-  누락 항목: ['불릿(-) 형식으로 항목 정리 필요']
-  피드백   : 판매글을 불릿(-) 형식으로 정리해 주세요. 예를 들어, 가격, 직거래 장소, 사용감 등을 각각의 항목으로 나누어 작성하면 가독성이 좋아집니다. 다음과 같이 수정해 보세요:
-- 가격: 45,000원
-- 직거래 장소: 합정역 3번 출구
-- 사용감: 상판 모서리에 미세한 스크래치 (기능 문제 없음)
-- 포함: 전용 수납가방
+        <pre class="nb-output-pre" data-cell="2e0332dcca55"><code>================ [시도 1] ❌ FAIL | 점수: 65/100 (140자) ================
+안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 가격은 45,000원이고, 합정역 3번 출구에서 직거래 가능해요. 사용감은 있지만 기능은 완벽해요. 상판 모서리에 미세한 스크래치가 있어요. 전용 수납가방도 함께 드려요. 관심 있으시면 연락 주세요!
+  누락 항목: ['불릿(-) 형식 누락', '불릿(-) 형식으로 항목 정리 필요']
+  피드백   : 판매글을 불릿(-) 형식으로 정리해 주세요. 예를 들어, 가격, 직거래 장소, 사용감, 추가 아이템 등을 각각 불릿으로 나열하면 가독성이 좋아집니다. 또한, 글자 수는 적절하나 불릿 형식이 누락되어 있어 점수가 낮아졌습니다. 수정 후 다시 평가를 요청해 주세요!
+Python 검사: 불릿(-) 형식 누락
 
 </code></pre>
       </div>
-      <div class="output-note">134자 초안은 65점입니다. 가격과 장소가 있어도 불릿 형식 누락으로 FAIL이 된 이유를 피드백에서 찾으세요.</div>
+      <div class="output-note">140자 첫 초안은 불릿 누락으로 65점 FAIL입니다. 원문 내용 보존과 형식 준수를 따로 확인하세요.</div>
 
       <p>첫 회차의 피드백을 전달해 남은 시도를 진행하고 수정된 본문을 읽습니다.</p>
       <div class="code-block-header"><span>Python · 수정본 생성과 재평가 (셀 17)</span></div>
@@ -333,21 +339,20 @@ loop_log = [next(attempts)]</code></pre>
 loop_log.extend(attempts)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="63672b962b58"><code>================ [시도 2] ✅ PASS | 점수: 90/100 (160자) ================
-안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 
+        <pre class="nb-output-pre" data-cell="63672b962b58"><code>================ [시도 2] ✅ PASS | 점수: 90/100 (165자) ================
+- 안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다.&#32;&#32;
+- 판매 가격: 45,000원&#32;&#32;
+- 거래 희망 장소: 합정역 3번 출구 직거래&#32;&#32;
+- 사용감: 상판 모서리에 미세 생활 스크래치 있음 (기능 이상 없음)&#32;&#32;
+- 구성품: 전용 수납가방 포함&#32;&#32;
 
-- **가격**: 45,000원  
-- **직거래 장소**: 합정역 3번 출구  
-- **사용감**: 상판 모서리에 미세한 스크래치 (기능 문제 없음)  
-- **포함**: 전용 수납가방  
-
-필요하신 분, 편하게 연락 주세요! 😊
+관심 있으시면 언제든지 연락 주세요! 😊
   누락 항목: []
-  피드백   : 전반적으로 잘 작성된 판매글입니다. 가격, 직거래 장소, 사용감이 명확하게 표기되어 있고, 친근한 말투가 잘 드러나 있습니다. 다만, 불릿 정리에서 각 항목 간의 간격을 조금 더 조정하면 가독성이 향상될 것입니다. 예를 들어, 각 항목 사이에 한 줄의 공백을 추가해 보세요.
+  피드백   : 전반적으로 잘 작성된 판매글입니다. 가격, 거래 장소, 사용감 등이 명확하게 기재되어 있어 좋습니다. 친근한 말투도 잘 유지되고 있습니다. 다만, 불릿 정리에서 각 항목 간의 간격을 조금 더 조정하면 가독성이 향상될 것입니다. 예를 들어, 각 항목 사이에 한 줄의 공백을 추가해 보세요.
 
 </code></pre>
       </div>
-      <div class="output-note">160자 수정본의 네 불릿과 빈 누락 목록을 확인하세요. 저장 실행은 90점 PASS에서 중단됐습니다.</div>
+      <div class="output-note">165자 수정본의 불릿과 빈 누락 목록을 확인하세요. 이번 저장 실행은 90점 PASS에서 중단됐습니다.</div>
 
       <p>첫 실패 후 수정이 있었는지, 마지막 판정이 통과인지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 개선 결과 검산 (셀 18)</span></div>
@@ -362,9 +367,7 @@ print(f"📈 품질 개선 요약: 시도 1 ({loop_log[0]['verdict'].score}점) 
 </code></pre>
       </div>
       <div class="output-note">두 체크 아래 65점에서 90점으로 바뀐 요약이 앞서 본 회차 기록과 같은지 보세요.</div>
-      <p>
-        <strong>🔍 출력 결과 읽기:</strong> 시도 1의 줄글 판매글(134자)에는 4개 필수 거래 정보가 이미 들어 있었기 때문에 평가자가 <code>['불릿(-) 형식으로 항목 정리 필요']</code>를 정확히 지적하며 <code>65점(FAIL)</code>을 주었습니다. 이어진 시도 2(160자)에서는 거래 조건을 하나도 잃지 않은 채 4개의 깔끔한 불릿 구조와 친근한 이웃 말투로 재편집해 <strong><code>90점(PASS)</code></strong>으로 단번에 통과했습니다!
-      </p>
+      <p>시도 1의 140자 줄글은 불릿 누락으로 65점 FAIL이고, 시도 2의 165자 수정본은 90점 PASS입니다. 수정본에는 인사말까지 포함한 다섯 불릿이 있으며 이 루브릭은 불릿의 존재를 검사할 뿐 개수 상한은 검사하지 않습니다.</p>
 
       <p>같은 실패 초안에 모호한 피드백을 주고 수정본을 평가합니다.</p>
       <div class="code-block-header"><span>Python · 모호한 피드백 실험 (셀 19)</span></div>
@@ -376,10 +379,10 @@ vague_eval = evaluate_draft(vague_revised, REQ_TOKENS)
 print(f"[모호한 피드백 수정본]   passed={vague_eval.passed} | score={vague_eval.score} | 누락={vague_eval.missing_items}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="ce53f466"><code>[모호한 피드백 수정본]   passed=False | score=65 | 누락=['글자 수 초과: 현재 216자 (최대 210자 이하)']
+        <pre class="nb-output-pre" data-cell="ce53f466"><code>[모호한 피드백 수정본]   passed=True | score=95 | 누락=[]
 </code></pre>
       </div>
-      <div class="output-note">216자가 최대 210자를 넘어 65점에 머물렀습니다. 누락 목록에서 글자 수 위반을 확인하세요.</div>
+      <div class="output-note">이번 모호한 피드백 수정본도 passed=True·95점입니다. 구체적 피드백이 매번 더 높은 점수를 낸다고 일반화할 수 없습니다. 두 조건의 결과를 반복 표본으로 비교해야 합니다.</div>
 
       <p>이번에는 첫 평가의 구체적인 수정 지시를 전달해 다시 채점합니다.</p>
       <div class="code-block-header"><span>Python · 구체적 피드백 실험 (셀 20)</span></div>
@@ -396,23 +399,22 @@ print(f"[구체적 피드백 수정본]   passed={specific_eval.passed} | score=
       <h2>3. 실제 실행 대조: 1회차 줄글 판매글 → 피드백 반영 2회차 합격본</h2>
       <div class="io-grid">
         <div class="io-panel">
-          <div class="io-panel-header input">📥 시도 1 — ❌ FAIL (65/100점 · 134자)</div>
+          <div class="io-panel-header input">📥 시도 1 — ❌ FAIL (65/100점 · 140자)</div>
           <div class="io-panel-body">
-            <pre>안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 가격은 45,000원이고, 합정역 3번 출구에서 직거래 가능해요. 상판 모서리에 미세한 스크래치가 있지만 기능은 전혀 문제없어요. 전용 수납가방도 포함되어 있어요. 필요하신 분 연락주세요!</pre>
-            <p style="margin-top:8px;"><span class="hl-red">누락 항목: <code>['불릿(-) 형식으로 항목 정리 필요']</code></span></p>
+            <pre>안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 가격은 45,000원이고, 합정역 3번 출구에서 직거래 가능해요. 사용감은 있지만 기능은 완벽해요. 상판 모서리에 미세한 스크래치가 있어요. 전용 수납가방도 함께 드려요. 관심 있으시면 연락 주세요!</pre>
+            <p style="margin-top:8px;"><span class="hl-red">누락 항목: <code>['불릿(-) 형식 누락', '불릿(-) 형식으로 항목 정리 필요']</code></span></p>
           </div>
         </div>
         <div class="io-panel">
-          <div class="io-panel-header output">📤 시도 2 — ✅ PASS (90/100점 · 160자)</div>
+          <div class="io-panel-header output">📤 시도 2 — ✅ PASS (90/100점 · 165자)</div>
           <div class="io-panel-body">
-            <pre>안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다. 
+            <pre>- 안녕하세요! 캠핑용 접이식 우드 테이블 판매합니다.&#32;&#32;
+- 판매 가격: 45,000원&#32;&#32;
+- 거래 희망 장소: 합정역 3번 출구 직거래&#32;&#32;
+- 사용감: 상판 모서리에 미세 생활 스크래치 있음 (기능 이상 없음)&#32;&#32;
+- 구성품: 전용 수납가방 포함&#32;&#32;
 
-- **가격**: 45,000원  
-- **직거래 장소**: 합정역 3번 출구  
-- **사용감**: 상판 모서리에 미세한 스크래치 (기능 문제 없음)  
-- **포함**: 전용 수납가방  
-
-필요하신 분, 편하게 연락 주세요! 😊</pre>
+관심 있으시면 언제든지 연락 주세요! 😊</pre>
             <p style="margin-top:8px;"><span class="hl-green">누락 항목: <code>[]</code> — 점수 65점 → <strong>90점</strong>으로 즉시 개선되어 조기 통과!</span></p>
           </div>
         </div>
@@ -471,26 +473,26 @@ MY_TOKENS = ["망원역", "10,000원", "룰 설명", "텀블러"]</code></pre>
       <pre data-cell="314ee942d066"><code><span class="code-hl" data-tip="검증된 `run_feedback_loop()` 엔진을 코드 수정 없이 **새로운 일상 시나리오(망원역 주말 보드게임 모임 초대장)와 필수 토큰(`MY_TOKENS`)에 그대로 재사용해 자가 교정 성능을 확인하는 호출**입니다. 필수 토큰을 함수 인자로 분리해 두었기 때문에 주제가 바뀌어도 동일한 생성·평가·퇴고 파이프라인이 즉시 작동합니다.">my_log = run_feedback_loop(MY_BRIEF, MY_TOKENS, max_iters=3, force_weak_first=True)</span></code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 22 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="314ee942d066"><code>================ [시도 1] ❌ FAIL | 점수: 65/100 (139자) ================
-안녕하세요! 이번 주말 망원역 인근 보드게임카페에서 보드게임 번개 모임을 열어요. 참가비는 10,000원이고 음료는 별도랍니다. 초보자도 환영하니 편하게 오세요! 입문자용 룰 설명도 준비할게요. 개인 텀블러 지참하시면 좋고요. 많은 참여 부탁드려요!
-  누락 항목: ['불릿(-) 형식으로 항목 정리 필요']
-  피드백   : 모임 정보를 불릿(-) 형식으로 정리해 주세요. 예를 들어, 참가비, 음료, 룰 설명, 개인 텀블러 지참 등의 항목을 각각 불릿으로 나열하면 가독성이 좋아집니다. 또한, 글자 수는 적절하나 불릿 형식이 누락되어 있어 점수가 낮아졌습니다.
+        <pre class="nb-output-pre" data-cell="314ee942d066"><code>================ [시도 1] ❌ FAIL | 점수: 65/100 (144자) ================
+안녕하세요! 주말에 망원역 인근 보드게임카페에서 보드게임 번개 모임을 열어요. 참가비는 10,000원이고 음료는 별도예요. 초보자도 걱정 말고 오세요! 입문자용 쉬운 룰 설명도 해드릴게요. 개인 텀블러 지참 환영하니 준비해 오세요. 함께 즐거운 시간 보내요!
+  누락 항목: ['불릿(-) 형식 누락', '불릿(-) 형식으로 항목 정리 필요']
+  피드백   : 모임 정보를 불릿(-) 형식으로 정리해 주세요. 예를 들어, 참가비, 장소, 음료 정보 등을 각각의 항목으로 나누어 작성하면 가독성이 높아집니다.
+Python 검사: 불릿(-) 형식 누락
 
-================ [시도 2] ✅ PASS | 점수: 90/100 (175자) ================
-안녕하세요, 이웃 여러분! 주말에 보드게임 번개 모임을 열어요! 함께 즐거운 시간 보내요!
+================ [시도 2] ✅ PASS | 점수: 90/100 (159자) ================
+- 안녕하세요! 주말에 보드게임 번개 모임에 초대합니다!&#32;&#32;
+- 장소: 망원역 인근 보드게임카페&#32;&#32;
+- 1인 참가비: 10,000원 (음료 별도)&#32;&#32;
+- 초보자 배려: 입문자용 쉬운 룰 설명 진행&#32;&#32;
+- 준비물: 개인 텀블러 지참 환영&#32;&#32;
 
-- **모임 장소**: 망원역 인근 보드게임카페
-- **참가비**: 10,000원 (음료 별도)
-- **초보자 배려**: 입문자용 쉬운 룰 설명 진행
-- **준비물**: 개인 텀블러 지참 환영
-
-많은 참여 부탁드려요! 😊
+함께 즐거운 시간 보내요! 많이 오세요! 😊
   누락 항목: []
-  피드백   : 모임 초대장이 잘 작성되었습니다! 친근한 말투와 필요한 정보가 잘 정리되어 있습니다. 다만, 참가비와 음료에 대한 정보를 조금 더 명확하게 구분하면 좋을 것 같습니다. 예를 들어, '참가비: 10,000원 (음료는 별도입니다)'와 같이 수정하면 더 좋을 것 같습니다.
+  피드백   : 전체적으로 잘 작성된 초대장입니다! 친근한 말투와 필요한 정보가 잘 정리되어 있습니다. 다만, 가격과 장소에 대한 정보가 조금 더 구체적이면 좋을 것 같습니다. 예를 들어, '망원역 인근' 대신 '망원역 2번 출구에서 도보 5분 거리'와 같이 명확히 적어주시면 더 좋을 것 같습니다.
 
 </code></pre>
       </div>
-      <div class="output-note">첫 139자 초안의 65점이 두 번째 175자 초안에서 90점으로 바뀝니다. 초대장에 맞는 필수 표현도 찾아보세요.</div>
+      <div class="output-note">모임 초대장의 첫 144자 초안은 65점이고 두 번째 159자 초안은 90점입니다. 평가자의 추가 장소 제안도 원문 근거가 있는지 따로 확인하세요.</div>
 
       <p>마지막 회차의 점수와 통과 여부를 꺼내 전체 시도 횟수와 함께 확인합니다.</p>
       <div class="code-block-header"><span>Python · 초대장의 마지막 판정 (셀 23)</span></div>
@@ -501,9 +503,7 @@ MY_TOKENS = ["망원역", "10,000원", "룰 설명", "텀블러"]</code></pre>
 </code></pre>
       </div>
       <div class="output-note">두 번째 시도의 90점과 passed=True가 앞서 펼친 마지막 채점표와 같은지 보세요.</div>
-      <p>
-        <strong>🔍 출력 결과 읽기:</strong> 루브릭 평가자 코드를 수정하지 않고 브리프와 필수 토큰 리스트(<code>["망원역", "10,000원", "룰 설명", "텀블러"]</code>)만 교체했음에도, 주말 보드게임 번개 모임 초대장 역시 1회차 줄글(<code>139자, 65점</code>) → 2회차 불릿 초대장(<code>175자, 90점</code>)으로 똑같이 자동 교정되었습니다.
-      </p>
+      <p>브리프와 필수 토큰을 보드게임 모임으로 바꾼 실행은 144자·65점에서 159자·90점으로 바뀌었습니다. 이 판정은 명시한 루브릭의 범위이며 원문에 없는 장소 세부사항을 평가자가 제안하면 사실 대조가 추가로 필요합니다.</p>
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — 평가자 루프가 제자리걸음할 때</div>
@@ -525,7 +525,8 @@ MY_TOKENS = ["망원역", "10,000원", "룰 설명", "텀블러"]</code></pre>
         </ol>
       </div>
 
-      <footer class="lesson-footer" id="lesson-footer"></footer>
+      <div class="output-note">기본 글자 수는 80~200자로 통일합니다. 하드 규칙 위반은 passed 값과 무관하게 65점 이하로 제한하고, 누락 항목이 남으면 통과시키지 않습니다. 최종 passed는 점수 85 이상이면서 위반·누락이 없는 경우에만 True입니다.</div>
+    <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>
 

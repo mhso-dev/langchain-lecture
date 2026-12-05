@@ -21,6 +21,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
+from langchain_lecture.post_mid_db import KoreanPIIStreamMasker, mask_korean_pii
 from langchain_lecture.fakes import RuleChatModel, last_tool_failed, last_tool_is, make_tool_call_msg, no_tool_results
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -125,7 +126,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
 
     async def event_generator():
         yield sse({"type": "step", "node": "session_guard", "detail": f"{user_id} 소유 스레드 검증 통과"})
-        async for update in agent.astream({"messages": [HumanMessage(payload.message)]}, cfg, stream_mode="updates"):
+        async for update in agent.astream({"messages": [HumanMessage(mask_korean_pii(payload.message))]}, cfg, stream_mode="updates"):
             for node, value in update.items():
                 if node == "__interrupt__":
                     yield sse({"type": "interrupt", "thread_id": payload.thread_id, "interrupt_id": value[0].id, "hitl_request": value[0].value})
@@ -134,9 +135,15 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                     if msg.type == "tool":
                         yield sse({"type": "tool", "tool": msg.name, "order_id": json.loads(msg.content).get("order_id")})
                     elif msg.type == "ai" and msg.content:
+                        masker = KoreanPIIStreamMasker()
                         for word in msg.content.split(" "):  # 토큰 스트리밍 흉내: 단어마다 프레임 1개
-                            yield sse({"type": "token", "text": word + " "})
+                            safe = masker.feed(word + " ")
+                            if safe:
+                                yield sse({"type": "token", "text": safe})
                             await asyncio.sleep(0.05)
+                        tail = masker.flush()
+                        if tail:
+                            yield sse({"type": "token", "text": tail})
         yield sse({"type": "done"})
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

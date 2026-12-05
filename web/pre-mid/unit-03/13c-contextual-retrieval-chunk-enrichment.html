@@ -115,6 +115,7 @@ print(repr(clean_header_footer("[반복 머리글] 프레시마켓\n본문 한 �
 
 splitter = RecursiveCharacterTextSplitter(
     chunk_size=210,
+    add_start_index=True,
     chunk_overlap=20,
     separators=["\n\n", "\n", ". ", " ", ""],
 )</code></pre>
@@ -125,7 +126,12 @@ splitter = RecursiveCharacterTextSplitter(
 raw_chunks: List[Document] = []
 for fname, title, model_code, ver, status_label in CORPUS_SPECS:
     reader = PdfReader(str(DOCS_DIR / fname))
-    merged_pages = "\n".join(clean_header_footer(p.extract_text()) for p in reader.pages)
+    page_texts = [clean_header_footer(p.extract_text() or "") for p in reader.pages]
+    merged_pages = "\n".join(page_texts)
+    page_spans, cursor = [], 0
+    for page_num, page_text in enumerate(page_texts, 1):
+        page_spans.append((cursor, cursor + len(page_text), page_num))
+        cursor += len(page_text) + 1
     base_meta = {
         "source_file": fname,
         "doc_title": title,
@@ -134,11 +140,19 @@ for fname, title, model_code, ver, status_label in CORPUS_SPECS:
         "status_label": status_label,
     }
     doc_obj = Document(page_content=merged_pages, metadata=base_meta)
-    full_docs[fname] = doc_obj
+    full_docs[fname] = Document(
+        page_content="\n".join(f"[{n}쪽]\n{text}" for n, text in enumerate(page_texts, 1)),
+        metadata={**base_meta, "page_spans": page_spans},
+    )
     pieces = splitter.split_documents([doc_obj])
     for local_idx, ch in enumerate(pieces):
         stem = fname.replace(".pdf", "")
         ch.metadata["chunk_id"] = f"{stem}_c{local_idx:02d}"
+        start = ch.metadata["start_index"]
+        end = start + len(ch.page_content)
+        pages = [n for a, b, n in page_spans if a &lt; end and b &gt; start]
+        ch.metadata.update(page_num=pages[0], page_end=pages[-1])
+        assert merged_pages[start:end] == ch.page_content
         raw_chunks.append(ch)
 
 client = OpenAI()
@@ -233,7 +247,7 @@ print("스키마 필드:", list(ChunkContextTag.model_fields))</code></pre>
       <p>원문을 참고해 청크의 문맥을 요약하는 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 원문을 참고해 청크의 문맥을 요약하는 함수를 정의 (셀 9)</span></div>
       <pre><code># 2) 청크 1개 → LLM이 전체 문서를 보고 '조항명 + 문맥 요약'을 돌려주는 함수 (정적 원문을 앞에 고정 = Prompt Caching 친화)
-def summarize_chunk_context(ch: Document) -&gt; tuple[ChunkContextTag, int, int]:
+def summarize_chunk_context(ch: Document) -&gt; tuple[ChunkContextTag, int, int, int]:
     m = ch.metadata
     <span class="code-hl" data-tip="같은 문서의 여러 청크를 연속 요약할 때 **변하지 않는 전체 원문(`document` 블록)을 맨 앞에 두고 매번 바뀌는 `chunk` 블록을 맨 뒤에 배치**해 긴 문서(1,024토큰 이상)에서 자동 프롬프트 캐시 재사용 기회를 만듭니다. 다만 두 번째 요청의 적중이 보장되지는 않으므로 실제 절감 여부는 `resp.usage.input_tokens_details.cached_tokens`가 0보다 큰지 반드시 확인해야 합니다.">prompt_input = (</span>
         f"&lt;document title='{m['doc_title']}' model='{m['product_model']}' version='{m['version']}' status='{m['status_label']}'&gt;\n"
@@ -248,34 +262,39 @@ def summarize_chunk_context(ch: Document) -&gt; tuple[ChunkContextTag, int, int]
         input=prompt_input,
         text_format=ChunkContextTag,
     )
-    return resp.output_parsed, resp.usage.input_tokens, resp.usage.output_tokens</code></pre>
+    details = getattr(resp.usage, "input_tokens_details", None)
+    cached_tokens = getattr(details, "cached_tokens", 0) or 0
+    return resp.output_parsed, resp.usage.input_tokens, resp.usage.output_tokens, cached_tokens</code></pre>
       <p>다음 셀에서 summarize_chunk_context를 호출해 요약과 입력·출력 토큰 수를 받습니다.</p>
       <p>모든 청크에 문맥을 붙이고 토큰 사용량을 집계합니다.</p>
       <div class="code-block-header"><span>Python · 모든 청크에 문맥을 붙이고 토큰 사용량을 집계 (셀 10)</span></div>
       <pre><code># 3) 모든 청크 앞에 '[문서 | 등급·판본 | 조항 | 문맥 요약]' 명찰을 붙입니다. DEMO_LIMIT개까지만 LLM을 부르고 나머지는 메타데이터 명찰만!
 DEMO_LIMIT = None  # 🎛️ 3으로 바꾸면 청크 3개만 LLM 요약 (빠른 실행 · 비용 절약)
 
-contextual_chunks, ctx_in_tokens, ctx_out_tokens = [], 0, 0
+contextual_chunks, ctx_in_tokens, ctx_out_tokens, ctx_cached_tokens = [], 0, 0, 0
 for i, ch in enumerate(raw_chunks):
     m = ch.metadata
     prefix = f"[문서: {m['doc_title']} | 등급·판본: {m['product_model']} {m['version']} ({m['status_label']})"
     if DEMO_LIMIT is None or i &lt; DEMO_LIMIT:
-        tag, t_in, t_out = summarize_chunk_context(ch)
+        tag, t_in, t_out, cached = summarize_chunk_context(ch)
         prefix += f" | 조항: {tag.clause_topic} | 문맥 요약: {tag.situational_context}"
         ctx_in_tokens += t_in
         ctx_out_tokens += t_out
+        ctx_cached_tokens += cached
     prefix += "]"
     <span class="code-hl" data-tip="딕셔너리 언패킹으로 기존 메타데이터 `m`을 훼손하지 않고 복제하면서 **원본 순수 텍스트(`raw_content`)도 별도로 백업**해 둡니다. UI 출처 미리보기에서 명찰을 뺀 깔끔한 원문만 보여 주고 싶을 때 유용합니다.">new_meta = {**m, "context_prefix": prefix, "raw_content": ch.page_content}</span>  # **dict 언패킹 (01-11b 브리지 ④)
     contextual_chunks.append(Document(page_content=f"{prefix}\n{ch.page_content}", metadata=new_meta))
 
 ctx_chunk_map = {c.metadata["chunk_id"]: c for c in contextual_chunks}
-print(f"문맥 부착 완료: {len(contextual_chunks)}개 청크 | 색인 1회 총 토큰: in={ctx_in_tokens:,}, out={ctx_out_tokens:,}")</code></pre>
+print(f"문맥 부착 완료: {len(contextual_chunks)}개 청크 | 색인 1회 총 토큰: in={ctx_in_tokens:,}, out={ctx_out_tokens:,} | cached_tokens={ctx_cached_tokens:,}")
+print("쪽 매핑 예:", [(c.metadata["page_num"], c.metadata["page_end"]) for c in raw_chunks[:3]])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 10 stdout)</span></div>
-        <pre class="nb-output-pre"><code>문맥 부착 완료: 24개 청크 | 색인 1회 총 토큰: in=32,107, out=2,074
+        <pre class="nb-output-pre"><code>문맥 부착 완료: 24개 청크 | 색인 1회 총 토큰: in=32,323, out=2,017 | cached_tokens=1,152
+쪽 매핑 예: [(1, 1), (1, 1), (1, 1)]
 </code></pre>
       </div>
-      <div class="output-note">결과는 문맥이 부착된 24개 청크입니다. 32,107과 2,074는 저장된 색인 실행의 입력·출력 토큰 합계입니다.</div>
+      <div class="output-note">24개 청크의 색인 입력·출력 토큰 합계와 실제 cached_tokens를 함께 확인하세요. 페이지 시작·끝 매핑도 출력합니다.</div>
       <p>수수료표 한 청크의 변환 전후 본문을 비교합니다.</p>
       <div class="code-block-header"><span>Python · 수수료표 한 청크의 변환 전후 본문을 비교 (셀 11)</span></div>
       <pre><code># 4) 같은 청크의 변환 전(Raw) vs 변환 후(Contextual)를 나란히 비교합니다.
@@ -388,7 +407,7 @@ for i, d in enumerate(ctx_top3, 1):
   #3       | freshmarket_p100_guide_v2_c05        | 다음 주문 결제 시 [보냉백 회수 신청]을 체크하고 잔여 보증금 0원 조건이 충족되면 배송 기사가 문 앞 보...
 </code></pre>
       </div>
-      <div class="output-note">1위 c07은 그대로이고 2·3위는 c06·c05로 달라졌습니다. 문맥 부착의 효과를 1위 변화로만 판단하지 마세요.</div>
+      <div class="output-note">문맥 부착 전후의 1~3위 청크 ID를 비교하세요. 질문별로 순위 변화가 다르므로 전체 평가셋으로 효과를 확인합니다.</div>
       <p>여덟 문항의 정답 문구를 실제 청크 ID와 연결합니다.</p>
       <div class="code-block-header"><span>Python · 여덟 문항의 정답 문구를 실제 청크 ID와 연결하기 (셀 16)</span></div>
       <pre><code># 1) 8문항 평가셋은 JSON에서 불러오고, 정답 문구(must_have)가 담긴 실제 Raw 청크 ID를 실행할 때 찾아 붙입니다.
@@ -415,7 +434,7 @@ modes = [
     ("1) Raw Vector 단독", lambda q: raw_vs.similarity_search(q, k=10)),
     ("2) Raw Hybrid (BM25+Vec RRF)", lambda q: rrf_fuse([raw_bm25.search(q, k=10), raw_vs.similarity_search(q, k=10)])),
     <span class="code-hl" data-tip="문맥 명찰이 부착된 `ctx_vs`를 단독 벡터 검색으로 조회해 **사전 메타데이터 필터를 미처 걸지 못한 모호한 사용자 질문에서도 `P100`·`B200`·수수료표 고아 청크가 스스로 소속 등급과 판본을 찾아가는 효과**를 검증합니다.">("3) Contextual Vector 단독", lambda q: ctx_vs.similarity_search(q, k=10)),</span>
-    <span class="code-hl" data-tip="문맥 보강된 `ctx_bm25`와 `ctx_vs`를 `RRF`로 융합한 **최종 Contextual Hybrid 파이프라인**으로, 전화번호(`1588-0100`) 같은 고유 코드와 등급·판본 구분(`P100` vs `B200`, `v1.0` vs `v2.0`)을 동시에 해결해 최고 `Recall@3`·`MRR@3`를 달성합니다!">("4) Contextual Hybrid (BM25+Vec RRF)", lambda q: rrf_fuse([ctx_bm25.search(q, k=10), ctx_vs.similarity_search(q, k=10)])),</span>
+    <span class="code-hl" data-tip="문맥 보강된 `ctx_bm25`와 `ctx_vs`를 `RRF`로 융합한 **최종 Contextual Hybrid 파이프라인**으로, 전화번호(`1588-0100`) 같은 고유 코드와 등급·판본 구분(`P100` vs `B200`, `v1.0` vs `v2.0`)을 함께 다루는 실험이며 질문별 순위와 지표를 실제로 비교해야 합니다.">("4) Contextual Hybrid (BM25+Vec RRF)", lambda q: rrf_fuse([ctx_bm25.search(q, k=10), ctx_vs.similarity_search(q, k=10)])),</span>
 ]
 
 summary = {}
@@ -433,11 +452,11 @@ for label, search_fn in modes:
 --------------------------------------------------------------------------------------------------
 1) Raw Vector 단독                     |    0.375 |   0.167 | [None, 5, 5, 8, 4, 2, 2, 3]
 2) Raw Hybrid (BM25+Vec RRF)         |    0.875 |   0.521 | [7, 2, 2, 3, 2, 1, 1, 3]
-3) Contextual Vector 단독              |    1.000 |   0.938 | [2, 1, 1, 1, 1, 1, 1, 1]
-4) Contextual Hybrid (BM25+Vec RRF)  |    1.000 |   1.000 | [1, 1, 1, 1, 1, 1, 1, 1]
+3) Contextual Vector 단독              |    1.000 |   0.875 | [2, 1, 1, 1, 2, 1, 1, 1]
+4) Contextual Hybrid (BM25+Vec RRF)  |    1.000 |   0.938 | [1, 1, 1, 1, 2, 1, 1, 1]
 </code></pre>
       </div>
-      <div class="output-note">Contextual Hybrid의 정답 순위는 여덟 개 모두 1입니다. Raw Hybrid에서는 C01이 7위여서 상위 세 후보 안에 들지 못했습니다.</div>
+      <div class="output-note">Contextual Hybrid에서도 C05는 2위입니다. 모든 문항이 1위가 되는 것은 아니며 Raw Hybrid와 질문별 첫 정답 순위를 비교하세요.</div>
       <p>문맥 부착 전후의 평균 성능을 검증합니다.</p>
       <div class="code-block-header"><span>Python · 문맥 부착 전후의 평균 성능을 검증 (셀 18)</span></div>
       <pre><code># 3) 문맥 명찰을 붙인 뒤 점수가 올라갔는지 확인합니다 (LLM 요약에 따라 숫자가 조금씩 달라질 수 있어 soft_check 사용).
@@ -448,10 +467,10 @@ passed = soft_check(ctx_h[0] &gt; raw_h[0] or ctx_h[1] &gt; raw_h[1], f"Hybrid: 
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 18 stdout)</span></div>
         <pre class="nb-output-pre"><code>✅ [통과] Contextual Vector: Vector: Recall@3 0.375 → 1.000
-✅ [통과] Contextual Hybrid: Hybrid: MRR@3 0.521 → 1.000
+✅ [통과] Contextual Hybrid: Hybrid: MRR@3 0.521 → 0.938
 </code></pre>
       </div>
-      <div class="output-note">Vector의 Recall@3은 0.375에서 1.000, Hybrid의 MRR@3은 0.521에서 1.000으로 바뀐 저장 사례입니다. <strong>🔍 출력 결과 읽기:</strong> Raw 청크에서는 본문에 등급·판본이 생략된 고아 조항에서 구약관과 개정약관·타 등급이 혼동되었지만, 문맥 명찰을 부착하자 <strong><code>Contextual Hybrid</code>에서 <code>Recall@3</code>와 <code>MRR@3</code>가 모두 크게 상승</strong>했습니다.</div>
+      <div class="output-note">저장 실행에서 Vector Recall@3은 0.375→1.000, Hybrid MRR@3은 0.521→0.938입니다. 문맥 부착은 이 평가셋에서 개선되었지만 다른 문항·요약 모델에서도 같은 효과를 보장하지 않습니다.</div>
 
       <h2>4. 8문항 정량 평가: Raw vs Contextual (<code>Recall@3</code> · <code>MRR@3</code>) 실측 비교</h2>
 
@@ -502,7 +521,7 @@ for idx, d in enumerate(c_docs, 1):
 [Contextual Hybrid Top-K]
   #1 | freshmarket_p100_guide_v2_c05 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
   #2 | freshmarket_p100_guide_v2_c02 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
-  #3 | freshmarket_p100_guide_v2_c04 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
+  #3 | freshmarket_p100_guide_v2_c00 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
 </code></pre>
       </div>
       <div class="output-note">세 후보가 모두 P100 v2.0이고 c05가 1위입니다. 앞의 원본 목록과 ID·판본을 각각 비교하세요.</div>
@@ -513,7 +532,8 @@ for idx, d in enumerate(c_docs, 1):
         </p>
       </div>
 
-      <footer class="lesson-footer" id="lesson-footer"></footer>
+      <div class="output-note">원문 전체에는 [N쪽] 마커를 붙이고, 원래 청크 분할은 유지하면서 문자 시작 위치와 페이지 구간을 대조해 page_num·page_end를 보존합니다. 여러 쪽에 걸친 청크는 시작·끝 쪽 모두 확인해야 합니다. cached_tokens는 실제 Responses API 사용량에서 수집하며 0이면 해당 실행에서 캐시 적중이 없었다는 뜻입니다.</div>
+    <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>
 

@@ -14,10 +14,11 @@ PICKUP_FEE_TABLE: dict[tuple[str, str], int] = {
     ("B200", "return_shipping"): 6000,
 }
 
-ECOBAG_NOTES: dict[tuple[str, str], str] = {
-    ("P100", "v2.4"): "에코백 v2.4 다회용 알루미늄 보냉백 호환 (다음 주문 시 문 앞 자동 무료 회수 지원)",
-    ("P100", "v1.0"): "구약관 일회용 종이 보냉박스 전용 (다회용 알루미늄 보냉백 자동 회수 미지원)",
-    ("B200", "v2.0"): "일반택배 스티로폼·종이 상자 전용 (문 앞 다회용 보냉백 대여·회수 미지원)",
+# (호환 여부, 안내 문구). 등록된 조합이라도 다회용 보냉백 대여·회수를 지원하지 않으면 compatible=False입니다.
+ECOBAG_NOTES: dict[tuple[str, str], tuple[bool, str]] = {
+    ("P100", "v2.4"): (True, "에코백 v2.4 다회용 알루미늄 보냉백 호환 (다음 주문 시 문 앞 자동 무료 회수 지원)"),
+    ("P100", "v1.0"): (False, "구약관 일회용 종이 보냉박스 전용 (다회용 알루미늄 보냉백 자동 회수 미지원)"),
+    ("B200", "v2.0"): (False, "일반택배 스티로폼·종이 상자 전용 (문 앞 다회용 보냉백 대여·회수 미지원)"),
 }
 
 
@@ -47,16 +48,17 @@ def check_ecobag_compatibility(product_model: str, bag_version: str) -> dict:
     """배송 등급(P100/B200)과 다회용 보냉백 규격 버전(v2.4/v2.0/v1.0)의 호환 및 자동 회수 지원 여부를 반환합니다."""
     model = product_model.upper().strip()
     ver = bag_version.lower().strip()
-    note = ECOBAG_NOTES.get((model, ver))
-    if note is None:
+    entry = ECOBAG_NOTES.get((model, ver))
+    if entry is None:
         return {
             "compatible": False,
             "product_model": model,
             "bag_version": ver,
             "detail": "등록되지 않은 보냉백 규격 버전입니다.",
         }
+    compatible, note = entry
     return {
-        "compatible": True,
+        "compatible": compatible,
         "product_model": model,
         "bag_version": ver,
         "detail": note,

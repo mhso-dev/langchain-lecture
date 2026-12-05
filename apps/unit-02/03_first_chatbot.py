@@ -4,7 +4,7 @@
 """
 
 import streamlit as st
-from openai import OpenAI
+from openai import OpenAI, OpenAIError
 
 from langchain_lecture import load_course_env
 
@@ -71,27 +71,41 @@ for msg in st.session_state["messages"]:
 
 # ④ 새 메시지가 '제출된 그 Rerun'에서만 API를 호출합니다 (다음 Rerun에서 chat_input은 None).
 if prompt := st.chat_input("메시지를 입력하세요..."):
-    st.session_state["messages"].append({"role": "user", "content": prompt})
+    user_msg = {"role": "user", "content": prompt}  # 아직 대화 기록에는 넣지 않습니다(호출 성공 후 한 쌍으로 저장).
     with st.chat_message("user"):
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        with st.spinner("답변을 만들고 있어요..."):
-            response = get_openai_client().responses.create(
-                model=model_name,
-                instructions=instructions,
-                input=build_api_input(st.session_state["messages"]),
-                temperature=temperature,
-                max_output_tokens=max_output_tokens,
-            )
+        try:
+            with st.spinner("답변을 만들고 있어요..."):
+                response = get_openai_client().responses.create(
+                    model=model_name,
+                    instructions=instructions,
+                    input=build_api_input(st.session_state["messages"] + [user_msg]),
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                )
+        except OpenAIError as error:
+            # 호출이 실패하면 user 턴을 저장하지 않으므로, 답이 없는 '고립 user 턴'이 기록에 남지 않습니다(08강과 같은 원칙).
+            st.error(f"API 호출에 실패해 이번 질문은 대화 기록에 저장하지 않았습니다. 다시 보내 주세요. ({type(error).__name__})")
+            st.stop()
         st.markdown(response.output_text)
 
-    # 최대 출력 토큰에서 답이 잘렸다면(status="incomplete") 경고 문구를 함께 저장합니다.
+    # 답이 중간에 끊겼다면(status="incomplete") 사유(incomplete_details.reason)에 맞는 경고 문구를 함께 저장합니다.
+    # 05강의 answer_grounded()는 미완료 답을 버렸지만, 이 챗봇은 잘린 답과 경고 배너를 함께 보여 줍니다(의도적인 UX 차이).
     warning = None
     if response.status == "incomplete":
-        warning = "⚠️ 최대 출력 토큰에 도달해 답이 잘렸습니다. 사이드바에서 한도를 늘려 보세요."
+        reason = getattr(response.incomplete_details, "reason", None)
+        if reason == "max_output_tokens":
+            warning = "⚠️ 최대 출력 토큰에 도달해 답이 잘렸습니다. 사이드바에서 한도를 늘려 보세요."
+        else:
+            warning = f"⚠️ 답변이 완결되지 않았습니다(사유: {reason}). 한도를 늘려도 해결되지 않을 수 있으니 질문·지시문을 점검하세요."
 
-    st.session_state["messages"].append({"role": "assistant", "content": response.output_text, "warning": warning})
+    # 호출이 성공한 뒤에야 user·assistant 두 턴을 한 쌍으로 저장합니다.
+    st.session_state["messages"].extend([
+        user_msg,
+        {"role": "assistant", "content": response.output_text, "warning": warning},
+    ])
     st.session_state["api_call_count"] += 1
     st.session_state["total_tokens"] += response.usage.total_tokens
     st.rerun()  # 사이드바 숫자를 최신 값으로 바로 갱신

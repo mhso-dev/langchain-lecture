@@ -14,6 +14,18 @@ import type {
   TimeBlockCreate,
   TimeBlockRead,
 } from '../types/api';
+import {
+  isBriefingSummaryPayload,
+  isBulkClearResponse,
+  isConfirmationRead,
+  isGoalDecomposeResponse,
+  isRecord,
+  isTaskRead,
+  isTimeBlockCheckResponse,
+  isTimeBlockRead,
+  listOf,
+  type Guard,
+} from './guards';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000';
 
@@ -34,9 +46,19 @@ export class ApiHttpError extends Error {
   }
 }
 
+/** 서버 응답 JSON이 `types/api.ts` 계약과 다를 때(필드 누락·타입 불일치) 던진다. */
+export class ApiContractError extends Error {
+  constructor(source: string) {
+    super(`서버 응답이 API 계약과 다릅니다 (${source}).`);
+    this.name = 'ApiContractError';
+  }
+}
+
+/** 응답 본문을 `unknown`으로 받고, 런타임 가드를 통과한 경우에만 계약 타입 T로 반환한다(`as T` 단언 없음). */
 async function requestJson<T>(
   userId: string,
   path: string,
+  guard: Guard<T>,
   init: RequestInit = {},
 ): Promise<T> {
   const headers = new Headers(init.headers);
@@ -53,8 +75,8 @@ async function requestJson<T>(
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
     try {
-      const errBody = (await response.json()) as { detail?: string };
-      if (errBody.detail) {
+      const errBody: unknown = await response.json();
+      if (isRecord(errBody) && typeof errBody.detail === 'string' && errBody.detail) {
         detail = errBody.detail;
       }
     } catch {
@@ -63,7 +85,11 @@ async function requestJson<T>(
     throw new ApiHttpError(response.status, detail);
   }
 
-  return (await response.json()) as T;
+  const body: unknown = await response.json();
+  if (!guard(body)) {
+    throw new ApiContractError(path);
+  }
+  return body;
 }
 
 export const daypilotClient = {
@@ -72,7 +98,7 @@ export const daypilotClient = {
     payload: GoalDecomposeRequest,
     signalOption?: SignalOption,
   ): Promise<GoalDecomposeResponse> {
-    return requestJson<GoalDecomposeResponse>(userId, '/api/goals/decompose', {
+    return requestJson(userId, '/api/goals/decompose', isGoalDecomposeResponse, {
       method: 'POST',
       body: JSON.stringify(payload),
       signal: resolveSignal(signalOption),
@@ -80,7 +106,7 @@ export const daypilotClient = {
   },
 
   listTasks(userId: string, signalOption?: SignalOption): Promise<TaskRead[]> {
-    return requestJson<TaskRead[]>(userId, '/api/tasks', {
+    return requestJson(userId, '/api/tasks', listOf(isTaskRead), {
       signal: resolveSignal(signalOption),
     });
   },
@@ -90,7 +116,7 @@ export const daypilotClient = {
     payload: TaskCreate,
     signalOption?: SignalOption,
   ): Promise<TaskRead> {
-    return requestJson<TaskRead>(userId, '/api/tasks', {
+    return requestJson(userId, '/api/tasks', isTaskRead, {
       method: 'POST',
       body: JSON.stringify(payload),
       signal: resolveSignal(signalOption),
@@ -103,7 +129,7 @@ export const daypilotClient = {
     payload: TaskStatusUpdate,
     signalOption?: SignalOption,
   ): Promise<TaskRead> {
-    return requestJson<TaskRead>(userId, `/api/tasks/${taskId}/status`, {
+    return requestJson(userId, `/api/tasks/${taskId}/status`, isTaskRead, {
       method: 'PATCH',
       body: JSON.stringify(payload),
       signal: resolveSignal(signalOption),
@@ -115,7 +141,7 @@ export const daypilotClient = {
     payload: BulkClearRequest,
     signalOption?: SignalOption,
   ): Promise<BulkClearResponse> {
-    return requestJson<BulkClearResponse>(userId, '/api/tasks/bulk-clear', {
+    return requestJson(userId, '/api/tasks/bulk-clear', isBulkClearResponse, {
       method: 'POST',
       body: JSON.stringify(payload),
       signal: resolveSignal(signalOption),
@@ -128,7 +154,7 @@ export const daypilotClient = {
     payload: ConfirmationResolveRequest,
     signalOption?: SignalOption,
   ): Promise<ConfirmationRead> {
-    return requestJson<ConfirmationRead>(userId, `/api/confirmations/${confirmationId}/resolve`, {
+    return requestJson(userId, `/api/confirmations/${confirmationId}/resolve`, isConfirmationRead, {
       method: 'POST',
       body: JSON.stringify(payload),
       signal: resolveSignal(signalOption),
@@ -136,7 +162,7 @@ export const daypilotClient = {
   },
 
   listTimeBlocks(userId: string, signalOption?: SignalOption): Promise<TimeBlockRead[]> {
-    return requestJson<TimeBlockRead[]>(userId, '/api/time-blocks', {
+    return requestJson(userId, '/api/time-blocks', listOf(isTimeBlockRead), {
       signal: resolveSignal(signalOption),
     });
   },
@@ -146,7 +172,7 @@ export const daypilotClient = {
     payload: TimeBlockCreate,
     signalOption?: SignalOption,
   ): Promise<TimeBlockCheckResponse> {
-    return requestJson<TimeBlockCheckResponse>(userId, '/api/time-blocks', {
+    return requestJson(userId, '/api/time-blocks', isTimeBlockCheckResponse, {
       method: 'POST',
       body: JSON.stringify(payload),
       signal: resolveSignal(signalOption),
@@ -208,11 +234,14 @@ export const daypilotClient = {
             }
           }
           if (!dataLine) continue;
-          const parsed = JSON.parse(dataLine) as Record<string, unknown>;
-          if (eventName === 'token' && typeof parsed.text === 'string') {
+          const parsed: unknown = JSON.parse(dataLine);
+          if (eventName === 'token' && isRecord(parsed) && typeof parsed.text === 'string') {
             handlers.onToken(parsed.text);
           } else if (eventName === 'summary') {
-            handlers.onSummary(parsed as unknown as BriefingSummaryPayload);
+            if (!isBriefingSummaryPayload(parsed)) {
+              throw new ApiContractError('SSE event: summary');
+            }
+            handlers.onSummary(parsed);
           } else if (eventName === 'done') {
             handlers.onDone();
           }

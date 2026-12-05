@@ -7,10 +7,10 @@ WORKDIR /app
 
 COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /uvx /bin/
 
-# 의존성 명세와 uv.lock 잠금 파일을 먼저 복사해 결정론적 설치와 Docker 레이어 캐시를 동시에 달성합니다.
+# 의존성 명세와 uv.lock을 먼저 복사하고 --locked로 둘의 정합성을 확인한 뒤 설치해, 재현 가능한 설치와 레이어 캐시를 함께 얻습니다.
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
-RUN uv sync --frozen --no-dev
+RUN uv sync --locked --no-dev
 ENV PATH="/app/.venv/bin:$PATH"
 
 # 애플리케이션 코드 복사 및 비루트(non-root) 실행 사용자 전환

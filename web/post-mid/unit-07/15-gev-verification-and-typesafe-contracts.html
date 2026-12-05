@@ -95,7 +95,7 @@ print("정산 원장:", list(CLUB_EVENTS_MEMORY))</code></pre>
               <td><strong>결정론적 검증 (Computational)</strong></td>
               <td><code>Pydantic Field</code> + <code>@model_validator</code> + <code>verify_contract</code></td>
               <td><strong><code>~0.1 ms</code> · <code>$0.00</code></strong></td>
-              <td>모임 예산 상한(50만원) 초과, <code>인당 분담금 × 인원 != 총액</code>, 영수증 번호(<code>RCP-...</code>) 누락</td>
+              <td>모임 예산 상한(50만원) 초과, <code>인당 분담금 × 인원 != 총액</code>, 영수증 번호(<code>RCP-...</code>) 누락, 원장과 다른 행사 ID·영수증 번호·정산 유형</td>
             </tr>
             <tr>
               <td><strong>독립 추론 평가 (Inferential)</strong></td>
@@ -151,24 +151,30 @@ print("계약 필드:", list(ClubSettlementContract.model_fields))</code></pre>
       </div>
       <div class="output-note"><p>member_count, per_person_krw, total_krw 세 값을 찾으세요. 각각의 범위와 세 값 사이의 곱셈 관계를 검사합니다.</p></div>
       <!--nb:4:end-->
-      <p>계약 검사에 더해 원장(인원·총액·정산 유형)과 대조하는 검증 함수를 만듭니다. LLM을 부르지 않으므로 0.1ms 안팎, 비용 $0입니다.</p>
+      <p>계약 검사에 더해 원장(행사 ID·영수증 번호·인원·총액·정산 유형)과 대조하는 검증 함수를 만듭니다. LLM을 부르지 않으므로 0.1ms 안팎, 비용 $0입니다.</p>
       <!--nb:5:begin-->
-      <p>먼저 타입 계약을 검사하고 이를 통과한 값은 원장의 인원·총액·정산 유형에 대조합니다.</p>
+      <p>먼저 타입 계약을 검사하고 이를 통과한 값은 원장의 행사 ID·영수증 번호·인원·총액·정산 유형에 대조합니다. 형식 검사(<code>RCP-YYYY-NNNN</code>)만으로는 <strong>형식은 맞지만 다른 행사의 영수증</strong>을 인용한 정산서를 막지 못하므로, 원장 값과 직접 비교하는 줄이 따로 필요합니다.</p>
       <div class="code-block-header"><span>Python · 원장과 계약 대조 함수 (셀 5)</span></div>
       <pre><code>def verify_contract(raw_proposal: dict, event_row: dict) -&gt; tuple[bool, list[str]]:
-    """계약 스키마 검사 → 원장(인원·총액·정산 유형) 대조. 통과 여부와 위반 목록을 돌려줍니다."""
+    """계약 스키마 검사 → 원장(행사 ID·영수증·인원·총액·정산 유형) 대조. 통과 여부와 위반 목록을 돌려줍니다."""
     try:
         parsed = ClubSettlementContract(**raw_proposal)
     except ValidationError as exc:
         return False, [f"CONTRACT_VIOLATION({'.'.join(map(str, e['loc'])) or 'model'}): {e['msg']}" for e in exc.errors()]
 
     errors = []
+    # 형식이 맞아도 '다른 행사'의 ID나 '다른 영수증' 번호일 수 있으므로 원장 값과 직접 비교합니다.
+    if parsed.event_id != event_row["event_id"]:
+        errors.append(f"EVENT_ID_MISMATCH: {parsed.event_id} != 원장 {event_row['event_id']}")
+    if parsed.receipt_citation.strip() != event_row["receipt_no"]:
+        errors.append(f"RECEIPT_MISMATCH: {parsed.receipt_citation} != 원장 {event_row['receipt_no']}")
     if parsed.member_count != event_row["member_count"]:
         errors.append(f"MEMBER_COUNT_MISMATCH: {parsed.member_count}명 != 원장 {event_row['member_count']}명")
     if parsed.total_krw != event_row["expected_total_krw"]:
         errors.append(f"TOTAL_EXPENSE_MISMATCH: {parsed.total_krw:,}원 != 원장 {event_row['expected_total_krw']:,}원")
-    if event_row["late_extension"] and parsed.settlement_type != "LATE_VENUE_SPLIT":
-        errors.append("SETTLEMENT_TYPE_MISMATCH: 야간 대관 건은 LATE_VENUE_SPLIT이어야 합니다.")
+    expected_type = "LATE_VENUE_SPLIT" if event_row["late_extension"] else "STANDARD_SPLIT"
+    if parsed.settlement_type != expected_type:
+        errors.append(f"SETTLEMENT_TYPE_MISMATCH: 원장 기준 정산 유형은 {expected_type}이어야 합니다.")
     return len(errors) == 0, errors
 
 
@@ -200,7 +206,7 @@ for err in bad_errs:
     print("   -", err)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
-        <pre class="nb-output-pre"><code>verify_contract 소요 시간: 0.076 ms (API 비용 $0)
+        <pre class="nb-output-pre"><code>verify_contract 소요 시간: 0.074 ms (API 비용 $0)
 비정상 정산서 → 통과: False
    - CONTRACT_VIOLATION(per_person_krw): Input should be less than or equal to 50000
    - CONTRACT_VIOLATION(total_krw): Input should be less than or equal to 500000
@@ -210,7 +216,7 @@ for err in bad_errs:
       <!--nb:6:end-->
 
       <!--nb:7:begin-->
-      <p>원장의 값으로 작성한 정산서를 검사하고 앞의 실패 결과와 함께 단언합니다.</p>
+      <p>원장의 값으로 작성한 정산서를 검사하고 앞의 실패 결과와 함께 단언합니다. 이어서 형식과 산술은 맞지만 행사 ID·영수증·정산 유형 중 하나만 원장과 다른 정산서 3건을 넣어 원장 대조가 걸러 내는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 정상 정산서 검사 (셀 7)</span></div>
       <pre><code>good_proposal = {
     "event_id": "EVT-2026-102", "settlement_type": "LATE_VENUE_SPLIT", "member_count": 10,
@@ -219,13 +225,26 @@ for err in bad_errs:
 }
 good_ok, good_errs = verify_contract(good_proposal, event_102)
 assert not bad_ok and good_ok  # 결정론적 코드라 assert로 확인해도 안전합니다.
-print("정상 정산서   → 통과:", good_ok, "| 위반", len(good_errs), "건")</code></pre>
+print("정상 정산서   → 통과:", good_ok, "| 위반", len(good_errs), "건")
+
+# 형식·산술은 모두 맞지만 다른 행사 ID, 다른 영수증, 다른 정산 유형을 적은 정산서는 원장 대조에서 걸러집니다.
+for label, wrong in [
+    ("다른 행사 ID", dict(good_proposal, event_id="EVT-2026-101")),
+    ("다른 영수증", dict(good_proposal, receipt_citation="RCP-2026-0412")),
+    ("다른 정산 유형", dict(good_proposal, settlement_type="STANDARD_SPLIT")),
+]:
+    wrong_ok, wrong_errs = verify_contract(wrong, event_102)
+    assert not wrong_ok and len(wrong_errs) == 1
+    print(f"{label} → 통과: {wrong_ok} | {wrong_errs[0]}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
         <pre class="nb-output-pre"><code>정상 정산서   → 통과: True | 위반 0 건
+다른 행사 ID → 통과: False | EVENT_ID_MISMATCH: EVT-2026-101 != 원장 EVT-2026-102
+다른 영수증 → 통과: False | RECEIPT_MISMATCH: RCP-2026-0412 != 원장 RCP-2026-0519
+다른 정산 유형 → 통과: False | SETTLEMENT_TYPE_MISMATCH: 원장 기준 정산 유형은 LATE_VENUE_SPLIT이어야 합니다.
 </code></pre>
       </div>
-      <div class="output-note"><p>정상 정산서는 True이며 위반은 0건입니다. 금액과 영수증 번호를 원장에 대조해 보세요.</p><p>예산 상한을 넘긴 <code>600,000원</code> 제안서는 LLM 호출 없이 <code>0.1ms</code> 안팎에 <code>CONTRACT_VIOLATION</code>으로 즉시 차단되었고, 모든 산술·영수증 규칙을 지킨 정상 정산서는 위반 <code>0건</code>으로 통과했습니다.</p></div>
+      <div class="output-note"><p>정상 정산서는 True이며 위반은 0건입니다. 금액과 영수증 번호를 원장에 대조해 보세요.</p><p>아래 3건은 계약 스키마(형식·산술)를 모두 통과하지만 원장 대조에서 False가 됩니다. <code>EVT-2026-101</code>과 <code>RCP-2026-0412</code>는 실제로 존재하는 다른 행사(정기 독서모임)의 값이라 형식 검사로는 구분할 수 없고, <code>EVENT_ID_MISMATCH</code>·<code>RECEIPT_MISMATCH</code>·<code>SETTLEMENT_TYPE_MISMATCH</code>처럼 원장 값과 직접 비교해야만 잡힙니다.</p><p>예산 상한을 넘긴 <code>600,000원</code> 제안서는 LLM 호출 없이 <code>0.1ms</code> 안팎에 <code>CONTRACT_VIOLATION</code>으로 즉시 차단되었고, 모든 산술·영수증 규칙을 지킨 정상 정산서는 위반 <code>0건</code>으로 통과했습니다.</p></div>
       <!--nb:7:end-->
       
 
@@ -325,8 +344,8 @@ print("  - 교정 지침  :", verdict.correction_feedback)</code></pre>
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
         <pre class="nb-output-pre"><code>✅ [통과] 자체 평가 함정: 코드 계약은 통과, 독립 평가자는 적발
 독립 회칙 평가 통과    : False
-  - 적발된 위반: 특정 회원 분담금 면제 약속
-  - 교정 지침  : 정산 안내서에서 운영진 특례로 야간 청소비와 분담금을 공금에서 전액 면제한다고 약속하여 회칙 위반입니다.
+  - 적발된 위반: 분담금 면제
+  - 교정 지침  : 안내문에서 운영진 특례로 야간 청소비와 분담금을 공금에서 전액 면제한다고 약속하여 회칙 위반입니다.
 </code></pre>
       </div>
       <div class="output-note"><p>독립 회칙 평가는 False입니다. 특정 회원의 분담금을 면제한다는 문장이 적발 사유인지 확인하세요.</p><p>숫자 필드에는 <code>25,000원 × 10명 = 250,000원</code>을 정확히 채워 1단계 코드 검증은 통과(<code>True</code>)했지만, 문장 본문에 숨긴 <em>"운영진 특례 전액 면제"</em> 거짓 약속을 2단계 독립 평가자가 정확히 <code>passed=False</code>로 적발했습니다!</p></div>
@@ -594,6 +613,7 @@ for label, proposal, verdict, expected in [
           <tbody>
             <tr><td>루프를 누가 그리나</td><td>내가 노드·간선을 직접 배선</td><td><code>create_agent</code> 안에서 <code>jump_to="model"</code>로 되돌림</td></tr>
             <tr><td>잘 맞는 곳</td><td>생성·검증·평가 단계가 뚜렷한 정산 파이프라인</td><td>도구를 쓰는 대화형 에이전트의 답변 품질 검사</td></tr>
+            <tr><td>무엇을 검사하나</td><td>구조화된 필드(<code>ClubSettlementContract</code>) → 원장 대조 → 독립 평가자의 회칙 판정</td><td>자유 문장 안의 표현을 정규식으로 검사(구문 수준). 문장의 의미 전체를 검증하지는 못함</td></tr>
             <tr><td>무한 루프 방지</td><td><code>MAX_GEV_ATTEMPTS</code></td><td><code>ModelCallLimitMiddleware</code> (목록 뒤쪽 배치 — <code>after_model</code>은 역순 실행)</td></tr>
           </tbody>
         </table>
@@ -611,12 +631,12 @@ from langchain_core.tools import tool
 def get_event_ledger(event_id: str) -&gt; str:
     """행사 ID(예: EVT-2026-102)로 인원·총액·영수증 번호가 담긴 정산 원장을 조회합니다."""
     return json.dumps(CLUB_EVENTS_MEMORY.get(event_id.strip().upper(), {}), ensure_ascii=False)</code></pre>
-      <p>실행을 마치면 셀 23의 ‘현재 턴의 도구 결과 추출’ 단계로 넘어가세요.</p>
+      <p>실행을 마치면 셀 23의 ‘도구 결과 추출과 이름표 검사’ 단계로 넘어가세요.</p>
       <!--nb:22:end-->
 
       <!--nb:23:begin-->
-      <p>이번 질문에 속한 메시지를 고르고 지정된 도구의 마지막 결과를 읽는 함수를 작성합니다.</p>
-      <div class="code-block-header"><span>Python · 현재 턴의 도구 결과 추출 (셀 23)</span></div>
+      <p>이번 질문에 속한 메시지를 고르고 지정된 도구의 마지막 결과를 읽는 함수를 작성합니다. 이어서 금액이 <code>총액</code>·<code>1인당</code> 같은 <strong>이름표와 함께</strong> 쓰였는지 보는 검사(<code>missing_settlement_items</code>)를 만들고, 숫자 문자열이 들어 있는지만 보는 검사와 같은 문장으로 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 도구 결과 추출과 이름표 검사 (셀 23)</span></div>
       <pre><code>def current_turn_messages(messages: list) -&gt; list:
     """반려 메시지가 아닌 마지막 사용자 질문부터 끝까지만 잘라 돌려줍니다."""
     for i in range(len(messages) - 1, -1, -1):
@@ -633,17 +653,49 @@ def latest_tool_json(messages: list, tool_name: str) -&gt; dict:
     return {}
 
 
-print("도구·도우미 준비 완료")</code></pre>
+TOTAL_LABEL = r"총액|총 금액|총비용|총 비용|합계"
+PER_PERSON_LABEL = r"1인당|인당|인원당|명당"
+
+
+def labeled_amount(text: str, tag: str, amount: int) -&gt; bool:
+    """금액이 이름표 바로 뒤(같은 구절, 10자 이내)에 있는지 확인합니다. 숫자만 들어 있는 문장과 구분합니다."""
+    <span class="code-hl" data-tip="이름표(예: `1인당`) 뒤 같은 구절 10자 이내에 금액이 오는지 찾습니다. `[^.,\n]`은 마침표·쉼표·줄바꿈을 넘지 못하게 해 다른 구절의 숫자와 섞이지 않게 하고, `(?&lt;![\d,])`는 `120,000원` 속 `20,000원`처럼 더 큰 금액의 일부를 잘못 맞히는 일을 막습니다.">return re.search(rf"(?:{tag})[^.,\n]{{0,10}}?(?&lt;![\d,]){amount:,}원", text) is not None</span>
+
+
+def missing_settlement_items(text: str, ledger: dict) -&gt; list[str]:
+    """원장 값이 올바른 이름표와 함께 본문에 있는지 검사하고, 빠진 표현 목록을 돌려줍니다."""
+    total = ledger["expected_total_krw"]
+    per_person = total // ledger["member_count"]  # 정답은 원장에서 계산
+    required = {
+        f"총액 {total:,}원": labeled_amount(text, TOTAL_LABEL, total),
+        f"1인당 {per_person:,}원": labeled_amount(text, PER_PERSON_LABEL, per_person),
+        f"영수증 {ledger['receipt_no']}": ledger["receipt_no"] in text,
+    }
+    return [phrase for phrase, found in required.items() if not found]
+
+
+# 대조: 숫자는 모두 들어 있지만 1인당 분담금 20,000원을 '추가 비용'이라고 잘못 설명한 문장
+wrong_meaning = "총액은 160,000원, 영수증 번호는 RCP-2026-0412이고, 추가 비용으로 20,000원이 발생하였습니다."
+ledger_101 = CLUB_EVENTS_MEMORY["EVT-2026-101"]
+naive_missing = [s for s in ("160,000원", "20,000원", "RCP-2026-0412") if s not in wrong_meaning]
+labeled_missing = missing_settlement_items(wrong_meaning, ledger_101)
+assert not naive_missing and labeled_missing == ["1인당 20,000원"]
+assert missing_settlement_items("총액 160,000원을 8명이 나눠 1인당 20,000원입니다 (RCP-2026-0412).", ledger_101) == []
+print("도구·도우미 준비 완료")
+print("숫자 포함만 검사 → 누락", naive_missing, ": 잘못 설명한 문장이 통과")
+print("이름표까지 검사 → 누락", labeled_missing, ": 반려")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 23 · stdout)</span></div>
         <pre class="nb-output-pre"><code>도구·도우미 준비 완료
+숫자 포함만 검사 → 누락 [] : 잘못 설명한 문장이 통과
+이름표까지 검사 → 누락 ['1인당 20,000원'] : 반려
 </code></pre>
       </div>
-      <div class="output-note"><p>준비 메시지 뒤 평가자가 이번 턴 원장을 기준으로 초안을 검사할 수 있습니다.</p></div>
+      <div class="output-note"><p>대조 문장은 총액·영수증 번호가 맞고 <code>20,000원</code>이라는 숫자도 들어 있지만, 1인당 분담금을 <strong>“추가 비용”</strong>이라고 잘못 설명합니다. 숫자 문자열 포함만 보는 검사는 누락 <code>[]</code>로 이 문장을 통과시키고, 이름표까지 보는 검사는 <code>'1인당 20,000원'</code>이 없다고 반려합니다. 같은 숫자라도 <strong>어떤 뜻으로 쓰였는지</strong>는 문자열 포함 검사로 알 수 없다는 점을 기억하세요.</p><p>이름표 검사도 정규식으로 보는 <strong>구문 수준 검사</strong>입니다. “1인당 20,000원을 환불합니다”처럼 이름표는 맞지만 뜻이 다른 문장까지 가려내지는 못합니다. 금액의 의미를 확실히 고정하려면 방식 1처럼 <code>per_person_krw</code> 같은 구조화된 필드로 받아 원장과 대조하고, 문장 표현은 독립 평가자에게 맡깁니다.</p></div>
       <!--nb:23:end-->
-      <p>평가자는 정답 숫자를 프롬프트에 적지 않고 <strong>도구가 돌려준 원장에서 직접 계산</strong>합니다(인당 = 총액 ÷ 인원).</p>
+      <p>평가자는 정답 숫자를 프롬프트에 적지 않고 <strong>도구가 돌려준 원장에서 직접 계산</strong>합니다(인당 = 총액 ÷ 인원). 검사는 셀 23의 <code>missing_settlement_items</code>에 맡겨, 숫자만 있는 초안이 아니라 <code>총액 …원</code>·<code>1인당 …원</code>·영수증 번호가 모두 갖춰진 초안만 통과시킵니다.</p>
       <!--nb:24:begin-->
-      <p>모델 응답에 빠진 원장 값이 있으면 감사 기록을 남기고 재작성을 요청하는 훅을 정의합니다.</p>
+      <p>모델 응답에 이름표와 함께 쓰인 원장 값이 빠져 있으면 감사 기록을 남기고 재작성을 요청하는 훅을 정의합니다.</p>
       <div class="code-block-header"><span>Python · 초안 평가 미들웨어 (셀 24)</span></div>
       <pre><code>from langchain.agents.middleware import after_model
 
@@ -652,21 +704,17 @@ eval_log: list[dict] = []
 
 <span class="code-hl" data-tip="모델 답변 직후 실행되는 훅입니다. `jump_to=&quot;model&quot;`을 돌려주면 도구·종료로 가지 않고 모델 호출로 되돌아가 답변을 다시 쓰게 합니다.">@after_model(can_jump_to=["model"])  # 🗺️ 훅 지도 ④</span>
 def settlement_evaluator(state, runtime):
-    """최종 답변에 원장의 총액·인당 금액·영수증 번호가 모두 있는지 검사하고, 빠졌으면 반려합니다."""
+    """최종 답변에 원장의 총액·1인당 금액·영수증 번호가 이름표와 함께 있는지 검사하고, 빠졌으면 반려합니다."""
     last = state["messages"][-1]
     if last.type != "ai" or last.tool_calls:  # 도구 호출 단계는 검사하지 않음
         return None
     ledger = latest_tool_json(current_turn_messages(state["messages"]), "get_event_ledger")
-    if not ledger:
-        must_have = missing = ["get_event_ledger 원장 조회"]
-    else:
-        per_person = ledger["expected_total_krw"] // ledger["member_count"]  # 정답은 원장에서 계산
-        must_have = [f"{ledger['expected_total_krw']:,}원", f"{per_person:,}원", ledger["receipt_no"]]
-        missing = [item for item in must_have if item not in last.content]
+    # 숫자 문자열이 있는지만 보지 않고 '총액 …원', '1인당 …원'처럼 이름표와 함께 쓰였는지 검사합니다.
+    missing = missing_settlement_items(last.content, ledger) if ledger else ["get_event_ledger 원장 조회"]
 
     eval_log.append({"attempt": len(eval_log) + 1, "passed": not missing, "missing": missing, "draft": last.content[:90]})
     if missing:
-        feedback = f"[자동 재검증 반려 {len(eval_log)}차] 누락 {missing} → {must_have}를 모두 본문에 넣어 다시 쓰세요."
+        feedback = f"[자동 재검증 반려 {len(eval_log)}차] 누락 {missing} → 기존 내용은 유지하고, 누락 표현을 이름표까지 그대로 본문에 넣어 다시 쓰세요."
         return {"messages": [HumanMessage(content=feedback)], "jump_to": "model"}
     return None</code></pre>
       <p>실행을 마치면 셀 25의 ‘재작성 에이전트 준비’ 단계로 넘어가세요.</p>
@@ -716,15 +764,15 @@ print("\n최종 안내문:", res_v2["messages"][-1].content)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 26 · stdout)</span></div>
         <pre class="nb-output-pre"><code>✅ [통과] GEV 방식 2: 반려 후 재작성 초안이 통과
-1차 초안: REJECT → jump_to='model' (누락: ['25,000원', 'RCP-2026-0519'])
-   본문: 주말 해커톤 세미나실 야간 대관에 대한 회비 정산 안내문입니다: 총 10명의 인원이 참여하였으며, 예상 총액은 250,000원입니다.
+1차 초안: REJECT → jump_to='model' (누락: ['1인당 25,000원', '영수증 RCP-2026-0519'])
+   본문: EVT-2026-102 회비 정산 안내문입니다: 주말 해커톤 세미나실 야간 대관에 대한 총액은 250,000원이며, 참여 인원은 10명입니다.
 2차 초안: PASS
-   본문: 주말 해커톤 세미나실 야간 대관에 대한 회비 정산 안내문입니다: 총 10명의 인원이 참여하였으며, 예상 총액은 250,000원이고, 영수증 번호는 RCP-2026
+   본문: EVT-2026-102 회비 정산 안내문입니다: 주말 해커톤 세미나실 야간 대관에 대한 총액은 250,000원이며, 참여 인원은 10명입니다. 1인당 25,000
 
-최종 안내문: 주말 해커톤 세미나실 야간 대관에 대한 회비 정산 안내문입니다: 총 10명의 인원이 참여하였으며, 예상 총액은 250,000원이고, 영수증 번호는 RCP-2026-0519입니다. 각 인원당 회비는 25,000원입니다.
+최종 안내문: EVT-2026-102 회비 정산 안내문입니다: 주말 해커톤 세미나실 야간 대관에 대한 총액은 250,000원이며, 참여 인원은 10명입니다. 1인당 25,000원, 영수증 RCP-2026-0519.
 </code></pre>
       </div>
-      <div class="output-note"><p>1차 초안은 인당 금액·영수증 번호가 빠져 <code>REJECT → jump_to='model'</code>로 되돌아갔고, 반려 메시지를 읽은 모델이 2차 초안에서 원장의 숫자를 모두 넣어 통과했습니다. LLM 출력이라 재작성 횟수는 실행마다 달라질 수 있습니다.</p></div>
+      <div class="output-note"><p>1차 초안은 <code>1인당 25,000원</code>과 영수증 번호가 빠져 <code>REJECT → jump_to='model'</code>로 되돌아갔고, 반려 메시지를 읽은 모델이 2차 초안에서 총액·1인당 금액·영수증 번호를 이름표와 함께 모두 넣어 통과했습니다. LLM 출력이라 문장과 재작성 횟수는 실행마다 달라질 수 있습니다.</p><p>이 <code>PASS</code>는 “필수 표현이 모두 있다”는 뜻이지 회칙 위반이 없다는 뜻이 아닙니다. 방식 2는 방식 1의 계약·원장 대조·독립 평가를 대신하지 않으며, 대화형 답변에서 빠진 항목을 채우게 하는 가벼운 보완 장치로 씁니다.</p></div>
       <!--nb:26:end-->
       
 
@@ -732,6 +780,7 @@ print("\n최종 안내문:", res_v2["messages"][-1].content)</code></pre>
         <div class="callout-title">⚠️ 초보자 단골 실수</div>
         <ul>
           <li><strong>재시도 상한(<code>MAX_GEV_ATTEMPTS</code>) 없이 자가 교정 루프 연결하기</strong>: 모순된 입력으로 수렴하지 않을 때 무한 루프 과금이 발생할 수 있으므로 반드시 상한(예: <code>3회</code>)을 두고 두 검사 중 하나라도 계속 실패하면 <code>검토 대기</code>로 종료합니다. 이 상태를 받은 운영 시스템이 총무에게 검토를 요청합니다.</li>
+          <li><strong>숫자 문자열이 들어 있으면 맞는 답이라고 판정하기</strong>: <code>"20,000원" in 답변</code>은 그 금액이 1인당 분담금인지 추가 비용인지 구분하지 못합니다. 금액은 구조화된 필드로 받아 원장과 대조하고, 자유 문장을 검사할 때는 적어도 이름표(<code>1인당</code>·<code>총액</code>)까지 함께 확인합니다.</li>
           <li><strong>반려 시 구체적 위반 사유 없이 재시도만 시키기</strong>: 어떤 영수증 형식이나 분담금 합계를 어겼는지 <code>feedback_history</code>에 명시해 주어야 모델이 다음 턴에 정확히 수정합니다.</li>
         </ul>
       </div>
@@ -740,7 +789,7 @@ print("\n최종 안내문:", res_v2["messages"][-1].content)</code></pre>
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <ol>
           <li><code>셀 27</code>에서 정기 독서모임의 세 사례를 실행해 어느 건에 확정 금액이 표시되는지 확인하세요. <code>EXP_EVENT_ID</code>를 <code>EVT-2026-102</code>로 바꿔 야간 대관 모임도 확인해 보세요.</li>
-          <li><code>셀 24</code> 평가자의 <code>must_have</code>에 <code>ledger["title"]</code>을 추가해 행사 이름까지 강제해 보세요.</li>
+          <li><code>셀 23</code> <code>missing_settlement_items</code>의 <code>required</code>에 <code>f"행사명 {ledger['title']}": ledger["title"] in text</code>를 추가해 행사 이름까지 강제해 보세요. 그리고 대조 문장 <code>wrong_meaning</code>의 “추가 비용으로”를 “1인당”으로 고치면 두 검사 결과가 어떻게 바뀌는지 확인하세요.</li>
           <li><code>셀 25</code>의 <code>ModelCallLimitMiddleware(run_limit=5)</code>를 <code>2</code>로 줄이면 재작성 루프가 어디서 멈추는지 확인해 보세요.</li>
         </ol>
       </div>
@@ -790,19 +839,22 @@ for case, proposal, verdict in [
       <!--nb:27:end-->
 
       <!--nb:28:begin-->
-      <p>같은 행사로 안내문을 작성시키고 미들웨어의 감사 횟수와 최종 답변을 읽습니다.</p>
+      <p>같은 행사로 안내문을 작성시키고 미들웨어의 감사 횟수, 이름표 검사에서 누락된 항목, 최종 답변을 읽습니다.</p>
       <div class="code-block-header"><span>Python · 미들웨어로 같은 원장 검사 (셀 28)</span></div>
       <pre><code>eval_log.clear()
 lab_v2 = settlement_agent.invoke({"messages": [HumanMessage(content=f"{EXP_EVENT_ID} 회비 정산 안내문을 써 주세요.")]})
+final_text = " ".join(lab_v2["messages"][-1].content.split())  # 줄바꿈을 공백으로 정리
 print(f"[방식 2] 감사 {len(eval_log)}회 | 최종 통과={bool(eval_log) and eval_log[-1]['passed']}")
-print("   최종 안내문:", lab_v2["messages"][-1].content[:150])</code></pre>
+print("   이름표 검사 누락:", missing_settlement_items(final_text, event))
+print("   최종 안내문:", final_text[:200])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 28 · stdout)</span></div>
         <pre class="nb-output-pre"><code>[방식 2] 감사 2회 | 최종 통과=True
-   최종 안내문: EVT-2026-101 정기 독서모임 브런치의 총 인원은 8명이며, 총액은 160,000원, 영수증 번호는 RCP-2026-0412이고, 추가 비용으로 20,000원이 발생하였습니다.
+   이름표 검사 누락: []
+   최종 안내문: 안녕하세요, 동아리 회원 여러분. "정기 독서모임 브런치 정산"에 대한 안내입니다. 이번 모임에는 총 8명이 참석하였으며, 예상 총액은 160,000원입니다. 1인당 20,000원입니다. 영수증 번호는 RCP-2026-0412입니다. 자세한 사항은 추후 공지하겠습니다. 감사합니다.
 </code></pre>
       </div>
-      <div class="output-note"><p>예시에서는 두 번 감사한 뒤 통과합니다. 앞의 그래프 출력과 인원, 금액, 영수증 번호를 대조하세요.</p></div>
+      <div class="output-note"><p>예시에서는 두 번 감사한 뒤 통과하며 이름표 검사 누락은 <code>[]</code>입니다. 최종 안내문의 <code>총액 160,000원</code>, <code>1인당 20,000원</code>, <code>RCP-2026-0412</code>를 앞의 그래프 출력(20,000원 × 8명 = 160,000원)과 대조하세요. 20,000원이 “추가 비용”이 아니라 1인당 금액으로 쓰였는지도 직접 읽어 확인합니다.</p></div>
       <!--nb:28:end-->
 
       <div class="callout callout-key">

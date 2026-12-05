@@ -10,10 +10,10 @@
 ## 2. 기능 요구사항 (EARS 5대 문법)
 
 - **[REQ-01 | Ubiquitous]** 시스템은 항상 모든 비즈니스 API 요청에서 `X-User-Id` 헤더로 테넌트를 식별하고, 모든 시각 데이터를 타임존 인지(`Asia/Seoul`, `+09:00` KST) ISO-8601 형식으로 검증·저장해야 한다.
-- **[REQ-02 | When]** WHEN 사용자가 `POST /api/goals/decompose`로 목표 제목(`goal_title`), 목표일(`target_date`), 일일 집중 시간(`daily_focus_hours`)을 제출하면, 시스템은 `Goal`을 저장하고 목표 마감일을 초과하지 않는 3~4개의 실행 가능한 하위 `Task`(`TODO` 상태)를 생성·반환해야 한다.
-- **[REQ-03 | When]** WHEN 사용자가 `POST /api/time-blocks`로 신규 `TimeBlock`을 등록하면, 시스템은 `end_at > start_at` 불변식을 검증한 뒤 동일 사용자의 기존 블록과 실제 시간이 겹치는(`cand_start < existing_end` 이고 `cand_end > existing_start`) `conflicts` 목록을 함께 반환해야 한다.
-- **[REQ-04 | While]** WHILE 사용자의 미완료(`TODO` 또는 `IN_PROGRESS`) `Task`가 **3건 이상** 존재하는 상태에서 `include_unfinished=true`로 `POST /api/tasks/bulk-clear`가 호출되는 동안, 시스템은 즉시 삭제를 보류하고 `PENDING` 상태의 `Confirmation` 레코드를 생성해 파괴적 일괄 정리 2단계 확인(Bulk Confirmation)을 요구해야 한다.
-- **[REQ-05 | If/Unwanted]** IF 인증 헤더가 없거나(`401`), 타 사용자의 `Task`/`Confirmation`에 접근하거나(`403`), 이미 확정 완료된 `Confirmation`에 중복·동시 요청이 유입되면(`409`), 시스템은 데이터 변조 없이 즉시 해당 HTTP 오류 코드를 반환해야 한다.
+- **[REQ-02 | When]** WHEN 사용자가 `POST /api/goals/decompose`로 목표(`goal_title`, `target_date`, `daily_focus_hours`)를 제출하면, 시스템은 `Goal`을 저장하고 목표 마감일을 초과하지 않는 **3~4개의 실행 가능한 하위 `Task`**(`SuggestedSubtask` -> `TaskRead`, `TODO` 상태, `200 OK`)를 생성·반환해야 한다.
+- **[REQ-03 | When]** WHEN 사용자가 `POST /api/time-blocks`로 신규 `TimeBlock`을 등록하면, 시스템은 `end_at > start_at` 불변식을 검증한 뒤 블록을 저장(`201 Created`)하고 동일 사용자의 기존 블록과 실제 시간이 겹치는(`cand_start < existing_end` 이고 `cand_end > existing_start`) `has_conflict: bool` 및 `conflicts: list[ConflictItem]` 경고 목록을 `TimeBlockCheckResponse`로 함께 반환해야 한다.
+- **[REQ-04 | While]** WHILE 사용자의 미완료(`TODO` 또는 `IN_PROGRESS`) `Task`가 **3건 이상** 존재하는 상태에서 `include_unfinished=true`로 `POST /api/tasks/bulk-clear`가 호출되는 동안, 시스템은 즉시 삭제를 보류(`deleted_count=0`)하고 `PENDING` 상태의 `Confirmation` 레코드를 생성해 파괴적 일괄 정리 2단계 확인(Bulk Confirmation)을 요구해야 한다.
+- **[REQ-05 | If/Unwanted]** IF 인증 헤더가 없거나(`401`), 타 사용자의 `Goal`/`Task`/`Confirmation`에 접근·참조하거나(`403`), 이미 확정 완료된 동일 `Confirmation`(`POST /api/confirmations/{id}/resolve`)에 중복·동시 요청이 유입되면(`409 Conflict`), 시스템은 데이터 변조 없이 즉시 해당 HTTP 오류 코드를 반환해야 한다.
 - **[REQ-06 | Where]** WHERE `DAYPILOT_AGENT_MODE=deterministic`(기본값)이 설정되면 외부 유료 API 호출 없이 결정론적 LangChain v1 `create_agent` 모델로 목표 분해와 SSE 브리핑(`event: token`, `event: summary`, `event: done`)을 수행하고, `DAYPILOT_AGENT_MODE=llm` 및 `OPENAI_API_KEY`가 설정되면 `ChatOpenAI(model="gpt-5-mini")`로 구동해야 한다.
 - **[REQ-07 | When]** WHEN 사용자가 `POST /api/agent/briefing/stream`을 요청하면, 시스템은 해당 사용자의 오늘 일정 블록·할일 현황·시간 충돌 건수를 집계하여 `text/event-stream` 형식의 실시간 브리핑 청크를 스트리밍해야 한다.
 

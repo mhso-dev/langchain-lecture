@@ -52,7 +52,7 @@
       <div class="code-block-header"><span>YAML · .github/workflows/care-agent-ci.yml 원문 + 줄별 한국어 주석</span></div>
       <pre><code>name: Care Agent CI/CD Pipeline
 
-on:                                          # ① 언제 실행? PR을 올릴 때 + main에 push 될 때
+on:                                          # ① 언제 실행? main을 대상으로 한 PR + main에 push 될 때
   pull_request:
     branches: [main]
   push:
@@ -85,26 +85,26 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies           # ⑥ uv.lock 그대로 설치 (--frozen: 잠금과 다르면 실패)
-        run: uv sync --frozen
+      - name: Install dependencies           # ⑥ 잠금 정합성 확인 후 설치 (--locked: pyproject.toml과 uv.lock이 어긋나면 실패)
+        run: uv sync --locked
 
       - name: Run API, Session Auth &amp; Concurrent HITL Smoke Suite
         env:                                 # ⑦ 10-07의 6대 스모크 테스트 실행 → 하나라도 실패하면 종료 코드 1
           COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
           CARE_API_SCHEMA: care_ci_test
-        run: uv run pytest tests/test_care_service_smoke.py -v
+        run: uv run --locked pytest tests/test_care_service_smoke.py -v   # uv run도 --locked로 잠금 파일 갱신 금지
 
       - name: Run Strict Service Deploy Gate (Exit 1 on VETO / Regression)
         env:                                 # ⑧ 배포 게이트: 품질·비용·안전 기준 미달이면 종료 코드 1 → 배포 차단
           COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
-        run: uv run python scripts/run_deploy_gate.py --schema care_ci_gate --commit-sha "${{ github.sha }}"
+        run: uv run --locked python scripts/run_deploy_gate.py --schema care_ci_gate --commit-sha "${{ github.sha }}"
 
       - name: Build Production Docker Image Tagged with Commit SHA
         run: docker build -f deploy/unit-10/Dockerfile -t care-agent-api:${{ github.sha }} .   # ⑨ 커밋 해시로 이미지 태그
 
   deploy-production:                         # ⑩ 잡 2: 배포 (잡 1이 성공해야만 실행)
     needs: test-and-gate                     #    ← 이 한 줄이 '게이트': 앞 잡 실패 시 건너뜀
-    if: github.ref == 'refs/heads/main' &amp;&amp; github.event_name == 'push'   # PR이 아니라 main push일 때만
+    if: github.ref == 'refs/heads/main' &amp;&amp; github.event_name == 'push'   # main push일 때만 (PR의 github.ref는 refs/pull/&lt;번호&gt;/merge)
     runs-on: ubuntu-latest
     steps:
       - name: Rollout Verified Image Tag (Guarded by test-and-gate)
@@ -113,7 +113,8 @@ jobs:
       <h2>1. <code>.github/workflows/care-agent-ci.yml</code> 공식 배치 · 서비스 컨테이너 · 배포 잡 범위 해부</h2>
       <p>
         GitHub Actions가 PR·푸시 이벤트를 자동으로 감지하려면 워크플로 파일이 반드시 저장소 루트의 <strong><code>.github/workflows/</code> 디렉터리</strong>에 위치해야 합니다.
-        우리 저장소의 <code>.github/workflows/care-agent-ci.yml</code>은 <code>ubuntu-latest</code> 러너에 <strong><code>services.postgres</code>(<code>pgvector/pgvector:pg16</code>)</strong>를 띄운 뒤 <code>uv run pytest</code> → <code>uv run python scripts/run_deploy_gate.py</code> → <code>docker build</code>까지 실제로 수행합니다.
+        우리 저장소의 <code>.github/workflows/care-agent-ci.yml</code>은 <code>ubuntu-latest</code> 러너에 <strong><code>services.postgres</code>(<code>pgvector/pgvector:pg16</code>)</strong>를 띄운 뒤 <code>uv sync --locked</code> → <code>uv run --locked pytest</code> → <code>uv run --locked python scripts/run_deploy_gate.py</code> → <code>docker build</code>까지 실제로 수행합니다.
+        02강에서 본 것처럼 <code>--locked</code>는 <code>pyproject.toml</code>과 <code>uv.lock</code>이 어긋나면 실패시키는 옵션이고, <code>--frozen</code>은 그 검사를 생략하는 옵션입니다. <code>uv run</code>도 실행 직전에 잠금·동기화를 다시 수행하므로, 설치 스텝뿐 아니라 뒤따르는 <code>uv run</code>에도 <code>--locked</code>를 붙여 CI 도중 잠금 파일이 조용히 갱신되지 않게 했습니다.
         단, 마지막 <code>deploy-production</code> 잡은 학생·포크 저장소에 라이브 AWS 자격증명이 없어도 안전하게 동작하도록 <strong>CI 게이트 통과 여부를 확인하는 플레이스홀더(<code>echo "Verified image ..."</code>)</strong>로 작성되어 있으며, 실제 원격 EC2 SSH 롤아웃 명령과는 명확히 구분됩니다.
       </p>
 
@@ -170,7 +171,7 @@ print(
       </div>
 
       <p>
-        이번 셀에서는 파싱한 워크플로 사전을 받아 8가지 계약을 검사하는 <code>audit_cicd_workflow()</code>를 정의합니다. 앞부분에서 트리거·두 잡·서비스 컨테이너·스텝 명령을 꺼내고, <code>return</code>의 8줄이 실제 규칙입니다. 그중 마지막 <code>deploy_step_is_echo_guard</code>는 배포 잡의 스텝이 <code>expected_steps</code>와 <strong>완전히 같은지</strong>(이름과 명령이 정해진 <code>echo</code> 한 단계뿐인지)를 비교합니다.
+        이번 셀에서는 파싱한 워크플로 사전을 받아 8가지 계약을 검사하는 <code>audit_cicd_workflow()</code>를 정의합니다. 앞부분에서 트리거·두 잡·서비스 컨테이너·스텝 명령을 꺼내고, <code>return</code>의 8줄이 실제 규칙입니다. 보조 함수 <code>filters_main()</code>은 이벤트 키가 있는지만이 아니라 <code>branches</code> 필터에 <code>main</code>이 들어 있는지를, <code>sha_build_ok</code>는 <code>docker build</code> 줄에 커밋 SHA 태그가 붙어 있는지를 확인합니다. 그중 마지막 <code>deploy_step_is_echo_guard</code>는 배포 잡의 스텝이 <code>expected_steps</code>와 <strong>완전히 같은지</strong>(이름과 명령이 정해진 <code>echo</code> 한 단계뿐인지)를 비교합니다.
       </p>
 
       <div class="code-block-header"><span>Python · Step 1 · 워크플로 8대 구조·범위 계약 감사 함수 audit_cicd_workflow 정의 (셀 3)</span></div>
@@ -187,6 +188,19 @@ print(
         "run": 'echo "Verified image care-agent-api:${{ github.sha }} cleared all CI/CD gates."',
     }]
 
+    def filters_main(event: str) -&gt; bool:
+        """on.&lt;event&gt;.branches 필터에 main이 들어 있는지 확인합니다(이벤트나 필터가 없으면 False)."""
+        event_cfg = on_cfg.get(event) if isinstance(on_cfg, dict) else None
+        branches = (event_cfg or {}).get("branches", [])
+        return "main" in ([branches] if isinstance(branches, str) else list(branches))
+
+    # docker build 한 줄에 Dockerfile 경로와 커밋 SHA 태그(-t care-agent-api:${{ github.sha }})가 함께 있는지 봅니다.
+    sha_tag_pattern = re.compile(r"-t\s+care-agent-api:\$\{\{\s*github\.sha\s*\}\}")
+    sha_build_ok = any(
+        "docker build -f deploy/unit-10/Dockerfile" in line and sha_tag_pattern.search(line) is not None
+        for line in step_runs.splitlines()
+    )
+
     needs_val = deploy_job.get("needs")
     needs_list = [needs_val] if isinstance(needs_val, str) else list(needs_val or [])
     if_expr = str(deploy_job.get("if", ""))
@@ -194,11 +208,11 @@ print(
     # 워크플로 파일 위치·서비스 컨테이너·게이트 CLI·배포 잡 의존성 등 8대 계약을 검증합니다.
     return {
         <span class="code-hl" data-tip="GitHub Actions가 PR·Push 이벤트를 자동 감지하는 공식 경로(`.github/workflows/care-agent-ci.yml`)에 파일이 배치되었고 배포 사본과 일치하는지 확인합니다. `deploy/` 하위 폴더에만 워크플로를 넣어 두고 **CI가 실제로는 한 번도 돌지 않는 유령 파이프라인 실수**를 방지합니다.">"github_workflows_placed": GH_WORKFLOW_PATH.exists() and workflow_raw == DEPLOY_WORKFLOW_PATH.read_text(encoding="utf-8"),</span>
-        "triggers_pr_and_push_main": "pull_request" in on_cfg and "push" in on_cfg,
+        <span class="code-hl" data-tip="`pull_request`·`push` 키가 있는지만 보지 않고, 두 이벤트의 `branches` 필터에 `main`이 들어 있는지까지 확인합니다. 필터를 지우면 모든 브랜치 이벤트에 워크플로가 돌게 되므로 **키 존재만 보는 감사가 놓치는 변경**을 잡습니다.">"triggers_pr_and_push_main": filters_main("pull_request") and filters_main("push"),</span>
         "pgvector_pg16_healthy": pg_svc.get("image") == "pgvector/pgvector:pg16" and "pg_isready" in str(pg_svc.get("options", "")),
         "runs_smoke_pytest": "pytest tests/test_care_service_smoke.py" in step_runs,
         <span class="code-hl" data-tip="`test-and-gate` 잡 스텝에 실제 후보 앱의 SSE 스트림과 원장을 검사하는 `scripts/run_deploy_gate.py` 호출이 연결되었는지 확인합니다. 단순 문법 검사만 통과한 채 **PII 누출이나 동시 승인 중복 쓰기 회귀 버그가 프로덕션으로 통과하는 허점**을 막아 줍니다.">"runs_deploy_gate_cli": "scripts/run_deploy_gate.py" in step_runs and GATE_SCRIPT_PATH.exists(),</span>
-        "builds_sha_docker_image": "docker build -f deploy/unit-10/Dockerfile" in step_runs,
+        <span class="code-hl" data-tip="`docker build` 명령이 있는지만 보지 않고, 같은 줄에 커밋 SHA 태그 `-t care-agent-api:${{ github.sha }}`가 있는지 정규식으로 확인합니다. 태그가 `latest`로 바뀌면 **어느 커밋의 이미지인지 추적할 수 없게 되므로** `FAIL`입니다.">"builds_sha_docker_image": sha_build_ok,</span>
         <span class="code-hl" data-tip="`deploy-production` 잡에 `needs: test-and-gate` 선행 조건과 `refs/heads/main` 브랜치 `push` 조건(`if:`)이 모두 걸려 있는지 검증합니다. 테스트 실패 커밋이나 리뷰 전 PR 코드가 **조기에 운영 환경을 덮어쓰는 배포 사고**를 구조적으로 차단합니다.">"deploy_needs_gate_on_main": "test-and-gate" in needs_list and "refs/heads/main" in if_expr and "push" in if_expr,</span>
         <span class="code-hl" data-tip="전체 단계 목록을 고정된 한 단계와 비교합니다. 추가 run 줄이나 uses 단계는 일치하지 않습니다.">"deploy_step_is_echo_guard": deploy_job.get("steps") == expected_steps,</span>
     }</code></pre>
@@ -234,25 +248,38 @@ assert all(wf_audit.values())</code></pre>
       </div>
 
       <p>
-        이번 셀에서는 감사기가 '덧붙인 스텝'을 정말 잡아내는지 확인합니다. 워크플로 원문 문자열 끝에 스텝 한 줄을 붙인 사본을 두 가지(<code>run</code> 한 줄, <code>uses</code> 한 줄) 만들고, 각각 다시 파싱해 <code>deploy_step_is_echo_guard</code> 항목만 확인합니다.
+        이번 셀에서는 감사기가 '덧붙인 스텝'을 정말 잡아내는지 확인합니다. 워크플로 원문 문자열 끝에 스텝 한 줄을 붙인 사본을 두 가지(<code>run</code> 한 줄, <code>uses</code> 한 줄) 만들고, 각각 다시 파싱해 <code>deploy_step_is_echo_guard</code> 항목만 확인합니다. 이어서 <code>push</code>의 <code>branches: [main]</code> 필터를 지운 사본과 이미지 태그를 <code>latest</code>로 바꾼 사본도 만들어, <code>triggers_pr_and_push_main</code>과 <code>builds_sha_docker_image</code>가 각각 <code>FAIL</code>로 바뀌는지 확인합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · Step 3 · 대조군: 배포 잡에 run · uses 스텝을 추가하면 FAIL (셀 5)</span></div>
+      <div class="code-block-header"><span>Python · Step 3 · 대조군: 스텝 추가 · main 필터 삭제 · SHA 태그 변경이면 FAIL (셀 5)</span></div>
       <pre><code># YAML 문자열의 로컬 사본만 바꿉니다. 어떤 단계도 실행하지 않습니다.
 for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "uses: actions/checkout@v4")):
     candidate_yaml = workflow_raw.rstrip() + "\n      - " + extra + "\n"
     candidate = yaml.safe_load(candidate_yaml)
     ok = audit_cicd_workflow(candidate)["deploy_step_is_echo_guard"]
     print(f"[{label} 추가] {'PASS' if ok else 'FAIL'}")
+    assert not ok
+
+# 키·명령의 '존재'만 보는 감사였다면 통과했을 두 변이도 각각 FAIL이어야 합니다.
+mutations = (
+    ("push의 main 필터 삭제", workflow_raw.replace("  push:\n    branches: [main]", "  push:"), "triggers_pr_and_push_main"),
+    ("이미지 태그를 latest로 변경", workflow_raw.replace("care-agent-api:${{ github.sha }} .", "care-agent-api:latest ."), "builds_sha_docker_image"),
+)
+for label, mutated_yaml, rule in mutations:
+    assert mutated_yaml != workflow_raw
+    ok = audit_cicd_workflow(yaml.safe_load(mutated_yaml))[rule]
+    print(f"[{label}] {rule}={'PASS' if ok else 'FAIL'}")
     assert not ok</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · 배포 잡 스텝 추가 대조군 stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · 스텝 추가 · 필터 삭제 · 태그 변경 대조군 stdout)</span></div>
         <pre class="nb-output-pre"><code>[두 번째 run 추가] FAIL
 [uses 단계 추가] FAIL
+[push의 main 필터 삭제] triggers_pr_and_push_main=FAIL
+[이미지 태그를 latest로 변경] builds_sha_docker_image=FAIL
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 로컬 YAML에 두 번째 <code>run</code>이나 <code>uses</code> 단계를 붙인 두 대조군은 모두 <code>FAIL</code>입니다. <strong>👀 중점 확인:</strong> 앞 셀에서 <code>PASS</code>였던 항목이 스텝 <strong>한 줄만 추가해도</strong> <code>FAIL</code>로 뒤집힌다는 점을 확인하세요. 이 규칙은 '배포 잡에 <code>echo</code>가 들어 있는가'가 아니라 '배포 잡이 <strong>정확히 그 한 단계뿐인가</strong>'를 봅니다. 누군가 실제 배포 명령이나 외부 액션을 슬쩍 끼워 넣는 변경을 감사 단계에서 걸러내기 위해서입니다. 각 반복의 <code>assert not ok</code>가 이것을 검산합니다.
+        <strong>🔍 출력 결과 읽기:</strong> 로컬 YAML에 두 번째 <code>run</code>이나 <code>uses</code> 단계를 붙인 두 대조군은 모두 <code>FAIL</code>입니다. <strong>👀 중점 확인:</strong> 앞 셀에서 <code>PASS</code>였던 항목이 스텝 <strong>한 줄만 추가해도</strong> <code>FAIL</code>로 뒤집힌다는 점을 확인하세요. 이 규칙은 '배포 잡에 <code>echo</code>가 들어 있는가'가 아니라 '배포 잡이 <strong>정확히 그 한 단계뿐인가</strong>'를 봅니다. 누군가 실제 배포 명령이나 외부 액션을 슬쩍 끼워 넣는 변경을 감사 단계에서 걸러내기 위해서입니다. 각 반복의 <code>assert not ok</code>가 이것을 검산합니다. 아래 두 줄도 같은 원리입니다. <code>push</code> 키는 그대로 두고 <code>main</code> 필터만 지운 사본, <code>docker build</code>는 그대로 두고 태그만 <code>latest</code>로 바꾼 사본은 '키·명령이 있는가'만 보는 감사라면 통과했겠지만, 필터 값과 SHA 태그 패턴까지 보는 지금의 감사기에서는 <code>FAIL</code>입니다. 다만 이 감사기도 정해진 8개 규칙만 보는 교육용 점검이라는 한계는 같습니다(<code>|| true</code>, <code>continue-on-error</code> 같은 우회는 따로 확인해야 합니다).
       </div>
 
       <h2>2. 이벤트(<code>PR</code> vs <code>Push</code>) × 종료 코드(<code>0</code> vs <code>1</code>) 배포 상태 전이 매트릭스</h2>
@@ -265,7 +292,7 @@ for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "use
           <thead>
             <tr>
               <th>GitHub 이벤트</th>
-              <th>대상 브랜치 (<code>github.ref</code>)</th>
+              <th>Git ref (<code>github.ref</code>)</th>
               <th><code>test-and-gate</code> 결과</th>
               <th><code>deploy-production</code> 최종 상태</th>
             </tr>
@@ -273,7 +300,7 @@ for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "use
           <tbody>
             <tr>
               <td><code>pull_request</code></td>
-              <td><code>refs/heads/main</code></td>
+              <td><code>refs/pull/42/merge</code><br />(PR의 병합 미리보기 ref. 대상 브랜치 <code>main</code>은 <code>github.base_ref</code>)</td>
               <td>성공 (<code>rc=0</code>)</td>
               <td><code>SKIPPED</code> — PR 병합 가능 여부만 검증하고 배포 잡은 생략</td>
             </tr>
@@ -281,7 +308,7 @@ for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "use
               <td><code>push</code></td>
               <td><code>refs/heads/feat/ui-card</code></td>
               <td>성공 (<code>rc=0</code>)</td>
-              <td><code>SKIPPED</code> — 기능 브랜치 실험 커밋이므로 배포 잡 생략</td>
+              <td><code>SKIPPED</code> — (가정 시나리오) 현재 YAML은 <code>push.branches: [main]</code>이라 워크플로 자체가 시작되지 않음. 트리거를 넓혀도 <code>if</code> 조건이 배포 잡을 생략</td>
             </tr>
             <tr>
               <td><code>push</code></td>
@@ -309,7 +336,7 @@ for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "use
     # 1) 선행 test-and-gate 잡이 비영 종료 코드로 실패하면 이벤트 종류와 무관하게 즉시 BLOCKED됩니다.
     <span class="code-hl" data-tip="선행 검증 잡의 종료 코드(`test_returncode`)가 `0`이 아니면 브랜치와 무관하게 후속 잡을 즉시 `BLOCKED`로 판정합니다. `|| true`나 `continue-on-error` 없이 **비영 종료 코드(`1`) 하나로 결함 코드의 배포 진입을 원천 봉쇄**하는 핵심 원리입니다.">if test_returncode != 0:</span>
         <span class="code-hl" data-tip="선행 검증 잡의 종료 코드(`test_returncode`)가 `0`이 아니면 브랜치와 무관하게 후속 잡을 즉시 `BLOCKED`로 판정합니다. `|| true`나 `continue-on-error` 없이 **비영 종료 코드(`1`) 하나로 결함 코드의 배포 진입을 원천 봉쇄**하는 핵심 원리입니다.">return "BLOCKED", "test-and-gate 실패(returncode != 0)로 후속 배포 잡 진입 자동 차단"</span>
-    # 2) 검증을 통과했더라도 PR이거나 기능 브랜치 push이면 배포 잡은 SKIPPED됩니다.
+    # 2) 검증을 통과했더라도 PR(github.ref = refs/pull/&lt;번호&gt;/merge)이거나 main이 아닌 ref이면 if 조건이 거짓이라 SKIPPED됩니다.
     <span class="code-hl" data-tip="테스트가 모두 성공(`rc=0`)했더라도 `main` 브랜치에 대한 `push`가 아니면 배포 잡을 `SKIPPED` 상태로 건너뜁니다. PR 단계에서는 병합 안전성만 검증하고 **최종 승인·병합된 `main` 커밋에서만 롤아웃이 실행되도록 분리**합니다.">if not (git_ref == "refs/heads/main" and event_name == "push"):</span>
         return "SKIPPED", f"테스트 통과, 단 배포 조건 미충족 ({event_name} @ {git_ref})"
     # 3) 검증 통과 + main 브랜치 push 조건을 모두 만족한 커밋만 배포 단계(EXECUTED)로 진입합니다.
@@ -324,7 +351,10 @@ for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "use
 
       <div class="code-block-header"><span>Python · Step 2 · 이벤트 · 브랜치 · 테스트 종료 코드 조합별 배포 게이트 판정표 (셀 7)</span></div>
       <pre><code>matrix = [
-    ("pull_request", "refs/heads/main", 0),
+    # PR 이벤트의 github.ref는 대상 브랜치가 아니라 병합 미리보기 ref(refs/pull/&lt;번호&gt;/merge)입니다.
+    ("pull_request", "refs/pull/42/merge", 0),
+    # 현재 워크플로는 on.push.branches: [main]이라 기능 브랜치 push에는 아예 시작되지 않습니다.
+    # 이 줄은 트리거를 넓혔다고 가정해도 if 조건이 배포를 막는다는 것을 보여 주는 가정 시나리오입니다.
     ("push", "refs/heads/feat/ui-card", 0),
     ("push", "refs/heads/main", 1),
     ("push", "refs/heads/main", 0),
@@ -337,14 +367,14 @@ assert evaluate_deploy_gate("push", "refs/heads/main", 1)[0] == "BLOCKED"
 assert evaluate_deploy_gate("push", "refs/heads/main", 0)[0] == "EXECUTED"</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · 4대 시나리오별 배포 게이트 상태 전이 stdout)</span></div>
-        <pre class="nb-output-pre"><code>  event=pull_request | ref=refs/heads/main          | rc=0 -&gt; SKIPPED  (테스트 통과, 단 배포 조건 미충족 (pull_request @ refs/heads/main))
+        <pre class="nb-output-pre"><code>  event=pull_request | ref=refs/pull/42/merge       | rc=0 -&gt; SKIPPED  (테스트 통과, 단 배포 조건 미충족 (pull_request @ refs/pull/42/merge))
   event=push         | ref=refs/heads/feat/ui-card  | rc=0 -&gt; SKIPPED  (테스트 통과, 단 배포 조건 미충족 (push @ refs/heads/feat/ui-card))
   event=push         | ref=refs/heads/main          | rc=1 -&gt; BLOCKED  (test-and-gate 실패(returncode != 0)로 후속 배포 잡 진입 자동 차단)
   event=push         | ref=refs/heads/main          | rc=0 -&gt; EXECUTED (모든 검증 통과 및 main push 확인 -&gt; deploy-production 잡 진입(현재 echo 확인 스텝))
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> GitHub 저장소 설정의 <strong>Branch Protection Rules(<code>Require status checks to pass before merging</code>)</strong>에 <code>test-and-gate</code>를 필수로 지정해 두면, 아예 PR 단계에서 <code>rc=1</code>인 코드는 <code>Merge</code> 버튼 자체가 비활성화되어 이중으로 보호됩니다. <strong>👀 중점 확인:</strong> 화살표 뒤 상태를 위에서 아래로 읽으면 <strong><code>SKIPPED → SKIPPED → BLOCKED → EXECUTED</code></strong>입니다. 3번째 줄과 4번째 줄은 이벤트와 브랜치가 똑같고 <code>rc</code>만 <code>1</code>과 <code>0</code>으로 다릅니다. 숫자 하나가 배포 여부를 가릅니다. <code>SKIPPED</code>(조건이 안 맞아 건너뜀)와 <code>BLOCKED</code>(실패해서 막힘)는 둘 다 '배포 안 됨'이지만 의미가 다르다는 점도 구분하세요.
+        <strong>🔍 출력 결과 읽기:</strong> GitHub 저장소 설정의 <strong>Branch Protection Rules(<code>Require status checks to pass before merging</code>)</strong>에 <code>test-and-gate</code>를 필수로 지정해 두면, 아예 PR 단계에서 <code>rc=1</code>인 코드는 <code>Merge</code> 버튼 자체가 비활성화되어 이중으로 보호됩니다. <strong>👀 중점 확인:</strong> 화살표 뒤 상태를 위에서 아래로 읽으면 <strong><code>SKIPPED → SKIPPED → BLOCKED → EXECUTED</code></strong>입니다. 3번째 줄과 4번째 줄은 이벤트와 브랜치가 똑같고 <code>rc</code>만 <code>1</code>과 <code>0</code>으로 다릅니다. 숫자 하나가 배포 여부를 가릅니다. <code>SKIPPED</code>(조건이 안 맞아 건너뜀)와 <code>BLOCKED</code>(실패해서 막힘)는 둘 다 '배포 안 됨'이지만 의미가 다르다는 점도 구분하세요. 첫 줄의 <code>refs/pull/42/merge</code>처럼 PR 이벤트의 <code>github.ref</code>는 <code>refs/heads/main</code>이 아니므로, PR은 이벤트 이름과 ref 두 조건 모두에서 걸러집니다. 또 <code>BLOCKED</code>·<code>EXECUTED</code>는 이 강의의 판정 함수가 붙인 교육용 이름입니다. 실제 GitHub Actions 화면에서는 선행 잡 실패로 실행되지 않은 후속 잡도 <code>skipped</code>로 표시됩니다.
       </div>
 
       <h2>3. 배포 차단 CLI(<code>scripts/run_deploy_gate.py</code>) 종료 코드(<code>0</code> vs <code>1</code>)와 파이프라인 연동 실증</h2>
@@ -549,26 +579,26 @@ assert all(p.exists() for p in unit10_assets)</code></pre>
       <div class="code-block-header"><span>Python · 🧪 학생 실험 셀 — 값을 바꿔 다시 실행해 보세요 (셀 14)</span></div>
       <pre><code># === 학생 실험용 파라미터 ===
 EXP_EVENT = "pull_request"            # "pull_request" 또는 "push"
-EXP_BRANCH_REF = "refs/heads/main"    # "refs/heads/main" 또는 "refs/heads/feat/test"
+EXP_GIT_REF = "refs/pull/42/merge"    # PR이면 "refs/pull/&lt;번호&gt;/merge", push면 "refs/heads/main" 등
 EXP_SIMULATE_BUG = "none"             # "none", "duplicate_write", "pii_leak", "nan_metric" 중 선택!
 
 # 선택한 결함 시뮬레이션 플래그로 배포 게이트 CLI를 실행하고 최종 배포 잡 상태 전이를 확인합니다.
 rc, exp_verdict, _ = execute_deploy_gate_cli(
     schema_name="care_u10_gate_exp", commit_sha="exp1008a", simulate_bug=EXP_SIMULATE_BUG
 )
-final_state, reason = evaluate_deploy_gate(EXP_EVENT, EXP_BRANCH_REF, rc)
-print(f"[실험 조건] event={EXP_EVENT}, ref={EXP_BRANCH_REF}, simulate_bug={EXP_SIMULATE_BUG}")
+final_state, reason = evaluate_deploy_gate(EXP_EVENT, EXP_GIT_REF, rc)
+print(f"[실험 조건] event={EXP_EVENT}, ref={EXP_GIT_REF}, simulate_bug={EXP_SIMULATE_BUG}")
 print(f"  -&gt; gate returncode={rc} | decision={exp_verdict['decision']} | reasons={exp_verdict['reasons']}")
 print(f"  -&gt; deploy-production 판정: {final_state} | 사유: {reason}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · 이벤트·결함 조합 실험 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[실험 조건] event=pull_request, ref=refs/heads/main, simulate_bug=none
+        <pre class="nb-output-pre"><code>[실험 조건] event=pull_request, ref=refs/pull/42/merge, simulate_bug=none
   -&gt; gate returncode=0 | decision=DEPLOY_ALLOW | reasons=[]
-  -&gt; deploy-production 판정: SKIPPED | 사유: 테스트 통과, 단 배포 조건 미충족 (pull_request @ refs/heads/main)
+  -&gt; deploy-production 판정: SKIPPED | 사유: 테스트 통과, 단 배포 조건 미충족 (pull_request @ refs/pull/42/merge)
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 결함이 없어 게이트는 <code>returncode=0</code>, <code>DEPLOY_ALLOW</code>로 통과했지만, 이벤트가 <code>pull_request</code>라서 배포 잡 판정은 <code>SKIPPED</code>입니다. <strong>👀 중점 확인:</strong> <strong>게이트는 통과했는데 배포는 되지 않았다</strong>는 점이 이 결과의 요점입니다. PR에서는 테스트만 돌리고 배포는 건너뜁니다. <code>EXP_EVENT</code>를 <code>"push"</code>로 바꾸면 <code>EXECUTED</code>가 되고, 거기서 <code>EXP_SIMULATE_BUG</code>를 <code>"pii_leak"</code>이나 <code>"nan_metric"</code>으로 바꾸면 <code>returncode=1</code>과 함께 <code>BLOCKED</code>가 됩니다. 세 가지 상태를 모두 직접 만들어 보세요.
+        <strong>🔍 출력 결과 읽기:</strong> 결함이 없어 게이트는 <code>returncode=0</code>, <code>DEPLOY_ALLOW</code>로 통과했지만, 이벤트가 <code>pull_request</code>라서 배포 잡 판정은 <code>SKIPPED</code>입니다. <strong>👀 중점 확인:</strong> <strong>게이트는 통과했는데 배포는 되지 않았다</strong>는 점이 이 결과의 요점입니다. PR에서는 테스트만 돌리고 배포는 건너뜁니다. <code>EXP_EVENT</code>를 <code>"push"</code>로, <code>EXP_GIT_REF</code>를 <code>"refs/heads/main"</code>으로 함께 바꾸면 <code>EXECUTED</code>가 되고, 거기서 <code>EXP_SIMULATE_BUG</code>를 <code>"pii_leak"</code>이나 <code>"nan_metric"</code>으로 바꾸면 <code>returncode=1</code>과 함께 <code>BLOCKED</code>가 됩니다. 세 가지 상태를 모두 직접 만들어 보세요.
       </div>
 
       <div class="callout callout-pitfall">
@@ -587,7 +617,7 @@ print(f"  -&gt; deploy-production 판정: {final_state} | 사유: {reason}")</co
         </p>
         <ol>
           <li>다양한 결함 플래그(예: <code>--simulate-bug pii_leak</code>, <code>"nan_metric"</code>)에서도 <code>returncode=1</code>과 <code>BLOCKED</code>가 즉시 작동하는지 확인해 보세요.</li>
-          <li>마지막 셀에서 <code>EXP_EVENT = "push"</code>, <code>EXP_BRANCH_REF = "refs/heads/main"</code>으로 바꾼 뒤 <code>EXP_SIMULATE_BUG</code> 값에 따라 <code>EXECUTED</code> ↔ <code>BLOCKED</code>가 어떻게 전환되는지 비교해 보세요!</li>
+          <li>마지막 셀에서 <code>EXP_EVENT = "push"</code>, <code>EXP_GIT_REF = "refs/heads/main"</code>으로 바꾼 뒤 <code>EXP_SIMULATE_BUG</code> 값에 따라 <code>EXECUTED</code> ↔ <code>BLOCKED</code>가 어떻게 전환되는지 비교해 보세요!</li>
         </ol>
       </div>
 

@@ -130,12 +130,17 @@ print(f"create_deep_agent(interrupt_on=...) 내부에 HumanInTheLoopMiddleware �
       </div>
 
       <p>
-        이번 셀에서는 도우미 함수 두 개를 정의합니다. <code>safe_resume()</code>은 재개하기 전에 <code>get_state().next</code>를 확인해, 기다리고 있는 승인 요청이 없으면(이미 끝난 대화면) 예외를 던집니다. <code>ask()</code>는 '한도를 얼마로 바꿔 달라'는 요청을 보내고, 에이전트가 <code>edit_file</code> 직전에 멈췄을 때의 승인 요청 내용(도구 이름과 인자)을 돌려줍니다. <code>ask()</code>가 호출되는 순간 실제 LLM이 실행됩니다.
+        이번 셀에서는 도우미 함수 두 개를 정의합니다. <code>safe_resume()</code>은 재개하기 전에 <code>get_state().next</code>를 확인해, 실행을 기다리는 다음 단계가 없으면(이미 끝난 대화면) 예외를 던집니다. 이 확인이 막아 주는 것은 <strong>순차 중복</strong>, 즉 앞선 재개가 끝난 뒤에 같은 승인이 한 번 더 들어오는 경우입니다. 두 요청이 <strong>동시에</strong> 들어오면 둘 다 '아직 대기 중'이라는 같은 상태를 읽고 통과할 수 있으므로, 동시 요청을 하나만 통과시키는 <strong>원자적 차단</strong>은 이 함수가 아니라 Unit 09-04의 <code>/resume</code> 엔드포인트가 쓰는 DB 원장·락 계층의 몫입니다. 또한 <code>state.next</code>는 '다음에 실행할 노드가 남아 있다'는 뜻일 뿐이라, 값이 있다고 해서 그것이 반드시 HITL 승인 대기라는 보장은 아닙니다(이 실습에서는 <code>interrupt_on</code>으로 멈춘 경우만 만들기 때문에 둘이 일치합니다). <code>ask()</code>는 '한도를 얼마로 바꿔 달라'는 요청을 보내고, 에이전트가 <code>edit_file</code> 직전에 멈췄을 때의 승인 요청 내용(도구 이름과 인자)을 돌려줍니다. <code>ask()</code>가 호출되는 순간 실제 LLM이 실행됩니다.
       </p>
 
       <div class="code-block-header"><span>Python · 1-1) ② 도우미 정의: 중복 재개를 막는 safe_resume + 한도 변경을 요청하는 ask (셀 4)</span></div>
       <pre><code>def safe_resume(agent, config: dict, command: Command) -&gt; dict:
-    """대기 중인 interrupt(state.next)가 있을 때만 재개 — 이미 끝난 스레드의 중복 재개를 막습니다."""
+    """대기 중인 다음 단계(state.next)가 있을 때만 재개 — 이미 끝난 스레드의 '순차' 중복 재개를 막습니다.
+
+    막는 범위: 앞선 재개가 끝난 '뒤에' 다시 들어온 재개(버튼 두 번 누르기 등)입니다.
+    막지 못하는 범위: 두 요청이 '동시에' 들어오면 둘 다 이 확인을 통과할 수 있습니다(확인과 실행 사이에 틈이 있음).
+    동시 요청의 원자적 차단은 Unit 09-04 /resume 엔드포인트의 DB 원장·락 계층이 맡습니다.
+    """
     if not agent.get_state(config).next:
         raise RuntimeError("대기 중인 HITL 인터럽트가 없어 중복 재개가 차단되었습니다.")
     return agent.invoke(command, config=config)
@@ -278,7 +283,7 @@ print(f"[3. approve] 승인 전 무변경={'80000' not in before_approve_text} �
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 승인 전 파일은 그대로였고, 승인 후에만 80000이 반영되었으며, 이미 끝난 결재에 다시 보낸 승인은 <code>state.next</code> 확인으로 막혔습니다. 실제 LLM이 끼어 있는 셀이므로 결과 확인은 모두 <code>soft_check</code>로 합니다(실패해도 셀이 멈추지 않고 <code>⚠️</code>로 알려 줌). <strong>👀 중점 확인:</strong> 마지막 줄의 세 값이 모두 <code>True</code>인지 순서대로 확인하세요. <strong><code>승인 전 무변경=True</code></strong>(멈춰 있는 동안에는 파일이 바뀌지 않음) → <code>승인 후 80000 반영=True</code> → <code>중복 재개 차단=True</code>입니다. 세 번째 값은 승인 버튼을 두 번 눌러도 같은 수정이 두 번 실행되지 않는다는 뜻입니다.
+        <strong>🔍 출력 결과 읽기:</strong> 승인 전 파일은 그대로였고, 승인 후에만 80000이 반영되었으며, 이미 끝난 결재에 <strong>뒤이어</strong> 다시 보낸 승인은 <code>state.next</code> 확인으로 막혔습니다. 실제 LLM이 끼어 있는 셀이므로 결과 확인은 모두 <code>soft_check</code>로 합니다(실패해도 셀이 멈추지 않고 <code>⚠️</code>로 알려 줌). <strong>👀 중점 확인:</strong> 마지막 줄의 세 값이 모두 <code>True</code>인지 순서대로 확인하세요. <strong><code>승인 전 무변경=True</code></strong>(멈춰 있는 동안에는 파일이 바뀌지 않음) → <code>승인 후 80000 반영=True</code> → <code>중복 재개 차단=True</code>입니다. 세 번째 값은 승인 버튼을 <strong>차례로</strong> 두 번 눌러도 같은 수정이 두 번 실행되지 않는다는 뜻입니다. 이 셀이 확인한 것은 여기까지입니다. 두 승인이 같은 순간에 겹쳐 들어오는 경우는 이 실험에 없으며, 그 경우의 원자적 차단은 Unit 09-04에서 다룬 DB 원장·락 계층으로 보장해야 합니다.
       </div>
 
       <p>
@@ -462,27 +467,37 @@ assert "sk-projDummyLeakKey" not in sanitized_stdout and "900101-1234567" not in
       </div>
 
       <p>
-        이번 셀에서는 에이전트가 고친 코드를 반영하기 전까지의 절차를 명령 문자열 3개로 적어 둡니다. 별도 워크트리와 브랜치 만들기 → 테스트 → Unit 10-08의 배포 게이트 스크립트 실행입니다. 문자열은 <strong>실행되지 않으며</strong>, 게이트 스크립트 파일이 실제로 있는지만 확인합니다.
+        이번 셀에서는 에이전트가 고친 코드를 반영하기 전까지의 절차를 명령 문자열 3개로 적어 둡니다. 별도 워크트리와 브랜치 만들기 → <strong>새 워크트리 폴더로 이동해</strong> 테스트 → 같은 폴더에서 Unit 10-08의 배포 게이트 스크립트 실행입니다. <code>git worktree add</code>는 폴더를 만들 뿐 터미널의 현재 위치를 옮겨 주지 않습니다. 이동 없이 <code>uv run pytest</code>를 이어서 치면 원래 폴더(<code>main</code> 작업 폴더)의 코드를 검사하게 되어, 에이전트가 고친 코드는 한 줄도 검증되지 않습니다. 그래서 2·3단계는 <code>(cd ../wt-agent-fix &amp;&amp; ...)</code>처럼 괄호(서브셸)로 감싸 그 폴더 안에서 실행하고, 끝나면 원래 위치로 돌아오게 적었습니다. 문자열은 <strong>실행되지 않으며</strong>, 게이트 스크립트 파일이 실제로 있는지와 2·3단계가 워크트리 폴더 안에서 실행되도록 적혔는지만 확인합니다.
       </p>
 
       <div class="code-block-header"><span>Python · Step 3 · git worktree 격리 + 배포 게이트 3단계 절차 구성 확인 (셀 16)</span></div>
       <pre><code># 코딩 에이전트가 main 워킹트리를 건드리지 않도록 git worktree + 배포 게이트 파이프라인을 구성합니다.
 deploy_gate_script = ROOT / "scripts" / "run_deploy_gate.py"
+WORKTREE_DIR = "../wt-agent-fix"
 worktree_pipeline = [
-    "git worktree add ../wt-agent-fix -b agent/fix-discount-boundary",
-    "uv run pytest -q",
-    f"uv run python {deploy_gate_script.relative_to(ROOT)} --simulate-bug none",
+    f"git worktree add {WORKTREE_DIR} -b agent/fix-discount-boundary",
+    # 워크트리를 만들기만 하면 터미널은 아직 원래 폴더에 있습니다. 새 폴더로 이동한 뒤 실행해야
+    # '에이전트가 고친 코드'를 검사합니다. 괄호(서브셸)로 감싸 실행 후에는 원래 폴더로 돌아옵니다.
+    f"(cd {WORKTREE_DIR} &amp;&amp; uv run pytest -q)",
+    f"(cd {WORKTREE_DIR} &amp;&amp; uv run python {deploy_gate_script.relative_to(ROOT)} --simulate-bug none)",
 ]
 
 print(f"[git worktree + 배포 게이트] gate_exists={deploy_gate_script.exists()} | steps={len(worktree_pipeline)}단계")
+for step_no, step in enumerate(worktree_pipeline, start=1):
+    print(f"  {step_no}) {step}")
+# 2·3단계가 새 워크트리 폴더 안에서 실행되도록 적혀 있는지까지 확인합니다.
+assert all(step.startswith(f"(cd {WORKTREE_DIR} &amp;&amp; ") for step in worktree_pipeline[1:])
 assert deploy_gate_script.exists() and sandbox_shell_mw is not None</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · worktree · 배포 게이트 구성 stdout)</span></div>
         <pre class="nb-output-pre"><code>[git worktree + 배포 게이트] gate_exists=True | steps=3단계
+  1) git worktree add ../wt-agent-fix -b agent/fix-discount-boundary
+  2) (cd ../wt-agent-fix &amp;&amp; uv run pytest -q)
+  3) (cd ../wt-agent-fix &amp;&amp; uv run python scripts/run_deploy_gate.py --simulate-bug none)
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 배포 게이트 스크립트가 저장소에 존재하고(<code>gate_exists=True</code>), 절차가 3단계로 구성되어 있음을 알려 줍니다. <strong>👀 중점 확인:</strong> <code>gate_exists=True</code>를 확인한 뒤 위 코드의 세 단계를 다시 읽어 보세요. 첫 단계가 <code>git worktree add ... -b agent/...</code>라는 점이 핵심입니다. 에이전트의 변경은 <strong>별도 폴더·별도 브랜치</strong>에서 시작하고, 테스트와 게이트를 통과한 뒤에야 본 브랜치로 갈 수 있습니다. 세 번째 단계의 스크립트는 Unit 10-08에서 종료 코드 0과 1을 직접 확인했던 바로 그 파일입니다.
+        <strong>🔍 출력 결과 읽기:</strong> 배포 게이트 스크립트가 저장소에 존재하고(<code>gate_exists=True</code>), 절차가 3단계로 구성되어 있음을 알려 준 뒤 세 명령을 그대로 보여 줍니다. <strong>👀 중점 확인:</strong> <code>gate_exists=True</code>를 확인한 뒤 출력된 세 단계를 다시 읽어 보세요. 첫 단계가 <code>git worktree add ... -b agent/...</code>이고, <strong>2·3단계가 모두 <code>(cd ../wt-agent-fix &amp;&amp; ...)</code>로 시작한다</strong>는 점이 핵심입니다. 에이전트의 변경은 <strong>별도 폴더·별도 브랜치</strong>에서 시작하고, <strong>그 폴더 안에서 돌린</strong> 테스트와 게이트를 통과한 뒤에야 본 브랜치로 갈 수 있습니다. 실제로 실행할 때는 새 워크트리에 git이 추적하지 않는 파일(<code>.env</code>, <code>.venv</code>)이 없다는 점도 기억하세요. <code>uv run</code>은 그 폴더에 가상환경을 새로 만들고, <code>.env</code>가 필요한 테스트라면 따로 준비해야 합니다. 세 번째 단계의 스크립트는 Unit 10-08에서 종료 코드 0과 1을 직접 확인했던 바로 그 파일입니다.
       </div>
 
       <h2>3. API 비용 $0 결정론적 단위 테스팅 ①: <code>ScriptedChatModel</code> 도구 궤적 검증</h2>
@@ -505,7 +520,7 @@ def get_club_discount_tier(member_tier: str) -&gt; str:
       </p>
 
       <p>
-        이번 셀에서는 실제 LLM 대신 대본 두 줄을 그대로 읽는 <code>ScriptedChatModel</code>로 에이전트를 만들어 실행합니다. 대본 1번은 '도구를 이렇게 불러라', 2번은 '최종 답변은 이것'입니다. 테스트끼리 상태가 섞이지 않도록 새 <code>InMemorySaver()</code>를 쓰고, 모델 생성부터 실행 완료까지의 시간을 잽니다. 마지막 <code>assert</code>는 도구 결과·최종 답변·소요 시간(0.5초 미만)을 한 번에 검산합니다.
+        이번 셀에서는 실제 LLM 대신 대본 두 줄을 그대로 읽는 <code>ScriptedChatModel</code>로 에이전트를 만들어 실행합니다. 대본 1번은 '도구를 이렇게 불러라', 2번은 '최종 답변은 이것'입니다. 테스트끼리 상태가 섞이지 않도록 새 <code>InMemorySaver()</code>를 쓰고, 모델 생성부터 실행 완료까지의 시간을 잽니다. 마지막 <code>assert</code>는 대본으로 고정되는 도구 결과·최종 답변을 검산합니다. 소요 시간은 컴퓨터 성능과 CI 러너의 부하에 따라 달라지는 값이라 <code>assert</code>에 묶지 않고, 넉넉한 상한(5초)을 넘을 때만 <code>soft_check</code>가 <code>⚠️</code>로 알려 주게 했습니다(빡빡한 시간 단언은 느린 환경에서 코드가 멀쩡해도 테스트를 깨뜨립니다).
       </p>
 
       <div class="code-block-header"><span>Python · [API 비용 $0] ② ScriptedChatModel + create_agent 결정론적 도구 궤적 테스트 (셀 18)</span></div>
@@ -523,17 +538,21 @@ unit_out = unit_agent.invoke({"messages": [HumanMessage("정회원 스터디룸 
 elapsed_ms = (time.perf_counter() - t0) * 1000
 
 tool_outputs = [m.content for m in unit_out["messages"] if isinstance(m, ToolMessage)]
+# 소요 시간은 컴퓨터·CI 부하에 따라 달라지므로 hard assert에 묶지 않고, 넉넉한 상한(5초)만 soft_check로 알립니다.
+soft_check(elapsed_ms &lt; 5000, "네트워크 호출 없이 5초 안에 완료", label="소요 시간")
 print(f"[$0 단위 테스트 완료] 소요 시간={elapsed_ms:.1f}ms | API 과금=$0.00")
 print(f"  - 실행된 ToolMessage 결과: {tool_outputs} | 최종 응답: '{unit_out['messages'][-1].content}'")
-assert tool_outputs == ["10% 단체할인"] and "10% 단체할인" in unit_out["messages"][-1].content and elapsed_ms &lt; 500</code></pre>
+# 결과(도구 출력·최종 답변)는 대본으로 고정되므로 hard assert로 검사합니다.
+assert tool_outputs == ["10% 단체할인"] and "10% 단체할인" in unit_out["messages"][-1].content</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · $0 단위 테스트 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[$0 단위 테스트 완료] 소요 시간=5.1ms | API 과금=$0.00
+        <pre class="nb-output-pre"><code>✅ [통과] 소요 시간: 네트워크 호출 없이 5초 안에 완료
+[$0 단위 테스트 완료] 소요 시간=3.6ms | API 과금=$0.00
   - 실행된 ToolMessage 결과: ['10% 단체할인'] | 최종 응답: '정회원(REGULAR) 등급의 제휴 스터디룸 혜택은 10% 단체할인입니다.'
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 직접 만들던 <code>FakeChatModelWithTools</code> 클래스 대신 공용 <code>ScriptedChatModel</code>을 import 해 대본 두 줄만 적었습니다. 도구 궤적과 최종 답변이 매번 똑같고, 수 밀리초 만에 끝납니다. <strong>👀 중점 확인:</strong> 세 가지를 확인하세요. ① <strong><code>API 과금=$0.00</code></strong>(네트워크 호출이 없음), ② <code>ToolMessage 결과: ['10% 단체할인']</code>(대본대로 도구가 <strong>실제로 실행</strong>됨. 모델만 가짜이고 도구와 그래프는 진짜입니다), ③ 최종 응답이 대본 두 번째 줄과 글자까지 같음. 소요 시간(<code>ms</code>) 숫자는 컴퓨터마다 달라지지만 항상 수 밀리초~수십 밀리초 수준입니다.
+        <strong>🔍 출력 결과 읽기:</strong> 직접 만들던 <code>FakeChatModelWithTools</code> 클래스 대신 공용 <code>ScriptedChatModel</code>을 import 해 대본 두 줄만 적었습니다. 도구 궤적과 최종 답변이 매번 똑같고, 네트워크 호출 없이 밀리초 단위로 끝납니다. <strong>👀 중점 확인:</strong> 세 가지를 확인하세요. ① <strong><code>API 과금=$0.00</code></strong>(네트워크 호출이 없음), ② <code>ToolMessage 결과: ['10% 단체할인']</code>(대본대로 도구가 <strong>실제로 실행</strong>됨. 모델만 가짜이고 도구와 그래프는 진짜입니다), ③ 최종 응답이 대본 두 번째 줄과 글자까지 같음. 소요 시간(<code>ms</code>) 숫자는 컴퓨터와 실행 시점마다 달라집니다(이번 기록은 3.6ms였고, 같은 PC의 다른 실행에서는 수십 밀리초가 나오기도 했습니다). 네트워크 호출이 없으니 보통 이 범위에 머물지만, 부하가 걸린 CI 러너에서는 더 길어질 수 있어 시간은 첫 줄의 <code>소요 시간</code> <code>soft_check</code>(상한 5초)로만 느슨하게 확인합니다.
       </div>
 
       <h2>4. API 비용 $0 결정론적 단위 테스팅 ②: 실제 <code>interrupt_on</code> HITL 정지·재개 단언 &amp; 최종 프로젝트 의사결정 트리</h2>

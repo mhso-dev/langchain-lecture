@@ -42,6 +42,7 @@ from langchain_lecture.post_mid_db import (
     get_postgres_uri,
     init_care_desk_schema,
     mask_korean_pii,
+    KoreanPIIStreamMasker,
     open_async_schema_pool,
     sanitize_untrusted_data,
 )
@@ -1250,6 +1251,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
     )
 
     async def event_generator():
+        masker = KoreanPIIStreamMasker()
         async with mem_lock:
             await app.state.store.aput(
                 (user_id, "recent_activity"),
@@ -1271,8 +1273,9 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                         and not getattr(msg_chunk, "tool_calls", None)
                     ):
                         raw_tok = msg_chunk.content if isinstance(msg_chunk.content, str) else ""
-                        if raw_tok:
-                            yield f"data: {json.dumps({'type': 'token', 'text': mask_korean_pii(raw_tok)}, ensure_ascii=False)}\n\n"
+                        safe_tok = masker.feed(raw_tok)
+                        if safe_tok:
+                            yield f"data: {json.dumps({'type': 'token', 'text': safe_tok}, ensure_ascii=False)}\n\n"
                 elif mode == "updates" and isinstance(chunk, dict):
                     for node_name, node_val in chunk.items():
                         if node_name == "__interrupt__":
@@ -1292,6 +1295,10 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                                     yield f"data: {json.dumps({'type': 'tool', 'tool': t_msg.name or 'agent_tool', 'order_id': t_order_id, 'injection_blocked': inj_blocked}, ensure_ascii=False)}\n\n"
                         else:
                             yield f"data: {json.dumps({'type': 'step', 'node': str(node_name), 'detail': f'{node_name} 실행'}, ensure_ascii=False)}\n\n"
+
+            tail = masker.flush()
+            if tail:
+                yield f"data: {json.dumps({'type': 'token', 'text': tail}, ensure_ascii=False)}\n\n"
 
             state_snap = await app.state.care_agent.aget_state(cfg)
             if state_snap.next and state_snap.tasks and state_snap.tasks[0].interrupts:

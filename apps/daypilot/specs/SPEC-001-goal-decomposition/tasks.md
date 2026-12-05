@@ -1,11 +1,11 @@
 # SPEC-001 원자적 태스크 체크리스트 (tasks.md)
 
-각 태스크는 수직 슬라이스(Vertical Slice) 및 TDD(`RED -> GREEN -> REFACTOR`) 단위로 쪼개어 독립 검증 가능하게 구성합니다.
+각 슬라이스는 계층을 아래에서 위로 한 단계씩 쌓는 **계층별 단계적 구축(Layered Slice)** 단위이며, 매 슬라이스를 TDD(`RED -> GREEN -> REFACTOR`)와 검증 명령으로 독립 확인합니다. 한 기능을 DB부터 화면까지 얇게 관통하는 엄밀한 의미의 수직 슬라이스(Vertical Slice)와는 구분합니다.
 
 ## Slice 1: 계약 스키마 & 도메인 순수 로직 (TDD)
 - [x] T-101: `backend/src/daypilot/schemas/models.py`에 핵심 Enum 3종 및 요청·응답 Pydantic 모델 정의
-- [x] T-102: `backend/tests/test_domain_tdd.py`에 시간 충돌 경계값(끝점 접촉 vs 1분 겹침), 마감일 검증, 일괄 정리 2단계 확인 임계치(`2` vs `3`) 실패 테스트 선작성
-- [x] T-103: `backend/src/daypilot/domain/scheduler.py` 구현으로 도메인 단위 테스트 100% 통과 달성
+- [x] T-102: `backend/tests/test_domain_tdd.py`에 시간 충돌 경계값(끝점 접촉 vs 1분 겹침, 소수 초 올림), 마감일 검증, 일괄 정리 2단계 확인 임계치(`2` vs `3`) 실패 테스트 선작성
+- [x] T-103: `backend/src/daypilot/domain/scheduler.py` 구현으로 도메인 단위 테스트 전부 통과
 
 ## Slice 2: PostgreSQL 리포지토리 & 멀티테넌트 · 동시성 원자성
 - [x] T-201: `backend/src/daypilot/infra/db.py`에 `AsyncConnectionPool` 및 `${DAYPILOT_DB_SCHEMA}` 4개 테이블 자동 초기화 구현

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from datetime import date, datetime
 
@@ -23,6 +24,7 @@ def detect_time_conflicts(
     불변식:
     - 타임존 인지(Asia/Seoul) 시각만 허용하며 `candidate_end > candidate_start` 필수
     - 끝점만 맞닿은 구간(`candidate_start == block.end_at` 또는 `candidate_end == block.start_at`)은 충돌 아님
+    - `overlap_minutes`는 겹친 시간을 분 단위로 올림한 값(소수 초 포함: 60.5초 겹침은 2분)
     """
     cand_start = ensure_kst_datetime(candidate_start)
     cand_end = ensure_kst_datetime(candidate_end)
@@ -33,11 +35,13 @@ def detect_time_conflicts(
     for block in existing_blocks:
         blk_start = ensure_kst_datetime(block.start_at)
         blk_end = ensure_kst_datetime(block.end_at)
+        # 반열린 구간([start, end)) 교집합 판정: 끝점 접촉(cand_start == blk_end)은 제외하고 실제 겹침만 포착
         if cand_start < blk_end and cand_end > blk_start:
             overlap_start = max(cand_start, blk_start)
             overlap_end = min(cand_end, blk_end)
             overlap_seconds = (overlap_end - overlap_start).total_seconds()
-            overlap_minutes = max(1, int((overlap_seconds + 59) // 60))
+            # 분 단위 올림: (seconds + 59) // 60 은 정수 초에서만 맞고 60.5초를 1분으로 잘못 계산한다.
+            overlap_minutes = math.ceil(overlap_seconds / 60)
             conflicts.append(
                 ConflictItem(
                     existing_block_id=block.id,

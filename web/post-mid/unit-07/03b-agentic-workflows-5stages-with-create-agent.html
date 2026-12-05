@@ -156,8 +156,8 @@ print("조회 도구:", [get_spot_facts.name, lookup_curation_guide.name])</code
           <thead><tr><th>단계</th><th>누가</th><th>핵심 문법</th></tr></thead>
           <tbody>
             <tr><td>1. 추출</td><td><code>fact_extractor_agent</code></td><td><code>response_format=SpotFactSheet</code> → <code>result["structured_response"]</code></td></tr>
-            <tr><td>2. 게이트</td><td>파이썬 <code>if</code> 문</td><td>미등록 장소면 2단계를 부르지 않음 (LLM 비용 0원)</td></tr>
-            <tr><td>3. 작성</td><td><code>guide_writer_agent</code></td><td>검증된 팩트시트 JSON만 받아 안내문 작성</td></tr>
+            <tr><td>2. 게이트</td><td>파이썬 <code>if</code> 문</td><td>미등록 장소이거나 추출한 가격·시즌이 원장과 다르면 2단계를 부르지 않음 (LLM 비용 0원)</td></tr>
+            <tr><td>3. 작성</td><td><code>guide_writer_agent</code></td><td>원장과 대조한 팩트시트 JSON만 받아 안내문 작성</td></tr>
           </tbody>
         </table>
       </div>
@@ -205,7 +205,8 @@ guide_writer_agent = create_agent(
     tools=[lookup_curation_guide],
     system_prompt=(
         "전달받은 팩트시트의 spot_id로 lookup_curation_guide를 호출한 뒤, "
-        "2025-겨울이면 안내문 전체에 규정 원문만 그대로 쓰세요. 그 밖에는 장소명·일정 변경 가능 여부·근거 조항 코드(예: 전시규정 2026-봄 §1)·1인 금액을 2문장으로 안내하세요."
+        "2025-겨울이면 안내문 전체에 규정 원문만 그대로 쓰세요. 그 밖에는 2문장으로 안내하세요. "
+        "첫 문장은 장소명과 일정 변경 가능 여부를 쓰고 근거 조항 코드를 규정 원문 표기 그대로 대괄호에 넣어 붙이세요(예: [전시규정 2026-봄 §1]). 둘째 문장은 1인 금액입니다."
     ),
 )
 print("에이전트 2개 준비 완료")</code></pre>
@@ -227,11 +228,14 @@ def run_prompt_chaining(spot_id: str) -&gt; dict:
     step1 = fact_extractor_agent.invoke({"messages": [HumanMessage(content=f"장소 {spot_id}의 팩트시트를 추출하세요.")]})
     <span class="code-hl" data-tip="1단계 결과에서 정형 `SpotFactSheet` 객체만 꺼내 다음 단계로 넘깁니다. 중간 대화 문맥을 통째로 넘기지 않아 단계가 깔끔하게 분리됩니다.">facts = step1["structured_response"]</span>
 
-    <span class="code-hl" data-tip="두 에이전트 사이의 결정론적 파이썬 게이트입니다. 미등록 장소(`SPOT-999`)면 2단계 LLM을 부르지 않아 비용이 0원입니다.">if not facts.exists or facts.price_krw &lt;= 0:  # 파이썬 게이트: 2단계 호출 차단</span>
-        return {"gate_passed": False, "facts": facts, "notice": f"[게이트 차단] {spot_id} 미등록 → 2단계 생략"}
+    # 파이썬 게이트: LLM이 채운 팩트시트를 믿지 않고 원장의 가격·시즌과 직접 대조합니다.
+    ledger = OUTING_SPOTS.get(facts.spot_id.strip().upper())
+    <span class="code-hl" data-tip="`exists`와 가격이 채워졌다는 것만으로는 사실이 검증된 것이 아닙니다. LLM이 옮겨 적은 가격·시즌을 원장 값과 직접 비교해야 위조되거나 잘못 옮긴 팩트시트를 걸러낼 수 있습니다.">matches_ledger = bool(ledger) and facts.price_krw == ledger["price_krw"] and facts.season == ledger["season"]</span>
+    <span class="code-hl" data-tip="두 에이전트 사이의 결정론적 파이썬 게이트입니다. 미등록 장소(`SPOT-999`)이거나 원장과 다르면 2단계 LLM을 부르지 않아 비용이 0원입니다.">if not facts.exists or not matches_ledger:  # 2단계 호출 차단</span>
+        return {"gate_passed": False, "facts": facts, "notice": f"[게이트 차단] {spot_id} 미등록 또는 원장 불일치 → 2단계 생략"}
 
     step2 = guide_writer_agent.invoke(
-        {"messages": [HumanMessage(content=f"검증된 팩트시트: {facts.model_dump_json()}\n안내문을 작성하세요.")]}
+        {"messages": [HumanMessage(content=f"원장과 대조한 팩트시트: {facts.model_dump_json()}\n안내문을 작성하세요.")]}
     )
     return {"gate_passed": True, "facts": facts, "notice": reviewed_notice(spot_id, step2["messages"][-1].content.strip())}
 
@@ -245,22 +249,37 @@ print("파이프라인 함수 준비 완료: run_prompt_chaining()")</code></pre
       <div class="output-note"><strong>결과 읽기</strong> · run_prompt_chaining이 등록됐습니다. 다음 실험에서 반환되는 gate_passed를 확인하세요.</div>
       <!--nb:8:end-->
       <!--nb:9:begin-->
-      <p>SPOT-101로 체인을 실행해 추출 사실과 안내문을 확인합니다.</p>
+      <p>SPOT-101로 체인을 실행해 추출 사실과 안내문을 확인하고, 안내문에 적힌 조항 코드가 해당 장소의 규정 원문에 실제로 있는지 검사합니다.</p>
       <div class="code-block-header"><span>Python · 등록 장소의 체이닝 결과 확인 (셀 9)</span></div>
-      <pre><code>from langchain_lecture.nb_helpers import soft_check
+      <pre><code>import re
+
+from langchain_lecture.nb_helpers import soft_check
+
+
+def cited_clause_codes(notice: str, spot_id: str) -&gt; list[str]:
+    """안내문에 적힌 조항 코드 가운데 해당 장소의 규정 원문에 실제로 있는 것만 돌려줍니다."""
+    guide = lookup_curation_guide.invoke({"spot_id": spot_id})
+    codes = re.findall(r"[가-힣]+규정 \d{4}-[가-힣]+ §\d+", notice)
+    <span class="code-hl" data-tip="조항 코드처럼 보이는 글자가 있는지만 보지 않고, 그 코드가 원장으로 고른 규정 원문 안에 실제로 있는지 대조합니다. 다른 시즌 조항이나 지어낸 조항 번호는 빈 목록이 됩니다.">return [code for code in dict.fromkeys(codes) if code in guide]</span>
+
 
 chain_ok = run_prompt_chaining("SPOT-101")
 print("[SPOT-101] 게이트 통과:", chain_ok["gate_passed"])
 print("  추출 팩트:", chain_ok["facts"].name, "|", chain_ok["facts"].season, "|", f"{chain_ok['facts'].price_krw:,}원")
-print("  최종 안내:", chain_ok["notice"])</code></pre>
+print("  최종 안내:", chain_ok["notice"])
+ok_codes = cited_clause_codes(chain_ok["notice"], "SPOT-101")
+print("  인용 조항:", ok_codes)
+soft_check(bool(ok_codes), "안내문에 해당 시즌 규정 원문의 조항 코드가 있는가", label="근거 인용")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [9] · stdout)</span></div>
         <pre class="nb-output-pre"><code>[SPOT-101] 게이트 통과: True
   추출 팩트: 성수 빛의 미술관 | 2026-봄 | 22,000원
-  최종 안내: 성수 빛의 미술관의 관람 일정은 관람 2시간 전까지 무료로 변경 가능하며, 우천 시에도 정상 운영됩니다. 1인 금액은 22,000원입니다.
+  최종 안내: 성수 빛의 미술관의 일정은 관람 2시간 전까지 무료로 변경 가능하며, 우천 시에도 정상 운영됩니다 [전시규정 2026-봄 §1]. 1인 금액은 22,000원입니다.
+  인용 조항: ['전시규정 2026-봄 §1']
+✅ [통과] 근거 인용: 안내문에 해당 시즌 규정 원문의 조항 코드가 있는가
 </code></pre>
       </div>
-      <div class="output-note"><strong>결과 읽기</strong> · 게이트가 True이고 추출한 시즌은 2026-봄입니다. 장소명과 가격이 실제 등록 정보에서 왔는지 보세요.</div>
+      <div class="output-note"><strong>결과 읽기</strong> · 게이트가 True이고 추출한 시즌은 2026-봄입니다. 장소명과 가격이 실제 등록 정보에서 왔는지 보세요. 인용 조항 줄이 비어 있거나 ‘근거 인용’이 ⚠️로 나오면 안내문이 근거 조항을 빠뜨린 것이므로 그대로 발행하지 않습니다.</div>
       <!--nb:9:end-->
       <!--nb:10:begin-->
       <p>SPOT-999를 입력해 두 번째 단계가 생략되는지 검사합니다.</p>
@@ -273,14 +292,14 @@ soft_check(chain_ok["gate_passed"] and not chain_blocked["gate_passed"], "정상
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [10] · stdout)</span></div>
         <pre class="nb-output-pre"><code>
 [SPOT-999] 게이트 통과: False
-  차단 사유: [게이트 차단] SPOT-999 미등록 → 2단계 생략
+  차단 사유: [게이트 차단] SPOT-999 미등록 또는 원장 불일치 → 2단계 생략
 ✅ [통과] 체이닝 게이트: 정상은 통과, 미등록은 차단
 </code></pre>
       </div>
-      <div class="output-note"><strong>결과 읽기</strong> · False와 ‘미등록 → 2단계 생략’이 함께 보입니다. 비교 검사는 정상 장소와 미등록 장소의 결과를 모두 사용합니다.</div>
+      <div class="output-note"><strong>결과 읽기</strong> · False와 ‘미등록 또는 원장 불일치 → 2단계 생략’이 함께 보입니다. 비교 검사는 정상 장소와 미등록 장소의 결과를 모두 사용합니다.</div>
       <!--nb:10:end-->
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>SPOT-101</code>은 정형 팩트시트(<code>22,000원</code>, <code>2026-봄</code>)를 거쳐 조항 코드가 들어간 안내문까지 완성되었고, <code>SPOT-999</code>는 파이썬 게이트에서 막혀 2단계 에이전트를 아예 호출하지 않았습니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>SPOT-101</code>은 정형 팩트시트(<code>22,000원</code>, <code>2026-봄</code>)를 원장과 대조한 뒤 안내문까지 완성되었습니다. 안내문에는 <code>[전시규정 2026-봄 §1]</code>이 적혀 있고, 이 코드가 해당 장소의 규정 원문에 실제로 있다는 것을 <code>cited_clause_codes</code>로 확인했습니다. <code>SPOT-999</code>는 파이썬 게이트에서 막혀 2단계 에이전트를 아예 호출하지 않았습니다. 조항 코드 인용은 프롬프트 지시만으로 보장되지 않으므로, 출력에서 코드를 꺼내 원문과 대조하는 검사를 함께 둡니다.
       </div>
 
       <h2>3. [패턴 ②] Routing — <code>@wrap_model_call</code>로 모델·프롬프트·도구를 실시간 교체</h2>
@@ -313,14 +332,16 @@ DEEP_WEATHER_PROMPT = (
     "당신은 우천·일정 변경 전담 큐레이터입니다. 반드시 get_spot_facts와 lookup_curation_guide를 모두 호출한 뒤, "
     "2025-겨울이면 규정 원문만 그대로 답하세요. 그 밖에는 조항 코드와 우천 시 좌석 전환·바우처 혜택을 2문장 이내로 답하세요."
 )
-GUIDE_KEYWORDS = ("우천", "비", "취소", "변경", "규정", "루프탑", "만료")
+# 한 글자 "비"는 "입장 비용"·"준비물" 질문까지 우천 트랙으로 보내므로 날씨 맥락이 드러나는 표현만 등록합니다.
+<span class="code-hl" data-tip="부분문자열 키워드는 짧을수록 오분류가 늘어납니다. `비` 한 글자는 `입장 비용`에도 걸리므로 `비가`·`비 올`·`비 예보`처럼 날씨 맥락이 드러나는 표현으로 좁힙니다.">GUIDE_KEYWORDS = ("우천", "비가", "비 올", "비 예보", "취소", "변경", "규정", "루프탑", "만료")</span>
+assert not any(kw in "SPOT-101 입장 비용만 알려 주세요." for kw in GUIDE_KEYWORDS)
 print("빠른 트랙:", fast_llm.model_name, "| 심층 트랙:", deep_llm.model_name)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [11] · stdout)</span></div>
         <pre class="nb-output-pre"><code>빠른 트랙: gpt-4o-mini | 심층 트랙: gpt-4o
 </code></pre>
       </div>
-      <div class="output-note"><strong>결과 읽기</strong> · 빠른 트랙은 gpt-4o-mini, 심층 트랙은 gpt-4o로 설정됐습니다.</div>
+      <div class="output-note"><strong>결과 읽기</strong> · 빠른 트랙은 gpt-4o-mini, 심층 트랙은 gpt-4o로 설정됐습니다. <code>assert</code>가 조용히 통과했으므로 “입장 비용” 질문은 우천·규정 키워드에 걸리지 않습니다.</div>
       <!--nb:11:end-->
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 모델 교체 자리</div>
@@ -401,14 +422,14 @@ soft_check(routing_log[0]["route"] != routing_log[1]["route"], "두 질문이 �
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [16] · stdout)</span></div>
         <pre class="nb-output-pre"><code>[우천 규정] 심층 우천·규정 트랙 | 모델=gpt-4o | 노출 도구=['get_spot_facts', 'lookup_curation_guide'] | 실행 도구=['get_spot_facts', 'lookup_curation_guide']
-   응답: 맛집규정 2026-봄 §3에 따라, 북촌 루프탑 가든 다이닝은 우천 시 루프탑석을 1층 실내 온실석으로 무료 전환하며, 웰컴 음료 바우처 8,000원을 제공합니다.
+   응답: [맛집규정 2026-봄 §3] 우천 시 루프탑석은 1층 실내 온실석으로 무료 전환, 웰컴 음료 바우처 8,000원 제공.
 ✅ [통과] 동적 라우팅: 두 질문이 서로 다른 트랙으로 갔는가
 </code></pre>
       </div>
       <div class="output-note"><strong>결과 읽기</strong> · 두 번째 모델은 gpt-4o입니다. 사실 조회와 규정 조회가 모두 실행됐는지 보고 마지막 검사 결과를 확인하세요.</div>
       <!--nb:16:end-->
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 같은 에이전트인데도 단순 대기 질문은 <code>gpt-4o-mini</code> + 도구 1개, "비·루프탑·규정" 질문은 <code>gpt-4o</code> + 도구 2개로 실행되었습니다. 그래프에 분기 간선을 하나도 추가하지 않고 미들웨어 한 개로 라우팅한 것입니다.
+        <strong>🔍 출력 결과 읽기:</strong> 같은 에이전트인데도 단순 대기 질문은 <code>gpt-4o-mini</code> + 도구 1개, "비 예보·루프탑·규정" 질문은 <code>gpt-4o</code> + 도구 2개로 실행되었습니다. 그래프에 분기 간선을 하나도 추가하지 않고 미들웨어 한 개로 라우팅한 것입니다.
       </div>
       <div class="callout callout-key">
         <div class="callout-title">🔗 이어서 — 키워드 규칙 대신 확률 판단 모델로 라우팅하기 (07-15c <code>ModelRouterMiddleware</code>)</div>

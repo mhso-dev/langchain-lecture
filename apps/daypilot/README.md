@@ -1,7 +1,7 @@
 # DayPilot — AI 스마트 할일·일정 분해 & 데일리 브리핑 비서
 
 `DayPilot`은 **Unit 12: 실전 바이브코딩 & 에이전틱 소프트웨어 공학** 단원의 관통 실습용 풀스택 레퍼런스 프로젝트입니다.
-하나의 `AGENTS.md`(SSOT 헌법)를 중심으로 **Claude Code**, **OpenAI Codex**, **Google Antigravity 2.0** 3대 코딩 에이전트의 스킬·훅·서브에이전트·커스텀 `FastMCP` 하네스가 완벽히 바인딩되어 있습니다.
+하나의 `AGENTS.md`(SSOT 헌법)를 중심으로 **Claude Code**, **OpenAI Codex**, **Google Antigravity 2.0** 3대 코딩 에이전트의 스킬·훅·서브에이전트·커스텀 `FastMCP` 하네스가 연결되어 있습니다.
 
 ---
 

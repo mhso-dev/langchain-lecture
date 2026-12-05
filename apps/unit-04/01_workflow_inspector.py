@@ -82,7 +82,7 @@ def run_routing(text: str) -> Dict:
         steps.append(make_step(2, "재질문 (clarification_branch)", reply, ms, u, status="warn"))
         path = "clarification_branch"
     else:
-        reply, ms, u = ask(f"너는 올리브 키친 '{ext.category}' 전담 매니저야. '(시연용 모의 응답)' 표기와 함께 3줄 이내로 안내해.", text)
+        reply, ms, u = ask(f"너는 올리브 키친 '{ext.category}' 전담 매니저야. '(시연용 모의 응답)' 표기와 함께 3줄 이내로 안내해. 실제 예약·문자·재발급이 접수되거나 실행되지 않았다고 명시해. 메뉴 DB가 없으니 알레르기 성분과 안전 여부를 단정하지 말고 직원 확인을 안내해.", text)
         steps.append(make_step(2, f"전담 핸들러 ({ext.category})", reply, ms, u))
         path = f"handler:{ext.category}"
     return {"steps": steps, "final_output": reply, "summary": f"🔀 분류={ext.category} | 실행 경로={path} | 누락={missing}"}
@@ -144,7 +144,9 @@ def run_parallel_review(draft: str, fail_reviewer: Optional[str] = None) -> Dict
 
 
 # ④ 평가자–최적화: 생성 → 평가(하드 규칙 + 루브릭) → 피드백 반영 재작성
-def run_evaluator_optimizer(brief: str, keywords: List[str], min_chars: int = 70, max_chars: int = 210, max_iters: int = 3, force_weak_first: bool = True) -> Dict:
+def run_evaluator_optimizer(brief: str, keywords: List[str], min_chars: int = 70, max_chars: int = 200, max_iters: int = 3, force_weak_first: bool = True) -> Dict:
+    from langchain_lecture.workflow_lab import validate_constraints
+    validate_constraints(min_chars, max_chars, max_iters)
     gen, judge = with_usage(generate_draft), with_usage(evaluate_draft)
     steps, history, stop = [], [], "max_iters_reached"
     for attempt in range(1, max_iters + 1):

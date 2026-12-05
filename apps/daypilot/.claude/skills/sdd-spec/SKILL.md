@@ -11,7 +11,7 @@ description: EARS 5대 문법과 명확화 게이트를 적용해 DayPilot 기�
 1. `AGENTS.md`의 보편 언어 사전(`Goal`, `Task`, `TimeBlock`, `TaskStatus`, `TaskPriority`, `ConfirmationStatus`)과 불변식을 먼저 확인합니다.
 2. `assets/spec_template.md` 템플릿을 기반으로 `spec.md` 초안을 작성합니다.
 3. 모호한 정책(예: 임계치, 타임존, 동시성 충돌 코드)은 임의 추측하지 않고 `[NEEDS CLARIFICATION: 질문]` 마커로 표시해 해소 이력을 남깁니다.
-4. 요구사항이 확정되면 `plan.md`(데이터 모델·계층 경계·API 표)와 `tasks.md`(Vertical Slice 체크리스트)를 순서대로 작성합니다.
+4. 요구사항이 확정되면 `plan.md`(데이터 모델·계층 경계·API 표)와 `tasks.md`(검증 명령이 붙은 슬라이스 체크리스트)를 순서대로 작성합니다.
 
 ## 2. EARS 5대 요구사항 문법 규칙
 모든 기능 요구사항은 아래 5가지 패턴 중 하나로 명확히 기술합니다.

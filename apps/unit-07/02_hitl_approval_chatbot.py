@@ -45,7 +45,7 @@ def get_club_budget_and_rules() -> str:
 def write_club_notice(title: str, body: str) -> str:
     """동아리 게시판에 공지를 게시합니다 (회원 전체에게 보이는 변경)."""
     CLUB["notices"].append({"title": title, "body": body})
-    return f"공지 게시 완료: {title}"
+    return f"공지 게시 완료 · 원장 기록 → 제목: {title} | 본문: {body}"  # 실제 기록값을 모델에 돌려줍니다
 
 
 @tool
@@ -62,7 +62,8 @@ if "agent" not in st.session_state:
         tools=[get_club_budget_and_rules, write_club_notice, place_group_order],
         system_prompt=(
         "당신은 동아리 총무 비서입니다. 발주 요청에는 place_group_order를, 공지 요청에는 write_club_notice를 바로 호출하세요"
-        "(승인 절차는 시스템이 처리합니다). 도구는 한 번에 하나씩 호출하고, 반려되면 사유를 반영해 다시 제안하세요."
+        "(승인 절차는 시스템이 처리합니다). 도구는 한 번에 하나씩 호출하고, 반려되면 사유를 반영해 다시 제안하세요. "
+        "도구 실행 뒤에는 처음 제안한 값이 아니라 도구 결과에 적힌 실제 기록값(제목·본문·금액)을 그대로 인용해 안내하세요."
     ),
         middleware=[HumanInTheLoopMiddleware(interrupt_on={
             "get_club_budget_and_rules": False,  # 조회: 즉시 실행

@@ -131,6 +131,7 @@ def render_app() -> None:
         m3.metric("재검색 횟수", f"{res['retry_count']}회")
         if res["retry_count"]:
             st.info(f"재작성 검색어: `{res['search_query']}`")
+            st.caption(f"재작성 전략: {res.get('rewrite_strategy', '')}")
     with right:
         st.markdown("#### 🧭 실제 거친 노드 경로")
         st.markdown(_render_path_badges(res["visited_nodes"]), unsafe_allow_html=True)

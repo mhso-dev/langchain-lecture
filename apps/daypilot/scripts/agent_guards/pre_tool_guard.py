@@ -24,12 +24,16 @@ AGY_PAYLOAD_KEYS = {
     "stepIdx",
 }
 
+# 파일 쓰기 도구명(소문자 비교). 훅 matcher(.claude/settings.json · .codex/hooks.json · .agents/hooks.json)에
+# 쓰기 도구를 추가하면 반드시 여기에도 등록한다 — 한쪽만 고치면 GREEN 단계 테스트 잠금이 그 도구에서 뚫린다.
 WRITE_TOOLS = {
+    # Claude Code · OpenAI Codex
     "write",
     "edit",
     "multiedit",
     "notebookedit",
     "apply_patch",
+    # Google Antigravity
     "write_to_file",
     "write_file",
     "edit_file",
@@ -37,6 +41,8 @@ WRITE_TOOLS = {
     "multi_replace_file_content",
 }
 SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command"}
+# 읽기 전용 도구명. 테스트 잠금 중에는 여기에 없는 도구를 모두 '쓰기 가능'으로 간주한다(이름을 모르는 도구는 기본 차단).
+READ_TOOLS = {"read", "view_file", "read_file", "grep", "glob", "grep_search", "find_by_name"}
 
 SECRET_FILE_RE = re.compile(
     r"(^|[\s/\\=:'\"])(\.env(\.[a-zA-Z0-9_-]+)?|secrets\.[a-zA-Z0-9_-]+|[a-zA-Z0-9_.-]+\.(pem|key))($|[\s'\":;])",
@@ -45,7 +51,8 @@ SECRET_FILE_RE = re.compile(
 SAFE_ENV_TEMPLATE_RE = re.compile(r"\.env\.(example|sample|template)\b", re.IGNORECASE)
 
 DESTRUCTIVE_CMD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bgit\s+push\s+(--force|-f)\b", re.IGNORECASE), "강제 푸시(git push --force)"),
+    # 옵션 위치가 뒤에 와도(git push origin main --force) 잡도록 같은 명령 구간 안의 --force / -f 를 찾는다.
+    (re.compile(r"\bgit\s+push\b[^;&|\n]*?\s(--force|-f)\b", re.IGNORECASE), "강제 푸시(git push --force)"),
     (
         re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/(\s|$|\*)", re.IGNORECASE),
         "루트 디렉터리 삭제(rm -rf /)",
@@ -165,7 +172,8 @@ def evaluate_guard_rules(payload: dict[str, Any], env: dict[str, str] | None = N
 
     # 규칙 3: TDD GREEN 단계 테스트 변조 차단 (DAYPILOT_LOCK_TESTS=1)
     if runtime_env.get("DAYPILOT_LOCK_TESTS") == "1":
-        if lower_tool in WRITE_TOOLS:
+        # 등록된 쓰기 도구 + 읽기·셸 어디에도 없는 미등록 도구(기본 차단)가 테스트 경로를 건드리면 차단
+        if lower_tool in WRITE_TOOLS or lower_tool not in (READ_TOOLS | SHELL_TOOLS):
             for candidate in all_texts:
                 if TEST_PATH_RE.search(candidate):
                     return "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."

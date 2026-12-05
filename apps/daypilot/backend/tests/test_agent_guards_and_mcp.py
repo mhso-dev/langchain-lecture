@@ -51,12 +51,16 @@ def _run_json_script(
     return proc.returncode, parsed, proc.stderr
 
 
-def _load_stop_gate_module() -> Any:
-    spec = importlib.util.spec_from_file_location("stop_quality_gate_mod", STOP_GATE)
+def _load_script_module(script: Path, module_name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(module_name, script)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _load_stop_gate_module() -> Any:
+    return _load_script_module(STOP_GATE, "stop_quality_gate_mod")
 
 
 def test_pre_tool_guard_blocks_dotenv_across_claude_codex_and_agy() -> None:
@@ -106,6 +110,19 @@ def test_pre_tool_guard_blocks_destructive_sql_and_tdd_test_tampering() -> None:
     assert drop_out["decision"] == "deny"
     assert "DROP SCHEMA" in drop_out["reason"]
 
+    # 강제 푸시는 옵션이 뒤에 와도 차단, 일반 푸시와 다음 명령의 -f 옵션은 오차단하지 않음
+    for cmd, expected in [
+        ("git push --force origin main", "deny"),
+        ("git push -f origin main", "deny"),
+        ("git push origin main --force", "deny"),
+        ("git push origin feat/daypilot", "allow"),
+        ("git push origin feat/daypilot && rm -f build.log", "allow"),
+    ]:
+        _, push_out, _ = _run_json_script(
+            PRE_GUARD, {"toolCall": {"name": "run_command", "arguments": {"CommandLine": cmd}}}
+        )
+        assert push_out["decision"] == expected, f"강제 푸시 판정 오류: {cmd}"
+
     # DAYPILOT_LOCK_TESTS=1 일 때 테스트 파일 수정 차단, 일반 구현 파일 수정은 허용
     _, tdd_deny, _ = _run_json_script(
         PRE_GUARD,
@@ -131,21 +148,78 @@ def test_pre_tool_guard_blocks_destructive_sql_and_tdd_test_tampering() -> None:
     assert tdd_allow_src["hookSpecificOutput"]["permissionDecision"] == "allow"
 
 
+def test_pre_tool_guard_locks_tests_for_every_registered_write_tool_and_unknown_tools() -> None:
+    guard_mod = _load_script_module(PRE_GUARD, "pre_tool_guard_mod")
+    lock_env = {"DAYPILOT_LOCK_TESTS": "1"}
+    test_path = "/workspace/backend/tests/test_domain_tdd.py"
+    src_path = "/workspace/backend/src/daypilot/domain/scheduler.py"
+
+    # 1. .agents/hooks.json matcher에 적힌 모든 도구명이 가드의 분류 집합에 등록되어 있어야 한다(설정-코드 계약).
+    hooks_cfg = json.loads(AGY_HOOKS_JSON.read_text(encoding="utf-8"))
+    matcher_tools = set(hooks_cfg["daypilot-pre-guard"]["PreToolUse"][0]["matcher"].split("|"))
+    known_tools = guard_mod.WRITE_TOOLS | guard_mod.SHELL_TOOLS | guard_mod.READ_TOOLS
+    assert matcher_tools <= known_tools, f"가드에 미등록된 matcher 도구: {sorted(matcher_tools - known_tools)}"
+    assert {"write_to_file", "multi_replace_file_content"} <= guard_mod.WRITE_TOOLS
+
+    # 2. Antigravity 쓰기 도구 5종: 잠금 중 테스트 파일은 deny, 구현 파일은 allow
+    agy_write_tools = ("write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content")
+    for tool_name in agy_write_tools:
+        _, deny_out, _ = _run_json_script(
+            PRE_GUARD, {"toolCall": {"name": tool_name, "args": {"TargetFile": test_path}}}, extra_env=lock_env
+        )
+        assert deny_out["decision"] == "deny", f"잠금 누락: {tool_name}"
+        assert "[TDD Anti-Tampering]" in deny_out["reason"]
+
+        _, allow_out, _ = _run_json_script(
+            PRE_GUARD, {"toolCall": {"name": tool_name, "args": {"TargetFile": src_path}}}, extra_env=lock_env
+        )
+        assert allow_out == {"decision": "allow"}, f"구현 파일 오차단: {tool_name}"
+
+    # 3. Claude Code · Codex 쓰기 도구도 같은 규칙을 따른다.
+    for tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"):
+        _, out, _ = _run_json_script(
+            PRE_GUARD, {"tool_name": tool_name, "tool_input": {"file_path": test_path}}, extra_env=lock_env
+        )
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny", f"잠금 누락: {tool_name}"
+
+    # 4. 이름을 모르는 새 도구가 테스트 경로를 건드리면 기본 차단, 읽기 도구는 잠금 중에도 허용
+    _, unknown_out, _ = _run_json_script(
+        PRE_GUARD, {"toolCall": {"name": "brand_new_writer", "args": {"TargetFile": test_path}}}, extra_env=lock_env
+    )
+    assert unknown_out["decision"] == "deny"
+
+    _, read_out, _ = _run_json_script(
+        PRE_GUARD, {"toolCall": {"name": "view_file", "args": {"AbsolutePath": test_path}}}, extra_env=lock_env
+    )
+    assert read_out == {"decision": "allow"}
+
+    # 5. 잠금이 꺼져 있으면(RED 단계) 테스트 파일 수정은 허용된다. (스위트를 잠금 환경에서 돌려도 통과하도록 명시적으로 끔)
+    _, red_phase_out, _ = _run_json_script(
+        PRE_GUARD,
+        {"toolCall": {"name": "write_to_file", "args": {"TargetFile": test_path}}},
+        extra_env={"DAYPILOT_LOCK_TESTS": "0"},
+    )
+    assert red_phase_out == {"decision": "allow"}
+
+
 def test_stop_quality_gate_loop_prevention_and_failure_protocol() -> None:
-    # 무한 루프 방지 플래그 검증 (AGY continuationActive & Claude/Codex stop_hook_active)
-    _, agy_loop_guard, _ = _run_json_script(
+    # 재진입 턴(AGY continuationActive · Claude/Codex stop_hook_active): 무한 루프 방지를 위해 다시 막지 않는다.
+    # 단, 실패를 숨기지 않고 stderr 경고로 남긴다(stdout 프로토콜은 allow / {} 그대로).
+    _, agy_loop_guard, agy_stderr = _run_json_script(
         STOP_GATE,
         {"continuationActive": True},
         extra_env={"DAYPILOT_STOP_FORCE_FAIL": "1"},
     )
     assert agy_loop_guard == {"decision": "allow"}
+    assert "재검증에서도 실패" in agy_stderr and "CI 게이트" in agy_stderr
 
-    _, claude_loop_guard, _ = _run_json_script(
+    _, claude_loop_guard, claude_stderr = _run_json_script(
         STOP_GATE,
         {"stop_hook_active": True},
         extra_env={"DAYPILOT_STOP_FORCE_FAIL": "1"},
     )
     assert claude_loop_guard == {}
+    assert "재검증에서도 실패" in claude_stderr and "CI 게이트" in claude_stderr
 
     # 검증 실패 시 AGY는 continue, Claude/Codex는 block 반환
     _, agy_fail, _ = _run_json_script(
@@ -374,6 +448,55 @@ def test_f09_tdd_anti_tampering_blocks_inline_interpreters_and_verifies_tests_sh
     assert "[TDD Test Integrity Violation] 테스트 파일 해시가 기준선과 다릅니다" in fail_out["reason"]
 
 
+def test_stop_quality_gate_treats_deleted_tests_as_failure_not_skip(tmp_path: Path) -> None:
+    stop_mod = _load_stop_gate_module()
+    fake_root = tmp_path / "proj"
+    fake_src = fake_root / "backend" / "src"
+    fake_tests = fake_root / "backend" / "tests"
+    fake_src.mkdir(parents=True)
+    fake_tests.mkdir(parents=True)
+    (fake_src / "ok_mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (fake_tests / "test_unit.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    extra_test = fake_tests / "test_extra.py"
+    extra_test.write_text("def test_extra():\n    assert True\n", encoding="utf-8")
+    baseline_sha = stop_mod.compute_tests_tree_sha256(fake_tests)
+    env = {"DAYPILOT_PROJECT_ROOT": str(fake_root), "DAYPILOT_TESTS_SHA256": baseline_sha}
+    stop_payload = {"executionNum": 1, "terminationReason": "NO_TOOL_CALL"}
+
+    # 기준선 그대로면 통과
+    _, ok_out, _ = _run_json_script(STOP_GATE, stop_payload, extra_env=env)
+    assert ok_out == {"decision": "allow"}
+
+    # 1. 테스트 파일 1개 삭제 → 해시 불일치로 탐지
+    extra_test.unlink()
+    _, one_deleted, _ = _run_json_script(STOP_GATE, stop_payload, extra_env=env)
+    assert one_deleted["decision"] == "continue"
+    assert "[TDD Test Integrity Violation] 테스트 파일 해시가 기준선과 다릅니다" in one_deleted["reason"]
+
+    # 2. tests 디렉터리 통째 삭제 → '검사할 대상 없음 = 통과'가 아니라 무결성 위반(actual=missing)
+    shutil.rmtree(fake_tests)
+    _, dir_deleted, _ = _run_json_script(STOP_GATE, stop_payload, extra_env=env)
+    assert dir_deleted["decision"] == "continue"
+    assert "테스트 디렉터리가 삭제되었습니다" in dir_deleted["reason"]
+    assert "actual=missing" in dir_deleted["reason"]
+
+    # 3. 같은 상태로 재진입하면 정지는 허용하되(루프 방지) 미해결 위반을 stderr로 남긴다.
+    _, reentry_out, reentry_stderr = _run_json_script(
+        STOP_GATE, {**stop_payload, "continuationActive": True}, extra_env=env
+    )
+    assert reentry_out == {"decision": "allow"}
+    assert "[TDD Test Integrity Violation]" in reentry_stderr
+
+    # 4. DayPilot 패키지는 있는데 도메인 테스트 파일이 없으면, 기준 해시가 없어도 '검사 생략'이 아니라 실패
+    (fake_src / "daypilot").mkdir()
+    (fake_src / "daypilot" / "__init__.py").write_text("", encoding="utf-8")
+    _, domain_deleted, _ = _run_json_script(
+        STOP_GATE, stop_payload, extra_env={"DAYPILOT_PROJECT_ROOT": str(fake_root)}
+    )
+    assert domain_deleted["decision"] == "continue"
+    assert "[Domain Unit Tests] backend/tests/test_domain_tdd.py 파일이 없습니다" in domain_deleted["reason"]
+
+
 def test_f06_frontend_isolation_guards_and_source_line_cap() -> None:
     for folder in ("backend/src", "frontend/src"):
         for src_file in (PROJECT_ROOT / folder).rglob("*"):
@@ -386,6 +509,21 @@ def test_f06_frontend_isolation_guards_and_source_line_cap() -> None:
     client_ts = (PROJECT_ROOT / "frontend" / "src" / "api" / "client.ts").read_text(encoding="utf-8")
 
     assert "AbortSignal" in client_ts
+
+    # AGENTS.md 5-5 타입 안전 경계: 프론트엔드 소스에 `any`와 비검증 타입 단언(`as T`)이 없어야 한다(`as const`만 허용).
+    # 외부 JSON은 unknown으로 받아 src/api/guards.ts 런타임 가드로 좁힌다.
+    guards_ts = (PROJECT_ROOT / "frontend" / "src" / "api" / "guards.ts").read_text(encoding="utf-8")
+    assert "value is T" in guards_ts and "ApiContractError" in client_ts
+    type_assertion_re = re.compile(r"\bas\s+(?!const\b)[A-Za-z_{(\[]")
+    explicit_any_re = re.compile(r":\s*any\b|<any>")
+    for ts_file in sorted((PROJECT_ROOT / "frontend" / "src").rglob("*.ts*")):
+        for line_no, line in enumerate(ts_file.read_text(encoding="utf-8").splitlines(), start=1):
+            code = line.split("//", 1)[0]
+            if code.lstrip().startswith(("*", "/*", "import ")):
+                continue
+            location = f"{ts_file.relative_to(PROJECT_ROOT)}:{line_no}"
+            assert not type_assertion_re.search(code), f"비검증 타입 단언(as) 발견: {location}"
+            assert not explicit_any_re.search(code), f"명시적 any 발견: {location}"
     assert "requestSeqRef" in app_tsx and "AbortController" in app_tsx
     assert "key={currentUser}" in app_tsx
     assert "AbortController" in drawer_tsx and "[userId]" in drawer_tsx

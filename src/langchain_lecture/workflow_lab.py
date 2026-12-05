@@ -43,6 +43,8 @@ __all__ = [
     "evaluate_draft",
     "generate_draft",
     "with_usage",
+    "enforce_hard_rules",
+    "validate_constraints",
 ]
 
 MODEL = "gpt-4o-mini"
@@ -55,7 +57,7 @@ _CLIENT: Any = None
 
 
 def get_client() -> Any:
-    """``OpenAI()`` 클라이언트를 처음 한 번만 만들어 재사용합니다(.env의 OPENAI_API_KEY 사용)."""
+    """``OpenAI()`` 클라이언트를 처음 한 번만 만들어 재사용합니다(미리 로드된 OS 환경변수 OPENAI_API_KEY 사용)."""
     global _CLIENT
     if _CLIENT is None:
         from openai import OpenAI
@@ -304,7 +306,7 @@ def hard_check_draft(
     draft: str,
     required_tokens: List[str],
     min_chars: int = 80,
-    max_chars: int = 210,
+    max_chars: int = 200,
     must_have_bullets: bool = True,
 ) -> List[str]:
     """(결정론적·API 없음) 필수 토큰·글자 수·불릿 규칙 위반 목록을 돌려줍니다. 빈 리스트면 하드 규칙 통과."""
@@ -336,7 +338,7 @@ def evaluate_draft(
     draft: str,
     required_tokens: List[str],
     min_chars: int = 80,
-    max_chars: int = 210,
+    max_chars: int = 200,
     must_have_bullets: bool = True,
     *,
     client: Any = None,
@@ -358,14 +360,35 @@ def evaluate_draft(
         )
     )
     verdict: EvaluationResult = parsed.output_parsed
-    if hard_failures and verdict.passed:
-        verdict = EvaluationResult(
-            passed=False,
-            score=min(verdict.score, 65),
-            missing_items=hard_failures,
-            specific_feedback="다음 위반 항목을 반드시 수정하세요: " + "; ".join(hard_failures),
-        )
-    return verdict
+    return enforce_hard_rules(verdict, hard_failures)
+
+
+def enforce_hard_rules(verdict: EvaluationResult, hard_failures: List[str]) -> EvaluationResult:
+    """하드 실패·점수·누락 항목과 passed를 일관되게 정규화합니다."""
+    missing = list(dict.fromkeys([*hard_failures, *verdict.missing_items]))
+    score = min(verdict.score, 65) if hard_failures else verdict.score
+    if missing:
+        score = min(score, 84)
+    feedback = verdict.specific_feedback
+    if hard_failures:
+        feedback += "\nPython 검사: " + "; ".join(hard_failures)
+    return EvaluationResult(
+        passed=score >= 85 and not missing,
+        score=score,
+        missing_items=missing,
+        specific_feedback=feedback,
+    )
+
+
+def validate_constraints(min_chars: int, max_chars: int, max_iters: int,
+                         max_total_tokens: Optional[int] = None) -> None:
+    """API 호출 전에 길이·회차·선택적 토큰 기준선의 유효성을 검사합니다."""
+    if min_chars < 0 or max_chars < min_chars:
+        raise ValueError("0 <= min_chars <= max_chars 조건을 만족해야 합니다.")
+    if not (1 <= max_iters <= 10):
+        raise ValueError("max_iters는 1~10 사이여야 합니다.")
+    if max_total_tokens is not None and max_total_tokens <= 0:
+        raise ValueError("max_total_tokens는 양수여야 합니다.")
 
 
 def generate_draft(

@@ -298,6 +298,46 @@ def mask_korean_pii(text: str) -> str:
     return masked
 
 
+class KoreanPIIStreamMasker:
+    """청크 경계를 넘어 기존 정규식의 PII를 마스킹합니다.
+
+    가장 긴 카드 패턴 19자와 오른쪽 경계 1자를 보류합니다.
+    왼쪽 원문 한 글자도 보존하여 단어 경계 판정을 유지합니다.
+    하이픈 없는 번호 등 기존 정규식 밖의 형식은 지원하지 않습니다.
+    정상 종료 때 flush(), 취소·예외 때는 보류 원문을 폐기합니다.
+    """
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._previous = ""
+
+    def feed(self, chunk: str) -> str:
+        self._buffer += chunk
+        cut = max(0, len(self._buffer) - 20)
+        context = self._previous + self._buffer
+        offset = len(self._previous)
+        # 이미 완성된 패턴도 중간에서 잘라 배출하지 않습니다.
+        for pattern in (_RRN_RE, _CARD_RE, _PHONE_RE):
+            for match in pattern.finditer(context):
+                start, end = match.start() - offset, match.end() - offset
+                if start < cut < end:
+                    cut = max(0, start)
+        if not cut:
+            return ""
+        prefix, self._buffer = self._buffer[:cut], self._buffer[cut:]
+        # 오른쪽 한 글자로 실제 단어 경계를 판단한 뒤 그 글자는 보류합니다.
+        safe = mask_korean_pii(self._previous + prefix + self._buffer[0])
+        result = safe[offset:-1]
+        self._previous = prefix[-1]
+        return result
+
+    def flush(self) -> str:
+        result = mask_korean_pii(self._previous + self._buffer)[len(self._previous):]
+        self._buffer = ""
+        self._previous = ""
+        return result
+
+
 def sanitize_untrusted_data(text: str) -> tuple[str, list[str]]:
     """외부 문서·티켓 메모에서 간접 프롬프트 인젝션 패턴을 탐지하고 무력화합니다."""
     matched: list[str] = []

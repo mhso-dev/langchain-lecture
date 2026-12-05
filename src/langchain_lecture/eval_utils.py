@@ -1631,10 +1631,20 @@ def validate_experiment_results(
     required_metrics: Sequence[str] = QUALITY_METRICS,
 ) -> tuple[bool, list[str]]:
     """평가 결과 행의 완전성·무중복·무오류·유한성·범위([0,1])·양수 지연/토큰을 검증합니다."""
+    if isinstance(rows, dict) and any(not isinstance(v, dict) for v in rows.values()):
+        return False, ["결과 매핑의 각 값은 행 딕셔너리여야 합니다."]
     row_list = _normalize_rows_input(rows)
     exp_list = list(expected_ids)
+    if any(not isinstance(qid, str) or not qid for qid in exp_list):
+        return False, ["기대 문항 ID는 비어 있지 않은 문자열이어야 합니다."]
+    if any(not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r.get("id") for r in row_list):
+        return False, ["모든 결과 행에는 비어 있지 않은 문자열 ID가 필요합니다."]
     exp_set = set(exp_list)
     errors: list[str] = []
+    if not exp_list or len(exp_list) != len(exp_set):
+        errors.append("기대 문항 ID는 비어 있지 않고 중복이 없어야 합니다.")
+    if isinstance(rows, dict) and any("id" in v and v["id"] != k for k, v in rows.items()):
+        errors.append("매핑 키와 행의 문항 ID 불일치")
 
     if len(row_list) != len(exp_list):
         errors.append(f"결과 개수 불일치({len(row_list)} != 기대 {len(exp_list)})")
@@ -1721,7 +1731,10 @@ def evaluate_dev_gate(
     base_ok, base_errs = validate_experiment_results(baseline_rows, expected_ids)
     cand_ok, cand_errs = validate_experiment_results(cand_rows, expected_ids)
     all_errs = [f"기준선:{e}" for e in base_errs] + [f"후보:{e}" for e in cand_errs]
-    if not (base_ok and cand_ok):
+    budgets_ok = all(_is_finite_number(x) and float(x) > 0 for x in (max_avg_latency_sec, max_avg_tokens))
+    if not budgets_ok:
+        all_errs.append("운영 예산은 양의 유한한 수여야 합니다.")
+    if not (base_ok and cand_ok and budgets_ok):
         return {
             "후보안": name,
             "기준선 평균(4지표)": float("nan"),
@@ -1846,6 +1859,9 @@ def evaluate_holdout_gate(
 ) -> dict[str, Any]:
     """3단계 Holdout 게이트(4문항): 완전성·유한성 검증 후 전 문항×전 지표 원시 점수 1.0 + 원시 평균 예산 준수를 요구합니다."""
     ok, errs = validate_experiment_results(holdout_rows, expected_ids, required_metrics)
+    if not all(_is_finite_number(x) and float(x) > 0 for x in (max_avg_latency_sec, max_avg_tokens)):
+        ok = False
+        errs.append("운영 예산은 양의 유한한 수여야 합니다.")
     if not ok:
         return {
             "passed": False,

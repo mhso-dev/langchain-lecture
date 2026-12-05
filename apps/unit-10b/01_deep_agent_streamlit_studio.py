@@ -124,6 +124,9 @@ if st.session_state.pending:
         if col_no.button("❌ 거절", width="stretch"):
             decision = {"type": "reject", "message": "총회 의결 전에는 한도를 올릴 수 없습니다."}
         if decision:
+            # 재개 전에 pending을 비워 같은 세션에서 버튼이 '차례로' 두 번 처리되는 순차 중복을 막습니다.
+            # (한 브라우저 세션 안의 UI 가드입니다. 여러 요청이 동시에 들어오는 서비스에서의 원자적 차단은
+            #  Unit 09-04 /resume 엔드포인트처럼 DB 원장·락 계층에서 보장해야 합니다.)
             st.session_state.pending = None
             run(Command(resume={"decisions": [decision]}))
             st.rerun()

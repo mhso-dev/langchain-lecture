@@ -421,6 +421,7 @@ async def test_multi_instance_advisory_lock_exclusivity():
                 return await orig_a_ainvoke(*a, **kw)
 
             inst_a.app.state.care_agent.ainvoke = hooked_a_ainvoke
+            task_a: asyncio.Task | None = None
             try:
                 task_a = asyncio.create_task(
                     client_a.post(
@@ -444,6 +445,14 @@ async def test_multi_instance_advisory_lock_exclusivity():
                 assert r_a_ok.status_code == 200
             finally:
                 inst_a.app.state.care_agent.ainvoke = orig_a_ainvoke
+                # 중간 단언이 실패해도 대기 중인 요청 태스크를 풀어 주고 끝까지 회수합니다.
+                # 회수하지 않으면 lifespan(풀·체크포인터)이 닫힌 뒤 태스크가 버려져
+                # "Task was destroyed but it is pending!" 경고와 커넥션 정리 누락이 남습니다.
+                release_a.set()
+                if task_a is not None:
+                    if not task_a.done():
+                        task_a.cancel()
+                    await asyncio.gather(task_a, return_exceptions=True)
 
     with get_schema_conn(schema, autocommit=True) as conn:
         with conn.cursor() as cur:

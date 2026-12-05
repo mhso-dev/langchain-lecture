@@ -48,15 +48,19 @@ def get_order_status(order_id: str) -> str:
 @tool
 def check_refund_eligibility(order_id: str, reason: str) -> str:
     """파손·변질 등 사유로 환불 가능 여부와 금액을 확인합니다."""
-    amount = ORDERS.get(order_id, {}).get("amount_krw", 0)
-    return f"{order_id} 환불 가능: 수령 7일 이내 파손 사진 접수 시 전액 {amount:,}원 환불 (사유: {reason})"
+    row = ORDERS.get(order_id)
+    if row is None:  # 없는 주문에 '환불 가능 · 0원'을 돌려주면 안 됩니다.
+        return f"{order_id}: 없는 주문번호라 환불 심사를 할 수 없습니다. 주문번호를 다시 확인해 주세요."
+    return f"{order_id} 환불 가능: 수령 7일 이내 파손 사진 접수 시 전액 {row['amount_krw']:,}원 환불 (사유: {reason})"
 
 
 @tool
 def get_refund_eta(order_id: str) -> str:
     """결제수단별 환불 입금 예정일을 알려 줍니다."""
-    paid_by = ORDERS.get(order_id, {}).get("paid_by", "알 수 없음")
-    return f"{order_id} 결제수단 {paid_by}: 카드는 영업일 3~5일, 계좌는 접수 즉시 환불됩니다."
+    row = ORDERS.get(order_id)
+    if row is None:
+        return f"{order_id}: 없는 주문번호라 환불 입금 예정일을 안내할 수 없습니다."
+    return f"{order_id} 결제수단 {row['paid_by']}: 카드는 영업일 3~5일, 계좌는 접수 즉시 환불됩니다."
 
 
 def make_transfer_tool(target: str, description: str):

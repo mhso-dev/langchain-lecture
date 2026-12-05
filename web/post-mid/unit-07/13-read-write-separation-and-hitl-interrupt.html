@@ -122,49 +122,79 @@ print("실습 폴더:", WORKSPACE_DIR.resolve().name, "| 파일:", [p.name for p
       <p>
         <code>read_file</code>은 아무것도 바꾸지 않는 <strong>조회(Read)</strong>, <code>write_file</code>·<code>delete_file</code>은 디스크를 바꾸는 <strong>변경(Write)</strong> 도구입니다.
       </p>
+      <p>
+        세 도구는 모두 <code>resolve_in_workspace()</code>를 먼저 거칩니다. <code>WORKSPACE_DIR / filename</code>만 쓰면 <code>../secret.txt</code>나 <code>/etc/hosts</code> 같은 이름으로 실습 폴더 밖을 읽고 쓸 수 있으므로, <span class="hl-red"><code>.resolve()</code>로 실제 경로를 계산한 뒤 <code>is_relative_to(실습 폴더)</code>가 아니면 거부</span>합니다. 사람 승인(HITL)은 "실행해도 되는가"를 묻는 장치이고, 경로 경계는 승인과 무관하게 도구가 항상 지켜야 하는 조건입니다.
+      </p>
       <!--nb:2:begin-->
-      <p>파일 내용을 읽거나 파일이 없다는 결과를 반환하는 도구를 작성합니다.</p>
+      <p>파일 이름을 실습 폴더 안 경로로만 풀어 주는 경계 함수와, 그 함수를 거쳐 파일을 읽는 조회 도구를 작성합니다.</p>
       <div class="code-block-header"><span>Python · 파일 조회 도구 (셀 2)</span></div>
       <pre><code>from langchain_core.tools import tool
+
+
+def resolve_in_workspace(filename: str) -&gt; Path | None:
+    """파일 이름을 실습 폴더 안의 실제 경로로 바꿉니다. '../'나 절대경로로 폴더 밖을 가리키면 None을 돌려줍니다."""
+    root = WORKSPACE_DIR.resolve()
+    target = (root / filename).resolve()  # '..'과 심볼릭 링크를 풀어 실제 위치를 계산
+    return target if target != root and target.is_relative_to(root) else None
 
 
 @tool
 def read_file(filename: str) -&gt; str:
     """실습 폴더의 파일 내용을 읽습니다 (부작용 없는 조회)."""
-    target = WORKSPACE_DIR / filename
-    if not target.exists():
+    <span class="code-hl" data-tip="`WORKSPACE_DIR / filename`을 그대로 쓰면 `../`나 절대경로로 실습 폴더 밖을 가리킬 수 있습니다. `.resolve()`로 실제 경로를 계산해 `is_relative_to(실습 폴더)`가 아니면 `None`을 받아 거부합니다.">target = resolve_in_workspace(filename)</span>
+    if target is None:
+        return f"거부: 실습 폴더 밖 경로는 사용할 수 없습니다 ({filename})"
+    if not target.is_file():
         return f"파일 없음: {filename}"
     return target.read_text(encoding="utf-8")</code></pre>
       <p>실행을 마치면 셀 3의 ‘파일 변경 도구’ 단계로 넘어가세요.</p>
       <!--nb:2:end-->
 
       <!--nb:3:begin-->
-      <p>실습 폴더에 쓰기·삭제 도구를 추가하고 등록할 이름을 확인합니다.</p>
+      <p>실습 폴더에 쓰기·삭제 도구를 추가하고 등록할 이름을 확인한 뒤, <code>../</code>·절대경로로 폴더 밖을 가리키는 요청이 거부되는지 점검합니다.</p>
       <div class="code-block-header"><span>Python · 파일 변경 도구 (셀 3)</span></div>
       <pre><code>@tool
 def write_file(filename: str, content: str) -&gt; str:
     """실습 폴더의 파일에 내용을 씁니다 (기존 내용을 덮어쓰는 변경)."""
-    (WORKSPACE_DIR / filename).write_text(content, encoding="utf-8")
+    target = resolve_in_workspace(filename)
+    if target is None:
+        return f"거부: 실습 폴더 밖 경로는 사용할 수 없습니다 ({filename})"
+    target.write_text(content, encoding="utf-8")
     return f"저장 완료: {filename} ({len(content)}자)"
 
 
 @tool
 def delete_file(filename: str) -&gt; str:
     """실습 폴더의 파일을 영구 삭제합니다 (되돌릴 수 없는 고위험 변경)."""
-    target = WORKSPACE_DIR / filename
-    if not target.exists():
+    target = resolve_in_workspace(filename)
+    if target is None:
+        return f"거부: 실습 폴더 밖 경로는 사용할 수 없습니다 ({filename})"
+    if not target.is_file():
         return f"삭제할 파일 없음: {filename}"
     target.unlink()
     return f"삭제 완료: {filename}"
 
 
-print("도구 준비 완료:", [t.name for t in (read_file, write_file, delete_file)])</code></pre>
+print("도구 준비 완료:", [t.name for t in (read_file, write_file, delete_file)])
+
+# 경로 경계 점검: 승인(HITL) 여부와 별개로, 도구 스스로 '../'·절대경로 탈출을 막아야 합니다.
+for bad_name in ("../escape_probe.txt", "/tmp/escape_probe.txt", "sub/../../escape_probe.txt"):
+    for file_tool, args in ((read_file, {}), (write_file, {"content": "탈출 시도"}), (delete_file, {})):
+        assert file_tool.invoke({"filename": bad_name, **args}).startswith("거부"), (file_tool.name, bad_name)
+    print(f"  {bad_name!r:&lt;30} → 읽기·쓰기·삭제 모두 거부")
+assert not (WORKSPACE_DIR.resolve().parent / "escape_probe.txt").exists()
+assert read_file.invoke({"filename": "club_fee_rule.txt"}).startswith("독서모임")
+print("폴더 안 파일은 정상 조회, 폴더 밖 경로는 쓰기 전에 차단됩니다.")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
         <pre class="nb-output-pre"><code>도구 준비 완료: ['read_file', 'write_file', 'delete_file']
+  '../escape_probe.txt'          → 읽기·쓰기·삭제 모두 거부
+  '/tmp/escape_probe.txt'        → 읽기·쓰기·삭제 모두 거부
+  'sub/../../escape_probe.txt'   → 읽기·쓰기·삭제 모두 거부
+폴더 안 파일은 정상 조회, 폴더 밖 경로는 쓰기 전에 차단됩니다.
 </code></pre>
       </div>
-      <div class="output-note"><p>read_file은 조회하고 write_file과 delete_file은 디스크를 변경합니다. 다음 셀에서 각 이름에 승인 정책을 지정합니다.</p></div>
+      <div class="output-note"><p>read_file은 조회하고 write_file과 delete_file은 디스크를 변경합니다. 다음 셀에서 각 이름에 승인 정책을 지정합니다.</p><p><code>../escape_probe.txt</code>, <code>/tmp/escape_probe.txt</code>, <code>sub/../../escape_probe.txt</code> 세 가지 탈출 시도는 읽기·쓰기·삭제 모두 "거부"로 끝나고, 폴더 밖에 파일이 생기지 않았음을 <code>assert</code>로 확인합니다. 사람이 승인 버튼을 누르더라도 이 경계는 그대로 적용됩니다.</p></div>
       <!--nb:3:end-->
 
       <div class="table-wrap">
@@ -579,7 +609,7 @@ print("에이전트 후속 답변     :", res_responded["messages"][-1].content)
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · stdout)</span></div>
         <pre class="nb-output-pre"><code>ask_user 본문 실행 횟수: 0 회
 주입된 도구 결과       : success | 토요일 오전 11시가 좋아요.
-에이전트 후속 답변     : 토요일 오전 11시가 선호 시간대라고 하셨군요. 이제 다른 운영진에게도 선호 시간대를 물어보겠습니다.
+에이전트 후속 답변     : 토요일 오전 11시가 선호 시간대라고 하셨군요. 이제 모임 시간을 정하는 데 도움이 필요하시면 말씀해 주세요!
 </code></pre>
       </div>
       <div class="output-note"><p>도구 본문 실행은 0회지만 결과 상태는 success입니다. 사람이 준 토요일 오전 11시가 후속 답변으로 이어집니다.</p></div>

@@ -23,7 +23,7 @@
       <h1>05. AWS EC2 배포 선행 가드레일: IAM 최소 권한 · 보안 그룹 · 과금 알림(AWS Budgets)</h1>
       <p class="lesson-lead">
         클라우드 콘솔에 로그인하자마자 급하게 EC2 인스턴스부터 생성하는 것은 안전벨트도 매지 않고 고속도로에 진입하는 것과 같습니다.
-        이번 강의에서는 초보자의 클라우드 해킹·요금 폭탄 사고를 원천 차단하는 3대 선행 안전장치인 <mark class="hl-yellow">① IAM 최소 권한 정책 · ② 보안 그룹(Security Group) 인바운드 방화벽 · ③ AWS Budgets 월 예산 임계치(20%·80%·100%) 알림</mark>을 코드 감사기로 직접 구현하고 검증합니다.
+        이번 강의에서는 초보자의 클라우드 해킹·요금 폭탄 사고 가능성을 크게 낮추는 3대 선행 안전장치인 <mark class="hl-yellow">① IAM 최소 권한 정책 · ② 보안 그룹(Security Group) 인바운드 방화벽 · ③ AWS Budgets 월 예산 임계치(20%·80%·100%) 알림</mark>을 코드 감사기로 직접 구현하고 검증합니다.
       </p>
 
       <div class="callout callout-primer">
@@ -42,7 +42,7 @@
       <div class="callout callout-primer">
         <div class="callout-title">🔍 핵심 용어 먼저 정리 — <code>IAM User / Role / Policy</code>와 <code>CIDR(/0 vs /32)</code> 표기법</div>
         <ul>
-          <li><strong><code>IAM User</code> vs <code>IAM Role(역할)</code> vs <code>IAM Policy(정책 문서)</code></strong>: <code>Policy</code>가 <em>“어느 금고(Resource)에서 무엇(Action)을 할 수 있는가”</em>를 적은 JSON 권한 명세서라면, <code>User</code>는 사람 개발자 계정이고, <strong><code>Role</code>은 EC2 서버에 걸어 주는 자동 갱신 임시 출입증</strong>입니다(서버 디스크에 영구 비밀키 파일을 남기지 않아 유출 위험이 원천 제거됩니다!).</li>
+          <li><strong><code>IAM User</code> vs <code>IAM Role(역할)</code> vs <code>IAM Policy(정책 문서)</code></strong>: <code>Policy</code>가 <em>“어느 금고(Resource)에서 무엇(Action)을 할 수 있는가”</em>를 적은 JSON 권한 명세서라면, <code>User</code>는 사람 개발자 계정이고, <strong><code>Role</code>은 EC2 서버에 걸어 주는 자동 갱신 임시 출입증</strong>입니다(서버 디스크에 장기 액세스 키 파일을 남기지 않아 유출 위험이 크게 줄어듭니다. 다만 임시 자격증명도 탈취될 수 있으므로 최소 권한 정책은 여전히 필요합니다.).</li>
           <li><strong>인바운드(Inbound) vs 아웃바운드(Outbound)</strong>: 외부에서 내 서버로 들어오는 요청이 <strong>인바운드</strong>, 내 서버가 외부(예: OpenAI API, GitHub)로 내보내는 요청이 <strong>아웃바운드</strong>입니다. AWS 보안 그룹은 상태 추적형(Stateful)이어서 허용된 인바운드 요청의 응답이나 아웃바운드 API 응답은 자동으로 통과됩니다.</li>
           <li><strong>CIDR 주소 범위 — <code>0.0.0.0/0</code> vs 내 공인 IP <code>/32</code></strong>: 슬래시 뒤 숫자는 32비트 IPv4 주소 중 앞에서부터 고정할 비트 수입니다. <code>0.0.0.0/0</code>은 고정 비트가 0개이므로 <strong>전 세계 모든 IP(약 43억 개)에 완전 개방</strong>을 뜻하고, <code>203.0.113.42/32</code>는 32비트를 전부 고정해 <strong>오직 내 PC 공인 IP 딱 1대만 허용</strong>한다는 뜻입니다!</li>
         </ul>
@@ -133,26 +133,34 @@ print(f"과도한 정책 Statement {len(OVERPRIVILEGED_IAM_POLICY['Statement'])}
       </div>
 
       <p>
-        이번 셀에서는 정책 문서의 <code>Statement</code>를 하나씩 돌며 두 가지를 검사하는 <code>audit_iam_policy()</code>를 정의합니다. ① <code>Action</code>에 <code>*</code> 또는 <code>ec2:*</code> 같은 와일드카드가 있는지, ② <code>Resource</code>가 <code>*</code>로 무제한인지입니다. 단, ECR 로그인 토큰 발급(<code>ecr:GetAuthorizationToken</code>)은 AWS 규격상 리소스를 지정할 수 없어 예외로 둡니다.
+        이번 셀에서는 정책 문서의 <code>Statement</code>를 하나씩 돌며 두 가지를 검사하는 <code>audit_iam_policy()</code>를 정의합니다. ① <code>Action</code>에 <code>*</code>, <code>ec2:*</code>, <code>ec2:Describe*</code>처럼 와일드카드가 들어 있는지, ② <code>Resource</code>가 <code>*</code>로 무제한인지입니다(문자열 <code>"*"</code>와 리스트 <code>["*"]</code> 모두). 단, ECR 로그인 토큰 발급(<code>ecr:GetAuthorizationToken</code>)은 AWS 규격상 리소스를 지정할 수 없어 예외로 둡니다. 이 함수는 <strong>교육용 정적 점검</strong>입니다. <code>Allow</code> 문의 <code>Action</code>·<code>Resource</code>만 해석하고, <code>NotAction</code>·<code>NotResource</code>는 통과시키지 않고 '수동 검토 필요'로 표시합니다. <code>Condition</code>, <code>Principal</code>, 권한 경계, 여러 정책이 합쳐진 최종 권한은 보지 않으므로 실제 계정에서는 IAM Access Analyzer 같은 도구와 함께 써야 합니다.
       </p>
 
       <div class="code-block-header"><span>Python · Step 1 · IAM 정책 감사 함수 audit_iam_policy 정의 (셀 3)</span></div>
       <pre><code>def audit_iam_policy(policy_doc: dict) -&gt; list[str]:
-    """IAM 정책 JSON에서 전체 와일드카드 권한 및 무제한 리소스 지정을 탐지합니다."""
+    """IAM 정책 JSON의 Allow 문에서 와일드카드 Action과 무제한 Resource 지정을 탐지합니다(교육용 점검 범위)."""
     issues: list[str] = []
-    for idx, stmt in enumerate(policy_doc.get("Statement", []), start=1):
+    statements = policy_doc.get("Statement", [])
+    statements = [statements] if isinstance(statements, dict) else statements
+    for idx, stmt in enumerate(statements, start=1):
         if stmt.get("Effect") != "Allow":
             continue
+        # 이 감사기가 해석하지 못하는 요소는 조용히 통과시키지 않고 '수동 검토' 항목으로 드러냅니다.
+        if "NotAction" in stmt or "NotResource" in stmt:
+            issues.append(f"Statement#{idx}: NotAction/NotResource는 점검 범위 밖이라 수동 검토 필요")
+            continue
+        # Action과 Resource는 문자열 하나로도, 리스트로도 쓸 수 있으므로 둘 다 리스트로 맞춥니다.
         actions = stmt.get("Action", [])
         actions = [actions] if isinstance(actions, str) else list(actions)
-        resource = stmt.get("Resource", "")
+        resources = stmt.get("Resource", [])
+        resources = [resources] if isinstance(resources, str) else list(resources)
 
-        # 1) '*' 또는 'ec2:*' 같은 서비스 전체 와일드카드 Action 허용을 차단합니다.
-        <span class="code-hl" data-tip="`Action`에 `*`나 서비스 전체 와일드카드(`ec2:*` 등)가 들어간 과도한 권한 부여를 탐지합니다. 자격증명 탈취 시 공격자가 **고성능 GPU 인스턴스를 대량 생성해 수천만 원 과금 폭탄을 유발하는 사고**를 사전 차단합니다.">if any(a == "*" or a.endswith(":*") for a in actions):</span>
-            <span class="code-hl" data-tip="`Action`에 `*`나 서비스 전체 와일드카드(`ec2:*` 등)가 들어간 과도한 권한 부여를 탐지합니다. 자격증명 탈취 시 공격자가 **고성능 GPU 인스턴스를 대량 생성해 수천만 원 과금 폭탄을 유발하는 사고**를 사전 차단합니다.">issues.append(f"Statement#{idx}: 와일드카드 Action 허용 금지 ({actions})")</span>
-        # 2) ECR 토큰 발급 예외를 제외한 모든 작업에서 Resource '*' 무제한 지정을 차단합니다.
-        <span class="code-hl" data-tip="AWS 규격상 전체 리소스가 필수인 `ecr:GetAuthorizationToken` 외에는 `Resource: '*'` 지정을 금지하고 특정 저장소·로그 그룹 ARN만 허용합니다. 한 서비스의 역할이 **계정 내 다른 운영 DB나 S3 버킷까지 침범하는 수평 이동(Lateral Movement) 위험**을 봉쇄합니다.">if resource == "*" and actions != ["ecr:GetAuthorizationToken"]:</span>
-            <span class="code-hl" data-tip="AWS 규격상 전체 리소스가 필수인 `ecr:GetAuthorizationToken` 외에는 `Resource: '*'` 지정을 금지하고 특정 저장소·로그 그룹 ARN만 허용합니다. 한 서비스의 역할이 **계정 내 다른 운영 DB나 S3 버킷까지 침범하는 수평 이동(Lateral Movement) 위험**을 봉쇄합니다.">issues.append(f"Statement#{idx}: Resource '*' 전체 범위 허용 금지 ({actions})")</span>
+        # 1) '*', 'ec2:*'는 물론 'ec2:Describe*' 같은 부분 와일드카드 Action도 허용하지 않습니다.
+        <span class="code-hl" data-tip="`Action`에 `*`가 한 글자라도 들어 있으면 적발합니다. 전체(`*`)·서비스 전체(`ec2:*`)뿐 아니라 부분 와일드카드(`ec2:Describe*`)도 포함됩니다. 자격증명이 탈취됐을 때 공격자가 **고성능 인스턴스를 대량 생성해 큰 요금을 발생시키는 사고**의 범위를 줄이기 위한 규칙입니다.">if any("*" in a for a in actions):</span>
+            <span class="code-hl" data-tip="`Action`에 `*`가 한 글자라도 들어 있으면 적발합니다. 전체(`*`)·서비스 전체(`ec2:*`)뿐 아니라 부분 와일드카드(`ec2:Describe*`)도 포함됩니다. 자격증명이 탈취됐을 때 공격자가 **고성능 인스턴스를 대량 생성해 큰 요금을 발생시키는 사고**의 범위를 줄이기 위한 규칙입니다.">issues.append(f"Statement#{idx}: 와일드카드 Action 허용 금지 ({actions})")</span>
+        # 2) ECR 토큰 발급 예외를 제외하고, Resource가 '*'이든 ['*']이든 무제한 지정을 차단합니다.
+        <span class="code-hl" data-tip="AWS 규격상 전체 리소스가 필수인 `ecr:GetAuthorizationToken` 외에는 `Resource`에 `*`를 쓰지 못하게 하고 특정 저장소·로그 그룹 ARN만 허용합니다. `Resource`를 문자열 `*`로 쓰든 리스트 `[*]`로 쓰든 같은 규칙으로 잡습니다. 한 서비스의 역할이 **계정 내 다른 운영 DB나 S3 버킷까지 건드리는 수평 이동(Lateral Movement) 위험**을 줄입니다.">if "*" in resources and actions != ["ecr:GetAuthorizationToken"]:</span>
+            <span class="code-hl" data-tip="AWS 규격상 전체 리소스가 필수인 `ecr:GetAuthorizationToken` 외에는 `Resource`에 `*`를 쓰지 못하게 하고 특정 저장소·로그 그룹 ARN만 허용합니다. `Resource`를 문자열 `*`로 쓰든 리스트 `[*]`로 쓰든 같은 규칙으로 잡습니다. 한 서비스의 역할이 **계정 내 다른 운영 DB나 S3 버킷까지 건드리는 수평 이동(Lateral Movement) 위험**을 줄입니다.">issues.append(f"Statement#{idx}: Resource '*' 전체 범위 허용 금지 ({actions})")</span>
     return issues</code></pre>
       <p>
         위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 감사 함수를 메모리에 등록했다면, 다음 셀에서 위의 두 정책을 차례로 넣어 결과를 비교합니다.
@@ -167,15 +175,22 @@ print(f"과도한 정책 Statement {len(OVERPRIVILEGED_IAM_POLICY['Statement'])}
 good_iam_issues = audit_iam_policy(LEAST_PRIVILEGE_IAM_POLICY)
 print(f"[과도한 권한 정책 감사] 위반 {len(bad_iam_issues)}건 -&gt; {bad_iam_issues}")
 print(f"[최소 권한 정책 감사  ] 위반 {len(good_iam_issues)}건 -&gt; 통과 여부={len(good_iam_issues) == 0}")
-assert len(bad_iam_issues) == 2 and len(good_iam_issues) == 0</code></pre>
+assert len(bad_iam_issues) == 2 and len(good_iam_issues) == 0
+
+# 같은 위험을 리스트(["*"])와 부분 와일드카드(ec2:Describe*)로 적어도 똑같이 잡히는지 검산합니다.
+list_form_policy = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["ec2:Describe*"], "Resource": ["*"]}]}
+list_form_issues = audit_iam_policy(list_form_policy)
+print(f"[리스트·부분 와일드카드 변형] 위반 {len(list_form_issues)}건")
+assert len(list_form_issues) == 2</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · IAM 정책 감사 비교 stdout)</span></div>
         <pre class="nb-output-pre"><code>[과도한 권한 정책 감사] 위반 2건 -&gt; ["Statement#1: 와일드카드 Action 허용 금지 (['*'])", "Statement#1: Resource '*' 전체 범위 허용 금지 (['*'])"]
 [최소 권한 정책 감사  ] 위반 0건 -&gt; 통과 여부=True
+[리스트·부분 와일드카드 변형] 위반 2건
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 와일드카드(<code>*</code>) 정책은 Action·Resource 두 가지 위반으로 적발되고, 최소 권한 정책은 위반 0건입니다. <strong>👀 중점 확인:</strong> 첫 줄의 위반 2건이 <strong>둘 다 <code>Statement#1</code></strong>에서 나왔다는 점을 보세요. 규칙 한 줄이 Action 위반과 Resource 위반을 동시에 일으킨 것입니다. 둘째 줄이 0건인 이유도 확인하세요. 최소 권한 정책에도 <code>"Resource": "*"</code>가 한 번 있지만(토큰 발급), 예외 조건에 해당해 위반으로 세지 않았습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 와일드카드(<code>*</code>) 정책은 Action·Resource 두 가지 위반으로 적발되고, 최소 권한 정책은 위반 0건입니다. 셋째 줄은 같은 위험을 <code>"Action": ["ec2:Describe*"]</code>, <code>"Resource": ["*"]</code>처럼 리스트와 부분 와일드카드로 적은 변형이며, 표기만 바꿔도 똑같이 2건이 적발됩니다. <strong>👀 중점 확인:</strong> 첫 줄의 위반 2건이 <strong>둘 다 <code>Statement#1</code></strong>에서 나왔다는 점을 보세요. 규칙 한 줄이 Action 위반과 Resource 위반을 동시에 일으킨 것입니다. 둘째 줄이 0건인 이유도 확인하세요. 최소 권한 정책에도 <code>"Resource": "*"</code>가 한 번 있지만(토큰 발급), 예외 조건에 해당해 위반으로 세지 않았습니다.
       </div>
 
       <h2>2. 가드레일 ② 보안 그룹(Security Group) 인바운드 규칙 감사기</h2>
@@ -239,7 +254,7 @@ assert len(bad_iam_issues) == 2 and len(good_iam_issues) == 0</code></pre>
       </div>
 
       <p>
-        이번 셀에서는 외부에 절대 열면 안 되는 내부 전용 포트 집합(<code>FORBIDDEN_PUBLIC_PORTS</code>)을 정하고, 인바운드 규칙 목록을 검사하는 <code>audit_security_group()</code>을 정의합니다. 규칙마다 <code>ipaddress.ip_network()</code>로 CIDR을 해석해 ① 금지 포트면 <code>CRITICAL</code>, ② SSH(22)가 <code>/32</code>보다 넓으면 <code>HIGH</code>, ③ 그 밖의 비표준 포트가 전 세계에 열려 있으면 <code>HIGH</code>로 기록합니다.
+        이번 셀에서는 외부에 절대 열면 안 되는 내부 전용 포트 집합(<code>FORBIDDEN_PUBLIC_PORTS</code>)을 정하고, 인바운드 규칙 목록을 검사하는 <code>audit_security_group()</code>을 정의합니다. 규칙마다 <code>ipaddress.ip_network()</code>로 CIDR을 해석해 ① 금지 포트면 <code>CRITICAL</code>, ② SSH(22)가 주소 1개(IPv4 <code>/32</code>, IPv6 <code>/128</code>)보다 넓으면 <code>HIGH</code>, ③ 그 밖의 비표준 포트가 전 세계에 열려 있으면 <code>HIGH</code>로 기록합니다. 이 함수가 받는 입력은 <strong>'포트 1개 + CIDR 1개'로 단순화한 규칙</strong>입니다. 실제 보안 그룹의 포트 범위(<code>FromPort</code>~<code>ToPort</code>), 다른 보안 그룹을 출발지로 지정하는 규칙, 아웃바운드 규칙은 이 실습의 점검 범위 밖입니다.
       </p>
 
       <div class="code-block-header"><span>Python · Step 1 · 금지 포트 집합과 보안 그룹 인바운드 감사 함수 audit_security_group 정의 (셀 5)</span></div>
@@ -251,16 +266,16 @@ def audit_security_group(inbound_rules: list[dict]) -&gt; list[str]:
     findings: list[str] = []
     for rule in inbound_rules:
         port = int(rule["port"])
-        # 문자열 CIDR을 IPv4Network 객체로 파싱하여 프리픽스 길이(/0 ~ /32)를 정밀 계산합니다.
+        # 문자열 CIDR을 IPv4/IPv6 네트워크 객체로 파싱해 프리픽스 길이와 주소 개수를 계산합니다.
         net = ipaddress.ip_network(rule["cidr"], strict=False)
         is_world_open = net.prefixlen == 0
 
         # 1) DB·내부 앱 포트는 대역과 무관하게 외부 인바운드 노출 자체를 CRITICAL로 차단합니다.
         <span class="code-hl" data-tip="PostgreSQL(`5432`, `15432`), Redis(`6379`), 내부 Uvicorn(`8000`) 포트가 보안 그룹 인바운드에 열려 있으면 즉시 `CRITICAL`로 차단합니다. 백엔드와 DB는 호스트 내부 루프백·컨테이너 브리지 망으로만 통신하게 격리하여 **외부 DB 직결 해킹과 랜섬웨어 감염**을 원천 예방합니다.">if port in FORBIDDEN_PUBLIC_PORTS:</span>
             <span class="code-hl" data-tip="PostgreSQL(`5432`, `15432`), Redis(`6379`), 내부 Uvicorn(`8000`) 포트가 보안 그룹 인바운드에 열려 있으면 즉시 `CRITICAL`로 차단합니다. 백엔드와 DB는 호스트 내부 루프백·컨테이너 브리지 망으로만 통신하게 격리하여 **외부 DB 직결 해킹과 랜섬웨어 감염**을 원천 예방합니다.">findings.append(f"CRITICAL: 내부 전용 포트({port}) 인바운드 노출 금지 (cidr={net})")</span>
-        # 2) SSH(22) 관리 포트는 반드시 단일 공인 IP(/32)로만 열어야 무차별 대입 공격을 막습니다.
-        <span class="code-hl" data-tip="`ipaddress.ip_network`의 `prefixlen`이 `32` 미만이면 단일 IP가 아닌 대역 개방(`0.0.0.0/0`, `/24` 등)으로 판단해 경고합니다. SSH `22`번 포트를 운영자 고정 공인 IP `/32` 딱 1대로만 좁혀 **전 세계 봇넷의 무차별 대입 공격**을 방어합니다.">elif port == 22 and net.prefixlen &lt; 32:</span>
-            <span class="code-hl" data-tip="`ipaddress.ip_network`의 `prefixlen`이 `32` 미만이면 단일 IP가 아닌 대역 개방(`0.0.0.0/0`, `/24` 등)으로 판단해 경고합니다. SSH `22`번 포트를 운영자 고정 공인 IP `/32` 딱 1대로만 좁혀 **전 세계 봇넷의 무차별 대입 공격**을 방어합니다.">findings.append(f"HIGH: SSH(22) 포트는 단일 운영자 IP(/32)만 허용해야 함 (현재={net})")</span>
+        # 2) SSH(22)는 주소 1개(IPv4 /32 · IPv6 /128)로만 엽니다. 주소 수로 비교하므로 IPv6 /64 같은 대역도 잡습니다.
+        <span class="code-hl" data-tip="`ipaddress.ip_network`가 계산한 주소 개수(`num_addresses`)가 1보다 크면 단일 IP가 아닌 대역 개방(`0.0.0.0/0`, `/24`, IPv6 `/64` 등)으로 판단해 경고합니다. 프리픽스 숫자 대신 주소 수로 비교하므로 IPv4 `/32`와 IPv6 `/128`만 통과합니다. SSH `22`번 포트를 운영자 주소 1개로 좁혀 **봇넷의 무차별 대입 공격 표면**을 줄입니다.">elif port == 22 and net.num_addresses &gt; 1:</span>
+            <span class="code-hl" data-tip="`ipaddress.ip_network`가 계산한 주소 개수(`num_addresses`)가 1보다 크면 단일 IP가 아닌 대역 개방(`0.0.0.0/0`, `/24`, IPv6 `/64` 등)으로 판단해 경고합니다. 프리픽스 숫자 대신 주소 수로 비교하므로 IPv4 `/32`와 IPv6 `/128`만 통과합니다. SSH `22`번 포트를 운영자 주소 1개로 좁혀 **봇넷의 무차별 대입 공격 표면**을 줄입니다.">findings.append(f"HIGH: SSH(22) 포트는 단일 운영자 IP(/32)만 허용해야 함 (현재={net})")</span>
         elif port not in (22, 80, 443) and is_world_open:
             findings.append(f"HIGH: 비표준 포트({port}) 전 세계(0.0.0.0/0) 개방 금지")
     return findings</code></pre>
@@ -308,7 +323,10 @@ for f in unsafe_sg_findings:
 
 safe_sg_findings = audit_security_group(SAFE_SG)
 print(f"[안전 보안 그룹 감사] 적발 {len(safe_sg_findings)}건 -&gt; 통과 여부={len(safe_sg_findings) == 0}")
-assert len(unsafe_sg_findings) == 2 and len(safe_sg_findings) == 0</code></pre>
+assert len(unsafe_sg_findings) == 2 and len(safe_sg_findings) == 0
+# IPv6에서도 주소 1개(/128)만 통과하고 /64 대역은 적발되는지 검산합니다.
+assert audit_security_group([{"port": 22, "cidr": "2001:db8::1/128"}]) == []
+assert len(audit_security_group([{"port": 22, "cidr": "2001:db8::/64"}])) == 1</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · 안전 보안 그룹 감사 stdout)</span></div>
         <pre class="nb-output-pre"><code>[안전 보안 그룹 감사] 적발 0건 -&gt; 통과 여부=True
@@ -507,7 +525,8 @@ active_total = round(ec2_t3_small_usd + ebs_gp3_20gb_usd, 2)
 budget_limit = float(RECOMMENDED_BUDGET_JSON["BudgetLimit"]["Amount"])
 print(f"상시 가동 월 예상 비용: EC2(${ec2_t3_small_usd}) + EBS 20GB(${ebs_gp3_20gb_usd}) = ${active_total} (예산의 {active_total / budget_limit * 100:.1f}%)")
 print(f"주의: 인스턴스 중지 후 방치된 탄력적 IP 추가 요금 = 월 ${idle_eip_usd} (실습 종료 시 반드시 릴리스!)")
-assert active_total &lt; budget_limit * 0.8</code></pre>
+# 20% 조기 경보($6)는 넘고, 80% 주의 경보($24)에는 못 미치는 규모인지 검산합니다.
+assert budget_limit * 0.2 &lt; active_total &lt; budget_limit * 0.8</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · 월 예상 비용 계산 stdout)</span></div>
         <pre class="nb-output-pre"><code>상시 가동 월 예상 비용: EC2($18.98) + EBS 20GB($1.6) = $20.58 (예산의 68.6%)
@@ -515,7 +534,7 @@ assert active_total &lt; budget_limit * 0.8</code></pre>
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 상시 가동 비용은 EC2 $18.98 + EBS $1.6 = <code>$20.58</code>로 월 예산 $30의 68.6%이고, 방치된 탄력적 IP에는 월 $3.65가 추가로 붙습니다. <strong>👀 중점 확인:</strong> <strong><code>예산의 68.6%</code></strong>가 첫 번째 경보선인 80%($24)보다 낮다는 점을 확인하세요(<code>assert</code>가 이것을 검산합니다). 한 달 내내 켜 두어도 80% 알림이 울리지 않는 규모라는 뜻입니다. 둘째 줄의 $3.65는 '서버를 껐으니 안심'이라고 생각했을 때 조용히 쌓이는 비용입니다. 숫자는 예시 단가로 계산한 값이므로 실제 청구액과는 다를 수 있습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 상시 가동 비용은 EC2 $18.98 + EBS $1.6 = <code>$20.58</code>로 월 예산 $30의 68.6%이고, 방치된 탄력적 IP에는 월 $3.65가 추가로 붙습니다. <strong>👀 중점 확인:</strong> 3절에서 만든 경보는 <strong>20% 조기 경보($6) → 80% 주의 경보($24) → 100% 한도 경보($30)</strong> 세 단계입니다. <strong><code>예산의 68.6%</code></strong>는 첫 단계인 20%는 넘고 둘째 단계인 80%에는 못 미칩니다(<code>assert</code>가 이 범위를 검산합니다). 한 달 내내 켜 두면 20% 조기 경보는 월 초순에 한 번 울리고, 80%·100% 경보는 울리지 않는 규모라는 뜻입니다. 조기 경보가 울렸다면 '의도한 서버가 켜져 있는 것인지'를 그때 확인하면 됩니다. 둘째 줄의 $3.65는 '서버를 껐으니 안심'이라고 생각했을 때 조용히 쌓이는 비용입니다. 숫자는 예시 단가로 계산한 값이므로 실제 청구액과는 다를 수 있습니다.
       </div>
 
       <p>

@@ -23,14 +23,14 @@
       <h1>05. [컨텍스트 축 ① 적시 로딩] 상시 적재(All-in-Prompt) vs 온디맨드 Skill의 토큰 예산·정확도 실측</h1>
       <p class="lesson-lead">
         04강에서 구현한 Progressive Disclosure 방식은 <code>load_skill</code> 도구를 한 번 더 부르는데 왜 전체 토큰 비용은 오히려 줄어들까요?
-        외부 DB 설정 없이 순수하게 12종 사내 SOP 카탈로그 위에서 <mark class="hl-yellow"><code>tiktoken</code> 정적 예산과 실제 OpenAI API <code>usage_metadata['input_tokens']</code></mark>를 요청 유형별로 정밀 계측해 일일 1만 건 운영 손익을 증명합니다.
+        외부 DB 설정 없이 순수하게 12종 사내 SOP 카탈로그 위에서 <mark class="hl-yellow"><code>tiktoken</code> 정적 예산과 실제 OpenAI API <code>usage_metadata['input_tokens']</code></mark>를 요청 유형별로 계측하고, 가정한 트래픽 비중을 적용해 일일 1만 건의 입력 토큰을 시뮬레이션합니다.
       </p>
 
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 에이전트 루프의 숨은 과금 폭탄, “스텝 수(N) × 시스템 프롬프트” 승수 효과!</div>
         <p>
           무상태(Stateless) LLM API에서는 에이전트가 도구를 2번 연속 호출해 총 3번 LLM을 부르면 <strong>시스템 프롬프트 전체가 매 스텝마다 처음부터 반복 전송·과금(<code>2,663 × 3 = 7,989 tok</code>)</strong>됩니다.
-          반면 <span class="hl-green">Progressive Disclosure Skill</span>은 가벼운 1줄 카탈로그만 상시 유지하고 필요한 SOP 1개만 적시 로드하며, 전체 트래픽의 절반을 차지하는 단순 일반 문의에서는 <code>load_skill</code>조차 호출하지 않아 압도적인 비용 절감을 달성합니다.
+          반면 <span class="hl-green">Progressive Disclosure Skill</span>은 가벼운 1줄 카탈로그만 상시 유지하고 필요한 SOP 1개만 적시 로드하며, 이 강의가 전체의 절반으로 가정한 단순 일반 문의에서는 <code>load_skill</code>조차 호출하지 않아 입력 토큰을 크게 줄입니다.
         </p>
       </div>
 
@@ -187,6 +187,8 @@ print(f"단일 턴 초기 시스템 프롬프트 절감 : {tok_all_in - tok_prog
       <p>두 에이전트가 같은 사실로 비교될 수 있도록 첫 주문을 등록합니다.</p>
       <div class="code-block-header"><span>Python · 미개봉 주문 등록 (셀 8)</span></div>
       <pre><code>import json
+from typing import Literal
+
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
@@ -238,7 +240,7 @@ ORDER_RECORDS["ORD-2026-1001"] = {
       <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘주문 조회와 회수비 도구 등록’입니다.</p>
       <!--nb:10:end-->
       <!--nb:11:begin-->
-      <p>두 에이전트가 같은 주문 사실과 견적을 읽도록 도구 두 개를 정의합니다.</p>
+      <p>두 에이전트가 같은 주문 사실과 견적을 읽도록 도구 두 개를 정의합니다. 회수비 도구는 04강과 같은 요금표를 배송 등급과 사유 코드 쌍으로 조회하고, 표에 없는 조합은 오류를 반환합니다.</p>
       <div class="code-block-header"><span>Python · 주문 조회와 회수비 도구 등록 (셀 11)</span></div>
       <pre><code># 2) 인메모리 주문 상세 조회 및 표준 유상 회수 수수료 견적 도구
 @tool
@@ -251,11 +253,25 @@ def get_order_detail(order_id: str) -&gt; str:
     return json.dumps({"order_id": clean_id, **rec}, ensure_ascii=False)
 
 
+# 04강과 같은 요금표입니다. 사유 코드(issue_code)에 따라 금액이 달라지고, 표에 없는 조합은 오류로 알립니다.
+PICKUP_FEE_TABLE = {
+    ("P100", "thawed_food"): 6000,
+    ("P100", "repack_cold"): 5000,
+    ("B200", "thawed_food"): 9000,
+    ("B200", "return_shipping"): 6000,
+}
+
+
 @tool
-def estimate_pickup_fee(product_model: str, issue_code: str) -&gt; str:
-    """배송 등급(P100/B200)과 사유 코드(thawed_food/repack_cold 등)에 대한 유상 회수·폐기 수수료 견적을 반환합니다."""
-    fee = 6000 if product_model.upper().strip() == "P100" else 9000
-    return json.dumps({"product_model": product_model.upper().strip(), "estimated_fee_krw": fee}, ensure_ascii=False)</code></pre>
+def estimate_pickup_fee(
+    product_model: Literal["P100", "B200"],
+    issue_code: Literal["thawed_food", "repack_cold", "return_shipping"],
+) -&gt; str:
+    """배송 등급(P100/B200)과 사유 코드(thawed_food: 상온 방치·해동 / repack_cold: 냉장 재포장 / return_shipping: 반품 배송)에 따른 유상 회수·폐기 수수료 견적을 반환합니다."""
+    <span class="code-hl" data-tip="배송 등급만 보고 금액을 정하면 `issue_code` 인자는 설명에만 있고 계산에는 쓰이지 않습니다. `(배송 등급, 사유 코드)` 쌍으로 04강과 같은 요금표를 조회해야 `P100` 냉장 재포장 `5,000원`처럼 사유별 금액이 맞게 나옵니다.">fee = PICKUP_FEE_TABLE.get((product_model, issue_code))</span>
+    if fee is None:
+        return json.dumps({"error": f"지원하지 않는 요금 조합입니다: {product_model}/{issue_code}"}, ensure_ascii=False)
+    return json.dumps({"product_model": product_model, "issue_code": issue_code, "estimated_fee_krw": fee}, ensure_ascii=False)</code></pre>
       <p>이 셀은 별도 출력 없이 실행됩니다. 다음 단계는 ‘이름으로 SOP를 읽는 도구 정의’입니다.</p>
       <!--nb:11:end-->
       <!--nb:12:begin-->
@@ -390,13 +406,13 @@ for case in BENCHMARK_CASES:
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [17] · stdout)</span></div>
         <pre class="nb-output-pre"><code>요청 유형 | All-in 입력토큰(스텝) | Progressive 입력토큰(스텝) | 토큰 절감률 | 로드된 스킬 목록
 ------------------------------------------------------------------------------------------------------
-일반 문의    |         2,825 (1회) |              1,146 (1회) |      59.4% | []
-반품 심사    |         5,778 (2회) |              4,210 (3회) |      27.1% | ['return-policy-check']
-해동 판정    |         8,895 (3회) |              6,083 (4회) |      31.6% | ['cold-chain-thaw-policy']
-VIP 복합   |         5,848 (2회) |              4,047 (3회) |      30.8% | ['vip-compensation-sop']
+일반 문의    |         2,870 (1회) |              1,191 (1회) |      58.5% | []
+반품 심사    |         5,868 (2회) |              4,345 (3회) |      26.0% | ['return-policy-check']
+해동 판정    |         9,039 (3회) |              6,272 (4회) |      30.6% | ['cold-chain-thaw-policy']
+VIP 복합   |         5,938 (2회) |              4,182 (3회) |      29.6% | ['vip-compensation-sop']
 </code></pre>
       </div>
-      <div class="output-note"><strong>결과 읽기</strong> · 일반 문의의 스킬 목록은 비어 있습니다. 반품 심사는 적시 로딩이 3회 호출돼도 총 4,210토큰으로 전문 방식의 5,778보다 작습니다.</div>
+      <div class="output-note"><strong>결과 읽기</strong> · 일반 문의의 스킬 목록은 비어 있습니다. 반품 심사는 적시 로딩이 3회 호출돼도 총 4,345토큰으로 전문 방식의 5,868보다 작습니다.</div>
       <!--nb:17:end-->
       <!--nb:18:begin-->
       <p>방금 측정한 네 행으로 방식별 산술평균과 절감률을 구합니다.</p>
@@ -411,10 +427,10 @@ print(
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [18] · stdout)</span></div>
         <pre class="nb-output-pre"><code>------------------------------------------------------------------------------------------------------
-평균 합계 |             5,836.5 |                  3,871.5 |      33.7% | 4개 유형 입력 토큰 비교
+평균 합계 |             5,928.8 |                  3,997.5 |      32.6% | 4개 유형 입력 토큰 비교
 </code></pre>
       </div>
-      <div class="output-note"><strong>결과 읽기</strong> · 평균은 5,836.5와 3,871.5이며 이 둘에서 계산한 절감률은 33.7%입니다.</div>
+      <div class="output-note"><strong>결과 읽기</strong> · 평균은 5,928.8과 3,997.5이며 이 둘에서 계산한 절감률은 32.6%입니다.</div>
       <!--nb:18:end-->
       <!--nb:19:begin-->
       <p>누락과 추가 로드를 따로 세어 사례별 라우팅 정확도를 확인합니다.</p>
@@ -455,7 +471,7 @@ print(f"라우팅 정확도: {exact}/{len(rows)}")</code></pre>
       <div class="output-note"><strong>결과 읽기</strong> · 첫 목록은 비어 있지만 두 번째 목록에 vip-compensation-sop가 남습니다. 기대 스킬을 읽었어도 추가 로드가 생긴 사례입니다.</div>
       <!--nb:20:end-->
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 일반 문의에서는 스킬을 하나도 로드하지 않아 <code>2,825 → 1,146 tok</code>(<strong>59.4% 절감</strong>)을 기록했고, 전문 SOP 로드로 LLM 호출 스텝이 1회 늘어난 반품(<code>27.1%</code>)·해동(<code>31.6%</code>)·VIP 복합(<code>30.8%</code>) 심사에서도 가벼운 기본 프롬프트 덕분에 전체 누적 입력 토큰이 평균 <strong>33.7%</strong> 줄었습니다. 라우팅은 별도로 채점합니다. 이번 네 건은 기대 목록과 정확히 일치해 4/4였고, 반품 대조군에서는 VIP SOP가 추가 로드로 잡힙니다.
+        <strong>🔍 출력 결과 읽기:</strong> 일반 문의에서는 스킬을 하나도 로드하지 않아 <code>2,870 → 1,191 tok</code>(<strong>58.5% 절감</strong>)을 기록했고, 전문 SOP 로드로 LLM 호출 스텝이 1회 늘어난 반품(<code>26.0%</code>)·해동(<code>30.6%</code>)·VIP 복합(<code>29.6%</code>) 심사에서도 가벼운 기본 프롬프트 덕분에 전체 누적 입력 토큰이 평균 <strong>32.6%</strong> 줄었습니다. 이 수치는 유형별 1회 실행의 입력 토큰이며, 다시 실행하면 조금씩 달라집니다. 라우팅은 별도로 채점합니다. 이번 네 건은 기대 목록과 정확히 일치해 4/4였고, 반품 대조군에서는 VIP SOP가 추가 로드로 잡힙니다.
       </div>
 
       <div class="io-grid">
@@ -481,14 +497,15 @@ print(f"라우팅 정확도: {exact}/{len(rows)}")</code></pre>
 
       <h2>4. 일일 10,000건 운영 트래픽 시뮬레이션과 품질 검증</h2>
       <p>
-        실제 고객행복센터 트래픽 비중(일반 문의 50%, 반품 20%, 해동 판정 20%, VIP 복합 10%)을 대입해 일일 총 입력 토큰 소비량과 정책 키워드 준수 여부를 검증합니다.
+        가정한 트래픽 비중(일반 문의 50%, 반품 20%, 해동 판정 20%, VIP 복합 10%)을 대입해 일일 총 입력 토큰을 시뮬레이션하고 정책 키워드 준수 여부를 검증합니다. 이 비중은 실측 통계가 아니라 계산을 위한 가정값이며, 결과는 유형별 1회 실측 입력 토큰에 비중을 곱한 값입니다. 출력 토큰·캐시 단가·지연 시간·반복 측정 분산은 포함하지 않습니다.
       </p>
 
       <!--nb:21:begin-->
       <p>문의 비중을 적용해 하루 10,000건에 해당하는 두 방식의 입력 토큰을 계산합니다.</p>
       <div class="code-block-header"><span>Python · 일일 트래픽 가중치 적용 (셀 21)</span></div>
-      <pre><code># 1) 실서비스 고객센터 인입 비중을 반영한 일일 10,000건 가중 입력 토큰 총량 계산
-<span class="code-hl" data-tip="실서비스 인입 분포(일반 문의 50%, 단일 SOP 심사 40%, 복합 클레임 10%)를 가중치로 반영해 일일 10,000건 운영 시의 실제 토큰 예산을 시뮬레이션합니다.">traffic_weights = {"일반 문의": 0.50, "반품 심사": 0.20, "해동 판정": 0.20, "VIP 복합": 0.10}</span>
+      <pre><code># 1) 가정한 인입 비중을 적용한 일일 10,000건 입력 토큰 시뮬레이션 (실측 트래픽이 아닌 가정값)
+<span class="code-hl" data-tip="일반 문의 50%, 단일 SOP 심사 40%, 복합 클레임 10%라는 가정 비중입니다. 실측 트래픽 통계가 아니므로, 자기 서비스의 비중으로 바꿔 넣으면 절감률이 달라집니다.">traffic_weights = {"일반 문의": 0.50, "반품 심사": 0.20, "해동 판정": 0.20, "VIP 복합": 0.10}</span>
+assert abs(sum(traffic_weights.values()) - 1.0) &lt; 1e-9  # 비중을 바꿔 실험할 때 합계가 1인지 확인합니다.
 daily_volume = 10_000
 
 daily_all_tokens = sum(
@@ -522,27 +539,29 @@ for case, r_all, r_prg, _ in rows:
       <!--nb:23:begin-->
       <p>미리 계산한 일일 합계와 절약량을 표시합니다.</p>
       <div class="code-block-header"><span>Python · 일일 입력 토큰 비교 (셀 23)</span></div>
-      <pre><code>print(f"[일일 {daily_volume:,}건 가중 트래픽 기준 입력 토큰 소비량]")
+      <pre><code>print(f"[가정 트래픽 비중 기준 일일 {daily_volume:,}건 입력 토큰 시뮬레이션]")
 print(f"  - All-in-Prompt (12 SOP 상시 적재) : {int(daily_all_tokens):&gt;12,d} tokens / day")
 print(f"  - Progressive Skill (적시 로딩)    : {int(daily_prg_tokens):&gt;12,d} tokens / day")
 print(
     f"  - 일일 절약 입력 토큰              : {int(daily_all_tokens - daily_prg_tokens):&gt;12,d} tokens "
     f"({(1 - daily_prg_tokens / daily_all_tokens) * 100:.1f}% 절감)"
 )
-print("  - 핵심 정책 키워드 검증 결과는 위 ✅/⚠️ 줄을 확인하세요.")</code></pre>
+print("  - 핵심 정책 키워드 검증 결과는 위 ✅/⚠️ 줄을 확인하세요.")
+print("  - 범위: 유형별 1회 실측 입력 토큰 × 가정 비중. 출력 토큰·캐시 단가·지연 시간·반복 측정 분산은 포함하지 않았습니다.")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [23] · stdout)</span></div>
-        <pre class="nb-output-pre"><code>[일일 10,000건 가중 트래픽 기준 입력 토큰 소비량]
-  - All-in-Prompt (12 SOP 상시 적재) :   49,319,000 tokens / day
-  - Progressive Skill (적시 로딩)    :   30,363,000 tokens / day
-  - 일일 절약 입력 토큰              :   18,956,000 tokens (38.4% 절감)
+        <pre class="nb-output-pre"><code>[가정 트래픽 비중 기준 일일 10,000건 입력 토큰 시뮬레이션]
+  - All-in-Prompt (12 SOP 상시 적재) :   50,102,000 tokens / day
+  - Progressive Skill (적시 로딩)    :   31,371,000 tokens / day
+  - 일일 절약 입력 토큰              :   18,731,000 tokens (37.4% 절감)
   - 핵심 정책 키워드 검증 결과는 위 ✅/⚠️ 줄을 확인하세요.
+  - 범위: 유형별 1회 실측 입력 토큰 × 가정 비중. 출력 토큰·캐시 단가·지연 시간·반복 측정 분산은 포함하지 않았습니다.
 </code></pre>
       </div>
       <div class="output-note"><strong>결과 읽기</strong> · 일일 절약량은 위 두 가중 합계의 차이입니다. 일반 문의 50%가 반영되어 네 유형의 단순평균과 달라집니다.</div>
       <!--nb:23:end-->
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 하루 1만 건 상담 기준 입력 토큰이 <code>4,931.9만 → 3,036.3만</code>으로 줄어 <strong>하루에만 약 1,895.6만 토큰(38.4%)</strong>이 절약되며, 4개 전 유형의 필수 정책 키워드 검증도 전수 통과했습니다!
+        <strong>🔍 출력 결과 읽기:</strong> 가정한 트래픽 비중으로 하루 1만 건을 시뮬레이션하면 입력 토큰이 <code>5,010.2만 → 3,137.1만</code>으로 줄어 <strong>약 1,873.1만 토큰(37.4%)</strong>이 적게 계산되며, 4개 유형의 필수 정책 키워드 검사도 모두 통과했습니다. 이 값은 실제 청구 비용이 아니라 <strong>입력 토큰만의 시뮬레이션</strong>입니다. 비중을 바꾸면 절감률이 달라지고, 출력 토큰·캐시 단가·추가 호출로 늘어나는 지연 시간은 따로 계측해야 운영 손익을 판단할 수 있습니다.
       </div>
 
       <div class="callout callout-pitfall">
@@ -576,10 +595,10 @@ print("[누적 입력 토큰]:", new_run["input_tokens"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [24] · stdout)</span></div>
         <pre class="nb-output-pre"><code>[선택된 스킬]: ['b2b-catering-tax-invoice', 'return-policy-check']
-[누적 입력 토큰]: 3016
+[누적 입력 토큰]: 3106
 </code></pre>
       </div>
-      <div class="output-note"><strong>결과 읽기</strong> · 두 스킬 이름과 누적 입력 토큰 3,016을 확인하세요.</div>
+      <div class="output-note"><strong>결과 읽기</strong> · 두 스킬 이름과 누적 입력 토큰 3,106을 확인하세요.</div>
       <!--nb:24:end-->
       <!--nb:25:begin-->
       <p>같은 실행에서 생성된 안내문을 읽고 두 업무의 근거를 찾습니다.</p>
@@ -588,20 +607,21 @@ print("[누적 입력 토큰]:", new_run["input_tokens"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (In [25] · stdout)</span></div>
         <pre class="nb-output-pre"><code>[답변 결과]:
-### 기업 케이터링 전자세금계산서 발행 기준
+### 기업 행사 케이터링 전자세금계산서 발행 기준
 1. **사업자등록번호**: 10자리와 담당자 이메일, 과세(가공식품)·면세(미가공 농축수산물) 분리 공급가액 내역을 확인합니다.
-2. **발행 조건**: 신용카드 매출전표와 중복 발행되지 않도록 무통장·계좌이체 주문 건만 전자세금계산서를 발행합니다. 익월 10일 마감 이후에는 재무팀 승인을 거쳐야 합니다.
-3. **부분 반품 시 처리**: 부분 반품이나 결품 환불 발생 시 원거래 일자 기준으로 마이너스(-) 수정세금계산서를 자동 생성합니다.
+2. **주문 방식**: 신용카드 매출전표와 중복 발행되지 않도록 무통장·계좌이체 주문 건만 전자세금계산서를 발행합니다.
+3. **발행 마감**: 익월 10일 마감 이후에는 재무팀 승인을 거쳐야 합니다.
+4. **부분 반품 시**: 결품 환불 발생 시 원거래 일자 기준으로 마이너스(-) 수정세금계산서를 자동 생성합니다.
 
 ### 부분 반품 시 처리 절차
 1. **주문 원장 조회**: 반드시 주문번호를 통해 `get_order_detail(order_id)`를 호출하여 `product_model`, `manual_version`, `days_since_delivery`, `is_opened`, `order_status`를 확인해야 합니다.
-2. **판본·등급별 기한 및 밀봉 개봉 규칙 대조**:
+2. **판본·등급별 기한 및 밀봉 개봉 규칙**:
    - **프레시패스 P100 개정약관 (`v2.0`)**: 상품 수령일로부터 **14일 이내** 단순 변심 반품 가능. 미개봉 일반 상품은 전액 환불 가능하며, 본품 밀봉 씰을 개봉했거나 사은품을 일부 소비한 경우에는 무상 반품이 제한됩니다.
-   - **프레시패스 P100 구약관 (`v1.0`)**: 상품 수령일로부터 **7일 이내**이며, **밀봉 포장을 개봉(`is_opened=True`)한 경우 초기 불량 확인서가 없으면 단순 변심 반품 불가**입니다.
+   - **프레시패스 P100 구약관 (`v1.0`)**: 상품 수령일로부터 **7일 이내**이며, **밀봉 포장을 개봉한 경우 초기 불량 확인서가 없으면 단순 변심 반품 불가**입니다.
    - **베이직 B200 일반택배 (`v2.0`)**: 수령일로부터 **14일 이내** 미개봉 반품이 가능하나 왕복 반품 택배비 6,000원이 부과됩니다.
 3. **상태 변경 전 승인 원칙**: 자격 요건을 모두 충족하더라도 환불 접수는 금전·원장 상태 변경이므로 주문 결제 금액을 임의 수정하지 말고 반드시 원장 금액 그대로 사람 승인 요청을 해야 합니다.
 
-추가적인 질문이 있으시면 언제든지 문의해 주세요!
+이 정보를 바탕으로 필요한 절차를 진행하시기 바랍니다. 추가적인 질문이 있으시면 언제든지 문의해 주세요.
 </code></pre>
       </div>
       <div class="output-note"><strong>결과 읽기</strong> · 세금계산서 발행 조건과 부분 반품 시 주문 원장 조회가 각각 어느 절에 나오는지 보세요.</div>

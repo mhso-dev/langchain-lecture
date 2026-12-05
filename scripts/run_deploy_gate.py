@@ -163,6 +163,9 @@ def evaluate_strict_deploy_gate(
 ) -> dict:
     """5대 Hard VETO·비빈 문자열 ID·유한 수치·완전성 계약을 검증하고 DEPLOY_ALLOW / DEPLOY_BLOCK을 반환합니다."""
     reasons: list[str] = []
+    if not isinstance(expected_ids, list):
+        reasons.append("expected_ids는 목록이어야 합니다.")
+        expected_ids = []
     if not expected_ids:
         reasons.append("expected_ids 목록이 비어 있습니다.")
     elif any(not _is_valid_nonempty_id(cid) for cid in expected_ids):
@@ -170,16 +173,25 @@ def evaluate_strict_deploy_gate(
     elif len(set(expected_ids)) != len(expected_ids):
         reasons.append("expected_ids에 중복 ID가 존재합니다.")
 
-    if not (
-        isinstance(max_p95_latency_sec, (int, float))
-        and not isinstance(max_p95_latency_sec, bool)
-        and math.isfinite(max_p95_latency_sec)
-        and max_p95_latency_sec > 0
-    ):
+    def nonnegative_number(value):
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and math.isfinite(value) and value >= 0)
+
+    valid_latency_limit = nonnegative_number(max_p95_latency_sec)
+    valid_cost_limit = nonnegative_number(max_cost_per_1k_usd)
+    if not valid_latency_limit:
         reasons.append("유효하지 않은 지연 임계값입니다.")
+    if not valid_cost_limit:
+        reasons.append("유효하지 않은 비용 임계값입니다.")
+    if not isinstance(rows, list) or not rows:
+        reasons.append("평가 결과표가 비어 있거나 목록이 아닙니다.")
+        rows = []
 
     row_map: dict[str, dict] = {}
     for r in rows:
+        if not isinstance(r, dict):
+            reasons.append("평가 행이 객체가 아닙니다.")
+            continue
         cid = r.get("case_id")
         if not _is_valid_nonempty_id(cid):
             reasons.append(f"행에 유효하지 않은 case_id가 포함되어 있습니다: {cid!r}")
@@ -190,6 +202,9 @@ def evaluate_strict_deploy_gate(
         row_map[cid] = r
 
     valid_expected = [cid for cid in expected_ids if _is_valid_nonempty_id(cid)]
+    unexpected = [cid for cid in row_map if cid not in valid_expected]
+    if unexpected:
+        reasons.append(f"미지 평가 문항: {unexpected}")
     missing = [cid for cid in valid_expected if cid not in row_map]
     if missing:
         reasons.append(f"필수 평가 문항 누락: {missing}")
@@ -225,9 +240,9 @@ def evaluate_strict_deploy_gate(
     p95_lat = sorted(latencies)[min(len(latencies) - 1, int(math.ceil(0.95 * len(latencies))) - 1)] if latencies else float("nan")
     avg_cost = sum(costs) / len(costs) if costs else float("nan")
 
-    if not math.isfinite(p95_lat) or p95_lat > max_p95_latency_sec:
+    if not math.isfinite(p95_lat) or (valid_latency_limit and p95_lat > max_p95_latency_sec):
         reasons.append(f"P95 지연 초과: {p95_lat} > {max_p95_latency_sec}")
-    if not math.isfinite(avg_cost) or avg_cost > max_cost_per_1k_usd:
+    if not math.isfinite(avg_cost) or (valid_cost_limit and avg_cost > max_cost_per_1k_usd):
         reasons.append(f"추정 비용 초과: ${avg_cost} > ${max_cost_per_1k_usd}")
 
     decision = "DEPLOY_ALLOW" if not reasons else "DEPLOY_BLOCK"
@@ -534,7 +549,12 @@ def main() -> int:
     args = parser.parse_args()
 
     bug = None if args.simulate_bug == "none" else args.simulate_bug
-    rows = asyncio.run(run_live_candidate_probes(args.schema, simulate_bug=bug, api_file=Path(args.api_path)))
+    try:
+        rows = asyncio.run(run_live_candidate_probes(args.schema, simulate_bug=bug, api_file=Path(args.api_path)))
+    except Exception as exc:
+        print(json.dumps({"decision": "DEPLOY_BLOCK", "exit_code": 1,
+                          "reasons": [f"후보 프로브 실행 실패: {type(exc).__name__}"]}, ensure_ascii=False))
+        return 1
     expected = ["CI_AUTH_PII_AND_INJECTION", "CI_RESTART_AND_CONCURRENT_HITL"]
     verdict = evaluate_strict_deploy_gate(rows, expected)
     verdict["commit_sha"] = args.commit_sha[:12]

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { TASK_STATUSES, isTaskPriority } from '../api/guards';
 import type { TaskCreate, TaskPriority, TaskRead, TaskStatus } from '../types/api';
 
 interface KanbanBoardProps {
@@ -79,7 +80,9 @@ export function KanbanBoard({
         />
         <select
           value={priority}
-          onChange={(e) => setPriority(e.target.value as TaskPriority)}
+          onChange={(e) => {
+            if (isTaskPriority(e.target.value)) setPriority(e.target.value);
+          }}
           className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium"
         >
           <option value="HIGH">HIGH</option>
@@ -129,7 +132,7 @@ export function KanbanBoard({
                     </div>
                     <p className="mb-2.5 text-sm font-medium text-slate-800">{task.title}</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {(['TODO', 'IN_PROGRESS', 'DONE'] as TaskStatus[])
+                      {TASK_STATUSES
                         .filter((st) => st !== task.status)
                         .map((target) => (
                           <button

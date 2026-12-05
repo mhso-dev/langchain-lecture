@@ -1,5 +1,5 @@
 /**
- * DayPilot API 계약 타입 정의 (backend/src/daypilot/schemas/models.py와 100% 동기화).
+ * DayPilot API 계약 타입 정의 (backend/src/daypilot/schemas/models.py와 이름·필드 1:1 대응).
  * 수정 시 반드시 `python3 scripts/check_api_types.py`를 실행하십시오.
  */
 

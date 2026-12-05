@@ -234,15 +234,24 @@ def run_mini_release_gate(
         ``{"decision": "SHIP"|"HOLD", "passed": bool, "reasons": [...], "improved": [...], "regressed": [...],
         "avg_base", "avg_cand", "avg_latency", "avg_tokens"}``
     """
-    base, cand = _row_map(baseline_rows), _row_map(cand_rows)
-    # ① 결과 완전성: 기대 문항이 모두 있고 모든 지표가 유한한 숫자인지
-    for label, m in (("기준선", base), ("후보", cand)):
-        missing = [q for q in expected_ids if q not in m]
-        bad = [q for q in expected_ids if q in m and not all(_finite(m[q].get(k)) for k in (*GATE_METRICS, "avg", "latency_sec", "total_tokens"))]
-        if missing or bad:
-            return {"decision": "HOLD", "passed": False, "reasons": [f"{label} 결과 완전성 실패(누락={missing}, 비유한={bad})"],
-                    "improved": [], "regressed": [], "avg_base": float("nan"), "avg_cand": float("nan"),
-                    "avg_latency": float("nan"), "avg_tokens": float("nan")}
+    from langchain_lecture.eval_utils import validate_experiment_results, rows_to_score_map
+
+    # 딕셔너리 변환 전에 검사해야 중복 ID를 덮어써서 숨기지 않습니다.
+    base_rows = baseline_rows if isinstance(baseline_rows, dict) else list(baseline_rows)
+    candidate_rows = cand_rows if isinstance(cand_rows, dict) else list(cand_rows)
+    failures = []
+    for label, rows in (("기준선", base_rows), ("후보", candidate_rows)):
+        ok, errors = validate_experiment_results(rows, expected_ids)
+        if not ok:
+            failures.extend(f"{label} 결과 완전성 실패: {error}" for error in errors)
+    for value in (max_avg_latency_sec, max_avg_tokens):
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not _finite(value) or value <= 0:
+            failures.append("운영 예산은 양의 유한한 수여야 합니다.")
+    if failures:
+        return {"decision": "HOLD", "passed": False, "reasons": failures,
+                "improved": [], "regressed": [], "avg_base": float("nan"), "avg_cand": float("nan"),
+                "avg_latency": float("nan"), "avg_tokens": float("nan"), "validation_passed": False}
+    base, cand = rows_to_score_map(base_rows), rows_to_score_map(candidate_rows)
     # ② 문항 × 지표 개별 비교와 VETO
     crit = set(critical_ids)
     improved, regressed, reasons = [], [], []
@@ -273,7 +282,7 @@ def run_mini_release_gate(
         reasons.append(f"평균 점수 하락({avg_cand:.3f} < {avg_base:.3f})")
     passed = not reasons
     return {"decision": "SHIP" if passed else "HOLD", "passed": passed, "reasons": reasons, "improved": improved, "regressed": regressed,
-            "avg_base": round(avg_base, 3), "avg_cand": round(avg_cand, 3), "avg_latency": round(avg_lat, 3), "avg_tokens": round(avg_tok, 1)}
+            "validation_passed": True, "avg_base": round(avg_base, 3), "avg_cand": round(avg_cand, 3), "avg_latency": round(avg_lat, 3), "avg_tokens": round(avg_tok, 1)}
 
 
 def check_mini_gate_matches_eval_utils(
@@ -288,8 +297,8 @@ def check_mini_gate_matches_eval_utils(
     """
     from langchain_lecture.eval_utils import evaluate_dev_gate
 
-    base_list = list(_row_map(baseline_rows).values())
-    cand_list = list(_row_map(cand_rows).values())
+    base_list = baseline_rows if isinstance(baseline_rows, dict) else list(baseline_rows)
+    cand_list = cand_rows if isinstance(cand_rows, dict) else list(cand_rows)
     mini = run_mini_release_gate(base_list, cand_list, **gate_kwargs)
     ev_kwargs = {}
     if "expected_ids" in gate_kwargs:
