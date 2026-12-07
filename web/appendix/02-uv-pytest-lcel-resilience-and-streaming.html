@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-02. uv · pytest 실전 엔지니어링, LCEL 복원력과 실시간 스트리밍(st.write_stream) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/appendix/02-uv-pytest-lcel-resilience-and-streaming.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">부록 A-02 · 실무 개발 &amp; LCEL 복원력</span>
+        <span class="badge badge-time">선택 심화 · 실전 레퍼런스</span>
+        <span class="badge badge-nb">appendix/notebooks/02_uv_pytest_lcel_resilience_and_streaming.ipynb</span>
+      </div>
+
+      <h1>A-02. <code>uv</code> · <code>pytest</code> 실전 관리, LCEL 복원력과 <code>st.write_stream</code></h1>
+      <p class="lesson-lead">팀 프로젝트 첫날부터 바로 쓰는 <mark class="hl-yellow"><code>uv.lock</code> 재현성 · <code>pytest</code> 4요소 · 구조화 로깅</mark>부터, 외부 API 장애를 버텨내는 <span class="hl-blue"><code>with_retry</code> · <code>with_fallbacks</code> · Circuit Breaker · 비동기 LCEL</span>과 <code>ToolStrategy</code> 구조화 에이전트까지 실전 코드로 완성합니다.</p>
+
+      <div class="callout callout-primer" style="border-left-color:#059669;">
+        <div class="callout-title">🧭 [선택 심화 부록 — 정규 본선(600h) 완주 후 필요한 주제만 골라 보세요!]</div>
+        <p>이 페이지는 비전공자·입문자가 정규 수업(<code>Unit 01~12</code>)에서 학습 과부하를 겪지 않도록 분리한 <strong>프로덕션·금융 규제·취업 실전 부록</strong>입니다. 실습은 루트 환경을 건드리지 않는 격리 워크스페이스(<code>cd appendix &amp;&amp; uv sync --locked</code>)에서 안전하게 실행됩니다.</p>
+      </div>
+
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 주피터 노트북 데모를 '팀 서비스 코드'로 바꾸는 4가지 기초 체력</div>
+        <p>
+          혼자 돌리는 노트북에서는 <code>print()</code>와 수동 재실행으로 충분하지만, 팀 프로젝트와 실무에서는 ① 누구 컴퓨터에서나 같은 패키지가 깔리는 <mark class="hl-yellow"><code>uv.lock</code> 잠금 관리</mark>, ② 내 함수가 깨지지 않았음을 1초 만에 증명하는 <span class="hl-blue"><code>pytest</code> 4요소</span>, ③ 외부 LLM 장애에도 멈추지 않는 <span class="hl-green">LCEL <code>with_retry</code> · <code>with_fallbacks</code> · Circuit Breaker</span>, ④ 사용자가 체감 지연을 느끼지 않게 하는 <span class="hl-blue"><code>st.write_stream</code></span>이 필수입니다.
+        </p>
+      </div>
+
+      <h2>1. <code>uv</code> 가상환경 실전 트러블슈팅과 구조화 <code>logging</code></h2>
+      <p>팀원마다 패키지 버전이 어긋나거나 주피터 커널이 엉뚱한 파이썬을 바라보는 사고를 막으려면 아래 4줄 표준 워크플로만 기억하면 됩니다.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>상황</th><th>정석 명령 (<code>uv</code>)</th><th>초보자 주의점</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>새 팀 프로젝트 시작</td><td><code>uv init &amp;&amp; uv add openai langchain</code></td><td><code>pip install</code>을 섞어 쓰면 <code>uv.lock</code>과 실제 환경이 어긋남</td></tr>
+            <tr><td>팀원 저장소 클론 직후</td><td><code>uv sync --locked</code></td><td><code>--locked</code>를 붙여야 잠금 파일 불일치를 즉시 잡아냄</td></tr>
+            <tr><td>주피터 커널 꼬임 해결</td><td><code>uv run python -m ipykernel install --user --name team-env</code></td><td>노트북 우상단 커널을 방금 등록한 이름으로 전환</td></tr>
+            <tr><td>개발 전용 도구 분리</td><td><code>uv add --dev pytest ruff</code></td><td>운영 컨테이너 빌드에서는 <code>--no-dev</code>로 빼야 이미지가 불필요하게 무거워지지 않음</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="code-block-header"><span>Python · 부록 작업 폴더 로드 및 uv.lock 잠금 파일 확인 (셀 2)</span></div>
+      <pre><code>from appendix_lab import get_appendix_root, get_runtime_dir, load_appendix_env, soft_check
+APP_ROOT = load_appendix_env()
+
+import json
+import logging
+import subprocess
+import sys
+import time
+from pydantic import BaseModel, Field
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableLambda
+from langchain_openai import ChatOpenAI
+
+RUNTIME_DIR = get_runtime_dir("a02_engineering")
+<span class="code-hl" data-tip="팀 프로젝트 저장소에는 반드시 `pyproject.toml`과 `uv.lock`을 함께 커밋해야 모든 팀원이 토씨 하나 안 틀리는 동일 버전 위에서 실습할 수 있습니다.">print("부록 루트:", APP_ROOT.name, "| lock 파일 존재:", (APP_ROOT / "uv.lock").exists())</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>부록 루트: appendix | lock 파일 존재: True</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 격리된 <code>appendix/</code> 폴더 안에 <code>uv.lock</code>이 정상 생성되어 있습니다.</div>
+      <div class="code-block-header"><span>Python · 한 줄 구조화 로거 포매터와 uv.lock 패키지 수 검증 (셀 4)</span></div>
+      <pre><code><span class="code-hl" data-tip="`print()`는 로그 레벨 필터링과 검색이 불가능합니다. 한 줄 구조화 포맷으로 남기면 CloudWatch·ELK에서 `component`나 `request_id`로 즉시 장애를 추적할 수 있습니다.">class JsonLineFormatter(logging.Formatter):</span>
+    def format(self, record: logging.LogRecord) -&gt; str:
+        payload = {
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+            "component": getattr(record, "component", "core"),
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+log_stream: list[str] = []
+class _ListHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -&gt; None:
+        log_stream.append(self.format(record))
+
+app_logger = logging.getLogger("freshmarket.appendix.a02")
+app_logger.handlers.clear()
+h = _ListHandler()
+h.setFormatter(JsonLineFormatter())
+app_logger.addHandler(h)
+app_logger.setLevel(logging.INFO)
+
+lock_lines = (APP_ROOT / "uv.lock").read_text(encoding="utf-8").splitlines()
+pkg_count = sum(1 for ln in lock_lines if ln.strip() == "[[package]]")
+app_logger.info(f"uv.lock 정합성 확인 완료 (잠긴 패키지 {pkg_count}개)", extra={"component": "uv_guard"})
+print(log_stream[0])
+assert pkg_count &gt; 50</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>{"level": "INFO", "logger": "freshmarket.appendix.a02", "msg": "uv.lock 정합성 확인 완료 (잠긴 패키지 256개)", "component": "uv_guard"}</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>uv.lock</code>에 잠긴 전체 의존성 개수가 구조화 로그 한 줄로 깔끔하게 기록되었습니다.</div>
+
+      <h2>2. 중간·최종 프로젝트를 지키는 <code>pytest</code> 4대 핵심 패턴</h2>
+      <p>본선 <code>Unit 10-07</code>까지 기다릴 필요 없이, 팀 프로젝트 첫날부터 바로 쓸 수 있는 <code>pytest</code> 핵심 기능 4가지(<code>fixture</code>, <code>parametrize</code>, <code>monkeypatch</code>, <code>tmp_path</code>)를 한 번에 익힙니다.</p>
+      <div class="code-block-header"><span>Python · pytest 4요소(fixture · parametrize · monkeypatch · tmp_path) 실행 검증 (셀 6)</span></div>
+      <pre><code>sample_test_code = '''import os
+import pytest
+
+def calc_shipping_fee(amount: int) -&gt; int:
+    if amount &lt; 0:
+        raise ValueError("주문 금액은 음수일 수 없습니다.")
+    free_limit = int(os.environ.get("FREE_SHIP_LIMIT", "30000"))
+    return 0 if amount &gt;= free_limit else 3000
+
+<span class="code-hl" data-tip="테스트마다 깨끗한 임시 파일(`tmp_path`)이나 세션을 준비해 주는 재사용 준비물입니다.">@pytest.fixture</span>
+def audit_file(tmp_path):
+    p = tmp_path / "fee_audit.txt"
+    p.write_text("ready", encoding="utf-8")
+    return p
+
+<span class="code-hl" data-tip="경계값(15,000원 유료 · 30,000원 무료 경계 · 52,000원 무료) 여러 쌍을 함수 하나로 반복 검증합니다.">@pytest.mark.parametrize("amount,expected", [(15000, 3000), (30000, 0), (52000, 0)])</span>
+def test_fee_cases(amount, expected, audit_file):
+    assert audit_file.read_text(encoding="utf-8") == "ready"
+    assert calc_shipping_fee(amount) == expected
+
+def test_promo_limit_and_error(monkeypatch):
+    <span class="code-hl" data-tip="실제 설정 파일을 오염시키지 않고 이 테스트 함수가 도는 동안만 프로세스 설정값을 안전하게 바꿔치기합니다.">monkeypatch.setenv("FREE_SHIP_LIMIT", "10000")</span>
+    assert calc_shipping_fee(12000) == 0
+    with pytest.raises(ValueError):
+        calc_shipping_fee(-500)
+'''
+test_file = RUNTIME_DIR / "test_shipping_unit.py"
+test_file.write_text(sample_test_code, encoding="utf-8")
+res = subprocess.run([sys.executable, "-m", "pytest", "--color=no", str(test_file), "-q"], capture_output=True, text=True)
+print(res.stdout.strip())
+assert res.returncode == 0</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 6 stdout)</span></div>
+        <pre class="nb-output-pre"><code>....                                                                     [100%]
+4 passed in 0.01s</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 깨짐 없는 평문 요약(<code>.... [100%]</code>, <code>4 passed</code>)으로 3개 경계값 케이스와 음수 예외 검증까지 총 4개 테스트가 모두 통과했습니다.</div>
+
+      <h2>3. LCEL 장애 복원력(<code>with_retry</code> · <code>with_fallbacks</code> · Circuit Breaker)과 비동기 브리지</h2>
+      <p>상용 LLM API는 언제든 일시적 <code>429 Rate Limit</code>이나 리전 과부하(<code>503</code>)를 낼 수 있습니다. LCEL 체인은 비즈니스 로직을 고치지 않고도 재시도와 백업 모델 폴백, 그리고 비동기(<code>ainvoke</code>/<code>abatch</code>/<code>astream</code>) 실행을 선언적으로 결합합니다.</p>
+      <div class="code-block-header"><span>Python · LCEL with_retry 재시도 후 with_fallbacks 백업 모델 자동 전환 (셀 8)</span></div>
+      <pre><code>attempts = {"primary": 0}
+
+def unstable_primary_model(prompt_val) -&gt; str:
+    attempts["primary"] += 1
+    raise ConnectionError("Primary 리전 일시적 503 과부하!")
+
+prompt = ChatPromptTemplate.from_template("프레시마켓 {topic} 기준을 한 문장으로 요약해 주세요.")
+<span class="code-hl" data-tip="일시적 네트워크 순단이나 `429/503` 오류일 때 `stop_after_attempt=2`(최초 1회 호출 + 재시도 1회, 총 2회 시도)만큼 실행합니다.">primary_chain = prompt | RunnableLambda(unstable_primary_model).with_retry(</span>
+    retry_if_exception_type=(ConnectionError,),
+    stop_after_attempt=2,
+    wait_exponential_jitter=False,
+)
+backup_chain = prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0) | StrOutputParser()
+<span class="code-hl" data-tip="주 모델이 총 2회 시도 후에도 실패하면 서비스 에러를 내는 대신 백업 모델(`gpt-4o-mini`) 체인으로 무중단 우회합니다.">resilient_chain = primary_chain.with_fallbacks([backup_chain])</span>
+
+answer = resilient_chain.invoke({"topic": "새벽배송 보냉백 반납"})
+print(f"Primary 총 시도 횟수: {attempts['primary']}회(최초 1회 + 재시도 1회) 실패 후 Backup 자동 전환 성공!")
+print("최종 응답:", answer)
+soft_check(attempts["primary"] == 2 and len(answer) &gt; 10, "Primary 총 2회 시도 후 Fallback 백업 모델 정상 응답 수신")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 8 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Primary 총 시도 횟수: 2회(최초 1회 + 재시도 1회) 실패 후 Backup 자동 전환 성공!
+최종 응답: 프레시마켓의 새벽배송 보냉백은 배송 후 7일 이내에 반납해야 합니다.
+[✅ PASS] Primary 총 2회 시도 후 Fallback 백업 모델 정상 응답 수신</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> Primary 체인이 최초 호출 1회 + 재시도 1회(총 2회 시도) 실패하자, 사용자에게는 에러 없이 백업 <code>ChatOpenAI</code> 응답이 반환되었습니다.</div>
+      <div class="code-block-header"><span>Python · 외부 장애 전파를 막는 경량 Circuit Breaker 상태 전이 (셀 9)</span></div>
+      <pre><code>class SimpleCircuitBreaker:
+    def __init__(self, fail_max: int = 2, cooldown_sec: float = 0.2) -&gt; None:
+        self.fail_max, self.cooldown_sec = fail_max, cooldown_sec
+        self.failures, self.opened_at, self.state = 0, 0.0, "CLOSED"
+
+    def call(self, fn, *args):
+        <span class="code-hl" data-tip="다운된 외부 API에 계속 재시도를 퍼부으면 내 서버 스레드까지 고갈됩니다. 연속 실패 시 회로를 열어(`OPEN`) 즉시 빠르게 실패(`Fail-Fast`)시키고 쿨다운 후 1건만 시험(`HALF_OPEN`)합니다.">if self.state == "OPEN":</span>
+            if time.monotonic() - self.opened_at &lt; self.cooldown_sec:
+                raise RuntimeError("CIRCUIT_OPEN: 외부 장애 전파 차단을 위해 즉시 빠른 실패(Fail-Fast)")
+            self.state = "HALF_OPEN"
+        try:
+            out = fn(*args)
+            self.failures, self.state = 0, "CLOSED"
+            return out
+        except Exception:
+            self.failures += 1
+            if self.failures &gt;= self.fail_max:
+                self.state, self.opened_at = "OPEN", time.monotonic()
+            raise
+
+cb = SimpleCircuitBreaker(fail_max=2, cooldown_sec=0.15)
+for _ in range(2):
+    try:
+        cb.call(lambda: (_ for _ in ()).throw(TimeoutError("Down")))
+    except TimeoutError:
+        pass
+print("2회 연속 실패 직후 상태:", cb.state)
+time.sleep(0.18)
+recovered = cb.call(lambda: "HALF_OPEN 프로브 성공 -&gt; CLOSED 복구 완료")
+print("쿨다운 경과 후 호출:", recovered, "| 현재 상태:", cb.state)
+assert cb.state == "CLOSED" </code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>2회 연속 실패 직후 상태: OPEN
+쿨다운 경과 후 호출: HALF_OPEN 프로브 성공 -&gt; CLOSED 복구 완료 | 현재 상태: CLOSED</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>CLOSED → OPEN(2회 실패) → 쿨다운 후 HALF_OPEN 프로브 성공 → CLOSED</code> 복구 주기가 정확히 동작합니다.</div>
+      <div class="code-block-header"><span>Python · LCEL 비동기 브리지: abatch 동시 실행과 astream 토큰 수신 (셀 10)</span></div>
+      <pre><code>async_chain = (
+    ChatPromptTemplate.from_template("{item} 보관 온도를 15자 이내로 답하세요.")
+    | ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    | StrOutputParser()
+)
+<span class="code-hl" data-tip="본선 `Unit 03`에서 배운 `.batch()`의 비동기 버전으로, FastAPI 이벤트 루프를 블로킹하지 않고 `max_concurrency` 상한 안에서 병렬 호출합니다.">batch_answers = await async_chain.abatch(</span>
+    [{"item": "냉동 만두"}, {"item": "신선 우유"}, {"item": "실온 라면"}],
+    config={"max_concurrency": 3},
+)
+<span class="code-hl" data-tip="후반부 `MCP`·`SSE` 서버에서 비동기 제너레이터로 토큰을 중계할 때 사용하는 핵심 메서드입니다.">stream_tokens = [tok async for tok in async_chain.astream({"item": "아이스크림"}) if tok]</span>
+print("abatch 병렬 3건 결과:", batch_answers)
+print("astream 조합 결과:", "".join(stream_tokens))
+soft_check(len(batch_answers) == 3 and len(stream_tokens) &gt;= 2, "LCEL 비동기 abatch · astream 검증")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>abatch 병렬 3건 결과: ['-18도 이하에서 보관하세요.', '0~4도에서 보관하세요.', '실온에서 20도 이하.']
+astream 조합 결과: -18도 이하가 적절합니다.
+[✅ PASS] LCEL 비동기 abatch · astream 검증</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 동일한 LCEL 파이프라인을 한 줄도 다시 짜지 않고 <code>abatch</code>와 <code>astream</code>으로 즉시 비동기 전환했습니다.</div>
+
+      <h2>4. <code>ToolStrategy</code> vs <code>ProviderStrategy</code>와 Streamlit <code>st.write_stream</code></h2>
+      <p>
+        에이전트가 도구를 호출하면서 동시에 엄격한 Pydantic 구조화 응답을 돌려줘야 할 때, LangChain v1 <code>create_agent</code>는 모델 네이티브 스키마를 쓰는 <code>ProviderStrategy</code>와 가상 출력 도구를 통해 스키마 오류 시 자가 수리 루프(<code>handle_errors=True</code>)까지 지원하는 <span class="hl-blue"><code>ToolStrategy</code></span>를 제공합니다. 이어서 <code>st.write_stream</code>에 바로 연결하는 실시간 토큰 제너레이터는 아래 실험 셀 14에서 직접 돌려 봅니다.
+      </p>
+      <div class="code-block-header"><span>Python · create_agent + ToolStrategy(handle_errors=True) 도구 호출·구조화 응답 결합 (셀 12)</span></div>
+      <pre><code>from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
+from langchain_core.tools import tool
+
+class RefundDecisionCard(BaseModel):
+    order_id: str = Field(description="주문 번호")
+    eligible: bool = Field(description="즉시 환불 가능 여부")
+    refund_krw: int = Field(description="승인 환불 금액(원)")
+    policy_note: str = Field(description="적용 약관 요약")
+
+@tool
+def lookup_order_damage(order_id: str) -&gt; str:
+    '''주문 번호의 배송 파손·해동 검수 기록을 조회합니다.'''
+    return f"{order_id}: 냉동 만두 해동 사진 수령 4시간 내 접수 확인, 결제액 24,000원"
+
+structured_agent = create_agent(
+    model="openai:gpt-4o-mini",
+    tools=[lookup_order_damage],
+    <span class="code-hl" data-tip="도구 호출과 구조화 응답을 동시에 쓸 때 공급자 네이티브 스키마 충돌을 피하고, 스키마 검증 실패 시 에이전트가 스스로 필드를 고쳐 재시도하도록 안내합니다.">response_format=ToolStrategy(RefundDecisionCard, handle_errors=True),</span>
+)
+res = structured_agent.invoke({"messages": [{"role": "user", "content": "ORD-7781 주문 환불 판정 카드를 작성해 주세요."}]})
+card: RefundDecisionCard = res["structured_response"]
+print("구조화 판정 결과:", card.model_dump())
+soft_check(card.order_id == "ORD-7781" and card.eligible is True, "도구 호출 + ToolStrategy 구조화 응답 동시 달성")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>구조화 판정 결과: {'order_id': 'ORD-7781', 'eligible': True, 'refund_krw': 24000, 'policy_note': '상품이 해동된 경우 즉시 환불이 가능합니다.'}
+[✅ PASS] 도구 호출 + ToolStrategy 구조화 응답 동시 달성</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 에이전트가 먼저 <code>lookup_order_damage</code> 도구를 실행해 결제액(24,000원)을 조회한 뒤 <code>RefundDecisionCard</code> Pydantic 객체로 정확히 반환했습니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>st.write_stream</code> 반환값을 <code>session_state</code>에 저장·재렌더링하지 않는 실수</div>
+        <p>
+          Streamlit에서 <code>st.write_stream(gen)</code>은 화면에 글자를 실시간으로 찍어 줄 뿐 아니라 <strong>스트림이 끝난 뒤 완성된 전체 문자열을 반환</strong>합니다. 반드시 <code>full_reply = st.write_stream(gen)</code>으로 받아 <code>st.session_state</code>에 저장하고 다음 Rerun에서도 다시 그려 주어야 다른 위젯을 건드렸을 때 직전 답변이 화면에서 사라지지 않습니다(<code>appendix/apps/multimodal_office_voice_studio.py</code>에 실전 반영 완료).
+        </p>
+      </div>
+
+      <h2>🧪 직접 값을 바꿔 실험해 보기</h2>
+      <div class="code-block-header"><span>Python · Streamlit st.write_stream 호환 실시간 토큰 제너레이터 (셀 14)</span></div>
+      <pre><code># [실습 미션] Streamlit st.write_stream()에 그대로 꽂을 수 있는 동기 토큰 제너레이터의 청크 흐름을 확인해 보세요.
+def streamlit_ready_generator(question: str):
+    sync_chain = ChatPromptTemplate.from_template("{q}") | ChatOpenAI(model="gpt-4o-mini", temperature=0) | StrOutputParser()
+    for token in sync_chain.stream({"q": question}):
+        if token:
+            <span class="code-hl" data-tip="Streamlit 화면에서는 `answer = st.write_stream(streamlit_ready_generator(prompt))` 한 줄만 쓰면 타자기 효과와 최종 완료 문자열 반환이 동시에 해결됩니다(`appendix/apps/multimodal_office_voice_studio.py` 실전 적용).">yield token</span>
+
+collected = list(streamlit_ready_generator("새벽배송 비밀번호 입력 유의사항을 한 줄로 알려주세요."))
+print(f"총 {len(collected)}개 스트리밍 조각 수신 -&gt;", "".join(collected))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 14 stdout)</span></div>
+        <pre class="nb-output-pre"><code>총 30개 스트리밍 조각 수신 -&gt; 새벽배송 비밀번호는 8자 이상, 대문자, 소문자, 숫자, 특수문자를 포함해야 합니다.</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 전체 답변이 끝날 때까지 빈 화면으로 기다리지 않고 수십 개의 토큰 조각을 즉시 스트리밍합니다.</div>
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 &amp; 스튜디오 실습 미션</div>
+        <p><code>appendix/notebooks/02_uv_pytest_lcel_resilience_and_streaming.ipynb</code>에서 서킷 브레이커의 <code>fail_max</code>를 조절해 보고, 터미널에서 <code>cd appendix &amp;&amp; uv run streamlit run apps/multimodal_office_voice_studio.py</code>를 실행해 실제 <code>st.write_stream</code> 타자기 스트리밍과 Rerun 상태 유지를 체험해 보세요.</p>
+      </div>
+
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>

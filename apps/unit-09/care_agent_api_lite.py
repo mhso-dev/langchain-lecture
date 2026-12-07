@@ -146,7 +146,11 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                             yield sse({"type": "token", "text": tail})
         yield sse({"type": "done"})
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/threads/{thread_id}/resume")

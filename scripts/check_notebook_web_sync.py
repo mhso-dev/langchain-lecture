@@ -70,6 +70,8 @@ def norm_lines(text: str) -> list[str]:
 
 
 def unit_of_path(path: str) -> str | None:
+    if "appendix/" in path:
+        return "appendix"
     m = re.search(r"(unit-\d+b?)", path)
     return m.group(1) if m else None
 
@@ -92,8 +94,15 @@ def load_notebook(path: Path) -> list[dict[str, Any]]:
 
 
 def iter_notebooks(unit: str | None) -> list[Path]:
-    pattern = f"{unit}/*.ipynb" if unit else "unit-*/*.ipynb"
-    return sorted(NB_DIR.glob(pattern))
+    app_nb_dir = ROOT / "appendix" / "notebooks"
+    if unit == "appendix":
+        return sorted(app_nb_dir.glob("*.ipynb")) if app_nb_dir.exists() else []
+    if unit:
+        return sorted(NB_DIR.glob(f"{unit}/*.ipynb"))
+    nbs = sorted(NB_DIR.glob("unit-*/*.ipynb"))
+    if app_nb_dir.exists():
+        nbs.extend(sorted(app_nb_dir.glob("*.ipynb")))
+    return nbs
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +712,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = ap.parse_args(list(argv) if argv is not None else None)
 
     unit = args.unit
-    if unit and not unit.startswith("unit-"):
+    if unit and unit != "appendix" and not unit.startswith("unit-"):
         unit = f"unit-{unit}"
     checks = {"cells", "parity", "html", "asserts"} if args.check == "all" else {c.strip() for c in args.check.split(",") if c.strip()}
     unknown = checks - {"cells", "parity", "html", "asserts"}

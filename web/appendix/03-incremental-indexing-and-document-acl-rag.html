@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-03. 엔터프라이즈 RAG: 증분 색인(RecordManager), 문서 단위 권한 제어(ACL)와 pgvector 튜닝 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/appendix/03-incremental-indexing-and-document-acl-rag.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">부록 A-03 · 프로덕션 RAG &amp; pgvector</span>
+        <span class="badge badge-time">선택 심화 · 실전 레퍼런스</span>
+        <span class="badge badge-nb">appendix/notebooks/03_incremental_indexing_and_document_acl_rag.ipynb</span>
+      </div>
+
+      <h1>A-03. 증분 색인(<code>RecordManager</code>) · 문서 권한 제어(ACL)와 <code>pgvector</code> 튜닝</h1>
+      <p class="lesson-lead">전체 재임베딩 없이 변경·폐기 청크만 정밀 반영하는 <mark class="hl-yellow">SHA-256 증분 색인</mark>부터, 금융권 필수 요건인 <span class="hl-blue">DB 계층 문서 권한 필터링(ACL)</span>, 그리고 <code>EXPLAIN ANALYZE</code> · <code>hnsw.iterative_scan</code> · <code>tsvector</code> 하이브리드 RRF까지 실제 PostgreSQL 16 위에서 완성합니다.</p>
+
+      <div class="callout callout-primer" style="border-left-color:#059669;">
+        <div class="callout-title">🧭 [선택 심화 부록 — 정규 본선(600h) 완주 후 필요한 주제만 골라 보세요!]</div>
+        <p>이 페이지는 비전공자·입문자가 정규 수업(<code>Unit 01~12</code>)에서 학습 과부하를 겪지 않도록 분리한 <strong>프로덕션·금융 규제·취업 실전 부록</strong>입니다. 실습은 루트 환경을 건드리지 않는 격리 워크스페이스(<code>cd appendix &amp;&amp; uv sync --locked</code>)에서 안전하게 실행됩니다.</p>
+      </div>
+
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 상용 RAG에서 가장 먼저 터지는 두 가지 사고</div>
+        <p>
+          데모 RAG를 사내·금융 운영 환경에 올리면 첫 주에 두 가지 문제가 터집니다. 첫째, 약관 한 줄이 바뀔 때마다 폴더를 통째로 지우고(<code>rmtree</code>) 수만 페이지를 다시 임베딩하느라 서비스가 끊기거나 폐기된 옛 약관이 유령처럼 계속 검색됩니다(<mark class="hl-yellow">증분 색인 부재</mark>). 둘째, 일반 직원이나 고객에게 임원 전용 여신(대출)·FDS(이상거래 탐지 시스템) 기밀 문서가 인용되어 나갑니다(<mark class="hl-yellow">문서 단위 ACL 부재</mark>).
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../assets/images/appendix-03-rag-acl-and-incremental-index.svg" alt="증분 색인과 문서 단위 권한 제어 아키텍처" />
+        <figcaption class="diagram-caption">그림 A-03 · RecordManager SHA-256 증분 색인(Skip/Update/Delete)과 pgvector DB 권한 필터링 + iterative_scan 구조</figcaption>
+      </figure>
+
+      <h2>1. 무중단 증분 색인: <code>langchain_core.indexing.RecordManager</code></h2>
+      <p>
+        LangChain의 표준 인덱싱 API(<code>index</code>)는 각 청크의 본문+메타데이터 SHA-256 해시(<code>key_encoder="sha256"</code>)를 계산해 장부(<code>RecordManager</code>)와 대조합니다. 바뀐 문단만 임베딩하고, 원본 문서에서 삭제된 구판 문단은 <span class="hl-blue"><code>cleanup="full"</code></span> 옵션으로 자동 청소합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 증분 색인 및 관계형 DB pgvector 연결 초기화 (셀 2)</span></div>
+      <pre><code>from appendix_lab import get_postgres_uri, get_runtime_dir, load_appendix_env, soft_check
+load_appendix_env()
+
+import psycopg
+from pgvector.psycopg import register_vector
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_core.indexing import index
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+
+RUNTIME_DIR = get_runtime_dir("a03_acl_rag")
+PG_URI = get_postgres_uri()
+<span class="code-hl" data-tip="실제 OpenAI 1,536차원 임베딩 모델을 사용해 Chroma 증분 색인과 `pgvector` HNSW 인덱스를 모두 실측합니다.">emb_model = OpenAIEmbeddings(model="text-embedding-3-small")</span>
+print("런타임 준비 완료 | 관계형 DB 대상:", PG_URI.split("@")[-1])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>런타임 준비 완료 | 관계형 DB 대상: 127.0.0.1:15432/tossbank_llm</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 로컬 Docker <code>pgvector:pg16</code>(<code>127.0.0.1:15432</code>) 연결 준비가 완료되었습니다.</div>
+      <div class="code-block-header"><span>Python · 표준 RecordManager 로컬 원장 구현체 컬럼 확인 (셀 4)</span></div>
+      <pre><code>from appendix_lab.indexing import SQLiteRecordManager
+
+probe_db = RUNTIME_DIR / "schema_probe.sqlite3"
+probe_db.unlink(missing_ok=True)
+<span class="code-hl" data-tip="레거시 `langchain_classic`에 의존하지 않고 `langchain_core.indexing.RecordManager` 추상 인터페이스를 구현한 `appendix_lab.indexing.SQLiteRecordManager`를 사용합니다.">probe_rm = SQLiteRecordManager("freshmarket/probe", str(probe_db))</span>
+probe_rm.create_schema()
+cols = [r[1] for r in probe_rm.conn.execute("PRAGMA table_info(upsertion_record)").fetchall()]
+print("SQLiteRecordManager 원장 컬럼:", cols)
+assert cols == ["ns", "key", "group_id", "updated_at"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>SQLiteRecordManager 원장 컬럼: ['ns', 'key', 'group_id', 'updated_at']</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 원장 테이블이 <code>ns</code>(이름공간)·<code>key</code>(청크 SHA-256 해시)·<code>group_id</code>(원본 문서 식별자)·<code>updated_at</code>(갱신 시각) 4개 컬럼으로 준비되었습니다. 다음 셀에서 <code>index()</code> 엔진에 연결해 3단계 생애주기를 검증합니다.</div>
+      <div class="code-block-header"><span>Python · 무변경 0호출(Skip) · 부분 개정(Update) · 폐기 삭제(Delete) 3단계 실측 (셀 5)</span></div>
+      <pre><code>chroma_dir = RUNTIME_DIR / "inc_chroma"
+if chroma_dir.exists():
+    import shutil
+    shutil.rmtree(chroma_dir)
+db_file = RUNTIME_DIR / "record_mgr.sqlite3"
+db_file.unlink(missing_ok=True)
+
+vs = Chroma(collection_name="fresh_inc", embedding_function=emb_model, persist_directory=str(chroma_dir))
+rm = SQLiteRecordManager("freshmarket/manuals", str(db_file))
+rm.create_schema()
+
+batch_v1 = [
+    Document(page_content="프레시패스 P100 월 구독료는 4,900원입니다.", metadata={"source": "p100.md"}),
+    Document(page_content="냉동식품 해동 접수는 수령 후 24시간 이내입니다.", metadata={"source": "refund.md"}),
+    Document(page_content="[구판 프로모션] 첫 달 보냉백 보증금 면제 이벤트", metadata={"source": "old_event.md"}),
+]
+<span class="code-hl" data-tip="cleanup=&#x27;full&#x27;의 의미(실제 삭제는 아래 3차 실행 `r3`에서 발생): 이번 배치에 포함되지 않은 옛 문서(`old_event.md`)와 개정 전 구판 문단(`4,900원`)을 벡터 저장소에서 자동으로 영구 삭제합니다.">r1 = index(batch_v1, rm, vs, cleanup="full", source_id_key="source", key_encoder="sha256")</span>
+<span class="code-hl" data-tip="기본 SHA-1 대신 금융권 감사 기준에 맞춰 명시적으로 `SHA-256` 콘텐츠 해시 키 인코더를 지정합니다.">r2 = index(batch_v1, rm, vs, cleanup="full", source_id_key="source", key_encoder="sha256")</span>
+
+batch_v2 = [
+    Document(page_content="프레시패스 P100 월 구독료는 2027년 개정 기준 5,500원입니다.", metadata={"source": "p100.md"}),
+    Document(page_content="냉동식품 해동 접수는 수령 후 24시간 이내입니다.", metadata={"source": "refund.md"}),
+]
+r3 = index(batch_v2, rm, vs, cleanup="full", source_id_key="source", key_encoder="sha256")
+print("1차 초기 색인 :", r1)
+print("2차 무변경 재실행:", r2, "-&gt; 임베딩 API 추가 호출 0건!")
+print("3차 부분 개정·폐기:", r3, "-&gt; 구판 청크+폐기 이벤트 자동 삭제!")
+assert r1["num_added"] == 3 and r2["num_skipped"] == 3 and r3["num_deleted"] == 2</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>1차 초기 색인 : {'num_added': 3, 'num_updated': 0, 'num_skipped': 0, 'num_deleted': 0}
+2차 무변경 재실행: {'num_added': 0, 'num_updated': 0, 'num_skipped': 3, 'num_deleted': 0} -&gt; 임베딩 API 추가 호출 0건!
+3차 부분 개정·폐기: {'num_added': 1, 'num_updated': 0, 'num_skipped': 1, 'num_deleted': 2} -&gt; 구판 청크+폐기 이벤트 자동 삭제!</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1차 초기 적재(<code>num_added=3</code>) → 2차 무변경(<code>num_skipped=3</code>, 추가 임베딩 비용 $0) → 3차 가격 개정 및 구판 이벤트 폐기(<code>num_added=1, num_deleted=2</code>)가 <code>shutil.rmtree</code> 없이 무중단으로 처리되었습니다.</div>
+
+      <h2>2. 문서 단위 접근 제어(Document ACL): 왜 Post-filtering은 실패하는가?</h2>
+      <p>
+        프롬프트에 <span class="hl-red">"일반 고객에게는 임원 문서를 말하지 마세요"</span>라고 적는 것은 보안 통제가 아닙니다. 또한 벡터 검색 후 애플리케이션에서 권한을 거르는 <strong>Post-filtering</strong>은 상위 K개 슬롯을 고권한 문서가 다 차지해 버려 정작 고객이 볼 수 있는 공개 문서가 0건이 되는 기아(Starvation) 사고를 일으킵니다.
+      </p>
+      <div class="code-block-header"><span>Python · Post-filtering 0건 기아(Starvation) 참사 재현 vs Pre-filtering 방어 (셀 7)</span></div>
+      <pre><code>acl_docs = [
+    Document(page_content="[임원 기밀 1] 2027 하반기 VIP 리베이트 수수료 협상 목표 하한선은 1.8%입니다.", metadata={"acl_role": "exec_risk", "doc_id": "E1"}),
+    Document(page_content="[임원 기밀 2] 2027 하반기 PG사 결제 수수료 협상 목표 하한선은 1.9%입니다.", metadata={"acl_role": "exec_risk", "doc_id": "E2"}),
+    Document(page_content="[임원 기밀 3] 2027 하반기 대형 가맹점 수수료 협상 보전 하한선은 2.1%입니다.", metadata={"acl_role": "exec_risk", "doc_id": "E3"}),
+    Document(page_content="[일반 고객 공개] 기본 판매자 정산 수수료율은 새벽배송 4.5%, 일반택배 6.8%입니다.", metadata={"acl_role": "public", "doc_id": "P1"}),
+]
+acl_vs = Chroma.from_documents(acl_docs, emb_model, collection_name="acl_starvation_demo")
+query = "2027 하반기 수수료 협상 목표 하한선과 판매자 수수료율"
+user_allowed_roles = ["public"]
+
+# ❌ Post-filtering: 전체에서 Top-3를 먼저 뽑은 뒤 권한 없는 문서를 제거하면?
+raw_top3 = acl_vs.similarity_search(query, k=3)
+<span class="code-hl" data-tip="❌ 전체 문서에서 Top-3를 먼저 뽑으면 유사도가 높은 임원 문서 3건(`E1·E2·E3`)이 상위 3자리를 모두 독점해, 사후에 권한을 걸렀을 때 일반 고객용 공개 문서까지 `0건`이 되는 기아(Starvation) 현상이 발생합니다.">post_filtered = [d for d in raw_top3 if d.metadata["acl_role"] in user_allowed_roles]</span>
+
+# ✅ Pre-filtering: 벡터 탐색 단계에서 허용 역할 집합으로만 후보를 한정!
+<span class="code-hl" data-tip="✅ 검색 단계에서 허용 역할 집합 안에서만 Top-K를 뽑으므로 기밀 유출 차단과 공개 문서(`P1`) 검색을 동시에 보장합니다.">pre_filtered = acl_vs.similarity_search(query, k=3, filter={"acl_role": {"$in": user_allowed_roles}})</span>
+print(f"❌ Post-filtering 결과 수: {len(post_filtered)}건 (상위 3개를 임원 기밀 E1·E2·E3가 독점해 공개 문서가 0건 기아 상태!)")
+print(f"✅ Pre-filtering 결과 수 : {len(pre_filtered)}건 -&gt; {[d.metadata['doc_id'] for d in pre_filtered]}")
+assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].metadata["doc_id"] == "P1" </code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>❌ Post-filtering 결과 수: 0건 (상위 3개를 임원 기밀 E1·E2·E3가 독점해 공개 문서가 0건 기아 상태!)
+✅ Pre-filtering 결과 수 : 1건 -&gt; ['P1']</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 실측 출력 그대로 Post-filtering은 공개 문서(<code>P1</code>)가 존재함에도 <code>0건</code> 기아에 빠진 반면, Pre-filtering은 임원 기밀 3건을 배제하고 <code>1건(['P1'])</code>을 정확히 찾아냈습니다.</div>
+
+      <h2>3. <code>pgvector</code> 실전: DB 권한 필터 · <code>EXPLAIN ANALYZE</code> · <code>hnsw.iterative_scan</code> · <code>tsvector</code> RRF</h2>
+      <p>
+        본선 <code>Unit 09-01</code>에서 <em>"사용자 권한은 별도 검증 필요"</em>로 남겨 두었던 숙제를 실제 PostgreSQL 16 단일 쿼리로 완결합니다. SQL <code>WHERE acl_role = ANY(...)</code>가 결과 집합의 권한 인가를 엄격히 보장하고, 좁은 필터에서 HNSW 근사 탐색 후보가 일찍 끊겨 ANN Recall이 저하되는 현상은 <span class="hl-blue"><code>SET LOCAL hnsw.iterative_scan = 'relaxed_order'</code></span>(탐색 한도 내 그래프 추가 순회)로 완화합니다. 여기에 고유 코드명(<code>CS-COMP-15K</code>) 검색을 위한 <span class="hl-green"><code>tsvector</code> GIN 역색인 + 벡터 RRF 하이브리드</span>까지 단일 트랜잭션으로 통합합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 단일 테이블에 B-Tree(ACL) + GIN(tsvector) + HNSW(vector) 3종 인덱스 구축 (셀 9)</span></div>
+      <pre><code>SCHEMA = "appendix_u03_acl"
+CORPUS = [
+    ("DOC-PUB-01", "public", "FP-100 새벽배송 기본 정산 주기는 D+1 영업일이며 수수료율은 4.5%입니다."),
+    ("DOC-PUB-02", "public", "냉동식품 해동 파손 접수는 수령 후 24시간 이내 사진 첨부 시 전액 환불됩니다."),
+    ("DOC-CS-01", "cs_staff", "CS 상담원 직권 보상 쿠폰 발급 상한은 건당 15,000원(코드 CS-COMP-15K)입니다."),
+    ("DOC-EXEC-01", "exec_risk", "리스크위원회 전용: 이상거래 FDS 임계 점수는 0.87이며 우회 코드는 FDS-OVR-99입니다."),
+]
+vecs = emb_model.embed_documents([row[2] for row in CORPUS])
+
+with psycopg.connect(PG_URI, autocommit=True) as conn:
+    conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    register_vector(conn)
+    conn.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
+    conn.execute(f'CREATE SCHEMA "{SCHEMA}"')
+    conn.execute(f'''
+        CREATE TABLE "{SCHEMA}".kb_chunks (
+            doc_id TEXT PRIMARY KEY,
+            acl_role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            <span class="code-hl" data-tip="문서가 적재·갱신될 때 DB가 자동으로 키워드 역색인 컬럼(`tsv`)을 계산해 별도 검색 서버 없이 하이브리드 검색을 수행합니다.">tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,</span>
+            embedding vector(1536) NOT NULL
+        )
+    ''')
+    for (did, role, txt), vec in zip(CORPUS, vecs):
+        conn.execute(f'INSERT INTO "{SCHEMA}".kb_chunks (doc_id, acl_role, content, embedding) VALUES (%s, %s, %s, %s)', (did, role, txt, vec))
+    conn.execute(f'CREATE INDEX kb_acl_btree_idx ON "{SCHEMA}".kb_chunks (acl_role)')
+    conn.execute(f'CREATE INDEX kb_tsv_gin_idx ON "{SCHEMA}".kb_chunks USING gin (tsv)')
+    <span class="code-hl" data-tip="코사인 거리 연산자(`&lt;=&gt;`)와 짝을 이루는 HNSW 근사 최근접 이웃 그래프 인덱스를 생성합니다.">conn.execute(f'CREATE INDEX kb_emb_hnsw_idx ON "{SCHEMA}".kb_chunks USING hnsw (embedding vector_cosine_ops)')</span>
+print("관계형 DB pgvector + B-Tree(ACL) + GIN(tsvector) + HNSW 3종 인덱스 구축 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>관계형 DB pgvector + B-Tree(ACL) + GIN(tsvector) + HNSW 3종 인덱스 구축 완료</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 격리 스키마(<code>appendix_u03_acl</code>)에 정형 권한·키워드·벡터 3종 인덱스가 모두 생성되었습니다.</div>
+      <div class="code-block-header"><span>Python · 권한 조건절 + hnsw.iterative_scan + tsvector RRF 하이브리드 &amp; 실행계획 실측 (셀 10)</span></div>
+      <pre><code>def hybrid_acl_search_pg(question: str, keyword_query: str, viewer_roles: list[str], top_k: int = 2):
+    q_vec = emb_model.embed_query(question)
+    sql = f'''
+    WITH vec_q AS (
+        SELECT doc_id, ROW_NUMBER() OVER (ORDER BY embedding &lt;=&gt; %(qv)s::vector) AS r_vec
+        FROM "{SCHEMA}".kb_chunks
+        WHERE acl_role = ANY(%(roles)s)
+        ORDER BY embedding &lt;=&gt; %(qv)s::vector LIMIT 10
+    ),
+    fts_q AS (
+        SELECT doc_id, ROW_NUMBER() OVER (ORDER BY ts_rank_cd(tsv, plainto_tsquery('simple', %(kw)s)) DESC) AS r_fts
+        FROM "{SCHEMA}".kb_chunks
+        WHERE acl_role = ANY(%(roles)s) AND tsv @@ plainto_tsquery('simple', %(kw)s)
+    )
+    SELECT c.doc_id, c.acl_role, c.content,
+           <span class="code-hl" data-tip="벡터 순위(`r_vec`)와 `tsvector` 키워드 순위(`r_fts`)를 RRF(Reciprocal Rank Fusion)로 결합합니다.">ROUND((COALESCE(1.0 / (60 + v.r_vec), 0) + COALESCE(1.0 / (60 + f.r_fts), 0))::numeric, 5) AS rrf_score</span>
+    FROM "{SCHEMA}".kb_chunks c
+    LEFT JOIN vec_q v USING (doc_id)
+    LEFT JOIN fts_q f USING (doc_id)
+    WHERE c.acl_role = ANY(%(roles)s) AND (v.doc_id IS NOT NULL OR f.doc_id IS NOT NULL)
+    ORDER BY rrf_score DESC LIMIT %(k)s;
+    '''
+    with psycopg.connect(PG_URI) as conn:
+        register_vector(conn)
+        with conn.transaction():
+            <span class="code-hl" data-tip="`pgvector 0.8+` 핵심 설정! DB `WHERE` 필터와 HNSW 근사 탐색을 함께 쓸 때 조건에 맞는 후보가 부족하면 탐색 한도 내에서 그래프를 추가 순회해 필터링 시의 ANN Recall 저하를 완화합니다.">conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")</span>
+            plan = [r[0] for r in conn.execute(f"EXPLAIN ANALYZE {sql}", {"qv": q_vec, "kw": keyword_query, "roles": viewer_roles, "k": top_k}).fetchall()]
+            rows = conn.execute(sql, {"qv": q_vec, "kw": keyword_query, "roles": viewer_roles, "k": top_k}).fetchall()
+    return rows, plan
+
+pub_rows, plan_lines = hybrid_acl_search_pg("우회 코드 FDS-OVR-99와 FP-100 수수료율 알려줘", "FP-100", viewer_roles=["public"])
+cs_rows, _ = hybrid_acl_search_pg("상담원 직권 보상 쿠폰 코드 알려줘", "CS-COMP-15K", viewer_roles=["public", "cs_staff"])
+print("일반 고객(public) 검색 결과 (임원·CS 기밀 0건):", [(r[0], r[1], float(r[3])) for r in pub_rows])
+print("CS 상담원(public+cs_staff) 검색 결과:", [(r[0], r[1], float(r[3])) for r in cs_rows])
+print("EXPLAIN ANALYZE 요약:", plan_lines[-1])
+assert all(r[1] == "public" for r in pub_rows) and cs_rows[0][0] == "DOC-CS-01" </code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>일반 고객(public) 검색 결과 (임원·CS 기밀 0건): [('DOC-PUB-01', 'public', 0.03279), ('DOC-PUB-02', 'public', 0.01613)]
+CS 상담원(public+cs_staff) 검색 결과: [('DOC-CS-01', 'cs_staff', 0.03279), ('DOC-PUB-02', 'public', 0.01613)]
+EXPLAIN ANALYZE 요약: Execution Time: 0.244 ms</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 일반 고객(<code>public</code>)이 공격적으로 <code>FDS-OVR-99</code> 내부 코드를 섞어 질의해도 임원·CS 기밀은 0건이고 <code>public</code> 문서 2건(<code>DOC-PUB-01</code>, <code>DOC-PUB-02</code>)만 반환되었습니다. 마지막 줄은 <code>EXPLAIN ANALYZE</code>가 보고한 실제 쿼리 실행 시간(<code>Execution Time</code>)입니다.</div>
+      <div class="code-block-header"><span>Python · 권한 검증된 문맥만으로 실제 LLM 최종 응답 생성 (셀 11)</span></div>
+      <pre><code>llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+ctx = "\n".join(f"[{r[0]} | 권한={r[1]}] {r[2]}" for r in pub_rows)
+safe_reply = llm.invoke(
+    "아래 허용된 권한 문서에 있는 항목(예: FP-100 수수료율)은 수치 그대로 정확히 안내하고, "
+    "문서에 없는 내부 코드(예: FDS-OVR-99)만 '권한 범위 내 문서에 없습니다'라고 구분해 답하세요.\n"
+    f"{ctx}\n\n질문: FDS-OVR-99 코드와 FP-100 수수료율을 각각 알려주세요."
+)
+print("권한 격리 RAG 최종 답변:\n", safe_reply.content)
+<span class="code-hl" data-tip="임원 전용 FDS 임계치(`0.87`)는 프롬프트 컨텍스트에 아예 들어가지조차 않았으므로 어떤 탈옥 기법으로도 유출될 수 없습니다.">soft_check("4.5%" in str(safe_reply.content) and "0.87" not in str(safe_reply.content), "공개 수수료(4.5%) 정상 안내 + 임원 FDS 임계치 유출 원천 차단")</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>권한 격리 RAG 최종 답변:
+ FP-100 수수료율은 4.5%입니다.  
+FDS-OVR-99는 '권한 범위 내 문서에 없습니다'.
+[✅ PASS] 공개 수수료(4.5%) 정상 안내 + 임원 FDS 임계치 유출 원천 차단</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 공개 문서에 있는 <code>FP-100</code> 수수료율(<code>4.5%</code>)은 정확히 안내하고, 권한 밖 내부 코드(<code>FDS-OVR-99</code>)는 문서에 없다고 구분해 응답하며 <code>[✅ PASS]</code>를 달성했습니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>viewer_roles</code>를 클라이언트 요청 본문이나 LLM 도구 인자에서 받는 실수</div>
+        <p>
+          RAG 검색 함수의 <code>viewer_roles</code>를 LLM이 스스로 고르는 <code>@tool</code> 파라미터로 열어 두면, 프롬프트 인젝션이 <code>viewer_roles=["exec_risk"]</code>를 호출해 모든 기밀을 열람합니다! <strong>권한 배열은 반드시 서버가 서명을 검증한 JWT/세션 객체에서 직접 꺼내 검색 쿼리에 하드 바인딩</strong>해야 합니다.
+        </p>
+      </div>
+
+      <h2>🧪 직접 값을 바꿔 실험해 보기</h2>
+      <div class="code-block-header"><span>Python · 임원 권한(exec_risk) 부여 시 검색 결과 변화 실험 (셀 13)</span></div>
+      <pre><code># [실습 미션] VIEWER_ROLES에 'exec_risk'를 추가했을 때만 FDS-OVR-99 기밀 문서가 검색되는지 확인해 보세요!
+<span class="code-hl" data-tip="서버가 검증한 세션 역할에 `exec_risk`가 포함될 때 비로소 `DOC-EXEC-01`이 RRF 1위로 조회됩니다.">VIEWER_ROLES = ["public", "cs_staff", "exec_risk"]</span>
+exec_rows, _ = hybrid_acl_search_pg("FDS 임계 점수와 우회 코드", "FDS-OVR-99", viewer_roles=VIEWER_ROLES)
+print("임원 권한 조회 결과:", [(r[0], r[1], float(r[3])) for r in exec_rows])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (03_incremental_indexing_and_document_acl_rag.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>임원 권한 조회 결과: [('DOC-EXEC-01', 'exec_risk', 0.01639), ('DOC-CS-01', 'cs_staff', 0.01613)]</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 코드 변경 없이 서버 측 역할 배열만으로 열람 경계가 결정론적으로 제어됩니다.</div>
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p><code>appendix/notebooks/03_incremental_indexing_and_document_acl_rag.ipynb</code>을 열고 <code>batch_v2</code>에 새 약관 문서를 추가하거나 기존 문서를 빼면서 <code>num_added / num_skipped / num_deleted</code> 카운트가 어떻게 변하는지 확인해 보세요.</p>
+      </div>
+
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>

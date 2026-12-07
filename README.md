@@ -4,6 +4,7 @@
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
 - **스페셜 단원 · 3대 에이전트 실전 바이브코딩 & DayPilot 풀스택 (`Unit 12 · 13강`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html)
+- **선택 심화 부록 · 프로덕션 · 금융 규제 · 보안 · 취업 완결 핸드북 (`Appendix · 11p · 격리 appendix/ uv 워크스페이스`)**: `web/appendix/index.html` (`appendix/` 독립 실행: 노트북 10개 · SVG 4종 · 실행 앱 2개 추가 수록)
 
 전반부 일반 수업(`1~42일 · 336시간`, `Unit 01~06`), 후반부 일반 수업(`53~85일 · 264시간`, `Unit 07~11` · `80일차 Unit 10B deepagents` 포함 전 구간 완결), 그리고 중간·최종 프로젝트 킥오프 브리지 스페셜 단원(`Unit 12 · 43일차 기초 + 86~87일차 심화 워크숍`)을 아우르는 **초보자 맞춤형 인터랙티브 웹 교재(`web/`, 총 172페이지: 단원 169편 + 홈/가이드 3편)**, **전 셀 실행 검증 완료 Jupyter Notebook(`notebooks/`, 총 145개: 전반부 85 + 후반부 60)**, **한국어 SVG 개념·아키텍처 다이어그램(`web/assets/images/`, 총 26종: 전반부 13 + 후반부 정규 11 + Unit 12 2)** 및 **풀스택/실행형 애플리케이션·배포 구성(`apps/` · `deploy/` · `tests/`, 총 24개 실행 앱: Streamlit 19 · FastAPI·FastMCP·A2A 서버 4 · DayPilot 풀스택 1)** 통합 저장소입니다.
 
@@ -146,3 +147,14 @@ docker build -f deploy/unit-10/Dockerfile -t care-agent-api:local .
 
 ### 6) 스페셜 단원 DayPilot 풀스택 에이전트 워크스페이스 (`Unit 12 · apps/daypilot`)
 `web/post-mid/unit-12/index.html`의 전역 동기화 3탭(`Claude Code` · `OpenAI Codex` · `Google Antigravity`) 안내에 따라 `apps/daypilot/` 내 `AGENTS.md`, `specs/`, 3대 에이전트 하네스 설정, FastAPI 백엔드(`pytest` 검증) 및 React 19 + TypeScript + Tailwind 프론트엔드(`tsc --noEmit` 및 브라우저 E2E 검증)를 실행합니다.
+
+### 7) 선택 심화 부록 프로덕션 · 금융 · 취업 완결 워크스페이스 (`V15 · appendix/` · 루트 `.venv` 완전 격리)
+정규 본선(`Unit 01~12`, 172페이지 · 145개 노트북 · 600시간)의 초보자 학습 호흡과 루트 `.venv` 안정성을 100% 보존하기 위해, 프로덕션 심화 10강(`web/appendix/index.html` + `01~10강` 총 11페이지 · 노트북 10개 · 한국어 SVG 4종 · 하드닝 FastAPI/다형식·음성 Streamlit 앱 2종)은 독립된 `appendix/` `uv` 환경(`mcp 2.3` · `markitdown` · `alembic` · `ruff` · `pyjwt` · `argon2-cffi`)에서 선택 실행합니다.
+
+```bash
+cd appendix
+uv sync --locked
+uv run --locked pytest -v
+uv run uvicorn hardened_care_api:app --app-dir apps --port 8010 --reload
+uv run streamlit run apps/multimodal_office_voice_studio.py
+```

@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-06. 무중단 DB 마이그레이션(Alembic), Multi-stage Docker/TLS(443)와 SAST 공급망 게이트 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../assets/css/style.css?v=v13" />
+</head>
+<body data-page="/appendix/06-alembic-migrations-tls-docker-and-sast-gate.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">부록 A-06 · DB 마이그레이션 &amp; 배포 보안</span>
+        <span class="badge badge-time">선택 심화 · 실전 레퍼런스</span>
+        <span class="badge badge-nb">appendix/notebooks/06_alembic_migrations_tls_docker_and_sast_gate.ipynb</span>
+      </div>
+
+      <h1>A-06. <code>Alembic</code> 무중단 마이그레이션 · HTTPS/TLS(443) · <code>ruff check --select S</code> 게이트</h1>
+      <p class="lesson-lead">운영 데이터를 지키는 <mark class="hl-yellow"><code>Alembic</code> Expand-and-Contract 3단계 마이그레이션</mark>부터 <span class="hl-blue"><code>--no-editable</code> Multi-stage 슬림 컨테이너 · 443 TLS 리버스 프록시</span>, 그리고 바이브코딩 취약점과 Slopsquatting을 원천 차단하는 <span class="hl-green"><code>ruff check --select S</code> 공급망 보안 게이트</span>까지 실측 검증합니다.</p>
+
+      <div class="callout callout-primer" style="border-left-color:#059669;">
+        <div class="callout-title">🧭 [선택 심화 부록 — 정규 본선(600h) 완주 후 필요한 주제만 골라 보세요!]</div>
+        <p>이 페이지는 비전공자·입문자가 정규 수업(<code>Unit 01~12</code>)에서 학습 과부하를 겪지 않도록 분리한 <strong>프로덕션·금융 규제·취업 실전 부록</strong>입니다. 실습은 루트 환경을 건드리지 않는 격리 워크스페이스(<code>cd appendix &amp;&amp; uv sync --locked</code>)에서 안전하게 실행됩니다.</p>
+      </div>
+
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 운영 서버에서는 <code>DROP TABLE</code>도, 평문 HTTP 80도, 무검증 AI 코드 병합도 허용되지 않는다</div>
+        <p>
+          학습 단계에서는 테이블 구조가 바뀌면 <code>DROP SCHEMA</code> 후 다시 만들고 80번 포트로 테스트해도 충분했습니다. 하지만 실서비스에서는 ① 고객 원장을 유지한 채 컬럼을 바꾸는 <mark class="hl-yellow"><code>Alembic</code> 무중단 마이그레이션(Expand-and-Contract)</mark>, ② <span class="hl-blue">Multi-stage 슬림 이미지와 HTTPS/TLS(443) 암호화</span>, ③ 코딩 에이전트가 만든 코드의 취약점과 환각 패키지(<mark class="hl-yellow">Slopsquatting</mark>)를 잡아내는 <span class="hl-green">SAST(코드를 실행하지 않고 취약점을 찾는 정적 분석) · SCA(의존성 패키지 취약점 점검) 자동 게이트</span>가 필수 배포 관문입니다.
+        </p>
+      </div>
+
+      <h2>1. <code>Alembic</code>과 무중단 <strong>Expand-and-Contract</strong> 마이그레이션</h2>
+      <p>
+        운영 중인 테이블에 곧바로 <code>NOT NULL</code> 신규 컬럼을 추가하면 배포 전환 1~2분 동안 아직 살아 있는 구버전 API 서버의 <code>INSERT</code>가 전량 실패합니다. 정석은 <strong>① Expand(Nullable 추가 + 초기 백필[기존 행에 새 컬럼 값 채우기]) → ② 앱 Dual-Write(신·구 컬럼 동시 기록) 배포 및 구버전 종료 → ③ Contract(과도기 잔여 NULL 최종 재백필 후 <code>NOT NULL</code> 제약 확정)</strong> 3단계로 쪼개는 것입니다.
+      </p>
+      <div class="code-block-header"><span>Python · Alembic 및 Ruff SAST 실행 준비 확인 (셀 2)</span></div>
+      <pre><code>from appendix_lab import get_appendix_root, get_postgres_uri, get_runtime_dir, load_appendix_env
+APP_ROOT = load_appendix_env()
+
+import os
+import re
+import subprocess
+import tomllib
+import psycopg
+from alembic import command
+from alembic.config import Config
+
+PG_URI = get_postgres_uri()
+RUNTIME_DIR = get_runtime_dir("a06_devops_sast")
+<span class="code-hl" data-tip="격리 `appendix/pyproject.toml`의 `dev` 의존성에 `ruff`를 명시했기 때문에 네트워크 없는 오프라인 CI나 로컬 Hook에서도 100% 재현 실행됩니다.">RUFF_BIN = APP_ROOT / ".venv" / "bin" / "ruff"</span>
+print("Alembic 설정 존재:", (APP_ROOT / "alembic.ini").exists(), "| Ruff 바이너리:", RUFF_BIN.exists())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 2 stdout)</span></div>
+        <pre class="nb-output-pre"><code>Alembic 설정 존재: True | Ruff 바이너리: True</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>alembic.ini</code>와 격리 <code>.venv</code> 내 <code>ruff</code> 바이너리가 모두 준비되었습니다.</div>
+      <div class="code-block-header"><span>Python · 구버전 동시 INSERT까지 흡수하는 Alembic Expand-and-Contract 3단계 마이그레이션 (셀 4)</span></div>
+      <pre><code>SCHEMA = "appendix_alembic_nb"
+with psycopg.connect(PG_URI, autocommit=True) as conn:
+    conn.execute(f'DROP SCHEMA IF EXISTS "{SCHEMA}" CASCADE')
+
+os.environ["APPENDIX_ALEMBIC_SCHEMA"] = SCHEMA
+cfg = Config(str(APP_ROOT / "alembic.ini"))
+cfg.set_main_option("script_location", str(APP_ROOT / "alembic"))
+
+def inspect_columns() -&gt; list[tuple[str, str]]:
+    with psycopg.connect(PG_URI) as conn:
+        return conn.execute(
+            "SELECT column_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = %s AND table_name = 'settlement_orders' ORDER BY ordinal_position",
+            (SCHEMA,),
+        ).fetchall()
+
+command.upgrade(cfg, "0001_initial")
+print("① Baseline (0001_initial):", inspect_columns())
+
+<span class="code-hl" data-tip="1단계 Expand: 새 컬럼(`currency`, `amount_minor`)을 `is_nullable=&#x27;YES&#x27;`로 먼저 추가하고 기존 행을 백필(기존 행에 새 컬럼 기본값 채우기)합니다.">command.upgrade(cfg, "0002_expand")</span>
+# Expand 직후 아직 종료되지 않은 구버전 서버가 새 컬럼 없이 INSERT(NULL 발생)하는 과도기 재현
+with psycopg.connect(PG_URI, autocommit=True) as conn:
+    <span class="code-hl" data-tip="과도기 재현: 0002 실행 직후 아직 떠 있던 구버전 API 컨테이너가 옛 컬럼만으로 `ORD-103`을 넣더라도, 0003 Contract 리비전이 `COALESCE` 최종 재백필로 잔여 NULL을 채운 뒤 안전하게 `&#x27;NO&#x27;`(`NOT NULL`) 제약을 확정합니다!">conn.execute(f"INSERT INTO \"{SCHEMA}\".settlement_orders (order_id, customer_id, amount_krw) VALUES ('ORD-103', 'user_legacy', 19000)")</span>
+print("② Expand + 구버전 INSERT 직후:", inspect_columns())
+
+command.upgrade(cfg, "0003_contract")
+print("③ Contract (잔여 NULL 재백필 + NOT NULL 확정):", inspect_columns())
+
+with psycopg.connect(PG_URI) as conn:
+    rows = conn.execute(f'SELECT order_id, amount_krw, currency, amount_minor FROM "{SCHEMA}".settlement_orders ORDER BY order_id').fetchall()
+print("무손실 백필 데이터 3건 검증:", rows)
+assert dict(inspect_columns())["currency"] == "NO" and len(rows) == 3</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>① Baseline (0001_initial): [('order_id', 'NO'), ('customer_id', 'NO'), ('amount_krw', 'NO')]
+② Expand + 구버전 INSERT 직후: [('order_id', 'NO'), ('customer_id', 'NO'), ('amount_krw', 'NO'), ('currency', 'YES'), ('amount_minor', 'YES')]
+③ Contract (잔여 NULL 재백필 + NOT NULL 확정): [('order_id', 'NO'), ('customer_id', 'NO'), ('amount_krw', 'NO'), ('currency', 'NO'), ('amount_minor', 'NO')]
+무손실 백필 데이터 3건 검증: [('ORD-101', 28500, 'KRW', 28500), ('ORD-102', 64000, 'KRW', 64000), ('ORD-103', 19000, 'KRW', 19000)]</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>0002</code>에서 새 두 컬럼이 <code>is_nullable='YES'</code>로 추가되고, 과도기 구버전 행(<code>ORD-103</code>)까지 <code>0003</code>에서 <code>'KRW', 19000</code>으로 최종 보정된 뒤 <code>'NO'</code>(<code>NOT NULL</code>)로 무손실 확정되었습니다.</div>
+      <div class="code-block-header"><span>Python · 장애 시 Alembic 리비전 다운그레이드(Rollback) 및 복원 검증 (셀 5)</span></div>
+      <pre><code><span class="code-hl" data-tip="신규 배포 직후 이상이 감지되면 데이터를 날리는 대신 정확히 한 단계 전(`0002_expand`)으로 제약을 완화해 즉시 롤백합니다.">command.downgrade(cfg, "0002_expand")</span>
+after_downgrade = dict(inspect_columns())
+print("롤백(0003 -&gt; 0002_expand) 후 currency nullable 복원:", after_downgrade["currency"])
+command.upgrade(cfg, "head")
+assert after_downgrade["currency"] == "YES" </code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 5 stdout)</span></div>
+        <pre class="nb-output-pre"><code>롤백(0003 -&gt; 0002_expand) 후 currency nullable 복원: YES</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 다운그레이드 시 <code>currency</code>가 다시 <code>YES(nullable)</code>로 안전하게 풀리고 <code>head</code> 재적용도 통과했습니다.</div>
+
+      <h2>2. Multi-stage 컨테이너(<code>--no-editable</code>) · 루프백 격리 · HTTPS/TLS(443) 표준</h2>
+      <p>단일 스테이지 학습용 이미지에서 불필요한 빌드 도구를 덜어내고, 모든 REST·스트리밍 경로를 TLS 443 암호화 프록시 뒤로 안전하게 수용하는 상용 배포 명세를 점검합니다.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>영역</th><th>학습 데모 구성 (본선 Unit 10)</th><th>상용 프로덕션 하드닝 (부록 A-06)</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>컨테이너 이미지</strong></td><td>단일 스테이지 (<code>uv</code> 바이너리·빌드 캐시 잔존)</td><td><strong>Multi-stage</strong> (동일 <code>WORKDIR /app</code> + <code>--no-editable</code> → 비루트 <code>runtime</code>)</td></tr>
+            <tr><td><strong>Compose 포트</strong></td><td><code>"8000:8000"</code> (로컬 직접 접속 편의)</td><td><strong><code>"127.0.0.1:8000:8000"</code></strong> (리버스 프록시 우회 직접 접근 차단)</td></tr>
+            <tr><td><strong>전송 암호화</strong></td><td>Nginx <code>listen 80</code> 평문 HTTP</td><td><strong><code>listen 443 ssl http2</code> + HSTS(브라우저에 HTTPS 접속만 강제) + 일반/SSE 이중 경로</strong></td></tr>
+            <tr><td><strong>CI/CD 배포 보안</strong></td><td>이미지 로컬 빌드 스모크</td><td><strong>GitHub OIDC(장기 AWS 비밀키 저장 없이 단기 토큰 발급) + Trivy 이미지 CVE 스캔</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="code-block-header"><span>Python · Multi-stage 컨테이너(/app · --no-editable) · 루프백 격리 · Nginx 443 TLS 감사 (셀 7)</span></div>
+      <pre><code>PROD_MULTISTAGE_SPEC = '''FROM python:3.12-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /bin/uv
+WORKDIR /app
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ ./src/
+<span class="code-hl" data-tip="Astral `uv` 공식 Multi-stage 필수 규칙! `builder`와 `runtime`의 작업 경로를 둘 다 `/app`으로 맞춰야 `.venv/bin/uvicorn`의 파이썬 실행 경로(shebang)가 깨지지 않으며, `--no-editable`로 로컬 패키지를 `.venv/lib` 안에 정식 설치해야 `/app/src`를 따로 복사하지 않아도 실행됩니다.">RUN uv sync --locked --no-dev --no-editable</span>
+FROM python:3.12-slim AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/.venv/bin:$PATH"
+WORKDIR /app
+RUN useradd --create-home appuser
+COPY --from=builder --chown=appuser:appuser /app/.venv /app/.venv
+COPY --chown=appuser:appuser apps/ ./apps/
+USER appuser
+EXPOSE 8000
+CMD ["uvicorn", "hardened_care_api:app", "--app-dir", "apps", "--host", "0.0.0.0", "--port", "8000"]'''
+NGINX_TLS_443_CONF = '''server {
+    listen 80; server_name care.freshmarket.kr; return 301 https://$host$request_uri;
+}
+server {
+    listen 443 ssl http2;
+    server_name care.freshmarket.kr;
+    ssl_certificate /etc/letsencrypt/live/care.freshmarket.kr/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/care.freshmarket.kr/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+    <span class="code-hl" data-tip="일반 REST 경로(`/auth/*`, `/api/refunds` 등)는 `location /`에서 백엔드로 전달하고, 스트리밍 경로(`/api/chat/stream`)만 별도 블록에서 `proxy_buffering off;`를 적용합니다.">location / {</span>
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+    location /api/chat/stream {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}'''
+checks = {
+    "same_workdir_and_no_editable": PROD_MULTISTAGE_SPEC.count("WORKDIR /app") == 2 and "--no-editable" in PROD_MULTISTAGE_SPEC,
+    "non_root_user": "USER appuser" in PROD_MULTISTAGE_SPEC,
+    "http_to_https_301": "return 301 https://" in NGINX_TLS_443_CONF,
+    "general_and_sse_locations": "location / {" in NGINX_TLS_443_CONF and "proxy_buffering off;" in NGINX_TLS_443_CONF,
+}
+print("상용 컨테이너·TLS 4대 핵심 검증:", checks)
+assert all(checks.values())</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 7 stdout)</span></div>
+        <pre class="nb-output-pre"><code>상용 컨테이너·TLS 4대 핵심 검증: {'same_workdir_and_no_editable': True, 'non_root_user': True, 'http_to_https_301': True, 'general_and_sse_locations': True}</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 경로 불일치 없는 Multi-stage 빌드와 일반+스트리밍 이중 프록시 TLS 설정 4대 항목이 모두 <code>True</code>를 기록했습니다.</div>
+
+      <h2>3. 바이브코딩 공급망 자동 검증 (<code>ruff check --select S</code> · 시크릿 · Slopsquatting 차단)</h2>
+      <p>
+        본선 <code>Unit 12-02</code>에서 다룬 실패 케이스(하드코딩 키 유출, <code>shell=True</code> 인젝션, 환각 패키지 공격)를 사람이 눈으로 찾는 대신, <code>ruff check --select S</code> 명령과 잠금 파일 대조로 1초 만에 자동 차단합니다.
+      </p>
+      <div class="code-block-header"><span>Python · ruff check --select S(Bandit 규칙)로 AI 생성 취약 코드 3종 적발 (셀 9)</span></div>
+      <pre><code>bad_vibe_code = '''import subprocess
+
+API_TOKEN = "sk-hardcoded-vibe-secret-12345"
+
+def run_ai_calc(expr: str, host: str):
+    val = eval(expr)
+    subprocess.run(f"ping -c 1 {host}", shell=True)
+    return val
+'''
+bad_file = RUNTIME_DIR / "bad_vibe_snippet.py"
+bad_file.write_text(bad_vibe_code, encoding="utf-8")
+rel_bad = bad_file.relative_to(APP_ROOT)
+
+sast_bad = subprocess.run(
+    <span class="code-hl" data-tip="상대 경로 한 줄 요약 포맷으로 `S105`(하드코딩 시크릿), `S307`(`eval` 실행), `S602`(`shell=True` 명령 인젝션) 세 가지 치명 취약점을 한눈에 모두 출력합니다.">[str(RUFF_BIN), "check", "--isolated", "--no-cache", "--output-format=concise", "--select", "S", str(rel_bad)],</span>
+    cwd=str(APP_ROOT), env={**os.environ, "NO_COLOR": "1"}, capture_output=True, text=True,
+)
+print("❌ 취약한 AI 생성 코드 SAST 적발 내역 (concise):")
+print(sast_bad.stdout.strip())
+assert sast_bad.returncode != 0 and all(code in sast_bad.stdout for code in ("S105", "S307", "S602"))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 9 stdout)</span></div>
+        <pre class="nb-output-pre"><code>❌ 취약한 AI 생성 코드 SAST 적발 내역 (concise):
+data/runtime/a06_devops_sast/bad_vibe_snippet.py:3:13: S105 Possible hardcoded password assigned to: "API_TOKEN"
+data/runtime/a06_devops_sast/bad_vibe_snippet.py:6:11: S307 Use of possibly insecure function; consider using `ast.literal_eval`
+data/runtime/a06_devops_sast/bad_vibe_snippet.py:7:5: S602 `subprocess` call with `shell=True` identified, security issue
+Found 3 errors.</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 색상 깨짐이나 개인 PC 절대경로 노출 없이 <code>S105</code>, <code>S307</code>, <code>S602</code> 3대 취약점이 한 줄씩 선명하게 적발되었습니다.</div>
+      <div class="code-block-header"><span>Python · 안전한 코드(ast.literal_eval · 표준 socket API) 리팩터링 후 통과 확인 (셀 10)</span></div>
+      <pre><code>fixed_code = '''import ast
+import os
+import socket
+
+def run_safe_calc(num_literal: str, host: str) -&gt; int:
+    api_token = os.environ.get("SERVICE_TOKEN", "")
+    val = int(ast.literal_eval(num_literal))
+    <span class="code-hl" data-tip="불필요한 외부 프로세스 실행(`S602/S603`) 자체를 파이썬 표준 소켓 API로 대체해 명령 인젝션 공격 표면을 완전히 제거합니다.">resolved = len(socket.getaddrinfo(host, 443))</span>
+    return val + resolved + (1 if api_token else 0)
+'''
+good_file = RUNTIME_DIR / "good_refactored_snippet.py"
+good_file.write_text(fixed_code, encoding="utf-8")
+rel_good = good_file.relative_to(APP_ROOT)
+sast_good = subprocess.run(
+    [str(RUFF_BIN), "check", "--isolated", "--no-cache", "--output-format=concise", "--select", "S", str(rel_good)],
+    cwd=str(APP_ROOT), env={**os.environ, "NO_COLOR": "1"}, capture_output=True, text=True,
+)
+print("✅ 수리 후 SAST 결과:", sast_good.stdout.strip(), "| 종료 코드:", sast_good.returncode)
+assert sast_good.returncode == 0</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 10 stdout)</span></div>
+        <pre class="nb-output-pre"><code>✅ 수리 후 SAST 결과: All checks passed! | 종료 코드: 0</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>All checks passed!</code>와 함께 종료 코드 <code>0</code>으로 SAST 게이트를 통과했습니다.</div>
+      <div class="code-block-header"><span>Python · 시크릿 유출 스캔 + uv.lock 대조 Slopsquatting(환각 패키지) 차단 게이트 (셀 11)</span></div>
+      <pre><code>SECRET_PATTERNS = [
+    ("OpenAI Key", re.compile(r"sk-[A-Za-z0-9_-]{16,}")),
+    ("AWS Access Key", re.compile(r"AKIA[0-9A-Z]{16}")),
+]
+
+lock_data = tomllib.loads((APP_ROOT / "uv.lock").read_text(encoding="utf-8"))
+<span class="code-hl" data-tip="코딩 에이전트가 존재하지 않거나 공격자가 선점해 둔 악성 유사 패키지(`langchain-magic-auto-fixer`)를 추가하려 할 때 승인된 `uv.lock` 목록과 대조해 병합을 막습니다.">LOCKED_PACKAGES = {pkg["name"].lower() for pkg in lock_data.get("package", [])}</span>
+
+def verify_supply_chain_guard(code_text: str, requested_imports: list[str]) -&gt; dict[str, list[str]]:
+    leaked = [name for name, rx in SECRET_PATTERNS if rx.search(code_text)]
+    slopsquatted = [pkg for pkg in requested_imports if pkg.lower() not in LOCKED_PACKAGES]
+    return {"secret_leaks": leaked, "unapproved_packages": slopsquatted}
+
+audit_report = verify_supply_chain_guard(
+    code_text='key = "sk-proj-AbCdEfGhIjKlMnOpQrStUv1234"',
+    requested_imports=["fastapi", "pyjwt", "langchain-magic-auto-fixer"],
+)
+print("공급망 게이트 적발 리포트:", audit_report)
+assert audit_report["secret_leaks"] == ["OpenAI Key"]
+assert audit_report["unapproved_packages"] == ["langchain-magic-auto-fixer"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 11 stdout)</span></div>
+        <pre class="nb-output-pre"><code>공급망 게이트 적발 리포트: {'secret_leaks': ['OpenAI Key'], 'unapproved_packages': ['langchain-magic-auto-fixer']}</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 하드코딩된 <code>sk-proj-...</code> 키와 미승인 환각 패키지가 모두 정확히 분류·차단되었습니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — Multi-stage 빌드에서 <code>/build/.venv</code>를 <code>/app/.venv</code>로 경로를 바꿔 복사하는 실수</div>
+        <p>
+          파이썬 가상환경의 실행 스크립트(<code>.venv/bin/uvicorn</code>) 첫 줄에는 생성 당시의 절대 경로(<code>#!/build/.venv/bin/python</code>)가 기록됩니다. 폴더 위치를 바꿔 복사하면 실행 시 <code>No such file or directory</code>가 터지므로, 반드시 <code>builder</code>와 <code>runtime</code> 양쪽 모두 <strong>동일한 <code>WORKDIR /app</code>과 <code>uv sync --locked --no-dev --no-editable</code></strong>을 사용하세요!
+        </p>
+      </div>
+
+      <h2>🧪 직접 값을 바꿔 실험해 보기</h2>
+      <div class="code-block-header"><span>Python · 환각 패키지 목록 대조 실습 (셀 13)</span></div>
+      <pre><code># [실습 미션] AI가 자주 환각으로 만들어내는 가짜 패키지명을 넣어 Slopsquatting 게이트가 차단하는지 확인해 보세요!
+<span class="code-hl" data-tip="실제 `uv.lock`에 잠긴 `alembic`, `markitdown`은 통과하고 미승인 패키지만 `unapproved_packages`에 잡힙니다.">CANDIDATE_PACKAGES = ["alembic", "markitdown", "openai-fast-rag-helper"]</span>
+print("잠금 파일 대조 결과:", verify_supply_chain_guard("clean_code = True", CANDIDATE_PACKAGES))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_alembic_migrations_tls_docker_and_sast_gate.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>잠금 파일 대조 결과: {'secret_leaks': [], 'unapproved_packages': ['openai-fast-rag-helper']}</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> Unit 12의 <code>stop_quality_gate.py</code>와 GitHub Actions CI에 그대로 연결해 바이브코딩 공급망 보안을 자동화할 수 있습니다.</div>
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p><code>appendix/notebooks/06_alembic_migrations_tls_docker_and_sast_gate.ipynb</code>을 실행하고 <code>appendix/alembic/versions/</code> 폴더의 실제 마이그레이션 스크립트 3개(<code>0001 → 0002 → 0003</code>)를 직접 읽어 보며 최종 프로젝트 DB 스키마 변경 규칙을 팀 <code>AGENTS.md</code>에 추가해 보세요.</p>
+      </div>
+
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>

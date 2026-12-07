@@ -1,4 +1,4 @@
-/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 172페이지(세분화 단원 페이지 169편 + 홈/가이드 3편) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
+/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 183페이지(정규·스페셜 본선 172페이지 + 선택 심화 부록 11페이지) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
 (function () {
   const COURSE_NAV = [
     {
@@ -241,6 +241,23 @@
         { title: "10. 하네스 ④ Subagents & git worktree 적대적 감사", path: "/post-mid/unit-12/10-harness-subagents-and-git-worktree.html" },
         { title: "11. DayPilot 실전 ① PostgreSQL · FastAPI · 에이전트 구축", path: "/post-mid/unit-12/11-daypilot-fullstack-backend-and-agent.html" },
         { title: "12. DayPilot 실전 ② React(TS+Tailwind) 프론트 & E2E 완주", path: "/post-mid/unit-12/12-daypilot-react-frontend-and-browser-e2e.html" }
+      ]
+    },
+    {
+      group: "부록 (선택 심화) · 실무/금융/취업 (10강 + 전체 지도)",
+      isAppendix: true,
+      items: [
+        { title: "A-00. 부록 전체 지도 · 상황별 발췌 가이드", path: "/appendix/index.html" },
+        { title: "A-01. [선택] LLM 서빙(KV Cache·양자화)·오픈웨이트·파인튜닝", path: "/appendix/01-llm-inference-openweights-and-finetuning.html" },
+        { title: "A-02. [선택] uv·pytest 실전 · LCEL 복원력 · st.write_stream", path: "/appendix/02-uv-pytest-lcel-resilience-and-streaming.html" },
+        { title: "A-03. [선택] 증분 색인(RecordManager) · 문서 ACL · pgvector 튜닝", path: "/appendix/03-incremental-indexing-and-document-acl-rag.html" },
+        { title: "A-04. [선택] AI 기본법·금소법 · mcp 2.x OAuth · Store 삭제권", path: "/appendix/04-fintech-regulation-mcp2-oauth-and-store-governance.html" },
+        { title: "A-05. [선택] 상용 FastAPI: JWT·Argon2 · 429 쿼터 · RFC 9457", path: "/appendix/05-production-jwt-auth-rate-limit-and-rfc9457.html" },
+        { title: "A-06. [선택] Alembic 무중단 마이그레이션 · 443 TLS · SAST 게이트", path: "/appendix/06-alembic-migrations-tls-docker-and-sast-gate.html" },
+        { title: "A-07. [선택] 휴먼 평가(Cohen's κ · Bootstrap CI) · 합성셋 · FinOps", path: "/appendix/07-human-eval-alignment-synthetic-data-and-finops.html" },
+        { title: "A-08. [워크숍] 다형식 오피스(MarkItDown) RAG & 음성 AI(STT/TTS)", path: "/appendix/08-multiformat-markitdown-and-voice-agent-workshop.html" },
+        { title: "A-09. [워크숍] 자동 레드팀(Red Teaming)과 ASR 정량 보안 리포트", path: "/appendix/09-automated-red-teaming-and-asr-security-report.html" },
+        { title: "A-10. [커리어] 취업·프로젝트 마감 핸드북 (루브릭·ADR·면접 15선)", path: "/appendix/10-career-interview-adr-postmortem-handbook.html" }
       ]
     }
   ];
@@ -1479,11 +1496,12 @@
       const groupsHtml = COURSE_NAV.map((group, gIdx) => {
         const hasCurrent = group.items.some((it) => it.path === currentPath);
         const shouldOpen =
-          gIdx === 0 ||
           hasCurrent ||
-          currentPath === "/index.html" ||
-          currentPath === "/pre-mid/reading-guide.html" ||
-          currentPath === "/post-mid/reading-guide.html";
+          (!group.isAppendix &&
+            (gIdx === 0 ||
+              currentPath === "/index.html" ||
+              currentPath === "/pre-mid/reading-guide.html" ||
+              currentPath === "/post-mid/reading-guide.html"));
         const links = group.items
           .map((item) => {
             const href = resolveRelativeHref(currentPath, item.path);
