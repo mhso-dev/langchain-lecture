@@ -8,11 +8,15 @@
 """
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
 import httpx
 import streamlit as st
+
+os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
+
 from a2a.client import A2ACardResolver, ClientConfig, ClientFactory
 from a2a.helpers import get_stream_response_text, new_text_message
 from a2a.types import Role, SendMessageRequest, TaskState

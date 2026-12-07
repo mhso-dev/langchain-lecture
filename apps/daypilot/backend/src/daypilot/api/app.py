@@ -85,7 +85,7 @@ async def _handle_conflict_error(_request: Request, exc: ConfirmationConflictErr
 
 @app.exception_handler(ValueError)
 async def _handle_value_error(_request: Request, exc: ValueError) -> JSONResponse:
-    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": str(exc)})
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": str(exc)})
 
 
 def require_user_id(

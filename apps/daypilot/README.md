@@ -1,7 +1,7 @@
 # DayPilot — AI 스마트 할일·일정 분해 & 데일리 브리핑 비서
 
 `DayPilot`은 **Unit 12: 실전 바이브코딩 & 에이전틱 소프트웨어 공학** 단원의 관통 실습용 풀스택 레퍼런스 프로젝트입니다.
-하나의 `AGENTS.md`(SSOT 헌법)를 중심으로 **Claude Code**, **OpenAI Codex**, **Google Antigravity 2.0** 3대 코딩 에이전트의 스킬·훅·서브에이전트·커스텀 `FastMCP` 하네스가 연결되어 있습니다.
+하나의 `AGENTS.md`(SSOT 헌법)를 중심으로 **Claude Code**, **OpenAI Codex**, **Google Antigravity 2.0** 3대 코딩 에이전트의 스킬·훅·서브에이전트·커스텀 `MCPServer` 하네스가 연결되어 있습니다.
 
 ---
 
@@ -21,7 +21,7 @@
 
 ### 2.0 0단계 · 프론트엔드 실행 환경 확인 (12강 사전 과제)
 ```bash
-node --version   # v20 이상이어야 합니다 (예: v22.11.0). 없으면 nodejs.org LTS 또는 `brew install node@22`
+node --version   # Node.js v22.12+ LTS (또는 v20.19+)이어야 합니다 (예: v22.14.0). 없으면 nodejs.org LTS 또는 `brew install node@22`
 npx --version    # 07강 `npx skills ...`에도 필요
 ```
 

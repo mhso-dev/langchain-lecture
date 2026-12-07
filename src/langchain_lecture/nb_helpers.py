@@ -731,7 +731,7 @@ def _spawn_mcp(server_path: str | Path, port: int, transport: str, extra_args: S
         raise FileNotFoundError(f"MCP 서버 파일이 없습니다: {path}")
     return subprocess.Popen(
         [sys.executable, str(path), "--transport", transport, "--port", str(port), *extra_args],
-        env={**os.environ, "FASTMCP_LOG_LEVEL": "ERROR"},
+        env={**os.environ, "MCP_LOG_LEVEL": "ERROR"},
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -789,9 +789,10 @@ async def astart_http_mcp_server(
     """(비동기 ``async with`` 문) ``start_http_mcp_server``의 비동기 버전입니다. 대기에 ``await asyncio.sleep``을 씁니다.
 
     Example:
+        >>> from langchain.mcp import MCPAdapter
         >>> async with astart_http_mcp_server() as srv:
-        ...     client = MultiServerMCPClient({"care": {"transport": "streamable_http", "url": srv.url}})
-        ...     tools = await client.get_tools()
+        ...     async with MCPAdapter(srv.url) as adapter:
+        ...         tools = await adapter.list_tools()
     """
     port = port or _free_port()
     proc = _spawn_mcp(server_path, port, transport, extra_args)

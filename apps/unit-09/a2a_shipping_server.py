@@ -1,4 +1,4 @@
-"""Unit 09-04b 강사용 A2A 배송 에이전트 서버 (a2a-sdk 1.3.1 · FastAPI · DB 없음 · API 키 없음)
+"""Unit 09-04b 강사용 A2A 배송 에이전트 서버 (a2a-sdk 1.4.0 · FastAPI · DB 없음 · API 키 없음)
 
 다른 팀(물류팀)이 따로 배포한 "배송 조회 에이전트"라고 생각하세요. 우리 고객행복 에이전트는
 이 서버의 코드를 import하지 않고, 오직 A2A 표준(HTTP + JSON-RPC)으로만 대화합니다.
@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import re
+
+os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
 
 from a2a.helpers import new_task, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext

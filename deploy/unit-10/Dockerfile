@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.12 /uv /uvx /bin/
 
 # 의존성 명세와 uv.lock을 먼저 복사하고 --locked로 둘의 정합성을 확인한 뒤 설치해, 재현 가능한 설치와 레이어 캐시를 함께 얻습니다.
 COPY pyproject.toml uv.lock README.md ./

@@ -82,7 +82,7 @@ with st.sidebar:
 st.title("⚖️ TypeSafe Jev 의사결정 놀이터")
 cols = st.columns(len(PRESETS))
 for i, (col, (label, text)) in enumerate(zip(cols, PRESETS.items())):
-    if col.button(label, key=f"preset_{i}", use_container_width=True):
+    if col.button(label, key=f"preset_{i}", width="stretch"):
         st.session_state.inquiry = text  # 입력창이 그려지기 전에 값을 바꿉니다
 inquiry = st.text_area("고객 문의", key="inquiry", value=PRESETS["📦 단순 배송 조회"] if "inquiry" not in st.session_state else None)
 

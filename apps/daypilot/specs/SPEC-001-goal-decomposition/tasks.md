@@ -23,5 +23,5 @@
 
 ## Slice 5: 3대 코딩 에이전트 하네스 · 가드레일 · MCP 서버
 - [x] T-501: `scripts/agent_guards/pre_tool_guard.py` 및 `stop_quality_gate.py` 트리플 어댑터 구현
-- [x] T-502: `tools/daypilot_dev_mcp.py` (`FastMCP`) 3대 인스펙터 도구 구현 및 `.mcp.json`, `.claude/`, `.codex/`, `.agents/` 바인딩 완비
+- [x] T-502: `tools/daypilot_dev_mcp.py` (`MCPServer`) 3대 인스펙터 도구 구현 및 `.mcp.json`, `.claude/`, `.codex/`, `.agents/` 바인딩 완비
 - [x] T-503: `backend/tests/test_agent_guards_and_mcp.py` 및 `legacy/test_characterize_legacy.py` 전수 통과 검증

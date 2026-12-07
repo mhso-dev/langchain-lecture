@@ -13,11 +13,11 @@ from typing import List
 
 import faiss
 from langchain_chroma import Chroma
-from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
 from langchain_openai import OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 import numpy as np
+from pypdf import PdfReader
 
 from langchain_lecture import get_data_dir, load_course_env
 
@@ -57,27 +57,59 @@ def load_manual_pages(filenames: List[str] | None = None) -> List[Document]:
 
     for fname in targets:
         pdf_path = docs_dir / fname
-        loader = PyPDFLoader(str(pdf_path))
-        pages = loader.load()
+        reader = PdfReader(str(pdf_path))
+        raw_meta = reader.metadata or {}
+        pdf_header_meta: dict[str, str] = {}
+        for raw_key, raw_val in raw_meta.items():
+            clean_key = str(raw_key).lstrip("/").lower()
+            if clean_key in ("creationdate", "moddate"):
+                continue
+            pdf_header_meta[clean_key] = str(raw_val) if raw_val is not None else ""
+        for std_key in ("producer", "creator", "author", "title", "subject", "trapped", "keywords"):
+            pdf_header_meta.setdefault(std_key, "")
+
+        creation_dt = getattr(raw_meta, "creation_date", None)
+        if creation_dt is not None:
+            pdf_header_meta["creationdate"] = creation_dt.isoformat()
+        elif "/CreationDate" in raw_meta:
+            val = raw_meta.get("/CreationDate")
+            pdf_header_meta["creationdate"] = str(val) if val is not None else ""
+
+        mod_dt = getattr(raw_meta, "modification_date", None)
+        if mod_dt is not None:
+            pdf_header_meta["moddate"] = mod_dt.isoformat()
+        elif "/ModDate" in raw_meta:
+            val = raw_meta.get("/ModDate")
+            pdf_header_meta["moddate"] = str(val) if val is not None else ""
+
+        total_pages = len(reader.pages)
+        page_labels = [str(lbl) for lbl in list(reader.page_labels)]
         meta_info = MANUAL_METADATA.get(
             fname,
             {"doc_title": fname, "product_model": "ETC", "version": "v1.0", "is_latest": True},
         )
-        for doc in pages:
-            page_zero = int(doc.metadata.get("page", 0))
-            doc.metadata.update(
-                {
-                    "source_file": fname,
-                    "doc_title": meta_info["doc_title"],
-                    "product_model": meta_info["product_model"],
-                    "model_group": meta_info.get("model_group", ""),
-                    "version": meta_info["version"],
-                    "published_at": meta_info.get("published_at", ""),
-                    "is_latest": meta_info["is_latest"],
-                    "page_num": page_zero + 1,
-                }
+        for page_zero, page in enumerate(reader.pages):
+            page_label = page_labels[page_zero] if page_zero < len(page_labels) else str(page_zero + 1)
+            all_pages.append(
+                Document(
+                    page_content=page.extract_text() or "",
+                    metadata={
+                        **pdf_header_meta,
+                        "source": str(pdf_path),
+                        "total_pages": total_pages,
+                        "page": page_zero,
+                        "page_label": page_label,
+                        "source_file": fname,
+                        "doc_title": meta_info["doc_title"],
+                        "product_model": meta_info["product_model"],
+                        "model_group": meta_info.get("model_group", ""),
+                        "version": meta_info["version"],
+                        "published_at": meta_info.get("published_at", ""),
+                        "is_latest": meta_info["is_latest"],
+                        "page_num": page_zero + 1,
+                    },
+                )
             )
-            all_pages.append(doc)
     return all_pages
 
 

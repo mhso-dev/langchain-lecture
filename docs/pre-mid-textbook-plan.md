@@ -28,7 +28,7 @@
 - **후반부(53~120일 · 일반 수업 264시간 + 최종 프로젝트 248시간 + 특강·현장실습 32시간)**: 중간 프로젝트 검색 함수를 바로 다음 날 도구로 연결해 모델에게 도구 선택권을 부여하되, 한정된 컨텍스트 창에 매 순간 무엇을 적재·압축·연결·격리할지 설계하는 **컨텍스트 엔지니어링(Context Engineering) 4대 축(`Unit 07 · 53~65일`, 104h · 전 노트북 무-DB 즉시 실행)**을 먼저 완성하고, 직후 **PostgreSQL·트랜잭션과 비동기 Python 데이터 계층(`Unit 08 · 66~68일`, 24h)**을 확립해 다음 날(`69일차`) 영속 풀스택 서비스(`Unit 09`)로 공백 없이 확장합니다:
   1. **축 ① 적시 로딩 (`Skill` · Progressive Disclosure)**: 상시 요약 메타데이터만 노출하고 조건 부합 시 상세 수행 절차(`SKILL.md`)를 온디맨드 로드
   2. **축 ② 수명주기·압축 (`Memory & Compaction`)**: `trim_messages`·요약 압축과 스레드 간 유지되는 LangGraph `Store` 장기 기억
-  3. **축 ③ 표준 연결·노출 제어 (`MCP`)**: FastMCP 도구 연결 및 동적 도구 필터링·Skill 결합을 통한 스키마 과다 노출 제어
+  3. **축 ③ 표준 연결·노출 제어 (`MCP`)**: MCPServer 도구 연결 및 동적 도구 필터링·Skill 결합을 통한 스키마 과다 노출 제어
   4. **축 ④ 컨텍스트 격리 & 거버넌스 (`Subagent` · HITL · 보안 가드레일)**: 서브에이전트 컨텍스트 오염 차단, `interrupt`/`Command(resume=...)` 사람 승인, 간접 프롬프트 인젝션·PII 마스킹, `GEV` 검증 패턴
 - 이 **컨텍스트 엔지니어링 4대 축**은 서비스 내부 에이전트(`Unit 07 · 53~65일`, 104h)와 비동기 PostgreSQL 데이터 계층(`Unit 08 · 66~68일`, 24h) · 프로덕션 풀스택/배포(`FastAPI`·`pgvector`·`PostgresSaver`/`PostgresStore`·Docker·AWS·CI/CD, `Unit 09~10 · 69~79일`, 88h)뿐 아니라 상위 에이전트 하네스 `deepagents`(`Unit 10B · 80일`, 8h), 프로덕션 LLMOps·`AgentEvals`(`Unit 11 · 81~85일`, 40h), 그리고 3대 개발자 코딩 에이전트 하네스(`AGENTS.md` · `Skill` · `MCP` · `Subagent` · `Hook`, `Unit 12 Special`)까지 완전히 동일한 원리로 관통합니다.
 

@@ -1,4 +1,4 @@
-"""3대 에이전트 가드레일(`pre_tool_guard`, `stop_quality_gate`), 계약 검사기, Codex 규칙, `FastMCP` 통합 테스트."""
+"""3대 에이전트 가드레일(`pre_tool_guard`, `stop_quality_gate`), 계약 검사기, Codex 규칙, `MCPServer` 통합 테스트."""
 
 from __future__ import annotations
 
@@ -548,7 +548,7 @@ def test_contract_checker_passes_and_detects_drift(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_fastmcp_inspector_tools_return_live_metadata() -> None:
+async def test_mcpserver_inspector_tools_return_live_metadata() -> None:
     import daypilot_dev_mcp
 
     routes_info = daypilot_dev_mcp.inspect_openapi_routes()

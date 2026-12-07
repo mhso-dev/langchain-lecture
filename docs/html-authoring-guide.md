@@ -125,11 +125,12 @@ Codex 다이어그램 워커가 아래 정확한 파일명으로 생성하며, �
   - `from langchain_openai import ChatOpenAI, OpenAIEmbeddings`
   - `from langchain_core.prompts import ChatPromptTemplate`
   - `from langchain_core.output_parsers import StrOutputParser`
-  - `from langchain_community.document_loaders import PyPDFLoader`
+  - **PDF 로딩**: `from pypdf import PdfReader` (또는 공통 `from langchain_lecture.rag_baseline import load_manual_pages` — 일몰된 `langchain-community` 사용 금지)
   - `from langchain_text_splitters import RecursiveCharacterTextSplitter`
-  - `from langchain_chroma import Chroma`
-  - `from langchain_community.vectorstores import FAISS`
-  - **Reranker 주의 (`langchain 1.5`)**: `langchain.retrievers` 대신 `from langchain_classic.retrievers import ContextualCompressionRetriever`와 `from langchain_community.document_compressors.flashrank_rerank import FlashrankRerank`를 쓰거나, 더 직관적으로 `reranker = FlashrankRerank(top_n=3); reranked_docs = reranker.compress_documents(candidate_docs, query)`를 직접 호출하세요!
+  - **벡터 스토어 / 리랭킹**: `from langchain_chroma import Chroma`, `import faiss` (`NativeFAISSStore`), `from flashrank import Ranker, RerankRequest` (`langchain-community` / `langchain_classic` 사용 금지)
+- **MCP 서버·어댑터 (`mcp 2.3+` / `langchain[mcp] 1.5+`)**:
+  - `from mcp.server.mcpserver import MCPServer`
+  - `from langchain.mcp import MCPAdapter` (종료된 `mcp.server.fastmcp` 및 `langchain-mcp-adapters` 사용 금지)
 - **LangGraph**:
   - `from langgraph.graph import StateGraph, START, END`
   - `from langgraph.graph.message import add_messages`

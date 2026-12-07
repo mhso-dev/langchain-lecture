@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DayPilot 커스텀 FastMCP 개발 인스펙터 서버 (`daypilot-dev-inspector`)."""
+"""DayPilot 커스텀 MCPServer 개발 인스펙터 서버 (`daypilot-dev-inspector`)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,9 @@ BACKEND_SRC = PROJECT_ROOT / "backend" / "src"
 if str(BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(BACKEND_SRC))
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("daypilot-dev-inspector")
+mcp = MCPServer("daypilot-dev-inspector")
 
 DEFAULT_PG_URI = "postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm"
 

@@ -1,10 +1,11 @@
-"""Unit 07 MCP 실습용 로컬 FastMCP 서버: 프레시마켓(FreshMarket) 고객행복센터 회수비·보냉백·센터 조회 도구 제공."""
+"""Unit 07 MCP 실습용 로컬 MCP 서버(MCPServer): 프레시마켓(FreshMarket) 고객행복센터 회수비·보냉백·센터 조회 도구 제공."""
 
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP
+import os
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("FreshMarketCareMCP")
+mcp = MCPServer("FreshMarketCareMCP", log_level=os.environ.get("MCP_LOG_LEVEL", "ERROR"))
 
 PICKUP_FEE_TABLE: dict[tuple[str, str], int] = {
     ("P100", "thawed_food"): 6000,
@@ -138,7 +139,7 @@ def get_manual_policy_resource(product_model: str, version: str) -> str:
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="FreshMarketCare FastMCP Server")
+    parser = argparse.ArgumentParser(description="FreshMarketCare MCPServer")
     parser.add_argument(
         "--transport",
         choices=["stdio", "streamable-http"],
@@ -155,5 +156,4 @@ if __name__ == "__main__":
     if cli_args.transport == "stdio":
         mcp.run()
     else:
-        mcp.settings.port = cli_args.port
-        mcp.run(transport="streamable-http")
+        mcp.run(transport="streamable-http", port=cli_args.port)
