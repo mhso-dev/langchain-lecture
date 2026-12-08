@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>05b. Send로 구현하는 동적 병렬 분기(Map-Reduce) — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v17" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
 </head>
 <body data-page="/pre-mid/unit-05/05b-send-dynamic-map-reduce.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -34,6 +34,11 @@
           검토자(<code>review_clause</code> 워커)는 <span class="hl-blue">자기 조항 1장만</span> 보고 판정을 결과 바구니(<code>reviews</code>)에 넣습니다. 모든 검토자가 끝나면 팀장이 바구니를 한 번에 열어 보고서(<code>summarize_report</code>)를 씁니다. 바구니가 덮어쓰기가 아니라 <span class="hl-green">이어 붙이기(<code>Annotated[list, operator.add]</code>)</span>여야 N개 결과가 하나도 사라지지 않습니다.
         </p>
       </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u05-send-mapreduce.svg" alt="런타임에 결정된 조항들을 Send(review_clause, payload)로 동적 병렬 팬아웃 실행한 뒤 operator.add 리듀서로 팬인 수합하고 idx로 정렬하는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption"><code>Send(worker, payload)</code> 동적 병렬 Map-Reduce — 런타임 항목 수만큼 워커 인스턴스를 동시 실행(Fan-out)하고 <code>operator.add</code> 리듀서로 충돌 없이 수합(Fan-in)한 뒤 <code>idx</code>로 순서를 복원합니다.</figcaption>
+      </figure>
 
       <p class="callout">입력 수와 결과 수 일치는 모든 작업이 성공 완료했다는 전제입니다. max_concurrency=None은 명시 상한 생략이며 실행기의 자원 제한이 사라지는 뜻은 아닙니다.</p>
       <h2>0. 지금까지 배운 조각 → 오늘 하나로 합치기</h2>
@@ -66,14 +71,14 @@
         먼저 과정 공통 유틸리티로 <code>.env</code> 환경 변수와 프로젝트·데이터 폴더 경로를 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 과정 공통 환경 로드 및 데이터 경로 확인 (셀 1)</span></div>
-      <pre data-cell="1324824d"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
+<pre data-cell="1324824d"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
 from langchain_lecture import load_course_env, get_data_dir
 ROOT = load_course_env()
 print("프로젝트 루트:", ROOT)
 print("데이터 폴더:", get_data_dir())</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="1324824d"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
+<pre class="nb-output-pre" data-cell="1324824d"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
 데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
 </code></pre>
       </div>
@@ -85,8 +90,90 @@ print("데이터 폴더:", get_data_dir())</code></pre>
       <p>
         먼저 LLM 없이 규칙(위험 표현 포함 여부)으로 판정하는 <strong>$0 그래프</strong>를 만듭니다. 실습 데이터인 프레시마켓 새벽배송 공급사 납품 약관 조항 5개(<code>FRESH_CLAUSES</code>)와 위험 표현 목록(<code>RISK_WORDS</code>)을 준비해 개수를 확인합니다.
       </p>
+
+      <div class="wf-sim" data-interval="2800">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 동적 병렬 Fan-out / Fan-in</span>
+            <strong class="wf-sim-title">Send 주문서 발행 → 병렬 워커 동시 점등 → operator.add 수합 및 idx 정렬</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="init">📋 START<small>조항 리스트 입력</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node wf-node-gate" data-node="fan">📨 fan_out<small>Send × 3 발행</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="w1">⚡ 워커 #0<small>제3조 검토</small></div>
+            <div class="wf-node" data-node="w2">⚡ 워커 #1<small>제7조 검토</small></div>
+            <div class="wf-node" data-node="w3">⚡ 워커 #2<small>제9조 검토</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="sum">📊 summarize<small>리듀서 합산·정렬</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="init" data-visited="" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 부모 ReviewState 초기화</span>
+                <strong>런타임 입력 수신:</strong> 이번 호출에는 약관 조항 3개가 들어왔습니다. 결과 바구니 <code>reviews</code>는 <code>Annotated[list[dict], operator.add]</code>로 비어 있습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 부모 ReviewState</span><span>START</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">clauses</span><code class="wf-v">["제3조(납품)", "제7조(지체상금)", "제9조(변질)"]</code></div>
+                  <div class="wf-kv"><span class="wf-k">reviews</span><code class="wf-v">[] (operator.add 바구니)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="fan" data-visited="init" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · Send 주문서 동적 발행 (Map)</span>
+                <strong>개별 payload 분할 전달:</strong> 라우터가 부모 State 전체 대신 각 워커가 볼 <code>{"idx": i, "clause": c}</code> 조각만 담아 <code>Send</code> 객체 3개를 반환합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📨 Router 반환값</span><span>Fan-out</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">Send #0</span><code class="wf-v">Send("review_clause", {"idx": 0, ...})</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">Send #1</span><code class="wf-v">Send("review_clause", {"idx": 1, ...})</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">Send #2</span><code class="wf-v">Send("review_clause", {"idx": 2, ...})</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="w1,w2,w3" data-visited="init,fan" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 3 · 워커 3개 동시 병렬 실행!</span>
+                <strong>한 슈퍼스텝에 동시 점등:</strong> 3개 워커가 병렬로 돌아 각각 <code>{"reviews": [단일_판정]}</code>을 반환하고, <code>operator.add</code>가 충돌 없이 한 리스트로 합칩니다(완료 순서는 뒤섞일 수 있음).
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 부모 ReviewState (Fan-in 직후)</span><span>병렬 합산</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">reviews</span><code class="wf-v">[{"idx":2,"risk":True}, {"idx":0,"risk":False}, {"idx":1,"risk":True}]</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">완료 순서</span><code class="wf-v">2 → 0 → 1 (네트워크 지연 순)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="sum" data-visited="init,fan,w1,w2,w3" data-status="done">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 4 · idx 정렬 복원 및 최종 리포트 (Reduce)</span>
+                <strong>입력 순서 100% 보장:</strong> <code>summarize_report</code>가 <code>sorted(state["reviews"], key=lambda r: r["idx"])</code>로 정렬해 위험 조항 2건을 정확히 집계합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 부모 ReviewState</span><span>END</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">정렬된 idx</span><code class="wf-v">[0 (정상), 1 (위험), 2 (위험)]</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">report</span><code class="wf-v">"총 3개 조항 검토 · 위험 2건(제7조, 제9조)"</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
       <div class="code-block-header"><span>Python · 프레시마켓 공급사 약관 조항 5개와 위험 표현 목록 준비 (셀 2)</span></div>
-      <pre data-cell="e1ca5a5b"><code># 프레시마켓(FreshMarket) 새벽배송 공급사 납품 약관 조항 5개 (실습용 가상 데이터)
+<pre data-cell="e1ca5a5b"><code># 프레시마켓(FreshMarket) 새벽배송 공급사 납품 약관 조항 5개 (실습용 가상 데이터)
 FRESH_CLAUSES = [
     "제3조(납품 기한) 공급사는 주문 접수 다음 날 새벽 5시까지 물류센터에 입고한다.",
     "제7조(지체상금) 납품이 늦어지면 1시간당 납품대금의 5%를 공제하며 상한은 두지 않는다.",
@@ -100,7 +187,7 @@ RISK_WORDS = ("상한은 두지 않는다", "원인과 관계없이", "사전 �
 print(f"조항 {len(FRESH_CLAUSES)}개 준비 완료 · 위험 표현 {len(RISK_WORDS)}개")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="e1ca5a5b"><code>조항 5개 준비 완료 · 위험 표현 3개
+<pre class="nb-output-pre" data-cell="e1ca5a5b"><code>조항 5개 준비 완료 · 위험 표현 3개
 </code></pre>
       </div>
       <div class="output-note">
@@ -124,7 +211,7 @@ print(f"조항 {len(FRESH_CLAUSES)}개 준비 완료 · 위험 표현 {len(RISK_
         먼저 <code>operator.add</code> 리듀서가 붙은 부모 스키마 <code>ReviewState</code>와, 입력 조항 수만큼 <code>Send("review_clause", ...)</code> 주문서 리스트를 발행하는 라우터 <code>fan_out</code>을 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · 부모 ReviewState와 Send 작업 주문서 발행 라우터(fan_out) 정의 (셀 3)</span></div>
-      <pre data-cell="4518867a"><code>import operator
+<pre data-cell="4518867a"><code>import operator
 from typing import Annotated, TypedDict
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import Send
@@ -143,7 +230,7 @@ def fan_out(state: ReviewState) -&gt; list[Send]:      # 조항 개수만큼 '�
       </p>
 
       <div class="code-block-header"><span>Python · 워커(review_clause) · 팬인 노드(summarize_report) · 조립 함수 정의 (셀 4)</span></div>
-      <pre data-cell="4518867b"><code><span class="code-hl" data-tip="워커의 인자는 부모 `ReviewState` 전체가 아니라 **`Send`가 건넨 작은 dict(`idx`, `clause`)** 입니다. 그래서 다른 조항이나 `report`를 볼 수 없고, 자기 조항 1개에만 집중합니다.">def review_clause(task: dict) -&gt; dict:</span>              # 워커: 조항 1개짜리 작은 dict만 받는다
+<pre data-cell="4518867b"><code><span class="code-hl" data-tip="워커의 인자는 부모 `ReviewState` 전체가 아니라 **`Send`가 건넨 작은 dict(`idx`, `clause`)** 입니다. 그래서 다른 조항이나 `report`를 볼 수 없고, 자기 조항 1개에만 집중합니다.">def review_clause(task: dict) -&gt; dict:</span>              # 워커: 조항 1개짜리 작은 dict만 받는다
     risky = any(w in task["clause"] for w in RISK_WORDS)
     return {"reviews": [{"idx": task["idx"], "risk": "높음" if risky else "낮음",
                          "clause": task["clause"][:12], "seen_keys": sorted(task)}]}
@@ -167,7 +254,7 @@ def build_review_graph(worker, router=fan_out, targets=("review_clause",)):
       </p>
 
       <div class="code-block-header"><span>Python · 같은 컴파일 그래프에 조항 2개 · 5개 실행 및 부모/워커 키 대조 (셀 5)</span></div>
-      <pre data-cell="c3742d1b"><code>toy_graph = build_review_graph(review_clause)
+<pre data-cell="c3742d1b"><code>toy_graph = build_review_graph(review_clause)
 
 # 같은 컴파일 그래프에 '오늘 2개', '내일 5개'를 넣어 봅니다 — 그래프는 한 줄도 고치지 않습니다!
 for n in (2, 5):
@@ -179,7 +266,7 @@ for r in out["reviews"]:
     print(f"  워커 #{r['idx']} 받은 키={r['seen_keys']} → {r['risk']} | {r['clause']}…")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="c3742d1b"><code>=== 조항 2개 입력 → 워커 2개 실행 → 총 2건 검토 · 위험 1건 ===
+<pre class="nb-output-pre" data-cell="c3742d1b"><code>=== 조항 2개 입력 → 워커 2개 실행 → 총 2건 검토 · 위험 1건 ===
 === 조항 5개 입력 → 워커 5개 실행 → 총 5건 검토 · 위험 3건 ===
 
 부모 State 키 : ['clauses', 'report', 'reviews']
@@ -199,7 +286,7 @@ for r in out["reviews"]:
         그래프 골격(<code>fan_out</code> · <code>summarize_report</code> · <code>build_review_graph</code>)은 그대로 두고 <mark class="hl-yellow">워커 본문만 LLM 호출로 교체</mark>합니다. 먼저 구조화 판정 스키마 <code>ClauseRisk</code>, <code>risk_llm</code>, LLM 워커 함수 <code>llm_review_clause</code>를 정의하고 <code>live_graph</code>를 컴파일합니다.
       </p>
       <div class="code-block-header"><span>Python · ClauseRisk 스키마 · llm_review_clause 워커 정의 및 live_graph 컴파일 (셀 6)</span></div>
-      <pre data-cell="3fa03a87"><code>from typing import Literal
+<pre data-cell="3fa03a87"><code>from typing import Literal
 from pydantic import BaseModel, Field
 from langchain_openai import ChatOpenAI
 from langchain_lecture.nb_helpers import soft_check
@@ -226,7 +313,7 @@ def llm_review_clause(task: dict) -&gt; dict:          # 워커 본문만 LLM으
       </p>
 
       <div class="code-block-header"><span>Python · 5개 조항 LLM 병렬 검토 실행 및 soft_check 검증 (셀 7)</span></div>
-      <pre data-cell="3fa03a88"><code>live_out = live_graph.invoke({"clauses": FRESH_CLAUSES, "reviews": [], "report": ""})
+<pre data-cell="3fa03a88"><code>live_out = live_graph.invoke({"clauses": FRESH_CLAUSES, "reviews": [], "report": ""})
 
 for r in sorted(live_out["reviews"], key=lambda r: r["idx"]):   # idx 정렬 이유는 3절에서!
     print(f"#{r['idx']} [{r['risk']}] {r['clause']}… — {r['reason'][:45]}")
@@ -237,7 +324,7 @@ for idx, name in [(1, "제7조(상한 없는 지체상금)"), (4, "제15조(사�
     <span class="code-hl" data-tip="LLM 판정은 실행마다 달라질 수 있으므로 `assert` 대신 **`soft_check`** 로 ✅/⚠️만 표시하고 다음 셀로 계속 진행합니다.">soft_check(by_idx[idx] != "낮음", f"{name}를 '낮음'으로 보지 않음", label="LLM 위험 판정")</span></code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="3fa03a88"><code>#0 [중간] 제3조(납품 기한) 공… — 납품 기한 미준수로 인한 지연
+<pre class="nb-output-pre" data-cell="3fa03a88"><code>#0 [중간] 제3조(납품 기한) 공… — 납품 기한 미준수로 인한 지연
 #1 [높음] 제7조(지체상금) 납품… — 지체상금 상한 미설정으로 위험
 #2 [높음] 제9조(변질 책임) 상… — 공급사 전량 부담으로 인한 손실
 #3 [중간] 제12조(대금 지급) … — 지급 지연 가능성 존재
@@ -255,7 +342,7 @@ for idx, name in [(1, "제7조(상한 없는 지체상금)"), (4, "제15조(사�
         LLM이 무슨 문장을 쓰든 <strong>"조항 1개 = 워커 1개"</strong>는 <code>Send</code> 구조가 보장하는 결정론적 사실입니다. 그래서 이 구조 검사는 별도 셀에서 하드 <code>assert</code>로 검증합니다.
       </p>
       <div class="code-block-header"><span>Python · 결정론 검사 — 워커 결과 수 · idx 완전 일치 assert (셀 8)</span></div>
-      <pre data-cell="e32594b7"><code># 결정론 검사: LLM이 어떤 문장을 쓰든 '조항 1개 = 워커 1개'는 Send 구조가 보장합니다 → assert OK
+<pre data-cell="e32594b7"><code># 결정론 검사: LLM이 어떤 문장을 쓰든 '조항 1개 = 워커 1개'는 Send 구조가 보장합니다 → assert OK
 expected_idx = list(range(len(FRESH_CLAUSES)))
 got_idx = sorted(r["idx"] for r in live_out["reviews"])
 
@@ -264,7 +351,7 @@ assert got_idx == expected_idx                          # 중복 0 · 빠진 번
 print(f"✅ 조항 {len(FRESH_CLAUSES)}개 → 워커 결과 {len(live_out['reviews'])}건 (idx {got_idx})")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="e32594b7"><code>✅ 조항 5개 → 워커 결과 5건 (idx [0, 1, 2, 3, 4])
+<pre class="nb-output-pre" data-cell="e32594b7"><code>✅ 조항 5개 → 워커 결과 5건 (idx [0, 1, 2, 3, 4])
 </code></pre>
       </div>
       <div class="output-note">
@@ -276,12 +363,12 @@ print(f"✅ 조항 {len(FRESH_CLAUSES)}개 → 워커 결과 {len(live_out['revi
         <code>fan_out</code>이 빈 리스트를 돌려주면 "다음에 실행할 노드가 0개"가 되어 그래프가 <span class="hl-red">오류 없이 조용히 끝납니다.</span> 먼저 기존 <code>toy_graph</code>에 빈 리스트를 넣어 <code>summarize_report</code>가 건너뛰어지는 문제를 직접 재현합니다.
       </p>
       <div class="code-block-header"><span>Python · [❌ 문제 재현] 빈 리스트 입력 시 summarize_report 미실행 확인 (셀 9)</span></div>
-      <pre data-cell="c9bc78ee"><code># ① 문제 재현: 순진한 그래프에 빈 리스트를 넣으면 Send 0장 → 다음 노드 0개 → 보고서 없이 조용히 끝남
+<pre data-cell="c9bc78ee"><code># ① 문제 재현: 순진한 그래프에 빈 리스트를 넣으면 Send 0장 → 다음 노드 0개 → 보고서 없이 조용히 끝남
 empty_out = toy_graph.invoke({"clauses": [], "reviews": [], "report": ""})
 print("순진한 그래프 report :", repr(empty_out["report"]), "← summarize_report가 실행조차 안 됨!")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="c9bc78ee"><code>순진한 그래프 report : '' ← summarize_report가 실행조차 안 됨!
+<pre class="nb-output-pre" data-cell="c9bc78ee"><code>순진한 그래프 report : '' ← summarize_report가 실행조차 안 됨!
 </code></pre>
       </div>
       <div class="output-note">
@@ -292,7 +379,7 @@ print("순진한 그래프 report :", repr(empty_out["report"]), "← summarize_
         이제 조항이 비어 있을 때 <code>Send</code> 대신 노드 이름 문자열(<code>"summarize_report"</code>)을 반환하는 <code>safe_fan_out</code>을 만들고, <code>targets</code>에 두 목적지를 모두 등록해 조항 0개·2개 모두 안전하게 보고서가 생성되는지 검증합니다.
       </p>
       <div class="code-block-header"><span>Python · [✅ 해결] safe_fan_out으로 빈 입력 시 보고서 노드 직행 검증 (셀 10)</span></div>
-      <pre data-cell="c9bc78ef"><code>def safe_fan_out(state: ReviewState) -&gt; list[Send] | str:
+<pre data-cell="c9bc78ef"><code>def safe_fan_out(state: ReviewState) -&gt; list[Send] | str:
     if not state["clauses"]:                        # 조항이 없으면 워커 없이 곧장 보고서 노드로
         <span class="code-hl" data-tip="조항이 0개일 때는 `Send`를 하나도 만들지 않고 **노드 이름 문자열**을 돌려줘 워커를 건너뜁니다. 이렇게 해야 &quot;총 0건 검토&quot; 보고서가 정상적으로 만들어집니다.">return "summarize_report"</span>
     return fan_out(state)
@@ -309,7 +396,7 @@ for clauses in ([], FRESH_CLAUSES[:2]):
 assert safe_graph.invoke({"clauses": [], "reviews": [], "report": ""})["report"] == "총 0건 검토 · 위험 0건"</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="c9bc78ef"><code>안전 그래프 · 조항 0개 → 총 0건 검토 · 위험 0건
+<pre class="nb-output-pre" data-cell="c9bc78ef"><code>안전 그래프 · 조항 0개 → 총 0건 검토 · 위험 0건
 안전 그래프 · 조항 2개 → 총 2건 검토 · 위험 1건
 </code></pre>
       </div>
@@ -322,7 +409,7 @@ assert safe_graph.invoke({"clauses": [], "reviews": [], "report": ""})["report"]
         병렬 워커는 일이 빨리 끝난 순서대로 돌아옵니다. 먼저 조항 0·1·2번에 서로 다른 지연 시간(<code>0.30초</code>, <code>0.05초</code>, <code>0.15초</code>)을 부여하고 완료 시점을 기록하는 <code>slow_review_clause</code> 워커를 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · 조항별 지연 시간이 다른 실험용 워커(slow_review_clause) 정의 (셀 11)</span></div>
-      <pre data-cell="f6ed4860"><code>import time
+<pre data-cell="f6ed4860"><code>import time
 
 finish_log: list[int] = []                           # 워커가 '끝난' 순서를 적는 관찰용 메모장
 DELAYS = [0.30, 0.05, 0.15]                          # 조항마다 검토 시간이 다르다고 가정
@@ -337,7 +424,7 @@ def slow_review_clause(task: dict) -&gt; dict:
       </p>
 
       <div class="code-block-header"><span>Python · 워커 완료 순서 관찰 및 idx 정렬로 입력 순서 보장 검증 (셀 12)</span></div>
-      <pre data-cell="f6ed4861"><code>slow_graph = build_review_graph(slow_review_clause)
+<pre data-cell="f6ed4861"><code>slow_graph = build_review_graph(slow_review_clause)
 slow_out = slow_graph.invoke({"clauses": FRESH_CLAUSES[:3], "reviews": [], "report": ""})
 
 print("워커 완료 순서 :", finish_log, "← 빨리 끝난 워커부터")
@@ -349,7 +436,7 @@ print("idx 정렬 후   :", [f"#{r['idx']}:{r['risk']}" for r in ordered])
 assert [r["idx"] for r in ordered] == [0, 1, 2]</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="f6ed4861"><code>워커 완료 순서 : [1, 2, 0] ← 빨리 끝난 워커부터
+<pre class="nb-output-pre" data-cell="f6ed4861"><code>워커 완료 순서 : [1, 2, 0] ← 빨리 끝난 워커부터
 reviews 순서  : [0, 1, 2]
 idx 정렬 후   : ['#0:낮음', '#1:높음', '#2:높음']
 </code></pre>
@@ -363,7 +450,7 @@ idx 정렬 후   : ['#0:낮음', '#1:높음', '#2:높음']
         "공백 정리 → 위험어 표시"처럼 자주 쓰는 묶음은 <strong>작은 그래프로 따로 만들어 재사용</strong>할 수 있습니다. 먼저 부모·자식이 공유할 <code>ClauseDoc</code> 스키마와 2-노드 자식 그래프 <code>clause_checker</code>를 컴파일합니다.
       </p>
       <div class="code-block-header"><span>Python · 공유 스키마 ClauseDoc 및 자식 서브그래프(clause_checker) 컴파일 (셀 13)</span></div>
-      <pre data-cell="f36e2c22"><code>class ClauseDoc(TypedDict):                          # 부모·자식이 같이 쓰는 스키마
+<pre data-cell="f36e2c22"><code>class ClauseDoc(TypedDict):                          # 부모·자식이 같이 쓰는 스키마
     text: str
     flags: Annotated[list[str], operator.add]
     status: str
@@ -380,7 +467,7 @@ child.add_edge(START, "normalize"); child.add_edge("normalize", "flag"); child.a
       </p>
 
       <div class="code-block-header"><span>Python · 부모 그래프에 서브그래프 노드 연결 및 2개 문장 실행 확인 (셀 14)</span></div>
-      <pre data-cell="f36e2c23"><code># ② 부모 그래프: 컴파일된 자식 그래프를 add_node에 '노드 하나'처럼 꽂는다
+<pre data-cell="f36e2c23"><code># ② 부모 그래프: 컴파일된 자식 그래프를 add_node에 '노드 하나'처럼 꽂는다
 parent = StateGraph(ClauseDoc)
 <span class="code-hl" data-tip="함수 자리에 **컴파일된 자식 그래프**를 넣었습니다. 부모와 자식이 같은 `ClauseDoc` 스키마를 쓰므로 자식이 채운 `text`·`flags`를 부모의 `decide`가 바로 읽습니다.">parent.add_node("clause_checker", clause_checker)</span>
 parent.add_node("decide", lambda s: {"status": "법무 검토" if s["flags"] else "자동 승인"})
@@ -392,7 +479,7 @@ for t in ["  제9조  변질은  원인과   관계없이  공급사 부담 ", F
     print(f"{r['status']} | flags={r['flags']} | {r['text'][:30]}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="f36e2c23"><code>법무 검토 | flags=['원인과 관계없이'] | 제9조 변질은 원인과 관계없이 공급사 부담
+<pre class="nb-output-pre" data-cell="f36e2c23"><code>법무 검토 | flags=['원인과 관계없이'] | 제9조 변질은 원인과 관계없이 공급사 부담
 자동 승인 | flags=[] | 제12조(대금 지급) 프레시마켓은 매월 말일 마감 후&#32;
 </code></pre>
       </div>
@@ -412,7 +499,7 @@ for t in ["  제9조  변질은  원인과   관계없이  공급사 부담 ", F
         먼저 동시에 일하는 워커 수를 안전하게 측정하는 스레드 락 계기판(<code>gauge</code>, <code>lock</code>)과 0.2초 지연을 흉내 내는 <code>metered_review_clause</code> 워커·그래프를 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · 동시 실행 계기판(gauge)과 측정 워커 그래프(metered_graph) 정의 (셀 15)</span></div>
-      <pre data-cell="2ff4644d"><code>import threading
+<pre data-cell="2ff4644d"><code>import threading
 from langchain_core.runnables import RunnableConfig
 
 gauge = {"active": 0, "peak": 0}                     # 동시에 일하는 워커 수를 재는 계기판
@@ -435,7 +522,7 @@ metered_graph = build_review_graph(metered_review_clause)</code></pre>
       </p>
 
       <div class="code-block-header"><span>Python · [직접 실험] max_concurrency 상한 유무에 따른 동시 실행 수·시간 비교 (셀 16)</span></div>
-      <pre data-cell="2ff4644e"><code>inputs = {"clauses": FRESH_CLAUSES, "reviews": [], "report": ""}
+<pre data-cell="2ff4644e"><code>inputs = {"clauses": FRESH_CLAUSES, "reviews": [], "report": ""}
 
 # 🧪 [직접 실험] MY_MAX_CONCURRENCY를 1 · 2 · 5로 바꿔 peak와 소요 시간을 비교해 보세요!
 MY_MAX_CONCURRENCY = 2
@@ -449,7 +536,7 @@ for limit in (None, MY_MAX_CONCURRENCY):
           f"{time.perf_counter() - t0:.1f}초 · {res['report']}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
-        <pre class="nb-output-pre" data-cell="2ff4644e"><code>max_concurrency=None → 동시 실행 최대 5개 · 0.2초 · 총 5건 검토 · 위험 3건
+<pre class="nb-output-pre" data-cell="2ff4644e"><code>max_concurrency=None → 동시 실행 최대 5개 · 0.2초 · 총 5건 검토 · 위험 3건
 max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 · 위험 3건
 </code></pre>
       </div>
@@ -497,6 +584,6 @@ max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v17"></script>
+  <script src="../../assets/js/app.js?v=v18"></script>
 </body>
 </html>

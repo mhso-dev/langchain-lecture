@@ -1463,6 +1463,269 @@
     });
   }
 
+  function initDiagramLightbox() {
+    const imgs = Array.from(document.querySelectorAll(".diagram-card img, .screenshot-card img"));
+    if (!imgs.length) return;
+
+    document.querySelectorAll(".diagram-card .diagram-caption").forEach((cap) => {
+      if (!cap.querySelector(".diagram-zoom-hint")) {
+        const hint = document.createElement("span");
+        hint.className = "diagram-zoom-hint";
+        hint.textContent = "🔍 클릭해 확대";
+        cap.appendChild(hint);
+      }
+    });
+
+    const overlay = document.createElement("div");
+    overlay.className = "diagram-lightbox";
+    overlay.setAttribute("role", "dialog");
+    overlay.setAttribute("aria-modal", "true");
+    overlay.setAttribute("aria-label", "다이어그램 확대 보기");
+    overlay.innerHTML = `
+      <button type="button" class="diagram-lightbox-close" aria-label="확대 닫기">✕ 닫기 (Esc)</button>
+      <img src="" alt="" />
+      <div class="diagram-lightbox-caption"></div>
+    `;
+    document.body.appendChild(overlay);
+
+    const modalImg = overlay.querySelector("img");
+    const modalCap = overlay.querySelector(".diagram-lightbox-caption");
+    const closeBtn = overlay.querySelector(".diagram-lightbox-close");
+
+    function closeLightbox() {
+      overlay.classList.remove("open");
+    }
+
+    imgs.forEach((img) => {
+      img.addEventListener("click", () => {
+        const src = img.getAttribute("src");
+        if (!src) return;
+        modalImg.setAttribute("src", src);
+        modalImg.setAttribute("alt", img.getAttribute("alt") || "");
+        const card = img.closest(".diagram-card, .screenshot-card");
+        const capEl = card ? card.querySelector(".diagram-caption") : null;
+        let capText = capEl ? capEl.textContent || "" : img.getAttribute("alt") || "";
+        capText = capText.replace("🔍 클릭해 확대", "").trim();
+        modalCap.textContent = capText;
+        overlay.classList.add("open");
+      });
+    });
+
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeLightbox();
+    });
+    overlay.addEventListener("click", closeLightbox);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && overlay.classList.contains("open")) {
+        closeLightbox();
+      }
+    });
+  }
+
+  function initWorkflowSimulators() {
+    const sims = Array.from(document.querySelectorAll(".wf-sim"));
+    if (!sims.length) return;
+
+    const prefersReduced =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    sims.forEach((sim) => {
+      const intervalMs = Math.max(1600, parseInt(sim.getAttribute("data-interval") || "2900", 10) || 2900);
+      const prevBtn = sim.querySelector(".wf-prev");
+      const nextBtn = sim.querySelector(".wf-next");
+      const playBtn = sim.querySelector(".wf-play");
+      const scenarioTabs = Array.from(sim.querySelectorAll(".wf-scenario-tab"));
+      const scenarios = Array.from(sim.querySelectorAll(".wf-scenario"));
+      if (!scenarios.length) return;
+
+      let activeScenarioIdx = Math.max(
+        0,
+        scenarios.findIndex((sc) => sc.classList.contains("active"))
+      );
+      let stepIdx = 0;
+      let isPlaying = !prefersReduced;
+      let inViewport = true;
+      let hoverPaused = false;
+      let timerId = null;
+
+      // 각 시나리오마다 스텝 도트 바 자동 주입 (선언 시 생략 가능)
+      scenarios.forEach((sc) => {
+        const stepsWrap = sc.querySelector(".wf-steps");
+        const steps = Array.from(sc.querySelectorAll(".wf-step"));
+        if (stepsWrap && steps.length > 1 && !sc.querySelector(".wf-dots")) {
+          const dotsBar = document.createElement("div");
+          dotsBar.className = "wf-dots";
+          steps.forEach((_, idx) => {
+            const dot = document.createElement("button");
+            dot.type = "button";
+            dot.className = "wf-dot" + (idx === 0 ? " active" : "");
+            dot.setAttribute("aria-label", `${idx + 1}단계 보기`);
+            dot.addEventListener("click", () => {
+              isPlaying = false;
+              updatePlayButton();
+              renderStep(idx);
+            });
+            dotsBar.appendChild(dot);
+          });
+          sc.insertBefore(dotsBar, stepsWrap);
+        }
+      });
+
+      function getCurrentScenario() {
+        return scenarios[activeScenarioIdx] || scenarios[0];
+      }
+
+      function renderStep(nextStepIdx) {
+        const sc = getCurrentScenario();
+        if (!sc) return;
+        const steps = Array.from(sc.querySelectorAll(".wf-step"));
+        if (!steps.length) return;
+
+        stepIdx = ((nextStepIdx % steps.length) + steps.length) % steps.length;
+        steps.forEach((st, i) => st.classList.toggle("active", i === stepIdx));
+
+        const dots = Array.from(sc.querySelectorAll(".wf-dot"));
+        dots.forEach((d, i) => d.classList.toggle("active", i === stepIdx));
+
+        const curStep = steps[stepIdx];
+        const activeIds = (curStep.getAttribute("data-active") || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const status = (curStep.getAttribute("data-status") || "flow").trim();
+        const visitedAttr = (curStep.getAttribute("data-visited") || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        const nodes = Array.from(sc.querySelectorAll(".wf-track .wf-node"));
+        const edges = Array.from(sc.querySelectorAll(".wf-track .wf-edge"));
+
+        let firstActiveDomIdx = -1;
+        let lastActiveDomIdx = -1;
+        nodes.forEach((nd, nIdx) => {
+          const nid = (nd.getAttribute("data-node") || "").trim();
+          if (activeIds.includes(nid)) {
+            if (firstActiveDomIdx === -1) firstActiveDomIdx = nIdx;
+            lastActiveDomIdx = nIdx;
+          }
+        });
+
+        nodes.forEach((nd, nIdx) => {
+          const nid = (nd.getAttribute("data-node") || "").trim();
+          nd.classList.remove("is-active", "is-paused", "is-blocked", "is-done", "is-visited", "is-dimmed");
+          if (activeIds.includes(nid)) {
+            if (status === "pause") nd.classList.add("is-paused");
+            else if (status === "block") nd.classList.add("is-blocked");
+            else if (status === "done") nd.classList.add("is-done");
+            else nd.classList.add("is-active");
+          } else if (visitedAttr.length ? visitedAttr.includes(nid) : firstActiveDomIdx > -1 && nIdx < firstActiveDomIdx) {
+            nd.classList.add("is-visited");
+          }
+        });
+
+        edges.forEach((ed, eIdx) => {
+          ed.classList.remove("is-passed", "is-flowing");
+          if (firstActiveDomIdx > 0 && eIdx === firstActiveDomIdx - 1) {
+            ed.classList.add("is-flowing");
+          } else if (lastActiveDomIdx > 0 && eIdx < firstActiveDomIdx - 1) {
+            ed.classList.add("is-passed");
+          } else if (status === "done" && lastActiveDomIdx > -1 && eIdx < lastActiveDomIdx) {
+            ed.classList.add("is-passed");
+          }
+        });
+      }
+
+      function updatePlayButton() {
+        if (!playBtn) return;
+        playBtn.textContent = isPlaying ? "⏸ 자동재생" : "▶ 자동재생";
+        playBtn.classList.toggle("is-playing", isPlaying);
+      }
+
+      function restartTimer() {
+        if (timerId) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+        if (isPlaying && inViewport && !hoverPaused) {
+          timerId = setInterval(() => {
+            renderStep(stepIdx + 1);
+          }, intervalMs);
+        }
+      }
+
+      if (prevBtn) {
+        prevBtn.addEventListener("click", () => {
+          isPlaying = false;
+          updatePlayButton();
+          restartTimer();
+          renderStep(stepIdx - 1);
+        });
+      }
+      if (nextBtn) {
+        nextBtn.addEventListener("click", () => {
+          isPlaying = false;
+          updatePlayButton();
+          restartTimer();
+          renderStep(stepIdx + 1);
+        });
+      }
+      if (playBtn) {
+        playBtn.addEventListener("click", () => {
+          isPlaying = !isPlaying;
+          updatePlayButton();
+          if (isPlaying) renderStep(stepIdx + 1);
+          restartTimer();
+        });
+      }
+
+      scenarioTabs.forEach((tab, idx) => {
+        tab.addEventListener("click", () => {
+          const targetAttr = tab.getAttribute("data-target");
+          const nextScIdx = targetAttr !== null ? parseInt(targetAttr, 10) : idx;
+          if (isNaN(nextScIdx) || nextScIdx < 0 || nextScIdx >= scenarios.length) return;
+          activeScenarioIdx = nextScIdx;
+          scenarioTabs.forEach((t, ti) => {
+            const tIdx = t.getAttribute("data-target") !== null ? parseInt(t.getAttribute("data-target"), 10) : ti;
+            t.classList.toggle("active", tIdx === activeScenarioIdx);
+          });
+          scenarios.forEach((sc, si) => sc.classList.toggle("active", si === activeScenarioIdx));
+          renderStep(0);
+          restartTimer();
+        });
+      });
+
+      sim.addEventListener("mouseenter", () => {
+        hoverPaused = true;
+        restartTimer();
+      });
+      sim.addEventListener("mouseleave", () => {
+        hoverPaused = false;
+        restartTimer();
+      });
+
+      if ("IntersectionObserver" in window) {
+        const io = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              inViewport = entry.isIntersecting;
+              restartTimer();
+            });
+          },
+          { threshold: 0.2 }
+        );
+        io.observe(sim);
+      }
+
+      scenarios.forEach((sc, si) => sc.classList.toggle("active", si === activeScenarioIdx));
+      updatePlayButton();
+      renderStep(0);
+      restartTimer();
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     const currentPath = getCurrentLogicalPath();
     const completed = getCompletedSet();
@@ -1593,6 +1856,8 @@
     initSyncedAgentTabs();
     applyVsCodeSyntaxHighlighting();
     initCodeHighlightPopovers();
+    initDiagramLightbox();
+    initWorkflowSimulators();
 
     document.querySelectorAll("pre").forEach((pre) => {
       const header = pre.previousElementSibling;
