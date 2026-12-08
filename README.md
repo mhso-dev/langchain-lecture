@@ -44,9 +44,9 @@
 │       ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~11 + Unit 12 Special 매핑)
 │       ├── unit-07 ~ unit-11/        # 후반부 정규 단원별 웹 교재 레슨 (Unit 10B 포함 단원 개요 6 + 세분화 강의 59 = 65편)
 │       └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브코딩 & 에이전틱 공학 (3탭 동기화 13편)
-├── notebooks/                        # 전 셀 실행 검증 완료 Jupyter Notebook (총 145개 .ipynb)
-│   ├── unit-01 ~ unit-06/            # 전반부 실습 노트북 (85개: U01 15 · U02 13 · U03 21 · U04 11 · U05 15 · U06 10)
-│   └── unit-07 ~ unit-11/            # 후반부 실습 노트북 (60개: U07 23 · U08 6 · U09 10 · U10 8 · U10B 3 · U11 10)
+├── notebooks/                        # 전 셀 실행 검증 완료 Jupyter Notebook (총 145개 .ipynb + 단원별 streamlit-example/ 단계별 .py)
+│   ├── unit-01 ~ unit-06/            # 전반부 실습 노트북 (85개: U01 15 · U02 13 · U03 21 · U04 11 · U05 15 · U06 10) + unit-02~05/streamlit-example/
+│   └── unit-07 ~ unit-11/            # 후반부 실습 노트북 (60개: U07 23 · U08 6 · U09 10 · U10 8 · U10B 3 · U11 10) + unit-07/streamlit-example/
 ├── apps/                             # 풀스택 및 실행형 실습 애플리케이션 (총 24개: Streamlit 19 · FastAPI·MCPServer·A2A 서버 4 · DayPilot 1)
 │   ├── unit-02 ~ unit-06/            # 전반부 단원별 Streamlit 기초·챗봇·RAG·워크플로·HITL·평가 게이트 앱 (11개 .py: U02 4 · U03 3(02_langextract_span_highlighter.py 포함) · U04 1 · U05 2 · U06 1)
 │   ├── unit-07/                      # Streamlit 도구·메모리 챗봇 · HITL 승인 챗봇(02_hitl_approval_chatbot.py) · TypeSafe Jev 의사결정 놀이터(03_jev_decision_playground.py) · 핸드오프 상담 데스크(04_handoff_desk_chatbot.py) + 로컬 MCP 서버(MCPServer) (mcp_care_server.py)
@@ -90,6 +90,8 @@ uv run jupyter lab
 ```
 
 ### 4) 전반부 Streamlit 기초·챗봇·워크플로·평가 앱 실행 (`Unit 02 ~ 06` · 11개)
+> 💡 아래 `apps/unit-XX/` 완성형 앱과 별도로 각 단원 `notebooks/unit-XX/streamlit-example/`(및 `appendix/notebooks/streamlit-example/`) 폴더에 단계별 `.py` 실습 예제가 수록되어 있습니다(`uv run streamlit run notebooks/unit-XX/streamlit-example/<파일명>.py`).
+
 ```bash
 uv run streamlit run apps/unit-02/01_streamlit_text_and_data.py
 uv run streamlit run apps/unit-02/02_streamlit_widgets_layout.py

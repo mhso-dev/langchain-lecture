@@ -221,24 +221,158 @@ print("캐시 키 C (PDF 추가):", key_multi)</code></pre>
 </code></pre>
       </div>
       <div class="output-note">A와 B는 sz·ov가 다르고 A와 C는 PDF 목록이 다릅니다. 어느 설정이 키의 어느 부분을 바꾸는지 확인하세요.</div>
-      <p>두 독립 딕셔너리의 대화 기록 분리 원리를 모사합니다.</p>
-      <div class="code-block-header"><span>Python · 두 독립 딕셔너리의 대화 기록 분리 원리를 모사 (셀 9)</span></div>
-      <pre><code># 2) [캐시 ③: 사용자별 세션 상태 격리] 대화 기록은 공용 캐시(@st.cache_*)가 아니라 반드시 사용자별 session_state에 두어야 합니다!
-session_user_a = {"messages": [{"role": "user", "content": "P100 반품 기한은?"}]}
-session_user_b = {"messages": [{"role": "user", "content": "B200 무료 배송 기준은?"}]}
-assert session_user_a["messages"] is not session_user_b["messages"]
-assert session_user_a["messages"] != session_user_b["messages"]
+      <h3>2-1. 실제 Streamlit 데모(<code>15_three_caches_demo.py</code>)로 공용 캐시 공유 vs <code>session_state</code> 격리 실증 ($0)</h3>
+      <p>
+        단순 파이썬 딕셔너리 모사에 그치지 않고, 실제 Streamlit 앱(<code>notebooks/unit-03/streamlit-example/15_three_caches_demo.py</code>)에서 <strong>① <code>@st.cache_data</code> 정규화 청킹 캐시 카운터</strong>, <strong>② <code>@st.cache_resource</code> 서버 단일 공유 객체(<code>id</code>)</strong>, <strong>③ <code>st.session_state["messages"]</code> 탭별 대화 메모장</strong>을 한 화면에 배치해 검증합니다(API 호출 없음 · $0).
+      </p>
+      <div class="code-block-header"><span>Python · notebooks/unit-03/streamlit-example/15_three_caches_demo.py</span></div>
+      <pre><code>"""Unit 03 · 15강 — 앱 공용 캐시 2종(@st.cache_data · @st.cache_resource)과 사용자별 st.session_state 격리 비교 ($0).
+
+실행 (저장소 루트에서):
+    uv run streamlit run notebooks/unit-03/streamlit-example/15_three_caches_demo.py
+"""
+
+import streamlit as st
+
+from langchain_lecture.rag_baseline import MANUAL_METADATA, load_manual_pages, split_manual_pages
 
 
+def build_cache_key(pdf_names: tuple[str, ...], chunk_size: int, chunk_overlap: int) -&gt; str:
+    """선택 순서에 흔들리지 않도록 정렬된 파일명 튜플과 청킹 설정으로 정규화 캐시 키를 만듭니다."""
+    return f"{'+'.join(sorted(pdf_names))}::sz={chunk_size}::ov={chunk_overlap}"
 
 
-print("✅ 캐시 키 갱신 및 세션별 독립 딕셔너리 원리 모사 PASS!")</code></pre>
+@st.cache_resource
+<span class="code-hl" data-tip="`@st.cache_resource`는 서버 프로세스 전체에서 단 하나의 객체 인스턴스만 만들어 모든 브라우저 탭(세션)이 같은 메모리 참조(`id`)를 공유합니다.">def get_shared_resource() -&gt; dict:</span>
+    """②-b 리소스 캐시: 서버 전체에서 단 1번만 생성되어 모든 브라우저 탭이 같은 객체(id)를 공유합니다."""
+    return {"name": "FreshMarket Shared Index Registry", "data_compute_count": 0}
+
+
+@st.cache_data
+<span class="code-hl" data-tip="`@st.cache_data`는 `(pdf_names, chunk_size, chunk_overlap)` 인자 조합이 같으면 함수를 재실행하지 않고 직렬화된 복사본을 돌려줍니다.">def load_cached_chunks(pdf_names: tuple[str, ...], chunk_size: int, chunk_overlap: int) -&gt; dict:</span>
+    """②-a 데이터 캐시: 같은 인자면 재계산 없이 복사본을 돌려주고, 인자가 바뀌면 새로 청킹합니다 ($0)."""
+    get_shared_resource()["data_compute_count"] += 1
+    pages = load_manual_pages(list(pdf_names))
+    chunks = split_manual_pages(pages, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    return {
+        "cache_key": build_cache_key(pdf_names, chunk_size, chunk_overlap),
+        "chunk_count": len(chunks),
+        "first_chunk_id": chunks[0].metadata["chunk_id"] if chunks else "",
+    }
+
+
+def main():
+    st.set_page_config(page_title="15강 · 공용 캐시 vs 세션 상태 격리", page_icon="🗄️", layout="wide")
+    if "messages" not in st.session_state:
+        st.session_state["messages"] = []
+
+    with st.sidebar:
+        st.title("⚙️ 공용 캐시 인자")
+        files = st.multiselect(
+            "대상 PDF",
+            list(MANUAL_METADATA),
+            default=["freshmarket_p100_guide_v2.pdf"],
+            key="files",
+        )
+        chunk_size = st.slider("chunk_size", 200, 600, 420, 20, key="chunk_size")
+        chunk_overlap = st.slider("chunk_overlap", 0, 120, 90, 10, key="chunk_overlap")
+        if st.button("🗑️ 내 탭 메모 초기화", key="clear_memo", width="stretch"):
+            st.session_state["messages"] = []
+            st.rerun()
+
+    st.title("🗄️ 앱 공용 캐시 2종 vs 사용자별 세션 상태 격리 실험 ($0)")
+    st.caption("브라우저 탭 2개를 열어 공용 리소스 id는 같고 대화 메모장은 탭마다 분리되는지 확인하세요.")
+    if not files:
+        st.warning("사이드바에서 PDF를 하나 이상 선택해 주세요.")
+        st.stop()
+
+    shared_res = get_shared_resource()
+    chunk_data = load_cached_chunks(tuple(sorted(files)), chunk_size, chunk_overlap)
+
+    st.session_state["shared_resource_id"] = id(shared_res)
+    st.session_state["chunk_data_copy_id"] = id(chunk_data)
+    st.session_state["cache_key"] = chunk_data["cache_key"]
+    st.session_state["chunk_count"] = chunk_data["chunk_count"]
+    st.session_state["data_compute_count"] = shared_res["data_compute_count"]
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("@st.cache_data 누적 계산 횟수", f"{shared_res['data_compute_count']}회")
+    col2.metric("분할 청크 수", f"{chunk_data['chunk_count']}개")
+    col3.metric("@st.cache_resource 객체 id", str(id(shared_res)))
+    st.info(f"정규화 캐시 키: `{chunk_data['cache_key']}` | 복사본 dict id: `{id(chunk_data)}`")
+
+    st.subheader("③ 현재 브라우저 탭 전용 대화 메모장 (`st.session_state['messages']`)")
+    for msg in st.session_state["messages"]:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    if memo := st.chat_input("현재 탭 전용 상담 메모를 입력해 보세요 (다른 탭에는 보이지 않음)"):
+        <span class="code-hl" data-tip="`st.session_state`는 현재 접속한 브라우저 탭 1명에게만 격리되므로 다른 탭 사용자의 대화 메모와 절대 섞이지 않습니다.">st.session_state["messages"].append({"role": "user", "content": memo})</span>
+        st.rerun()
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 터미널 실행 및 브라우저 탭 2개 실험 ($0)</div>
+          <div class="io-panel-body">
+            <p><code>uv run streamlit run notebooks/unit-03/streamlit-example/15_three_caches_demo.py</code></p>
+            <p style="margin-bottom:0;">브라우저 탭 2개(<code>탭 A</code>, <code>탭 B</code>)를 나란히 열고 각 탭에 서로 다른 메모를 입력한 뒤, 한 탭에서 <code>chunk_size</code>를 <code>420 → 300 → 420</code>으로 움직여 보세요.</p>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 공유 vs 격리 관찰 포인트</div>
+          <div class="io-panel-body">
+            <p>두 탭의 <code>@st.cache_resource 객체 id</code>는 똑같고 <code>@st.cache_data</code> 계산 횟수는 새 인자 조합에서만 <code>1회 → 2회</code>로 증가하지만, 하단 <code>messages</code> 메모장은 각 탭에만 독립적으로 남습니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <p>노트북에서도 서로 다른 두 <code>AppTest</code> 세션 인스턴스(<code>session_a</code>, <code>session_b</code>)를 동시에 띄워 공용 캐시 공유와 <code>session_state</code> 독립 격리를 코드로 실증합니다.</p>
+      <div class="code-block-header"><span>Python · 두 독립 AppTest 세션 간 공용 캐시 공유 vs session_state 격리 실증 ($0) (셀 9)</span></div>
+      <pre><code># 2) 실제 15_three_caches_demo.py에 독립 세션 2개(session_a, session_b)를 띄워 공용 캐시 공유와 세션 격리를 실증합니다 ($0).
+import streamlit as st
+from streamlit import logger as st_logger
+from streamlit.testing.v1 import AppTest
+
+st.get_option("logger.level")
+st_logger.set_log_level("ERROR")
+st.cache_data.clear()
+st.cache_resource.clear()
+
+DEMO_APP = ROOT / "notebooks" / "unit-03" / "streamlit-example" / "15_three_caches_demo.py"
+session_a = AppTest.from_file(str(DEMO_APP), default_timeout=60).run()
+session_b = AppTest.from_file(str(DEMO_APP), default_timeout=60).run()
+assert not session_a.exception and not session_b.exception
+<span class="code-hl" data-tip="서로 다른 두 사용자 세션(`session_a`, `session_b`)이 `@st.cache_resource` 싱글턴 객체는 동일 참조로 공유함을 단언합니다.">assert session_a.session_state["shared_resource_id"] == session_b.session_state["shared_resource_id"]</span>
+assert session_a.session_state["chunk_data_copy_id"] != session_b.session_state["chunk_data_copy_id"]
+assert session_a.session_state["data_compute_count"] == 1
+
+session_a.chat_input[0].set_value("탭 A: P100 반품 기한 14일 확인").run()
+session_b.chat_input[0].set_value("탭 B: B200 무료 배송 3만원 확인").run()
+<span class="code-hl" data-tip="각 세션의 `st.chat_input`으로 입력한 메모가 상대 세션의 `st.session_state[&#x27;messages&#x27;]`에 섞이지 않음을 실제로 검증합니다.">assert session_a.session_state["messages"] != session_b.session_state["messages"]</span>
+assert session_a.session_state["data_compute_count"] == 1  # 메모 입력 Rerun에서는 청킹 재계산 없음
+
+session_a.slider(key="chunk_size").set_value(300).run()
+count_300, chunks_300 = session_a.session_state["data_compute_count"], session_a.session_state["chunk_count"]
+session_a.slider(key="chunk_size").set_value(420).run()
+assert count_300 == 2 and session_a.session_state["data_compute_count"] == 2
+print(
+    f"공용 리소스 id 일치: {session_a.session_state['shared_resource_id'] == session_b.session_state['shared_resource_id']} "
+    f"| 초기 계산: 1회 -&gt; 300 변경: {count_300}회({chunks_300}청크) -&gt; 420 복귀: {session_a.session_state['data_compute_count']}회"
+)
+print("탭 A messages:", session_a.session_state["messages"])
+print("탭 B messages:", session_b.session_state["messages"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 9 stdout)</span></div>
-        <pre class="nb-output-pre"><code>✅ 캐시 키 갱신 및 세션별 독립 딕셔너리 원리 모사 PASS!
+        <pre class="nb-output-pre"><code>공용 리소스 id 일치: True | 초기 계산: 1회 -&gt; 300 변경: 2회(8청크) -&gt; 420 복귀: 2회
+탭 A messages: [{'role': 'user', 'content': '탭 A: P100 반품 기한 14일 확인'}]
+탭 B messages: [{'role': 'user', 'content': '탭 B: B200 무료 배송 3만원 확인'}]
 </code></pre>
       </div>
-      <div class="output-note">PASS는 앞의 키 변경 검사와 별개로 두 messages 목록의 객체와 내용이 각각 다르다는 단언문도 통과했음을 뜻합니다.</div>
+      <div class="output-note">두 세션의 <code>@st.cache_resource</code> 객체 ID는 일치(<code>True</code>)하고, 청킹 계산은 초기 1회 → <code>chunk_size=300</code> 변경 시 2회(8청크) → <code>420</code> 복귀 시 캐시 적중으로 여전히 2회입니다. 반면 <code>messages</code>는 탭 A·탭 B에 각각 독립 저장됩니다.</div>
 
       <h2>3. [Unit 06-01 미리 보기] 첫 RAG 실행 기록(Trace)을 동기 함수로 해부하기</h2>
       <p>
@@ -543,7 +677,7 @@ print("답변:", my_ans)</code></pre>
         </p>
       </div>
 
-      <div class="output-note">두 일반 Python dict 검사는 세션별 독립 딕셔너리 원리 모사입니다. 실제 Streamlit 다중 브라우저 session_state 격리 검증은 별도로 해야 합니다. 운영 캐시 키에는 파일명뿐 아니라 파일 내용 해시·임베딩 모델 버전·권한 범위도 포함해야 같은 파일명으로 바뀐 문서나 모델을 구분할 수 있습니다.</div>
+      <div class="output-note">단일 Streamlit 서버 프로세스 안에서 두 AppTest 세션은 @st.cache_resource 단일 객체와 @st.cache_data 캐시 저장소를 공유하면서도 st.session_state["messages"]는 세션별로 독립 격리됩니다. 다중 워커·컨테이너 분산 배포에서는 프로세스마다 메모리 캐시가 따로 생기며, 운영 캐시 키에는 파일명뿐 아니라 파일 내용 해시·임베딩 모델 버전·권한 범위도 함께 포함해야 합니다.</div>
     <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>
