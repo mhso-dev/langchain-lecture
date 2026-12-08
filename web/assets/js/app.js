@@ -1482,6 +1482,7 @@
           </a>
         </div>
         <div class="topbar-actions">
+          <a class="btn-ghost" href="${homeHref}#source-download" title="전체 주피터 노트북·앱·데이터셋 ZIP 다운로드">📦 실습코드</a>
           <button class="btn-ghost" id="highlight-focus-btn" type="button" title="형광펜 하이라이트 문장만 집중해서 봅니다">🖍️ 하이라이트 집중</button>
           <button class="btn-ghost" id="theme-toggle-btn" type="button">${savedTheme === "dark" ? "☀️ 라이트" : "🌙 다크"}</button>
         </div>
