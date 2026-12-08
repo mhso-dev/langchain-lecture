@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>04. 컨테이너 재시작·장애 대비 훈련: PostgreSQL 스냅샷 백업과 무결성 복원 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v17" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
 </head>
 <body data-page="/post-mid/unit-10/04-db-backup-restore-and-restart-drill.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -38,6 +38,12 @@
         </p>
       </div>
 
+      <!-- u10-visual-figure -->
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u10-db-backup-restore-drill.svg" alt="업무 원장 4개와 체크포인트 4개를 스냅샷 백업한 뒤 삭제 장애가 나면 격리 스키마 care_u10_recovery에 복원하고 지문·행 수·interrupt_id를 대조한 다음 Command(resume)로 재개하는 리허설 타임라인 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 1 — T0 정상 운영 → T1 8개 테이블 스냅샷 → T2 삭제 장애(승인 카드 증발) → T3 클린 스키마 <code>care_u10_recovery</code> 복원 → T4 지문·행 수 대조 후 <code>Command(resume)</code> 완주까지가 한 번의 복구 리허설입니다.</figcaption>
+      </figure>
+
       <h2>0. 워밍업 — 가짜 채팅 모델 6줄: 대본대로만 답하는 '배우'</h2>
       <p>
         오늘의 주인공은 <strong>백업 · 복원</strong>입니다. 에이전트는 "HITL 승인 대기 체크포인트"를 만들어 주는 조연일 뿐이라, 실제 LLM 대신 <mark class="hl-yellow">미리 써 둔 대본(<code>messages</code>)을 순서대로 읽는 가짜 모델</mark>을 씁니다(API 비용 $0, 매번 같은 결과).
@@ -49,7 +55,7 @@
       </p>
 
       <div class="code-block-header"><span>Python · 워밍업: GenericFakeChatModel + bind_tools→self 6줄 배우 모델 (셀 1)</span></div>
-      <pre><code>from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+<pre><code>from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
 
@@ -62,7 +68,7 @@ actor = TinyScriptedModel(messages=iter([AIMessage(content="1막 대사"), AIMes
 print(actor.invoke("아무 질문").content, "→", actor.invoke("또 질문").content)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · 대본 읽기 stdout)</span></div>
-        <pre class="nb-output-pre"><code>1막 대사 → 2막 대사
+<pre class="nb-output-pre"><code>1막 대사 → 2막 대사
 </code></pre>
       </div>
       <div class="output-note">
@@ -79,7 +85,7 @@ print(actor.invoke("아무 질문").content, "→", actor.invoke("또 질문").c
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ①-a 모듈 import: 표준 라이브러리 · psycopg · 에이전트 · 대본 모델(ScriptedChatModel) (셀 2)</span></div>
-      <pre><code>from langchain_lecture import load_course_env
+<pre><code>from langchain_lecture import load_course_env
 ROOT = load_course_env()
 
 import hashlib
@@ -112,7 +118,7 @@ from langchain_lecture.post_mid_db import get_postgres_uri, get_schema_conn, ini
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ①-b 원본·복구 스키마 이름 · 임시 백업 폴더 · search_path URI 도우미 (셀 3)</span></div>
-      <pre><code># ① 백업 원본 스키마 · 클린 복구 스키마 · 임시 백업 폴더
+<pre><code># ① 백업 원본 스키마 · 클린 복구 스키마 · 임시 백업 폴더
 SOURCE_SCHEMA = "care_u10_backup"
 RECOVERY_SCHEMA = "care_u10_recovery"
 BACKUP_DIR = Path(tempfile.gettempdir()) / "langchain_u10_04_backup_drill"
@@ -129,7 +135,7 @@ def get_scoped_pg_uri(schema_name: str) -&gt; str:
 print(f"원본={SOURCE_SCHEMA} | 복구 리허설={RECOVERY_SCHEMA} | 백업 폴더 준비 완료")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · 스키마·백업 폴더 준비 stdout)</span></div>
-        <pre class="nb-output-pre"><code>원본=care_u10_backup | 복구 리허설=care_u10_recovery | 백업 폴더 준비 완료
+<pre class="nb-output-pre"><code>원본=care_u10_backup | 복구 리허설=care_u10_recovery | 백업 폴더 준비 완료
 </code></pre>
       </div>
       <div class="output-note">
@@ -141,7 +147,7 @@ print(f"원본={SOURCE_SCHEMA} | 복구 리허설={RECOVERY_SCHEMA} | 백업 폴
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ② 4대 원장 시드 + 이미 처리된 환불 1건(ticket_id=3) (셀 4)</span></div>
-      <pre><code># ② 4대 비즈니스 테이블 초기화 + '이미 처리된 환불' 1건(ORD-2026-1004 → ticket_id=3)을 미리 넣어 둡니다.
+<pre><code># ② 4대 비즈니스 테이블 초기화 + '이미 처리된 환불' 1건(ORD-2026-1004 → ticket_id=3)을 미리 넣어 둡니다.
 seed_counts = init_care_desk_schema(SOURCE_SCHEMA, reset=True)
 with get_schema_conn(SOURCE_SCHEMA) as conn:
     conn.execute("UPDATE orders SET order_status = 'REFUNDED' WHERE order_id = 'ORD-2026-1004';")
@@ -153,7 +159,7 @@ with get_schema_conn(SOURCE_SCHEMA) as conn:
 print(f"초기 4대 비즈니스 시드 행 수: {seed_counts} + 기처리 환불 1건(ticket_id=3)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · 시드 stdout)</span></div>
-        <pre class="nb-output-pre"><code>초기 4대 비즈니스 시드 행 수: {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2} + 기처리 환불 1건(ticket_id=3)
+<pre class="nb-output-pre"><code>초기 4대 비즈니스 시드 행 수: {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2} + 기처리 환불 1건(ticket_id=3)
 </code></pre>
       </div>
       <div class="output-note">
@@ -165,7 +171,7 @@ print(f"초기 4대 비즈니스 시드 행 수: {seed_counts} + 기처리 환�
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ③-a 에이전트 팩토리: 원장 연결 도구 2개 + HITL 정책 + 대본 모델 (셀 5)</span></div>
-      <pre><code>def build_drill_agent(schema_name: str, checkpointer: PostgresSaver, script: list):
+<pre><code>def build_drill_agent(schema_name: str, checkpointer: PostgresSaver, script: list):
     """지정 스키마 원장과 연결된 도구 2개 + HITL 정책 + 대본 모델(ScriptedChatModel)로 에이전트를 조립합니다."""
 
     @tool
@@ -202,7 +208,7 @@ print(f"초기 4대 비즈니스 시드 행 수: {seed_counts} + 기처리 환�
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ③-b 대본 1막 실행 → 환불 직전 HITL 대기 체크포인트 영속화 (셀 6)</span></div>
-      <pre><code># ③ 대본 1막: 주문 조회 → 환불 도구 호출. 환불 직전 HITL에서 멈춘 상태가 PostgresSaver(DB)에 저장됩니다.
+<pre><code># ③ 대본 1막: 주문 조회 → 환불 도구 호출. 환불 직전 HITL에서 멈춘 상태가 PostgresSaver(DB)에 저장됩니다.
 ACT1 = [
     make_tool_call_msg("get_order_detail", {"order_id": "ORD-2026-1001"}, call_id="call_u10_read"),
     make_tool_call_msg("execute_refund_ticket", {"order_id": "ORD-2026-1001", "requested_krw": 68000,
@@ -220,7 +226,7 @@ ORIGINAL_HITL_REQUEST = paused["__interrupt__"][0].value
 print(f"영속화된 HITL interrupt_id : {ORIGINAL_INTERRUPT_ID} | 대기 도구={ORIGINAL_HITL_REQUEST['action_requests'][0]['name']}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · HITL 대기 stdout)</span></div>
-        <pre class="nb-output-pre"><code>영속화된 HITL interrupt_id : 73411815bb98fefcbf215178262e1a2d | 대기 도구=execute_refund_ticket
+<pre class="nb-output-pre"><code>영속화된 HITL interrupt_id : 73411815bb98fefcbf215178262e1a2d | 대기 도구=execute_refund_ticket
 </code></pre>
       </div>
       <div class="output-note">
@@ -232,7 +238,7 @@ print(f"영속화된 HITL interrupt_id : {ORIGINAL_INTERRUPT_ID} | 대기 도구
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ④ checkpoints · checkpoint_writes 테이블 직접 SELECT 해 보기 (셀 7)</span></div>
-      <pre><code># ④ 체크포인트 테이블에 실제로 무엇이 저장됐는지 SELECT로 직접 들여다봅니다.
+<pre><code># ④ 체크포인트 테이블에 실제로 무엇이 저장됐는지 SELECT로 직접 들여다봅니다.
 with get_schema_conn(SOURCE_SCHEMA) as conn:
     cps = conn.execute(
         "SELECT thread_id, checkpoint_id, metadata-&gt;&gt;'step' AS step, metadata-&gt;&gt;'source' AS source "
@@ -246,7 +252,7 @@ for r in cps:
 print("checkpoint_writes 채널별 행 수:", {w["channel"]: w["n"] for w in writes})</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · 체크포인트 테이블 stdout)</span></div>
-        <pre class="nb-output-pre"><code>checkpoints 6행 — 대화가 한 단계 진행될 때마다 '저장 지점'이 1행씩 쌓입니다
+<pre class="nb-output-pre"><code>checkpoints 6행 — 대화가 한 단계 진행될 때마다 '저장 지점'이 1행씩 쌓입니다
   thread=th_alice_001 | checkpoint_id=1f1f07c3-d6a0… | step=-1 | source=input
   thread=th_alice_001 | checkpoint_id=1f1f07c3-d6a1… | step= 0 | source=loop
   thread=th_alice_001 | checkpoint_id=1f1f07c3-d6a3… | step= 1 | source=loop
@@ -261,6 +267,14 @@ checkpoint_writes 채널별 행 수: {'branch:to:HumanInTheLoopMiddleware.after_
       </div>
 
       <h2>2. 업무 원장 선택 열의 지문과 체크포인트 행 수 측정 및 8개 테이블 스냅샷 백업</h2>
+<!-- spotlight-round2:focus-u10-04-consistent-backup-restore.svg -->
+<div class="focus-map">
+<div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">8개 테이블의 일관된 스냅샷</strong></div>
+<div class="focus-map-pipeline"><div class="focus-stage is-done"><span class="focus-stage-tag">이전 단계</span>Compose·pgdata</div><span class="focus-arrow is-active">→</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>8개 테이블의 일관된 스냅샷</div><span class="focus-arrow is-active">→</span><div class="focus-stage is-next"><span class="focus-stage-tag">다음 연결</span>AWS 가드레일</div></div>
+<div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 받는 입력 / 전제</span><p>4대 업무 원장과 PostgresSaver 4개 테이블을 같은 복구 단위로 묶습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 지금 구현할 핵심</span><p>REPEATABLE READ에서 COPY 백업을 만들고, FK 순서로 격리 스키마에 복원한 뒤 기준선과 대조합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 막아내는 사고</span><p>원장 선택 열 지문·행 수와 체크포인트 생존을 확인하고 승인 대기 상태를 재개합니다.</p></div></div></div>
+<figure class="diagram-card"><img src="../../assets/images/focus-u10-04-consistent-backup-restore.svg" alt="8개 테이블의 일관된 스냅샷。선택 열 체크섬과 체크포인트 행 수 검증입니다. 전체 DB 내용의 완전 동등성 증명은 아닙니다." loading="lazy"/><figcaption class="diagram-caption">선택 열 체크섬과 체크포인트 행 수 검증입니다. 전체 DB 내용의 완전 동등성 증명은 아닙니다.</figcaption></figure>
+<div class="callout callout-key"><div class="callout-title">코딩 전 확인</div><p>REPEATABLE READ에서 COPY 백업을 만들고, FK 순서로 격리 스키마에 복원한 뒤 기준선과 대조합니다.</p></div>
+
       <p>
         복원된 원장 값과 체크포인트 행 수를 백업 전 상태와 대조하기 위해 <strong>① 4대 비즈니스 테이블 행 수와 주문·티켓 금액 합계(<code>285,000원</code> · <code>60,000원</code>)</strong>, <strong>② 4대 업무 원장에서 선택한 열의 정규화 <code>SHA-256</code> 체크섬</strong>, <strong>③ <code>PostgresSaver</code> 4대 테이블 행 수</strong>를 기준선으로 기록한 뒤, 단일 읽기 일관성 트랜잭션(<code>REPEATABLE READ</code>)에서 <code>COPY ... TO STDOUT (FORMAT BINARY)</code>로 8개 테이블 전체를 백업합니다.
       </p>
@@ -270,7 +284,7 @@ checkpoint_writes 채널별 행 수: {'branch:to:HumanInTheLoopMiddleware.after_
       </p>
 
       <div class="code-block-header"><span>Python · 백업 대상 8개 테이블 목록(4대 원장 + 4대 체크포인트) (셀 8)</span></div>
-      <pre><code># 부모 → 자식 외래키(FK) 순서로 적은 4대 비즈니스 원장(테이블, 기본키, 지문에 넣을 컬럼)과 체크포인트 테이블 목록
+<pre><code># 부모 → 자식 외래키(FK) 순서로 적은 4대 비즈니스 원장(테이블, 기본키, 지문에 넣을 컬럼)과 체크포인트 테이블 목록
 BUSINESS_TABLE_SPECS = [
     ("customers", "user_id", ["user_id", "name", "tier", "phone_masked", "email"]),
     ("orders", "order_id", ["order_id", "user_id", "product_model", "manual_version", "ordered_at", "delivered_at",
@@ -284,7 +298,7 @@ ALL_BACKUP_TABLES = [tbl for tbl, _, _ in BUSINESS_TABLE_SPECS] + CHECKPOINT_TAB
 print(f"백업 대상 {len(ALL_BACKUP_TABLES)}개 테이블: {ALL_BACKUP_TABLES}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
-        <pre class="nb-output-pre"><code>백업 대상 8개 테이블: ['customers', 'orders', 'thread_sessions', 'service_tickets', 'checkpoint_migrations', 'checkpoints', 'checkpoint_blobs', 'checkpoint_writes']
+<pre class="nb-output-pre"><code>백업 대상 8개 테이블: ['customers', 'orders', 'thread_sessions', 'service_tickets', 'checkpoint_migrations', 'checkpoints', 'checkpoint_blobs', 'checkpoint_writes']
 </code></pre>
       </div>
       <div class="output-note">
@@ -296,7 +310,7 @@ print(f"백업 대상 {len(ALL_BACKUP_TABLES)}개 테이블: {ALL_BACKUP_TABLES}
       </p>
 
       <div class="code-block-header"><span>Python · 기준선 지문 함수: 행 수 · 금액 합계 · SHA-256 · 체크포인트 행 수 (셀 9)</span></div>
-      <pre><code>def measure_full_backup_fingerprint(schema_name: str, conn=None) -&gt; dict[str, Any]:
+<pre><code>def measure_full_backup_fingerprint(schema_name: str, conn=None) -&gt; dict[str, Any]:
     """4대 원장(행 수·금액 합계·SHA-256 지문)과 체크포인트 행 수를 함께 계측합니다."""
     if conn is None:
         with get_schema_conn(schema_name) as owned_conn:
@@ -328,7 +342,7 @@ print(f"백업 대상 {len(ALL_BACKUP_TABLES)}개 테이블: {ALL_BACKUP_TABLES}
       </p>
 
       <div class="code-block-header"><span>Python · 백업 전 기준선 측정 (셀 10)</span></div>
-      <pre><code>baseline_fp = measure_full_backup_fingerprint(SOURCE_SCHEMA)
+<pre><code>baseline_fp = measure_full_backup_fingerprint(SOURCE_SCHEMA)
 print(f"[백업 전 기준선 ({SOURCE_SCHEMA})]")
 print(f"  4대 비즈니스 행 수 : {baseline_fp['business_counts']}")
 print(f"  체크포인트 행 수   : {baseline_fp['checkpoint_counts']}")
@@ -338,7 +352,7 @@ assert baseline_fp["business_counts"] == {"customers": 3, "orders": 5, "thread_s
 assert baseline_fp["checkpoint_counts"]["checkpoints"] &gt;= 1 and baseline_fp["checkpoint_counts"]["checkpoint_writes"] &gt;= 1</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · 기준선 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[백업 전 기준선 (care_u10_backup)]
+<pre class="nb-output-pre"><code>[백업 전 기준선 (care_u10_backup)]
   4대 비즈니스 행 수 : {'customers': 3, 'orders': 5, 'thread_sessions': 2, 'service_tickets': 3}
   체크포인트 행 수   : {'checkpoint_migrations': 10, 'checkpoints': 6, 'checkpoint_blobs': 7, 'checkpoint_writes': 10}
   원장 금액 합계     : 주문 285,000원 | 티켓 60,000원
@@ -354,7 +368,7 @@ assert baseline_fp["checkpoint_counts"]["checkpoints"] &gt;= 1 and baseline_fp["
       </p>
 
       <div class="code-block-header"><span>Python · Step 1 · REPEATABLE READ 단일 시점 8개 테이블 COPY 이진 스냅샷 백업 함수 정의 (셀 11)</span></div>
-      <pre><code>def export_full_schema_snapshot(schema_name: str, out_dir: Path) -&gt; Path:
+<pre><code>def export_full_schema_snapshot(schema_name: str, out_dir: Path) -&gt; Path:
     """한 시점(REPEATABLE READ)에서 8개 테이블을 COPY 이진 스냅샷 + 매니페스트로 백업합니다."""
     with get_schema_conn(schema_name) as conn:
         # 백업 도중 다른 트랜잭션이 끼어들어도 시점이 흔들리지 않도록 REPEATABLE READ 로 읽습니다.
@@ -382,12 +396,12 @@ assert baseline_fp["checkpoint_counts"]["checkpoints"] &gt;= 1 and baseline_fp["
       </p>
 
       <div class="code-block-header"><span>Python · Step 2 · 스냅샷 백업 실행 → 매니페스트의 총 바이트 수 · 체크섬 확인 (셀 12)</span></div>
-      <pre><code>saved_manifest = json.loads(export_full_schema_snapshot(SOURCE_SCHEMA, BACKUP_DIR).read_text(encoding="utf-8"))
+<pre><code>saved_manifest = json.loads(export_full_schema_snapshot(SOURCE_SCHEMA, BACKUP_DIR).read_text(encoding="utf-8"))
 total_bytes = sum(saved_manifest["dumped_bytes"].values())
 print(f"COPY 스냅샷 백업 완료: {len(ALL_BACKUP_TABLES)}개 테이블 ({total_bytes:,} bytes) | 체크섬={saved_manifest['fingerprint']['sha256_16']}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · COPY 스냅샷 stdout)</span></div>
-        <pre class="nb-output-pre"><code>COPY 스냅샷 백업 완료: 8개 테이블 (15,871 bytes) | 체크섬=7e12e87d6a987e1f
+<pre class="nb-output-pre"><code>COPY 스냅샷 백업 완료: 8개 테이블 (15,871 bytes) | 체크섬=7e12e87d6a987e1f
 </code></pre>
       </div>
       <div class="output-note">
@@ -404,7 +418,7 @@ print(f"COPY 스냅샷 백업 완료: {len(ALL_BACKUP_TABLES)}개 테이블 ({to
       </p>
 
       <div class="code-block-header"><span>Python · pg_dump -Fc -n 스키마 덤프 + 종료 코드 검사 + pg_restore --list 목차 확인 (docker 가드) (셀 13)</span></div>
-      <pre><code># 운영 표준 도구 pg_dump(-Fc: 압축된 사용자 지정 형식)로 이 스키마만(-n) 덤프합니다. docker가 없으면 건너뜁니다.
+<pre><code># 운영 표준 도구 pg_dump(-Fc: 압축된 사용자 지정 형식)로 이 스키마만(-n) 덤프합니다. docker가 없으면 건너뜁니다.
 DOCKER = shutil.which("docker") or os.environ.get("DOCKER_BIN")  # PATH에 없으면 DOCKER_BIN 환경변수로 지정
 PG_CONTAINER = os.environ.get("PG_CONTAINER", "care-pgvector-db")  # deploy/unit-10/docker-compose.yml 의 container_name
 DUMP_FILE = BACKUP_DIR / f"{SOURCE_SCHEMA}.dump"
@@ -445,7 +459,7 @@ else:
     print("⏭️ docker 명령을 찾지 못해 pg_dump 실물 실행을 건너뜁니다 (위 COPY 스냅샷으로 계속 진행).")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · pg_dump stdout)</span></div>
-        <pre class="nb-output-pre"><code>pg_dump 종료 코드=0 | 덤프 20,477 bytes | 데이터가 담긴 테이블 8개
+<pre class="nb-output-pre"><code>pg_dump 종료 코드=0 | 덤프 20,477 bytes | 데이터가 담긴 테이블 8개
    ['checkpoint_blobs', 'checkpoint_migrations', 'checkpoint_writes', 'checkpoints', 'customers', 'orders', 'service_tickets', 'thread_sessions']
 [대조군: 없는 DB 이름] 종료 코드=1 -&gt; RuntimeError | database "no_such_db" does not exist
 </code></pre>
@@ -453,6 +467,49 @@ else:
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> <code>pg_dump</code>가 종료 코드 0으로 덤프 파일을 만들었고, 목차에 8개 테이블의 데이터(<code>TABLE DATA</code>)가 모두 들어 있습니다. COPY 스냅샷과 달리 덤프 파일에는 <strong>시퀀스 현재 값</strong>까지 담깁니다(4-1절의 함정과 비교). <strong>👀 중점 확인:</strong> 셋째 줄의 대조군입니다. 없는 DB 이름을 주자 <code>pg_dump</code>가 0이 아닌 종료 코드로 끝났고, <code>fail_if_nonzero()</code>가 그 사실을 <code>RuntimeError</code>로 바꿨습니다. 이 검사가 없으면 실패한 덤프가 만든 0바이트 파일이 '파일은 있으니 백업 완료'로 둔갑합니다. 그래서 4-2절의 복원은 파일 존재 여부가 아니라 이 셀이 남긴 <code>DUMP_VERIFIED</code>로 경로를 고릅니다.
       </div>
+
+      <!-- u10-visual-sim -->
+<div class="wf-sim" data-interval="3000">
+<div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">🎬 단계별 복구 리허설 애니메이션</span><strong class="wf-sim-title">스냅샷 백업 → 삭제 장애 → 격리 복원 · 무결성 대조 → 서비스 재개</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div>
+<div class="wf-scenario active" data-scenario="0"><div class="wf-track">
+<div class="wf-node" data-node="run">🟢 정상 운영<small>care_u10_backup</small></div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="snap">📸 스냅샷 백업<small>8개 테이블</small></div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="crash">💥 삭제 장애<small>DELETE · TRUNCATE</small></div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="restore">🧪 격리 복원 · 대조<small>care_u10_recovery</small></div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="resume">✅ 서비스 재개<small>Command(resume)</small></div>
+</div><div class="wf-steps">
+<div class="wf-step active" data-active="run" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 정상 운영</span><strong>업무 원장 4개와 체크포인트 4개가 함께 돌아갑니다.</strong> 담당자 승인을 기다리는 <code>HITLRequest</code>가 체크포인트 안에 직렬화돼 있습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>🗄️ 백업·복구 상태</span><span>t = 0</span></div><div class="wf-state-kv">
+<div class="wf-kv"><span class="wf-k">업무 원장</span><code class="wf-v">customers · orders · thread_sessions · service_tickets</code></div>
+<div class="wf-kv is-warn"><span class="wf-k">승인 대기</span><code class="wf-v">HITLRequest 1건 (interrupt 대기)</code></div>
+<div class="wf-kv"><span class="wf-k">schema</span><code class="wf-v">care_u10_backup</code></div>
+</div></div></div>
+<div class="wf-step" data-active="snap" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 스냅샷 백업</span><strong>8개 테이블을 한 시점에 묶어 떠 둡니다.</strong> 업무 원장 선택 열의 지문과 체크포인트 행 수를 함께 기록합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>🗄️ 백업·복구 상태</span><span>t = 1</span></div><div class="wf-state-kv">
+<div class="wf-kv is-new"><span class="wf-k">backup</span><code class="wf-v">8개 테이블 단일 시점 스냅샷</code></div>
+<div class="wf-kv is-new"><span class="wf-k">fingerprint</span><code class="wf-v">a3f9… (업무 원장 선택 열)</code></div>
+<div class="wf-kv is-new"><span class="wf-k">checkpoint_rows</span><code class="wf-v">12</code></div>
+</div></div></div>
+<div class="wf-step" data-active="crash" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 삭제 장애 발생</span><strong>사고 발생!</strong> 원장과 체크포인트 일부가 지워지고, pgdata 볼륨은 지워진 상태를 그대로 영속화합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>🗄️ 백업·복구 상태</span><span>t = 2</span></div><div class="wf-state-kv">
+<div class="wf-kv is-err"><span class="wf-k">orders</span><code class="wf-v">DELETE → 0행</code></div>
+<div class="wf-kv is-err"><span class="wf-k">checkpoint_writes</span><code class="wf-v">TRUNCATE → 승인 카드 증발</code></div>
+<div class="wf-kv is-warn"><span class="wf-k">pgdata</span><code class="wf-v">삭제된 상태 그대로 저장</code></div>
+</div></div></div>
+<div class="wf-step" data-active="restore" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 격리 복원 · 무결성 대조</span><strong>운영 스키마를 덮어쓰지 않고 클린 스키마에 먼저 복원합니다.</strong> 지문·행 수·interrupt_id가 백업과 같은지 대조합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>🗄️ 백업·복구 상태</span><span>t = 3</span></div><div class="wf-state-kv">
+<div class="wf-kv is-new"><span class="wf-k">restore_target</span><code class="wf-v">care_u10_recovery (클린 스키마)</code></div>
+<div class="wf-kv is-append"><span class="wf-k">fingerprint</span><code class="wf-v">a3f9… = a3f9… ✓</code></div>
+<div class="wf-kv is-append"><span class="wf-k">checkpoint_rows</span><code class="wf-v">12 = 12 ✓</code></div>
+<div class="wf-kv is-append"><span class="wf-k">interrupt_id</span><code class="wf-v">동일 ✓</code></div>
+</div></div></div>
+<div class="wf-step" data-active="resume" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 5 · 서비스 재개</span><strong>복원된 승인 대기를 끝까지 재개해 봐야 리허설이 끝납니다.</strong> <code>Command(resume=approve)</code>로 승인 흐름을 완주합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>🗄️ 백업·복구 상태</span><span>t = 4</span></div><div class="wf-state-kv">
+<div class="wf-kv is-append"><span class="wf-k">Command</span><code class="wf-v">resume=approve</code></div>
+<div class="wf-kv is-append"><span class="wf-k">결과</span><code class="wf-v">환불 승인 흐름 완주 ✓</code></div>
+<div class="wf-kv"><span class="wf-k">교훈</span><code class="wf-v">백업 + 복원 리허설은 한 세트</code></div>
+</div></div></div>
+</div></div>
+</div>
 
       <h2>3. 삭제 장애 시뮬레이션과 클린 복구 스키마(<code>care_u10_recovery</code>) 원자적 복원 → <code>Command(resume)</code> 완주</h2>
       <p>
@@ -516,7 +573,7 @@ else:
       </p>
 
       <div class="code-block-header"><span>Python · VIP 고객 원장 삭제 및 체크포인트 유실 장애 시뮬레이션 (셀 14)</span></div>
-      <pre><code># 운영자가 실수로 VIP 고객(user_alice)의 티켓·주문을 삭제하고 대기 중이던 체크포인트까지 날린 장애를 재현합니다.
+<pre><code># 운영자가 실수로 VIP 고객(user_alice)의 티켓·주문을 삭제하고 대기 중이던 체크포인트까지 날린 장애를 재현합니다.
 with get_schema_conn(SOURCE_SCHEMA) as conn:
     with conn.cursor() as cur:
         cur.execute("DELETE FROM service_tickets WHERE user_id = 'user_alice';")
@@ -536,7 +593,7 @@ print(f"  손상 후 주문 합계     : {damaged_fp['orders_sum_krw']:,}원 (�
 assert damaged_fp["orders_sum_krw"] == 138000 and lost_krw == 147000 and damaged_fp["checkpoint_counts"]["checkpoints"] == 0</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · 원장 및 체크포인트 유실 장애 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[장애 발생!] 삭제된 티켓=1건, 주문=2건 + 체크포인트 전량 유실
+<pre class="nb-output-pre"><code>[장애 발생!] 삭제된 티켓=1건, 주문=2건 + 체크포인트 전량 유실
   손상 후 비즈니스 행 수: {'customers': 3, 'orders': 3, 'thread_sessions': 2, 'service_tickets': 2}
   손상 후 체크포인트 수 : {'checkpoint_migrations': 10, 'checkpoints': 0, 'checkpoint_blobs': 0, 'checkpoint_writes': 0}
   손상 후 주문 합계     : 138,000원 (유실 -147,000원!) | 체크섬 일치=False
@@ -551,7 +608,7 @@ assert damaged_fp["orders_sum_krw"] == 138000 and lost_krw == 147000 and damaged
       </p>
 
       <div class="code-block-header"><span>Python · 복원 함수: TRUNCATE RESTART IDENTITY → COPY 적재 → setval → 지문 대조 후 COMMIT (셀 15)</span></div>
-      <pre><code>def restore_snapshot_to_schema(target_schema: str, backup_dir: Path, init_clean: bool = False,
+<pre><code>def restore_snapshot_to_schema(target_schema: str, backup_dir: Path, init_clean: bool = False,
                                sync_sequence: bool = True) -&gt; dict[str, Any]:
     """COPY 스냅샷을 한 트랜잭션으로 복원하고, 기준선 지문과 같을 때만 COMMIT 합니다."""
     manifest = json.loads((backup_dir / "snapshot_manifest.json").read_text(encoding="utf-8"))
@@ -589,7 +646,7 @@ assert damaged_fp["orders_sum_krw"] == 138000 and lost_krw == 147000 and damaged
       </p>
 
       <div class="code-block-header"><span>Python · ❌ setval 없이 복원 → 첫 INSERT에서 UniqueViolation (셀 16)</span></div>
-      <pre><code>NEW_TICKET_SQL = (
+<pre><code>NEW_TICKET_SQL = (
     "INSERT INTO service_tickets (order_id, user_id, ticket_type, ticket_status, reason) "
     "VALUES ('ORD-2026-1002', 'user_alice', 'INQUIRY', 'OPEN', '복원 직후 첫 신규 문의') RETURNING ticket_id;"
 )
@@ -605,7 +662,7 @@ except psycopg.errors.UniqueViolation as err:
     print("   원인: ticket_id 1~3 행은 돌아왔지만 SERIAL 시퀀스는 RESTART IDENTITY 때문에 1부터 다시 시작")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · 충돌 재현 stdout)</span></div>
-        <pre class="nb-output-pre"><code>💥 UniqueViolation: duplicate key value violates unique constraint "service_tickets_pkey"
+<pre class="nb-output-pre"><code>💥 UniqueViolation: duplicate key value violates unique constraint "service_tickets_pkey"
    원인: ticket_id 1~3 행은 돌아왔지만 SERIAL 시퀀스는 RESTART IDENTITY 때문에 1부터 다시 시작
 </code></pre>
       </div>
@@ -618,7 +675,7 @@ except psycopg.errors.UniqueViolation as err:
       </p>
 
       <div class="code-block-header"><span>Python · ✅ setval로 시퀀스를 MAX(ticket_id)에 맞추면 다음 번호 4 (셀 17)</span></div>
-      <pre><code># ✅ 해결: setval 로 시퀀스를 MAX(ticket_id)=3 에 맞추면 다음 번호는 4 → 충돌 없음 (확인 후 ROLLBACK)
+<pre><code># ✅ 해결: setval 로 시퀀스를 MAX(ticket_id)=3 에 맞추면 다음 번호는 4 → 충돌 없음 (확인 후 ROLLBACK)
 with get_schema_conn(RECOVERY_SCHEMA) as conn:
     conn.execute("SELECT setval(pg_get_serial_sequence('service_tickets', 'ticket_id'), "
                  "(SELECT MAX(ticket_id) FROM service_tickets));")
@@ -627,7 +684,7 @@ with get_schema_conn(RECOVERY_SCHEMA) as conn:
 print(f"setval 후 신규 티켓 번호 = {new_id} (기존 1~3과 충돌 없음) → restore_snapshot_to_schema()의 3단계가 이 일을 합니다")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · 해결 stdout)</span></div>
-        <pre class="nb-output-pre"><code>setval 후 신규 티켓 번호 = 4 (기존 1~3과 충돌 없음) → restore_snapshot_to_schema()의 3단계가 이 일을 합니다
+<pre class="nb-output-pre"><code>setval 후 신규 티켓 번호 = 4 (기존 1~3과 충돌 없음) → restore_snapshot_to_schema()의 3단계가 이 일을 합니다
 </code></pre>
       </div>
       <div class="output-note">
@@ -639,7 +696,7 @@ print(f"setval 후 신규 티켓 번호 = {new_id} (기존 1~3과 충돌 없음)
       </p>
 
       <div class="code-block-header"><span>Python · 정식 복원: 클린 복구 스키마(COPY) + 원본 스키마(pg_restore 또는 COPY) 지문 검증 (셀 18)</span></div>
-      <pre><code># 깨끗한 복구 스키마는 COPY 스냅샷(setval 포함)으로, 사고 난 원본은 docker가 있으면 운영 표준 pg_restore로 복원합니다.
+<pre><code># 깨끗한 복구 스키마는 COPY 스냅샷(setval 포함)으로, 사고 난 원본은 docker가 있으면 운영 표준 pg_restore로 복원합니다.
 recovery_fp = restore_snapshot_to_schema(RECOVERY_SCHEMA, BACKUP_DIR, init_clean=True)
 # 파일이 '있는지'가 아니라, 셀 13에서 종료 코드 0과 목차 검증을 통과한 덤프(DUMP_VERIFIED)인지로 경로를 고릅니다.
 if DOCKER and DUMP_VERIFIED:
@@ -659,7 +716,7 @@ print(f"기준선 지문 100% 일치 : {recovery_fp == baseline_fp and source_re
 assert recovery_fp == baseline_fp and source_restored_fp == baseline_fp</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · 복원 검증 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[클린 복구 스키마 (care_u10_recovery)] 행 수={'customers': 3, 'orders': 5, 'thread_sessions': 2, 'service_tickets': 3} | 체크포인트={'checkpoint_migrations': 10, 'checkpoints': 6, 'checkpoint_blobs': 7, 'checkpoint_writes': 10}
+<pre class="nb-output-pre"><code>[클린 복구 스키마 (care_u10_recovery)] 행 수={'customers': 3, 'orders': 5, 'thread_sessions': 2, 'service_tickets': 3} | 체크포인트={'checkpoint_migrations': 10, 'checkpoints': 6, 'checkpoint_blobs': 7, 'checkpoint_writes': 10}
 [원본 스키마 (care_u10_backup)] 복원 경로: pg_restore --clean --single-transaction (종료 코드 0, 시퀀스 값도 덤프에 포함)
 기준선 지문 100% 일치 : True (7e12e87d6a987e1f)
 </code></pre>
@@ -673,7 +730,7 @@ assert recovery_fp == baseline_fp and source_restored_fp == baseline_fp</code></
       </p>
 
       <div class="code-block-header"><span>Python · Step 1 · 복구 스키마에 PostgresSaver 재연결 → HITLRequest 생존 확인 → Command(resume=approve) 재개 (셀 19)</span></div>
-      <pre><code># 대본 2막: 사람 승인 후 모델이 할 마지막 대사 한 줄. 복구 스키마에 새 PostgresSaver·새 에이전트를 연결합니다.
+<pre><code># 대본 2막: 사람 승인 후 모델이 할 마지막 대사 한 줄. 복구 스키마에 새 PostgresSaver·새 에이전트를 연결합니다.
 ACT2 = ["복원된 체크포인트에서 승인이 완료되어 주문 ORD-2026-1001 환불 티켓 발행 및 REFUNDED 갱신을 마쳤습니다."]
 with PostgresSaver.from_conn_string(get_scoped_pg_uri(RECOVERY_SCHEMA)) as recovered_saver:
     recovered_agent = build_drill_agent(RECOVERY_SCHEMA, recovered_saver, ACT2)
@@ -690,7 +747,7 @@ print(f"[1] 복원된 pending_interrupt: id={restored_intr.id} | action={restore
 print(f"[2] Command(resume=approve) 응답: {resumed_out['messages'][-1].content}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · 승인 대기 생존 확인 · 재개 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[1] 복원된 pending_interrupt: id=73411815bb98fefcbf215178262e1a2d | action=execute_refund_ticket
+<pre class="nb-output-pre"><code>[1] 복원된 pending_interrupt: id=73411815bb98fefcbf215178262e1a2d | action=execute_refund_ticket
 [2] Command(resume=approve) 응답: 복원된 체크포인트에서 승인이 완료되어 주문 ORD-2026-1001 환불 티켓 발행 및 REFUNDED 갱신을 마쳤습니다.
 </code></pre>
       </div>
@@ -703,7 +760,7 @@ print(f"[2] Command(resume=approve) 응답: {resumed_out['messages'][-1].content
       </p>
 
       <div class="code-block-header"><span>Python · Step 2 · 복구 스키마 원장 조회 → 주문 REFUNDED · 신규 ticket_id=4 반영 확인 (셀 20)</span></div>
-      <pre><code># 3) 복구 스키마 원장: ORD-2026-1001 = REFUNDED, 새 티켓 번호 = 4 (시퀀스 동기화 덕분에 충돌 없음)
+<pre><code># 3) 복구 스키마 원장: ORD-2026-1001 = REFUNDED, 새 티켓 번호 = 4 (시퀀스 동기화 덕분에 충돌 없음)
 with get_schema_conn(RECOVERY_SCHEMA) as conn:
     ord_1001 = conn.execute("SELECT order_status FROM orders WHERE order_id = 'ORD-2026-1001';").fetchone()
     new_ticket = conn.execute("SELECT ticket_id, ticket_status, requested_krw FROM service_tickets "
@@ -714,7 +771,7 @@ print(f"[3] 원장 반영: ORD-2026-1001={ord_1001['order_status']} | 신규 tic
 <span class="code-hl" data-tip="재개 직후 `ORD-2026-1001`이 `REFUNDED`로 바뀌고 `ticket_id=4`(`APPROVED`, `68,000원`)가 충돌 없이 발급되었으며 그래프 대기 상태가 종료(`idle`)되었음을 최종 단언합니다.">assert ord_1001["order_status"] == "REFUNDED" and new_ticket["ticket_id"] == 4 and not after_resume_state.next</span></code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · 원장 반영 확인 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[3] 원장 반영: ORD-2026-1001=REFUNDED | 신규 ticket_id=4 (APPROVED, 68,000원)
+<pre class="nb-output-pre"><code>[3] 원장 반영: ORD-2026-1001=REFUNDED | 신규 ticket_id=4 (APPROVED, 68,000원)
 </code></pre>
       </div>
       <div class="output-note">
@@ -726,7 +783,7 @@ print(f"[3] 원장 반영: ORD-2026-1001={ord_1001['order_status']} | 신규 tic
       </p>
 
       <div class="code-block-header"><span>Python · 🧪 학생 실험 셀 — 사고 대상 고객을 바꿔 다시 복원해 보기 (셀 21)</span></div>
-      <pre><code># === 학생 실험용 파라미터 ===
+<pre><code># === 학생 실험용 파라미터 ===
 ACCIDENT_TARGET_USER = "user_bob"  # "user_alice", "user_bob", "user_chloe" 중 선택
 
 # 선택한 고객의 티켓과 주문을 삭제한 뒤 복원 후 원장 행 수·금액 합계·선택 열 지문과 체크포인트별 행 수를 대조합니다.
@@ -745,7 +802,7 @@ print(f"원장 행 수·금액 합계·선택 열 지문 / 체크포인트별 �
 assert after_recovery == baseline_fp</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 21 · 사고 대상 변경 실험 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[실험 대상: user_bob] 장애 직후 주문 합계=201,000원 -&gt; 복원 직후=285,000원
+<pre class="nb-output-pre"><code>[실험 대상: user_bob] 장애 직후 주문 합계=201,000원 -&gt; 복원 직후=285,000원
 원장 행 수·금액 합계·선택 열 지문 / 체크포인트별 행 수 일치: True
 </code></pre>
       </div>
@@ -774,6 +831,6 @@ assert after_recovery == baseline_fp</code></pre>
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v17"></script>
+  <script src="../../assets/js/app.js?v=v18"></script>
 </body>
 </html>

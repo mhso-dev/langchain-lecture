@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>14. Reranking(FlashRank) 재정렬 원리와 2단 결합 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v17" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
 </head>
 <body data-page="/pre-mid/unit-03/14-reranking-with-flashrank.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -39,11 +39,66 @@
         <figcaption class="diagram-caption">그림 3-14. 1차 Bi-Encoder / Hybrid RRF(빠른 후보 회수) → 2차 Cross-Encoder(<code>flashrank.Ranker</code> 정밀 재정렬 Top-3) 2단계 검색 흐름</figcaption>
       </figure>
 
+      <!-- u03-visual:card-rerank:begin -->
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u03-flashrank-reranking.svg" alt="1단계 Bi-Encoder가 후보를 넓게 가져오고 2단계 Cross-Encoder가 질문과 문단을 함께 채점해 정답 청크의 순위가 올라가는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">움직이는 그림 — 1단계는 빠르게 넓게, 2단계는 느리지만 정밀하게 채점합니다. 1차 후보에 없는 근거는 재정렬로 되살릴 수 없다는 점도 함께 기억하세요.</figcaption>
+      </figure>
+      <!-- u03-visual:card-rerank:end -->
+
       <h2>1. <code>flashrank.Ranker</code> 재정렬 함수 구현과 속도 비교</h2>
+      <!-- u03-spotlight-round2:14:begin -->
+      <div class="focus-map">
+      <div class="focus-map-head">
+      <span class="focus-map-badge">🎯 현재 집중 구축 구간</span>
+      <strong class="focus-map-title">질문과 후보를 함께 읽는 재정렬</strong>
+      </div>
+      <div class="focus-map-pipeline">
+      <div class="focus-stage is-done">
+      <span class="focus-stage-tag">앞 단계</span>1. 문서 로딩<small>전체 연결 맥락</small>
+      </div>
+      <span class="focus-arrow">→</span>
+      <div class="focus-stage is-done">
+      <span class="focus-stage-tag">앞 단계</span>2. 청킹<small>전체 연결 맥락</small>
+      </div>
+      <span class="focus-arrow">→</span>
+      <div class="focus-stage is-done">
+      <span class="focus-stage-tag">앞 단계</span>3. 벡터 색인·필터<small>전체 연결 맥락</small>
+      </div>
+      <span class="focus-arrow">→</span>
+      <div class="focus-stage is-current">
+      <span class="focus-stage-tag">📍 지금 여기!</span>4. 검색·고도화<small>이번 구현 대상</small>
+      </div>
+      <span class="focus-arrow">→</span>
+      <div class="focus-stage is-next">
+      <span class="focus-stage-tag">다음 연결</span>5. 생성·검증<small>전체 연결 맥락</small>
+      </div>
+      <span class="focus-arrow">→</span>
+      <div class="focus-stage is-next">
+      <span class="focus-stage-tag">다음 연결</span>6. 평가·캐시·UI<small>전체 연결 맥락</small>
+      </div>
+      </div>
+      <div class="focus-map-zoom">
+      <div class="focus-zoom-col">
+      <span class="focus-zoom-label in">📥 받는 입력 / 전제</span>
+      <p>질문과 1차 검색 후보·원래 청크 ID</p>
+      </div>
+      <div class="focus-zoom-col focus">
+      <span class="focus-zoom-label core">🔧 지금 집중해서 구현할 핵심</span>
+      <p>FlashRank에 질문·후보를 넣고 새 순위와 지연 비교</p>
+      </div>
+      <div class="focus-zoom-col">
+      <span class="focus-zoom-label out">📤 넘기는 출력과 방어 효과</span>
+      <p>재정렬된 후보 → 근거 선택; 후보군 밖의 정답은 복구하지 못함</p>
+      </div>
+      </div>
+      </div>
+      <!-- u03-spotlight-round2:14:end -->
+
 
       <p>FlashRank와 공용 검색 평가 지표를 불러옵니다.</p>
       <div class="code-block-header"><span>Python · FlashRank와 공용 검색 평가 지표를 불러오기 (셀 1)</span></div>
-      <pre><code># 1) 환경 로드 후 CPU 경량 Cross-Encoder 리랭커(flashrank)와 13강과 동일한 프레시마켓 dev 6문항 평가셋을 준비합니다.
+<pre><code># 1) 환경 로드 후 CPU 경량 Cross-Encoder 리랭커(flashrank)와 13강과 동일한 프레시마켓 dev 6문항 평가셋을 준비합니다.
 from langchain_lecture import load_course_env, get_data_dir
 ROOT = load_course_env()
 
@@ -66,13 +121,13 @@ logging.getLogger("httpx2").setLevel(logging.WARNING)
 print("14강 실습 도구 임포트 완료 (지표 함수는 13강과 같은 공용 모듈)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 1 stdout)</span></div>
-        <pre class="nb-output-pre"><code>14강 실습 도구 임포트 완료 (지표 함수는 13강과 같은 공용 모듈)
+<pre class="nb-output-pre"><code>14강 실습 도구 임포트 완료 (지표 함수는 13강과 같은 공용 모듈)
 </code></pre>
       </div>
       <div class="output-note">준비 문구에서 13강과 같은 지표 모듈을 사용한다는 점을 확인하세요. 뒤에서 달라지는 변수는 검색과 재정렬 방식입니다.</div>
       <p>평가 청크와 여섯 dev 문항을 구성합니다.</p>
       <div class="code-block-header"><span>Python · 평가 청크와 여섯 dev 문항을 구성 (셀 2)</span></div>
-      <pre><code># 2) 13강과 동일한 청킹 규격(300자 / 50자 겹침, 19개 청크)과 dev 6문항(정답 chunk_id 포함)을 한 줄로 불러옵니다.
+<pre><code># 2) 13강과 동일한 청킹 규격(300자 / 50자 겹침, 19개 청크)과 dev 6문항(정답 chunk_id 포함)을 한 줄로 불러옵니다.
 EVAL_CHUNK_SIZE = 300
 EVAL_CHUNK_OVERLAP = 50
 pages = load_manual_pages()
@@ -83,20 +138,20 @@ eval_items = load_dev_eval_items(chunk_by_id)  # 정답 chunk_id가 실제 청�
 print(f"준비 완료: {len(chunks)}개 청크 | {len(eval_items)}개 dev 평가 문항 -&gt; {[it['id'] for it in eval_items]}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 2 stdout)</span></div>
-        <pre class="nb-output-pre"><code>준비 완료: 19개 청크 | 6개 dev 평가 문항 -&gt; ['Q01', 'Q02', 'Q03', 'Q04', 'Q05', 'Q06']
+<pre class="nb-output-pre"><code>준비 완료: 19개 청크 | 6개 dev 평가 문항 -&gt; ['Q01', 'Q02', 'Q03', 'Q04', 'Q05', 'Q06']
 </code></pre>
       </div>
       <div class="output-note">19개 청크와 Q01~Q06을 확인하세요. 문항의 정답 ID는 이 청킹 규격에서 검증됩니다.</div>
       <p>다국어 Cross-Encoder 모델을 초기화합니다.</p>
       <div class="code-block-header"><span>Python · 다국어 Cross-Encoder 모델을 초기화 (셀 3)</span></div>
-      <pre><code># 1) 한국어 포함 다국어 문맥을 지원하는 ms-marco-MultiBERT-L-12 Cross-Encoder 모델을 초기화합니다!
+<pre><code># 1) 한국어 포함 다국어 문맥을 지원하는 ms-marco-MultiBERT-L-12 Cross-Encoder 모델을 초기화합니다!
 <span class="code-hl" data-tip="GPU 없이 로컬 CPU(ONNX 런타임)에서 동작하는 `FlashRank` 리랭커를 초기화하며, **한국어 문서를 다룰 때는 반드시 다국어 모델인 `&#x27;ms-marco-MultiBERT-L-12&#x27;`를 명시**해야 합니다! 인자를 생략해 영어 전용 기본 모델을 로드하면 한국어 재정렬 품질이 크게 무너지니 주의하세요!">ranker = Ranker(model_name="ms-marco-MultiBERT-L-12", log_level="WARNING")</span>
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpx2").setLevel(logging.WARNING)</code></pre>
       <p>다음 셀에서 ranker에 질문과 후보 목록을 넘기는 함수를 만듭니다.</p>
       <p>재정렬 점수를 문서에 붙이는 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 재정렬 점수를 문서에 붙이는 함수를 정의 (셀 4)</span></div>
-      <pre><code># 3) 1차 후보 Document 리스트를 질문과 1:1 교차 대조(Cross-Attention)해 상위 top_n개로 압축하는 함수입니다.
+<pre><code># 3) 1차 후보 Document 리스트를 질문과 1:1 교차 대조(Cross-Attention)해 상위 top_n개로 압축하는 함수입니다.
 def flashrank_rerank(query: str, candidate_docs: list[Document], top_n: int = 3) -&gt; list[Document]:
     """공식 Ranker + RerankRequest로 후보 Document 리스트를 정밀 재정렬하고 relevance_score를 기록합니다."""
     if not candidate_docs:
@@ -116,13 +171,13 @@ def flashrank_rerank(query: str, candidate_docs: list[Document], top_n: int = 3)
 print("FlashRank 모델 준비 완료:", "ms-marco-MultiBERT-L-12")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 4 stdout)</span></div>
-        <pre class="nb-output-pre"><code>FlashRank 모델 준비 완료: ms-marco-MultiBERT-L-12
+<pre class="nb-output-pre"><code>FlashRank 모델 준비 완료: ms-marco-MultiBERT-L-12
 </code></pre>
       </div>
       <div class="output-note">준비한 모델명은 ms-marco-MultiBERT-L-12입니다. 뒤의 검색 실험에서 문서별 relevance_score를 읽습니다.</div>
       <p>후보 회수에 사용할 벡터 색인을 만듭니다.</p>
       <div class="code-block-header"><span>Python · 후보 회수에 사용할 벡터 색인을 만들기 (셀 5)</span></div>
-      <pre><code># 2) 13강과 같은 19개 청크를 전용 Chroma 컬렉션(chroma_u03_14)에 색인합니다.
+<pre><code># 2) 13강과 같은 19개 청크를 전용 Chroma 컬렉션(chroma_u03_14)에 색인합니다.
 embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 chroma_dir = get_data_dir() / "chroma_u03_14"
 if chroma_dir.exists():
@@ -137,13 +192,13 @@ vectorstore = Chroma.from_documents(
 print("Chroma 색인 및 네이티브 FlashRank 준비 완료:", len(vectorstore.get()["ids"]), "청크")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 5 stdout)</span></div>
-        <pre class="nb-output-pre"><code>Chroma 색인 및 네이티브 FlashRank 준비 완료: 19 청크
+<pre class="nb-output-pre"><code>Chroma 색인 및 네이티브 FlashRank 준비 완료: 19 청크
 </code></pre>
       </div>
       <div class="output-note">19개 청크가 저장됐습니다. 먼저 이 색인에서 후보를 구한 후 FlashRank가 그 안의 순서를 바꿉니다.</div>
       <p>첫 단계에서 벡터 이웃 열두 개를 검색합니다.</p>
       <div class="code-block-header"><span>Python · 첫 단계에서 벡터 이웃 열두 개를 검색하기 (셀 6)</span></div>
-      <pre><code># 1) 1차 Bi-Encoder 벡터 검색(고속 후보 추출)과 2차 Cross-Encoder 재정렬(소수 후보 정밀 비교)의 연산 시간 차이를 실측합니다.
+<pre><code># 1) 1차 Bi-Encoder 벡터 검색(고속 후보 추출)과 2차 Cross-Encoder 재정렬(소수 후보 정밀 비교)의 연산 시간 차이를 실측합니다.
 probe_q = "2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"
 q_vec = embeddings.embed_query(probe_q)
 
@@ -153,13 +208,13 @@ t_bi_ms = (time.perf_counter() - t0) * 1000
 print(f"1차 벡터 검색(Bi-Encoder, k=12) 순수 소요: {t_bi_ms:.2f} ms")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 6 stdout)</span></div>
-        <pre class="nb-output-pre"><code>1차 벡터 검색(Bi-Encoder, k=12) 순수 소요: 3.25 ms
+<pre class="nb-output-pre"><code>1차 벡터 검색(Bi-Encoder, k=12) 순수 소요: 3.25 ms
 </code></pre>
       </div>
       <div class="output-note">저장된 실행의 검색 시간은 3.25ms입니다. 질문 임베딩을 만든 뒤부터 측정한 값입니다.</div>
       <p>후보를 재정렬하고 상위 세 개의 점수를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 후보를 재정렬하고 상위 세 개의 점수를 확인 (셀 7)</span></div>
-      <pre><code>t0 = time.perf_counter()
+<pre><code>t0 = time.perf_counter()
 <span class="code-hl" data-tip="2단계 `Cross-Encoder`는 1차에서 추린 12개 후보에 대해서만 정밀 교차 추론을 수행해 **상위 `top_n=3`개 진성 근거만 프롬프트로 압축 전달**합니다. 만약 전체 문서 수만 건에 Cross-Encoder를 1차부터 직접 돌리면 응답에 수십 초가 걸리므로 반드시 2단계(Two-Stage) 구조로 결합해야 합니다!">reranked_3 = flashrank_rerank(probe_q, candidates_12, top_n=3)</span>
 t_cross_ms = (time.perf_counter() - t0) * 1000
 
@@ -171,7 +226,7 @@ for i, d in enumerate(reranked_3, 1):
     print(f"  #{i} | relevance_score={score:.4f} | {d.metadata['chunk_id']} ({d.metadata['source_file']} p{d.metadata['page_num']})")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 7 stdout)</span></div>
-        <pre class="nb-output-pre"><code>2차 FlashRank 재정렬(Cross-Encoder, 12 -&gt; 3) 소요: 651.00 ms
+<pre class="nb-output-pre"><code>2차 FlashRank 재정렬(Cross-Encoder, 12 -&gt; 3) 소요: 651.00 ms
 
 [네이티브 FlashRank 재정렬 결과 Top-3]
   #1 | relevance_score=0.9991 | freshmarket_p100_guide_v2_v2.0_p1_c007 (freshmarket_p100_guide_v2.pdf p1)
@@ -182,7 +237,7 @@ for i, d in enumerate(reranked_3, 1):
       <div class="output-note">재정렬 시간은 이 실행에서 651ms입니다. 1·2위 점수는 반올림하면 모두 0.9991이므로 ID와 순위도 함께 보세요.</div>
       <p>Q01의 평가 기준이 될 정답 ID를 확인합니다.</p>
       <div class="code-block-header"><span>Python · Q01의 평가 기준이 될 정답 ID를 확인 (셀 8)</span></div>
-      <pre><code>from langchain_lecture.rag_baseline import SimpleBM25Retriever, reciprocal_rank_fusion
+<pre><code>from langchain_lecture.rag_baseline import SimpleBM25Retriever, reciprocal_rank_fusion
 
 bm25 = SimpleBM25Retriever(chunks)
 
@@ -192,14 +247,14 @@ print("분석 문항:", q01["id"], q01["question"])
 print("정답 문단 ID:", q01["expected_chunk_ids"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 8 stdout)</span></div>
-        <pre class="nb-output-pre"><code>분석 문항: Q01 2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?
+<pre class="nb-output-pre"><code>분석 문항: Q01 2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?
 정답 문단 ID: ['freshmarket_p100_guide_v2_v2.0_p1_c009', 'freshmarket_p100_guide_v2_v2.0_p1_c010']
 </code></pre>
       </div>
       <div class="output-note">기대한 두 청크의 끝자리 c009와 c010을 기록해 두세요. 다음 후보 표에서 이 ID가 실제로 보이는지 찾습니다.</div>
       <p>후보 두 건만 재정렬해 누락을 확인합니다.</p>
       <div class="code-block-header"><span>Python · 후보 두 건만 재정렬해 누락을 확인 (셀 9)</span></div>
-      <pre><code># Case A: 후보 누락 실패 (fetch_k=2 -&gt; 정답이 1차 그물 밖에 있어 리랭커로도 구출 불가!)
+<pre><code># Case A: 후보 누락 실패 (fetch_k=2 -&gt; 정답이 1차 그물 밖에 있어 리랭커로도 구출 불가!)
 small_cands = vectorstore.similarity_search(q01["question"], k=2)
 rr_from_2 = flashrank_rerank(q01["question"], small_cands, top_n=2)
 print("\n[Case A: Vector(fetch_k=2) -&gt; FlashRank(top_n=2)] — 1차 후보 누락 (구출 불가!)")
@@ -209,7 +264,7 @@ for i, d in enumerate(rr_from_2, 1):
 assert hit_at_k(rr_from_2, q01, 2) == 0.0</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 9 stdout)</span></div>
-        <pre class="nb-output-pre"><code>
+<pre class="nb-output-pre"><code>
 [Case A: Vector(fetch_k=2) -&gt; FlashRank(top_n=2)] — 1차 후보 누락 (구출 불가!)
   #1 | score=0.9989 | freshmarket_p100_guide_v2_v2.0_p2_c012 
   #2 | score=0.9988 | freshmarket_p100_guide_v1_v1.0_p2_c004 
@@ -218,7 +273,7 @@ assert hit_at_k(rr_from_2, q01, 2) == 0.0</code></pre>
       <div class="output-note">두 점수가 모두 0.998 이상이어도 정답 ID는 보이지 않습니다. 최초 후보에 없던 청크는 재정렬로 추가되지 않습니다.</div>
       <p>후보를 넓히고 재정렬 전후 순위를 대조합니다.</p>
       <div class="code-block-header"><span>Python · 후보를 넓히고 재정렬 전후 순위를 대조 (셀 10)</span></div>
-      <pre><code># Case B: 같은 하이브리드 후보의 재정렬 전후를 비교합니다.
+<pre><code># Case B: 같은 하이브리드 후보의 재정렬 전후를 비교합니다.
 vec_10 = vectorstore.similarity_search(q01["question"], k=10)
 hyb_10 = [d for d, _ in reciprocal_rank_fusion([bm25.search(q01["question"], k=10), vec_10], rrf_k=60)][:10]
 rr_from_hyb = flashrank_rerank(q01["question"], hyb_10, top_n=3)
@@ -231,7 +286,7 @@ for i, d in enumerate(rr_from_hyb, 1):
     print(f"  #{i} | score={d.metadata['relevance_score']:.4f} | {d.metadata['chunk_id']} {mark}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 10 stdout)</span></div>
-        <pre class="nb-output-pre"><code>
+<pre class="nb-output-pre"><code>
 [Case B: Q01 첫 정답 순위]
   벡터 단독: 4등
   하이브리드 재정렬 전: 1등
@@ -244,6 +299,138 @@ for i, d in enumerate(rr_from_hyb, 1):
       <div class="output-note">Q01 첫 정답은 벡터 4위, 하이브리드 1위, 같은 후보의 FlashRank 단독 재정렬 후 2위입니다. 마지막 표에서 별표가 붙은 c010을 확인하세요.</div>
 
       <h2>2. Q01의 첫 정답 순위와 네 가지 검색 파이프라인 비교</h2>
+      <!-- u03-visual:sim-rerank:begin -->
+      <div class="wf-sim" data-interval="3800">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 단계별 순위·점수 애니메이션</span>
+            <strong class="wf-sim-title">Q01 첫 정답의 순위 — 재정렬 전과 후를 따라가 봅니다</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+        <div class="wf-scenarios-bar">
+          <button type="button" class="wf-scenario-tab active" data-target="0">경로 A · 넓게 찾고 → 재채점 → 재융합</button>
+          <button type="button" class="wf-scenario-tab" data-target="1">경로 B · fetch_k=2 → 후보 누락은 구출 불가</button>
+        </div>
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="vec">🧭 Vector 단독<small>Bi-Encoder</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="hyb">🔀 Hybrid (RRF)<small>BM25 + Vector</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="rr">🎯 FlashRank<small>Cross-Encoder</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="ens">🧮 2단 재융합<small>weights 1.5 : 1.0</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="out">✅ Top-3<small>정답 1위</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="vec" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 1 · 벡터 단독으로는 Top-3 밖</span><strong>Bi-Encoder는 질문과 문단을 따로 임베딩해 빠르게 훑습니다.</strong> 후보 12개를 가져오는 데 3.25ms면 충분하지만, Q01의 첫 정답은 4등이에요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>Vector 순위</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">question</span><code class="wf-v">"2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">첫 정답 순위</span><code class="wf-v">4등   → Top-3 기준 Hit@3 = 0</code></div>
+                  <div class="wf-kv"><span class="wf-k">속도 실측</span><code class="wf-v">1차 벡터 검색(k=12) 3.25 ms</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="hyb" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 2 · 하이브리드 후보에서는 1등</span><strong>BM25와 Vector 순위를 RRF로 합치면 정답 c009가 맨 위로 올라옵니다.</strong> 이 후보 목록이 재정렬의 입력이 돼요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>Hybrid 후보 Top-3</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">#1</span><code class="wf-v">…p100_guide_v2_v2.0_p1_c009 ⭐ 정답</code></div>
+                  <div class="wf-kv"><span class="wf-k">#2</span><code class="wf-v">…p100_guide_v1_v1.0_p1_c002</code></div>
+                  <div class="wf-kv"><span class="wf-k">#3</span><code class="wf-v">…p100_guide_v1_v1.0_p2_c004</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="rr" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · Cross-Encoder가 같은 후보를 다시 채점</span><strong>질문과 문단을 한 입력으로 함께 읽어 <code>relevance_score</code>를 매깁니다.</strong> 정밀한 만큼 느리고(12개 재정렬에 651ms), 이번에는 정답이 2등으로 한 계단 내려갔어요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>FlashRank 재정렬 후 (하이브리드 후보 10 → 3)</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv"><span class="wf-k">#1</span><code class="wf-v">c011   score = 0.9991</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">#2</span><code class="wf-v">c010 ⭐ 정답   score = 0.9990</code></div>
+                  <div class="wf-kv"><span class="wf-k">#3</span><code class="wf-v">c018   score = 0.9989</code></div>
+                  <div class="wf-kv"><span class="wf-k">속도 실측</span><code class="wf-v">12 → 3 재정렬 651.00 ms  (ms-marco-MultiBERT-L-12)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="ens" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 두 순위를 다시 합쳐요</span><strong>재정렬 결과로 덮어쓰지 않고, 하이브리드 순위와 재정렬 순위를 RRF로 재융합합니다.</strong> 어느 한쪽의 실수가 최종 순위를 뒤집지 못하게 하는 장치예요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>2단 재융합</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">rrf_fuse</span><code class="wf-v">([hyb_cands, hyb_rr_only], rrf_k=10, weights=[1.5, 1.0])</code></div>
+                  <div class="wf-kv"><span class="wf-k">입력 ①</span><code class="wf-v">Hybrid 순위 (정답 1등)</code></div>
+                  <div class="wf-kv"><span class="wf-k">입력 ②</span><code class="wf-v">FlashRank 순위 (정답 2등)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="out" data-status="done">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 5 · 정답이 1위를 지켜요</span><strong>벡터 단독에서 Top-3 밖이던 정답이 최종 1위입니다.</strong> 재정렬은 순위를 다듬는 도구이고, 후보를 넓히는 일은 1차 검색의 몫이에요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>Q01 최종 (Top-3 내 순위)</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-err"><span class="wf-k">Vec@3</span><code class="wf-v">None</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">Hybrid(RRF)@3</span><code class="wf-v">1</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">Hyb+RR 앙상블@3</span><code class="wf-v">1   ← Q01 Top-3 밖 -&gt; 1위 구출!</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="wf-scenario" data-scenario="1">
+          <div class="wf-track">
+            <div class="wf-node" data-node="vec">🧭 Vector 검색<small>fetch_k = 2</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="rr">🎯 FlashRank<small>top_n = 2</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="out">⛔ 결과<small>정답 없음</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="vec" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 1 · 후보를 2개만 가져오면</span><strong>Q01의 첫 정답은 벡터 순위 4등입니다.</strong> <code>fetch_k=2</code>로는 1차 그물에 아예 걸리지 않아요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>1차 후보 (fetch_k = 2)</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">question</span><code class="wf-v">"2026년 10월에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?"</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">후보</span><code class="wf-v">c012, c004   ← 정답 없음</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="rr" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 2 · 리랭커는 받은 후보만 채점해요</span><strong>두 후보 모두 0.998 이상의 높은 점수를 받습니다.</strong> 점수가 높다고 정답이라는 뜻은 아니에요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>FlashRank 재정렬 후</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">#1</span><code class="wf-v">score = 0.9989 | …p100_guide_v2_v2.0_p2_c012</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">#2</span><code class="wf-v">score = 0.9988 | …p100_guide_v1_v1.0_p2_c004</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="out" data-status="block">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · 없는 근거는 만들어지지 않습니다</span><strong>최초 후보에 없던 청크는 재정렬로 추가되지 않아요.</strong> <code>fetch_k</code>는 최종 <code>top_n</code>의 3배 이상으로 넉넉히 잡으세요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 순위 스냅샷</span><span>판정</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-err"><span class="wf-k">Hit@2</span><code class="wf-v">0.0   ← 정답 ID가 보이지 않음</code></div>
+                  <div class="wf-kv"><span class="wf-k">권장</span><code class="wf-v">fetch_k ≥ top_n × 3  (예: 10 → 3)</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- u03-visual:sim-rerank:end -->
+
       <p>
         Q01의 첫 정답은 벡터 단독에서 4위, 하이브리드 후보에서 1위, 그 후보를 FlashRank로 재정렬하면 2위입니다. 하이브리드 단계에서 이미 Top-3에 들었고, FlashRank만 추가한 뒤에는 한 계단 내려갔습니다. 아래 셀 13의 앙상블은 하이브리드 순위와 재정렬 순위를 다시 합쳐 1위를 유지합니다.
       </p>
@@ -254,7 +441,7 @@ for i, d in enumerate(rr_from_hyb, 1):
       </div>
       <p>선택한 등급과 판본으로 하이브리드 후보를 수집합니다.</p>
       <div class="code-block-header"><span>Python · 선택한 등급과 판본으로 하이브리드 후보를 수집하기 (셀 11)</span></div>
-      <pre><code>def rrf_fuse(lists: list[list[Document]], rrf_k: int = 60, weights: list[float] | None = None) -&gt; list[Document]:
+<pre><code>def rrf_fuse(lists: list[list[Document]], rrf_k: int = 60, weights: list[float] | None = None) -&gt; list[Document]:
     return [doc for doc, _ in reciprocal_rank_fusion(lists, weights=weights, rrf_k=rrf_k)]
 
 # 1) 선택적 등급·판본 필터와 BM25 + Vector(RRF)를 결합한 1차 후보 수집기입니다.
@@ -276,13 +463,13 @@ def hybrid_rrf_candidates(query: str, fetch_k: int = 10, target_model: str | Non
 print("Q01 하이브리드 후보 Top-3:", [d.metadata["chunk_id"] for d in hybrid_rrf_candidates(eval_items[0]["question"])[:3]])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 11 stdout)</span></div>
-        <pre class="nb-output-pre"><code>Q01 하이브리드 후보 Top-3: ['freshmarket_p100_guide_v2_v2.0_p1_c009', 'freshmarket_p100_guide_v1_v1.0_p1_c002', 'freshmarket_p100_guide_v1_v1.0_p2_c004']
+<pre class="nb-output-pre"><code>Q01 하이브리드 후보 Top-3: ['freshmarket_p100_guide_v2_v2.0_p1_c009', 'freshmarket_p100_guide_v1_v1.0_p1_c002', 'freshmarket_p100_guide_v1_v1.0_p2_c004']
 </code></pre>
       </div>
       <div class="output-note">Q01의 첫 후보 c009가 기대한 정답 중 하나입니다. 이 순위 목록이 다음 앙상블의 입력입니다.</div>
       <p>네 검색 방식으로 문항별 후보를 만드는 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 네 검색 방식으로 문항별 후보를 만드는 함수를 정의 (셀 12)</span></div>
-      <pre><code># 2) Vec@3 -&gt; Hybrid(RRF)@3 -&gt; Hybrid+FlashRank 앙상블@3 -&gt; Filter+Hybrid+FlashRank 앙상블@3 4종 정량 대조!
+<pre><code># 2) Vec@3 -&gt; Hybrid(RRF)@3 -&gt; Hybrid+FlashRank 앙상블@3 -&gt; Filter+Hybrid+FlashRank 앙상블@3 4종 정량 대조!
 def top_three_pipelines(item):
     q = item["question"]
     v10 = vectorstore.similarity_search(q, k=10)
@@ -296,7 +483,7 @@ def top_three_pipelines(item):
       <p>다음 셀에서 각 방식의 상위 세 후보를 같은 문항에 대해 채점합니다.</p>
       <p>여섯 문항의 첫 정답 순위를 나란히 채점합니다.</p>
       <div class="code-block-header"><span>Python · 여섯 문항의 첫 정답 순위를 나란히 채점하기 (셀 13)</span></div>
-      <pre><code>pipelines = {name: [] for name in (
+<pre><code>pipelines = {name: [] for name in (
     "Vec@3", "Hybrid(RRF)@3", "Hybrid+FlashRank@3", "Filter+Hybrid+FlashRank@3",
 )}
 
@@ -319,7 +506,7 @@ for item in eval_items:
 print("-" * 98)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 13 stdout)</span></div>
-        <pre class="nb-output-pre"><code>문항 | Vec@3 순위 | Hybrid(RRF)@3 | Hyb+RR 앙상블@3 | 필터+Hyb+RR@3 | 진단 포인트
+<pre class="nb-output-pre"><code>문항 | Vec@3 순위 | Hybrid(RRF)@3 | Hyb+RR 앙상블@3 | 필터+Hyb+RR@3 | 진단 포인트
 --------------------------------------------------------------------------------------------------
 Q01  |    None    |       1       |        1        |       1       | Q01 Top-3 밖 -&gt; 1위 구출!
 Q02  |     1      |       1       |        1        |       1       | 등급·판본 필터 결합 시 1위 고정
@@ -333,13 +520,13 @@ Q06  |     1      |       1       |        2        |       2       |
       <div class="output-note">Q01은 벡터 단독에서 None, 하이브리드에서 1위입니다. 하이브리드와 재정렬을 다시 합친 앙상블도 1위를 유지합니다.</div>
       <p>네 방식의 Hit와 Recall 및 MRR을 평균냅니다.</p>
       <div class="code-block-header"><span>Python · 네 방식의 Hit와 Recall 및 MRR을 평균내기 (셀 14)</span></div>
-      <pre><code># 3) 파이프라인별 평균 지표를 계산합니다.
+<pre><code># 3) 파이프라인별 평균 지표를 계산합니다.
 for name, rows in pipelines.items():
     n = len(rows)
     print(f"[{name:26s}] Hit@3 = {sum(x[0] for x in rows)/n:.3f} | Chunk-Recall@3 = {sum(x[1] for x in rows)/n:.3f} | MRR@3 = {sum(x[2] for x in rows)/n:.3f}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 14 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[Vec@3                     ] Hit@3 = 0.833 | Chunk-Recall@3 = 0.750 | MRR@3 = 0.750
+<pre class="nb-output-pre"><code>[Vec@3                     ] Hit@3 = 0.833 | Chunk-Recall@3 = 0.750 | MRR@3 = 0.750
 [Hybrid(RRF)@3             ] Hit@3 = 1.000 | Chunk-Recall@3 = 0.750 | MRR@3 = 0.833
 [Hybrid+FlashRank@3        ] Hit@3 = 1.000 | Chunk-Recall@3 = 0.667 | MRR@3 = 0.722
 [Filter+Hybrid+FlashRank@3 ] Hit@3 = 1.000 | Chunk-Recall@3 = 0.917 | MRR@3 = 0.833
@@ -348,7 +535,7 @@ for name, rows in pipelines.items():
       <div class="output-note">하이브리드와 재정렬을 결합해도 Chunk-Recall은 0.667입니다. 등급·판본을 아는 조건에서 필터까지 적용한 행은 0.917입니다.</div>
       <p>재융합 상수와 가중치에 따른 Hit를 비교합니다.</p>
       <div class="code-block-header"><span>Python · 재융합 상수와 가중치에 따른 Hit를 비교 (셀 15)</span></div>
-      <pre><code># 4) ablation 표: 2단 재융합의 rrf_k와 가중치 조합을 바꾸며 Hit@3를 비교합니다 (FlashRank 결과는 한 번만 계산해 재사용).
+<pre><code># 4) ablation 표: 2단 재융합의 rrf_k와 가중치 조합을 바꾸며 Hit@3를 비교합니다 (FlashRank 결과는 한 번만 계산해 재사용).
 stage1 = {it["id"]: hybrid_rrf_candidates(it["question"], fetch_k=10) for it in eval_items}
 stage2 = {it["id"]: flashrank_rerank(it["question"], stage1[it["id"]], top_n=10) for it in eval_items}
 
@@ -362,7 +549,7 @@ for rrf_k_val in [10, 30, 60]:
         print(f"{rrf_k_val:5d} | {f'{w[0]}:{w[1]}':^22s} | {sum(hits) / len(hits):.3f}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 15 stdout)</span></div>
-        <pre class="nb-output-pre"><code>rrf_k | 가중치(Hybrid:FlashRank)  | Hit@3
+<pre class="nb-output-pre"><code>rrf_k | 가중치(Hybrid:FlashRank)  | Hit@3
    10 |        1.0:1.0         | 0.833
    10 |        1.5:1.0         | 1.000
    10 |        2.0:1.0         | 1.000
@@ -382,7 +569,7 @@ for rrf_k_val in [10, 30, 60]:
       </p>
       <p>질문별로 세 순위 전략을 대조하는 함수를 만듭니다.</p>
       <div class="code-block-header"><span>Python · 질문별로 세 순위 전략을 대조하는 함수를 만들기 (셀 16)</span></div>
-      <pre><code># 1) 소형 리랭커 단독 덮어쓰기와 1단 Hybrid + 2단 FlashRank 순위 재융합(Ensemble)을 직접 비교합니다!
+<pre><code># 1) 소형 리랭커 단독 덮어쓰기와 1단 Hybrid + 2단 FlashRank 순위 재융합(Ensemble)을 직접 비교합니다!
 q06 = next(x for x in eval_items if x["id"] == "Q06")
 code_and_semantic_probes = [
     ("고유 번호 질문", "1588-0100 고객행복센터 평일 상담 시간", "freshmarket_p100_guide_v1_v1.0_p3_c006"),
@@ -407,10 +594,10 @@ def compare_ensemble(label, q, ans_cid):
       <p>다음 셀에서 전화번호 질문과 B200 사양 질문을 하나씩 넣어 재정렬 전후의 순위를 확인합니다.</p>
       <p>전화번호 질문의 세 가지 순위를 비교합니다.</p>
       <div class="code-block-header"><span>Python · 전화번호 질문의 세 가지 순위를 비교 (셀 17)</span></div>
-      <pre><code>compare_ensemble(*code_and_semantic_probes[0])</code></pre>
+<pre><code>compare_ensemble(*code_and_semantic_probes[0])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 17 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[고유 번호 질문] 1588-0100 고객행복센터 평일 상담 시간
+<pre class="nb-output-pre"><code>[고유 번호 질문] 1588-0100 고객행복센터 평일 상담 시간
   1) Vector 단독 Top-3 내 순위                 : 1
   2) Hybrid(RRF) -&gt; FlashRank 단독 덮어쓰기@3  : None
   3) Hybrid(RRF) + FlashRank 2단 재융합 Top-3  : 3등 ✅
@@ -420,10 +607,10 @@ def compare_ensemble(label, q, ans_cid):
       <div class="output-note">벡터 단독에서 1위였던 정답은 FlashRank 단독으로는 상위 세 건에서 빠졌지만 재융합에서는 3위에 남았습니다.</div>
       <p>B200 사양 질문에서 같은 재융합을 시험합니다.</p>
       <div class="code-block-header"><span>Python · B200 사양 질문에서 같은 재융합을 시험하기 (셀 18)</span></div>
-      <pre><code>compare_ensemble(*code_and_semantic_probes[1])</code></pre>
+<pre><code>compare_ensemble(*code_and_semantic_probes[1])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 18 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[B200 사양 질문] 일반택배 베이직(B200)의 무료 배송 최소 주문 금액과 소모성 주방용품 품질보증 기간은 각각 얼마인가요?
+<pre class="nb-output-pre"><code>[B200 사양 질문] 일반택배 베이직(B200)의 무료 배송 최소 주문 금액과 소모성 주방용품 품질보증 기간은 각각 얼마인가요?
   1) Vector 단독 Top-3 내 순위                 : 1
   2) Hybrid(RRF) -&gt; FlashRank 단독 덮어쓰기@3  : None
   3) Hybrid(RRF) + FlashRank 2단 재융합 Top-3  : 2등 ✅
@@ -442,7 +629,7 @@ def compare_ensemble(label, q, ans_cid):
 
       <p>초기 후보 수와 필터 조건을 설정합니다.</p>
       <div class="code-block-header"><span>Python · 초기 후보 수와 필터 조건을 설정하기 (셀 19)</span></div>
-      <pre><code># 🎛️ FETCH_K, TOP_N, USE_HYBRID_STAGE1, USE_METADATA_FILTER 스위치를 켜고 끄며 기여도를 비교해 보세요!
+<pre><code># 🎛️ FETCH_K, TOP_N, USE_HYBRID_STAGE1, USE_METADATA_FILTER 스위치를 켜고 끄며 기여도를 비교해 보세요!
 FETCH_K = 10
 TOP_N = 3
 USE_HYBRID_STAGE1 = True     # True: BM25+Vector(RRF) 1차 후보 / False: Vector 단독 1차 후보
@@ -450,7 +637,7 @@ USE_METADATA_FILTER = True   # True: 등급·판본 메타데이터 필터 선�
       <p>다음 셀에서 처음 가져올 문서 수와 최종 반환 수를 구분해 비교합니다.</p>
       <p>선택한 후보 조건과 재융합 방식으로 다시 평가합니다.</p>
       <div class="code-block-header"><span>Python · 선택한 후보 조건과 재융합 방식으로 다시 평가하기 (셀 20)</span></div>
-      <pre><code>lab_hits, lab_recs, lab_rrs = [], [], []
+<pre><code>lab_hits, lab_recs, lab_rrs = [], [], []
 for item in eval_items:
     if USE_HYBRID_STAGE1:
         cands = hybrid_rrf_candidates(
@@ -473,7 +660,7 @@ print(f"설정: FETCH_K={FETCH_K}, TOP_N={TOP_N}, Hybrid1차={USE_HYBRID_STAGE1}
 print(f"-&gt; Hit@{TOP_N} = {sum(lab_hits)/n:.3f} | Chunk-Recall@{TOP_N} = {sum(lab_recs)/n:.3f} | MRR@{TOP_N} = {sum(lab_rrs)/n:.3f}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14_reranking_with_flashrank.ipynb · 셀 20 stdout)</span></div>
-        <pre class="nb-output-pre"><code>설정: FETCH_K=10, TOP_N=3, Hybrid1차=True, 메타필터=True
+<pre class="nb-output-pre"><code>설정: FETCH_K=10, TOP_N=3, Hybrid1차=True, 메타필터=True
 -&gt; Hit@3 = 1.000 | Chunk-Recall@3 = 0.917 | MRR@3 = 0.833
 </code></pre>
       </div>
@@ -489,6 +676,6 @@ print(f"-&gt; Hit@{TOP_N} = {sum(lab_hits)/n:.3f} | Chunk-Recall@{TOP_N} = {sum(
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v17"></script>
+  <script src="../../assets/js/app.js?v=v18"></script>
 </body>
 </html>

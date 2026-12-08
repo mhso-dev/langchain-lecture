@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>15. 3종 캐시 구분과 첫 LangSmith 실행 기록 열기 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v17" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
 </head>
 <body data-page="/pre-mid/unit-03/15-three-caches-and-first-trace.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -25,7 +25,236 @@
         RAG 챗봇을 서비스로 올릴 때 매 질문마다 PDF를 다시 읽거나 다른 사용자의 대화 기록이 섞이면 큰 장애가 납니다. <mark class="hl-yellow">모델 입력 캐시 · 앱 공용 캐시 · 사용자별 세션 상태</mark> 3가지를 명확히 구분하고, <strong><code>langsmith</code> 공식 클라이언트로 첫 프레시마켓 Trace 트리(Root + Child Retriever)</strong>와 <code>unit03_baseline_manifest.json</code> 기준선 명세표를 검증합니다.
       </p>
 
+      <!-- u03-visual:card-caches:begin -->
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u03-three-caches-waterfall.svg" alt="질문이 session_state, cache_resource, cache_data, 모델 프롬프트 캐시를 차례로 지나며 HIT와 MISS가 갈리고 실행이 LangSmith Trace 트리로 남는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">움직이는 그림 — 질문 하나가 사용자별 상태(③) → 앱 공용 캐시(②-b, ②-a) → 모델 프롬프트 캐시(①)를 차례로 지납니다. 함께 그려진 트리는 같은 실행이 LangSmith Trace로 남는 모습이에요.</figcaption>
+      </figure>
+      <!-- u03-visual:card-caches:end -->
+
       <h2>1. 3종 캐시 + 사용자별 세션 상태 완전 비교표</h2>
+      <!-- u03-visual:sim-caches-trace:begin -->
+      <div class="wf-sim" data-interval="3800">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 단계별 캐시·Trace 애니메이션</span>
+            <strong class="wf-sim-title">질문 하나가 지나가는 캐시 계층과 실행 기록</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+        <div class="wf-scenarios-bar">
+          <button type="button" class="wf-scenario-tab active" data-target="0">경로 A · 첫 실행 (모두 MISS)</button>
+          <button type="button" class="wf-scenario-tab" data-target="1">경로 B · 재실행 (HIT) 과 키 변경</button>
+          <button type="button" class="wf-scenario-tab" data-target="2">경로 C · LangSmith Trace 9 Runs</button>
+        </div>
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="sess">③ session_state<small>이 탭만</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="res">②-b cache_resource<small>모든 사용자 공유</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="data">②-a cache_data<small>모든 사용자 공유</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="llm">① 프롬프트 캐시<small>OpenAI 서버</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="out">💬 답변<small>화면 표시</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="sess" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 1 · 대화 기록은 이 탭의 상자에</span><strong>질문은 먼저 <code>st.session_state</code>에 쌓입니다.</strong> 접속자 한 명의 브라우저 탭에만 격리된 저장소예요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>③ 사용자별 상태</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">session_state.messages</span><code class="wf-v">[{role: 'user', content: '…'}]</code></div>
+                  <div class="wf-kv"><span class="wf-k">공유 범위</span><code class="wf-v">현재 브라우저 탭 접속자 1명</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="res" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 2 · 무거운 객체를 처음 만들어요</span><strong>임베딩 모델과 벡터 저장소처럼 만드는 데 오래 걸리는 객체는 <code>@st.cache_resource</code>에 둡니다.</strong> 처음에는 MISS라서 생성 시간이 들어요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>②-b 리소스 캐시</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">판정</span><code class="wf-v">MISS → 객체 생성</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">저장 대상</span><code class="wf-v">OpenAIEmbeddings · FAISS/Chroma 벡터 저장소 · flashrank.Ranker</code></div>
+                  <div class="wf-kv"><span class="wf-k">반환</span><code class="wf-v">단일 인스턴스 (모두가 같은 객체)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="data" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · PDF 추출과 청킹도 처음 계산</span><strong>청크 리스트처럼 직렬화되는 데이터는 <code>@st.cache_data</code>에 둡니다.</strong> 캐시 키는 선택 PDF와 청킹 설정으로 조립해요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>②-a 데이터 캐시</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">판정</span><code class="wf-v">MISS → PDF 추출 · 분할 실행</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">캐시 키 A (기본)</span><code class="wf-v">freshmarket_p100_guide_v2.pdf::sz=420::ov=90</code></div>
+                  <div class="wf-kv"><span class="wf-k">반환</span><code class="wf-v">복사본</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="llm" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 모델 서버의 프롬프트 캐시도 미적중</span><strong>긴 고정 접두사(1,024토큰 이상)를 처음 보내는 호출이라 적중이 없습니다.</strong></div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>① 모델 프롬프트 캐시</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">[호출 1]</span><code class="wf-v">1.23s | input=2993 | cached=0 (적중률 0.0%) | output=59</code></div>
+                  <div class="wf-kv"><span class="wf-k">추정 비용</span><code class="wf-v">미적용 $0.000484 -&gt; 적용 $0.000484</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="out" data-status="done">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 5 · 답변과 실행 정보 기록</span><strong>답변을 보여 주고, 직전 턴 토큰 수와 Run ID를 다시 <code>session_state</code>에 남깁니다.</strong></div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>첫 실행 완료</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">session_state.messages</span><code class="wf-v">[user, assistant]</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">session_state</span><code class="wf-v">직전 턴 토큰 수 · Run ID</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="wf-scenario" data-scenario="1">
+          <div class="wf-track">
+            <div class="wf-node" data-node="sess">③ session_state<small>이 탭만</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="res">②-b cache_resource<small>모든 사용자 공유</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="data">②-a cache_data<small>모든 사용자 공유</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="llm">① 프롬프트 캐시<small>OpenAI 서버</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="out">💬 답변<small>화면 표시</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="sess" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 1 · 위젯을 건드리면 스크립트 전체가 다시 실행</span><strong>Streamlit은 매번 처음부터 다시 실행됩니다.</strong> 대화 기록은 <code>session_state</code>에 남아 있어 사라지지 않아요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>③ 사용자별 상태</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">session_state.messages</span><code class="wf-v">[user, assistant, user]   ← 이어서 쌓임</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="res" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 2 · 무거운 객체는 그대로 재사용</span><strong>같은 인자로 다시 부르면 만들어 둔 객체를 돌려줍니다.</strong> 모든 접속자가 함께 쓰므로 대화 이력을 여기에 넣으면 사용자끼리 섞여요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>②-b 리소스 캐시</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">판정</span><code class="wf-v">HIT → 재사용 (재생성 없음)</code></div>
+                  <div class="wf-kv is-err"><span class="wf-k">주의</span><code class="wf-v">대화 이력을 cache_resource에 넣지 마세요</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="data" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · 같은 키면 HIT, 설정이 바뀌면 새 키</span><strong>청킹 설정이나 선택 PDF가 바뀌면 캐시 키가 달라져 새로 계산합니다.</strong> 키에 설정을 빠뜨리면 옛 결과가 계속 나와요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>②-a 데이터 캐시</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">캐시 키 A (기본)</span><code class="wf-v">freshmarket_p100_guide_v2.pdf::sz=420::ov=90   → HIT</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">캐시 키 B (청크 변경)</span><code class="wf-v">freshmarket_p100_guide_v2.pdf::sz=300::ov=50   → MISS</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">캐시 키 C (PDF 추가)</span><code class="wf-v">freshmarket_p100_guide_v1.pdf+freshmarket_p100_guide_v2.pdf::sz=420::ov=90   → MISS</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="llm" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 같은 접두사라 프롬프트 캐시 적중</span><strong>입력 2,996토큰 중 2,944토큰이 캐시에서 읽혔습니다.</strong> 적중은 서버 상황에 따라 자동으로 적용되는 최선형이에요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>① 모델 프롬프트 캐시</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">[호출 2]</span><code class="wf-v">1.57s | input=2996 | cached=2944 (적중률 98.3%) | output=89</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">추정 비용</span><code class="wf-v">미적용 $0.000503 -&gt; 적용 $0.000282</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="out" data-status="done">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 5 · 적중률과 절감률은 다른 숫자</span><strong>적중률은 98.3%지만 총 비용 절감은 약 43.9%입니다.</strong> 캐시 입력만 할인되고 출력 토큰은 그대로 청구되기 때문이에요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 캐시 계층 스냅샷</span><span>재실행 완료</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">캐시 적중률</span><code class="wf-v">98.3%  (입력 토큰 기준)</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">실제 총 비용 절감</span><code class="wf-v">약 43.9%  (출력 비용 포함)</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="wf-scenario" data-scenario="2">
+          <div class="wf-track">
+            <div class="wf-node" data-node="root">🌳 Root Run<small>체인 전체</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="ret">🔎 Retriever<small>근거 검색</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="prompt">📝 Prompt<small>문맥 주입</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="llm">🤖 ChatOpenAI<small>1443 tok</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="check">✅ check_trace<small>3가지 조건</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="root" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 1 · 체인 1번 실행 = 영수증 1장</span><strong>실행할 때 고유 Run ID를 지정해 두면 나중에 그 실행을 정확히 찾을 수 있어요.</strong></div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🧾 Trace 타임라인</span><span>Root Run</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">Run ID</span><code class="wf-v">02c51957-98c5-41d8-bccc-9e6cc5003c2c</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">Root</span><code class="wf-v">unit03_15_first_rag_trace (chain) · success</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="ret" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 2 · 검색 단계가 자식 Run으로 기록</span><strong>병렬 구간 아래에 검색기와 출처 포매터가 차례로 매달립니다.</strong> 오답이 나오면 여기서 엉뚱한 문단을 가져왔는지부터 봐요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🧾 Trace 타임라인</span><span>Child Runs</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv"><span class="wf-k">└─</span><code class="wf-v">RunnableParallel&lt;context,question&gt; (chain) · success</code></div>
+                  <div class="wf-kv"><span class="wf-k">   └─</span><code class="wf-v">RunnableSequence (chain) · success</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">      └─</span><code class="wf-v">VectorStoreRetriever (retriever) · success</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">      └─</span><code class="wf-v">format_docs_with_citations (chain) · success</code></div>
+                  <div class="wf-kv"><span class="wf-k">   └─</span><code class="wf-v">RunnablePassthrough (chain) · success</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="prompt" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · 프롬프트에 무엇이 들어갔는지</span><strong>문맥과 질문이 채워진 메시지가 그대로 남습니다.</strong> 근거는 맞는데 답이 틀렸다면 이 입력을 확인하세요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🧾 Trace 타임라인</span><span>Child Runs</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">└─</span><code class="wf-v">ChatPromptTemplate (prompt) · success</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="llm" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 모델 호출과 토큰 수</span><strong>LLM Run에는 토큰 사용량이, 마지막 파서 Run에는 최종 문자열이 기록됩니다.</strong></div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🧾 Trace 타임라인</span><span>Child Runs</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">└─</span><code class="wf-v">ChatOpenAI (llm) · success | 1443 tok</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">└─</span><code class="wf-v">StrOutputParser (parser) · success</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="check" data-status="done">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 5 · 올라갔다고 끝이 아니에요</span><strong>세 조건을 모두 만족해야 검증 완료로 봅니다.</strong> 문제 목록이 비어 있으면 통과예요.</div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🧾 Trace 타임라인</span><span>Run 수: 9</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">조건 ①</span><code class="wf-v">Root Run의 status == "success"</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">조건 ②</span><code class="wf-v">Root Run에 outputs(최종 답변)가 있음</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">조건 ③</span><code class="wf-v">retriever Child Run이 문서를 1개 이상 돌려줌</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">check_trace(trace_runs)</span><code class="wf-v">[]   ✅ [통과] 클라우드 Run 9건 · 문제 목록 = []</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <!-- u03-visual:sim-caches-trace:end -->
+
       <div class="table-wrap">
         <table>
           <thead>
@@ -72,7 +301,7 @@
 <p>먼저 실습 도구를 불러옵니다. Trace 조회는 <code>await</code> 없이 쓰는 <strong>동기 함수 <code>fetch_trace_tree</code></strong>를 사용합니다.</p>
       <p>캐시와 추적 실습의 실행 환경을 불러옵니다.</p>
       <div class="code-block-header"><span>Python · 캐시와 추적 실습의 실행 환경을 불러오기 (셀 1)</span></div>
-      <pre><code># 1) 환경 로드 후 3종 캐시 비교 및 첫 LangSmith 실행 추적(Trace) 조회에 필요한 도구들을 임포트합니다.
+<pre><code># 1) 환경 로드 후 3종 캐시 비교 및 첫 LangSmith 실행 추적(Trace) 조회에 필요한 도구들을 임포트합니다.
 from langchain_lecture import load_course_env, get_data_dir
 ROOT = load_course_env()
 
@@ -93,7 +322,7 @@ from langchain_core.tracers.langchain import wait_for_all_tracers</code></pre>
       <p>다음 셀에서는 체인 구성·추적·기준선 확인에 쓰는 도구를 추가로 불러옵니다.</p>
       <p>추적 도구를 준비하고 키 설정 유무를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 추적 도구를 준비하고 키 설정 유무를 확인 (셀 2)</span></div>
-      <pre><code>from langchain_lecture.eval_utils import configure_langsmith_session
+<pre><code>from langchain_lecture.eval_utils import configure_langsmith_session
 from langchain_lecture.nb_helpers import fetch_trace_tree, print_trace_tree, soft_check
 from langchain_lecture.rag_baseline import (
     MANUAL_METADATA,
@@ -111,14 +340,14 @@ print("OPENAI_API_KEY 설정:", bool(os.getenv("OPENAI_API_KEY")))
 print("LANGSMITH_API_KEY 설정:", bool(os.getenv("LANGSMITH_API_KEY")))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 2 stdout)</span></div>
-        <pre class="nb-output-pre"><code>OPENAI_API_KEY 설정: True
+<pre class="nb-output-pre"><code>OPENAI_API_KEY 설정: True
 LANGSMITH_API_KEY 설정: True
 </code></pre>
       </div>
       <div class="output-note">저장된 두 True는 환경변수에 값이 있었다는 뜻입니다. 실제 키 내용은 출력하지 않으며 원격 조회 여부는 뒤에서 따로 확인합니다.</div>
       <p>두 질문에서 함께 사용할 고정 프롬프트를 만듭니다.</p>
       <div class="code-block-header"><span>Python · 두 질문에서 함께 사용할 고정 프롬프트를 만들기 (셀 3)</span></div>
-      <pre><code>llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0)
+<pre><code>llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0)
 all_pages = load_manual_pages()
 
 # 1) [캐시 ①: 제공사 서버 Prompt Caching] 1,024토큰 이상이 되도록 고정 지침과 프레시마켓 이용가이드 전체를 앞부분(Static Prefix)에 배치합니다!
@@ -135,7 +364,7 @@ static_system_prompt = (
       <p>다음 셀에서는 같은 접두사의 입력 중 몇 토큰이 캐시로 처리됐는지 비용으로 환산할 식을 준비합니다.</p>
       <p>캐시 적중 토큰을 반영하는 비용 계산식을 정의합니다.</p>
       <div class="code-block-header"><span>Python · 캐시 적중 토큰을 반영하는 비용 계산식을 정의 (셀 4)</span></div>
-      <pre><code># gpt-4o-mini 참고 단가 (USD / 1M tokens)
+<pre><code># gpt-4o-mini 참고 단가 (USD / 1M tokens)
 PRICE_INPUT_PER_1M = 0.15
 PRICE_CACHED_INPUT_PER_1M = 0.075  # 캐시 적중 입력 토큰은 단가 50% 할인!
 PRICE_OUTPUT_PER_1M = 0.60
@@ -153,13 +382,13 @@ def estimate_cost_usd(input_tokens: int, cached_tokens: int, output_tokens: int)
 print(f"고정 접두사 길이: {len(static_system_prompt):,}자 | 비용 계산 함수 준비 완료")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 4 stdout)</span></div>
-        <pre class="nb-output-pre"><code>고정 접두사 길이: 4,559자 | 비용 계산 함수 준비 완료
+<pre class="nb-output-pre"><code>고정 접두사 길이: 4,559자 | 비용 계산 함수 준비 완료
 </code></pre>
       </div>
       <div class="output-note">4,559는 접두사의 문자 수입니다. 과금에 쓰이는 입력·출력 토큰 수는 모델 호출 후에 읽습니다.</div>
       <p>질문 한 건의 캐시 적중과 비용을 측정하는 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 질문 한 건의 캐시 적중과 비용을 측정하는 함수를 정의 (셀 5)</span></div>
-      <pre><code># 2) 서로 다른 질문 2건을 연속 호출해 2번째 호출에서 cache_read 토큰 적중과 비용 할인을 실측합니다!
+<pre><code># 2) 서로 다른 질문 2건을 연속 호출해 2번째 호출에서 cache_read 토큰 적중과 비용 할인을 실측합니다!
 
 def measure_prompt_cache(idx, q):
     t0 = time.perf_counter()
@@ -178,10 +407,10 @@ def measure_prompt_cache(idx, q):
       <p>다음 두 셀에서는 같은 고정 접두사를 유지하면서 질문만 바꿔 호출합니다.</p>
       <p>반품 기한 질문으로 첫 호출 비용을 측정합니다.</p>
       <div class="code-block-header"><span>Python · 반품 기한 질문으로 첫 호출 비용을 측정 (셀 6)</span></div>
-      <pre><code>measure_prompt_cache(1, "프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 며칠인가요?")</code></pre>
+<pre><code>measure_prompt_cache(1, "프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 며칠인가요?")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 6 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[호출 1] 1.23s | input=2993 | cached=0 (적중률 0.0%) | output=59
+<pre class="nb-output-pre"><code>[호출 1] 1.23s | input=2993 | cached=0 (적중률 0.0%) | output=59
   추정 비용: 미적용 $0.000484 -&gt; 적용 $0.000484 (실제 총 비용 절감 약 0.0%)
   답변: 프레시패스 P100 개정약관 v2.0의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다. (출처: freshmarket_p100_guide_v2.pdf v2.0 1쪽)
 </code></pre>
@@ -189,10 +418,10 @@ def measure_prompt_cache(idx, q):
       <div class="output-note">이번 저장 실행은 cached=0인 미적중으로, 캐시 미적용·적용 비용이 모두 $0.000484입니다. 서버 캐시 유효 시간(TTL)이 남아 첫 호출부터 2,944토큰이 적중했다고 가정하면, 캐시 입력 50% 할인 시 같은 입출력 토큰 수의 비용은 약 $0.000264가 됩니다. 이는 이번 첫 호출의 실측값이 아닌 할인 가정치입니다.</div>
       <p>해동 질문으로 두 번째 호출의 적중 토큰을 확인합니다.</p>
       <div class="code-block-header"><span>Python · 해동 질문으로 두 번째 호출의 적중 토큰을 확인 (셀 7)</span></div>
-      <pre><code>measure_prompt_cache(2, "프레시패스 P100 개정약관 v2.0에서 8시간 상온 방치 해동 시 무상 반품이 되나요?")</code></pre>
+<pre><code>measure_prompt_cache(2, "프레시패스 P100 개정약관 v2.0에서 8시간 상온 방치 해동 시 무상 반품이 되나요?")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 7 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[호출 2] 1.57s | input=2996 | cached=2944 (적중률 98.3%) | output=89
+<pre class="nb-output-pre"><code>[호출 2] 1.57s | input=2996 | cached=2944 (적중률 98.3%) | output=89
   추정 비용: 미적용 $0.000503 -&gt; 적용 $0.000282 (실제 총 비용 절감 약 43.9%)
   답변: 프레시패스 P100 개정약관 v2.0에 따르면, 수령 알림 후 6시간 이상 상온에 방치하여 해동된 경우에는 무상 반품 대상에서 제외됩니다. 따라서 8시간 상온 방치 해동 시 무상&#32;
 </code></pre>
@@ -200,7 +429,7 @@ def measure_prompt_cache(idx, q):
       <div class="output-note">입력 중 2,944토큰이 적중해 적중률은 98.3%입니다. 출력 비용까지 포함한 총 절감률은 43.9%로 서로 다른 수치입니다.</div>
       <p>PDF와 청킹 설정을 바꿔 공용 캐시 키를 검사합니다.</p>
       <div class="code-block-header"><span>Python · PDF와 청킹 설정을 바꿔 공용 캐시 키를 검사 (셀 8)</span></div>
-      <pre><code># 1) [캐시 ②: 앱 공용 캐시 키 설계] 선택된 PDF 목록이나 청크 설정이 바뀌면 즉시 새 캐시가 만들어지도록 정규화 키를 조립합니다!
+<pre><code># 1) [캐시 ②: 앱 공용 캐시 키 설계] 선택된 PDF 목록이나 청크 설정이 바뀌면 즉시 새 캐시가 만들어지도록 정규화 키를 조립합니다!
 def build_cache_key(pdf_names: tuple[str, ...], chunk_size: int, chunk_overlap: int) -&gt; str:
     <span class="code-hl" data-tip="`sorted(pdf_names)`로 선택 순서를 정규화하고 `chunk_size`·`chunk_overlap`을 모두 키에 포함시켜 **이 예제에 포함한 파일명·청킹 설정의 변경을 구분**합니다. 파일 내용 해시·임베딩 모델 버전은 이 키에 없으므로 운영 시 추가해야 합니다. 또한 `@st.cache_data` 함수 인자에는 해시 가능한 불변 `tuple[str, ...]`을 넘기는 것이 안전합니다!">return f"{'+'.join(sorted(pdf_names))}::sz={chunk_size}::ov={chunk_overlap}"</span>
 
@@ -215,7 +444,7 @@ print("캐시 키 B (청크 변경):", key_smaller)
 print("캐시 키 C (PDF 추가):", key_multi)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 8 stdout)</span></div>
-        <pre class="nb-output-pre"><code>캐시 키 A (기본): freshmarket_p100_guide_v2.pdf::sz=420::ov=90
+<pre class="nb-output-pre"><code>캐시 키 A (기본): freshmarket_p100_guide_v2.pdf::sz=420::ov=90
 캐시 키 B (청크 변경): freshmarket_p100_guide_v2.pdf::sz=300::ov=50
 캐시 키 C (PDF 추가): freshmarket_p100_guide_v1.pdf+freshmarket_p100_guide_v2.pdf::sz=420::ov=90
 </code></pre>
@@ -223,7 +452,7 @@ print("캐시 키 C (PDF 추가):", key_multi)</code></pre>
       <div class="output-note">A와 B는 sz·ov가 다르고 A와 C는 PDF 목록이 다릅니다. 어느 설정이 키의 어느 부분을 바꾸는지 확인하세요.</div>
       <p>두 독립 딕셔너리의 대화 기록 분리 원리를 모사합니다.</p>
       <div class="code-block-header"><span>Python · 두 독립 딕셔너리의 대화 기록 분리 원리를 모사 (셀 9)</span></div>
-      <pre><code># 2) [캐시 ③: 사용자별 세션 상태 격리] 대화 기록은 공용 캐시(@st.cache_*)가 아니라 반드시 사용자별 session_state에 두어야 합니다!
+<pre><code># 2) [캐시 ③: 사용자별 세션 상태 격리] 대화 기록은 공용 캐시(@st.cache_*)가 아니라 반드시 사용자별 session_state에 두어야 합니다!
 session_user_a = {"messages": [{"role": "user", "content": "P100 반품 기한은?"}]}
 session_user_b = {"messages": [{"role": "user", "content": "B200 무료 배송 기준은?"}]}
 assert session_user_a["messages"] is not session_user_b["messages"]
@@ -235,7 +464,7 @@ assert session_user_a["messages"] != session_user_b["messages"]
 print("✅ 캐시 키 갱신 및 세션별 독립 딕셔너리 원리 모사 PASS!")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 9 stdout)</span></div>
-        <pre class="nb-output-pre"><code>✅ 캐시 키 갱신 및 세션별 독립 딕셔너리 원리 모사 PASS!
+<pre class="nb-output-pre"><code>✅ 캐시 키 갱신 및 세션별 독립 딕셔너리 원리 모사 PASS!
 </code></pre>
       </div>
       <div class="output-note">PASS는 앞의 키 변경 검사와 별개로 두 messages 목록의 객체와 내용이 각각 다르다는 단언문도 통과했음을 뜻합니다.</div>
@@ -259,7 +488,7 @@ print("✅ 캐시 키 갱신 및 세션별 독립 딕셔너리 원리 모사 PAS
       </ol>
       <p>빈 Trace를 검사해 누락 사유를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 빈 Trace를 검사해 누락 사유를 확인 (셀 10)</span></div>
-      <pre><code># 1) Trace 완료 판정: 문제가 없으면 빈 리스트, 문제가 있으면 이유 목록을 돌려줍니다.
+<pre><code># 1) Trace 완료 판정: 문제가 없으면 빈 리스트, 문제가 있으면 이유 목록을 돌려줍니다.
 <span class="code-hl" data-tip="문제가 없으면 **빈 리스트**, 있으면 이유 문자열 목록을 돌려주는 판정 함수입니다. `assert`로 멈추지 않고 이유를 모아 보여 주므로 무엇이 빠졌는지(Root 실패·출력 없음·검색기 결과 없음) 한눈에 알 수 있어요.">def check_trace(runs: list) -&gt; list[str]:</span>
     if not runs:
         return ["trace_not_found"]
@@ -279,7 +508,7 @@ print("빈 Trace 판정:", check_trace([]))
 assert check_trace([]) == ["trace_not_found"]</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 10 stdout)</span></div>
-        <pre class="nb-output-pre"><code>빈 Trace 판정: ['trace_not_found']
+<pre class="nb-output-pre"><code>빈 Trace 판정: ['trace_not_found']
 </code></pre>
       </div>
       <div class="output-note">빈 목록을 넣었을 때 trace_not_found가 반환됩니다. 나중에 정상 트리를 검사했을 때의 빈 문제 목록과 구별하세요.</div>
@@ -301,7 +530,7 @@ assert check_trace([]) == ["trace_not_found"]</code></pre>
       </div>
       <p>추적할 검색기의 색인과 판본 필터를 준비합니다.</p>
       <div class="code-block-header"><span>Python · 추적할 검색기의 색인과 판본 필터를 준비 (셀 11)</span></div>
-      <pre><code># ① 색인: 이용가이드 3종(all_pages)을 420/90 기준선으로 분할해 전용 Chroma 폴더에 저장합니다.
+<pre><code># ① 색인: 이용가이드 3종(all_pages)을 420/90 기준선으로 분할해 전용 Chroma 폴더에 저장합니다.
 INDEX_CHUNK_SIZE = 420
 INDEX_CHUNK_OVERLAP = 90
 chroma_dir = get_data_dir() / "chroma_u03_15"
@@ -322,13 +551,13 @@ retriever = vs.as_retriever(
 print(f"색인 완료: {len(chunks)}개 청크 → 검색기는 P100 v2.0만 4개 가져옵니다.")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 11 stdout)</span></div>
-        <pre class="nb-output-pre"><code>색인 완료: 13개 청크 → 검색기는 P100 v2.0만 4개 가져옵니다.
+<pre class="nb-output-pre"><code>색인 완료: 13개 청크 → 검색기는 P100 v2.0만 4개 가져옵니다.
 </code></pre>
       </div>
       <div class="output-note">13개 전체 청크 중 검색기는 P100 v2.0 조건에 맞는 후보를 최대 4개 가져오도록 설정됐습니다.</div>
       <p>추적할 RAG 체인의 실행 순서를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 추적할 RAG 체인의 실행 순서를 확인 (셀 12)</span></div>
-      <pre><code># ② 체인: 11강에서 만든 LCEL RAG 체인과 같은 모양입니다.
+<pre><code># ② 체인: 11강에서 만든 LCEL RAG 체인과 같은 모양입니다.
 rag_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
@@ -346,13 +575,13 @@ rag_chain = (
 print("체인 단계:", [type(s).__name__ for s in rag_chain.steps])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 12 stdout)</span></div>
-        <pre class="nb-output-pre"><code>체인 단계: ['RunnableParallel', 'ChatPromptTemplate', 'ChatOpenAI', 'StrOutputParser']
+<pre class="nb-output-pre"><code>체인 단계: ['RunnableParallel', 'ChatPromptTemplate', 'ChatOpenAI', 'StrOutputParser']
 </code></pre>
       </div>
       <div class="output-note">RunnableParallel 다음이 프롬프트, 모델, 문자열 파서 순입니다. 뒤에서 조회할 실행 트리와 대조할 순서입니다.</div>
       <p>고유 Run ID로 해동 질문과 답변을 기록합니다.</p>
       <div class="code-block-header"><span>Python · 고유 Run ID로 해동 질문과 답변을 기록하기 (셀 13)</span></div>
-      <pre><code># ③ 추적 실행: 고유 run_id를 직접 만들어 넘기면, 나중에 그 번호로 Trace를 찾을 수 있습니다.
+<pre><code># ③ 추적 실행: 고유 run_id를 직접 만들어 넘기면, 나중에 그 번호로 Trace를 찾을 수 있습니다.
 TRACE_PROJECT = os.getenv("LANGSMITH_PROJECT") or "llm-agent-lecture-local"
 <span class="code-hl" data-tip="`configure_langsmith_session()`은 환경변수 `LANGSMITH_API_KEY`로 공식 LangSmith 세션을 구성하며, 실시간 클라우드 수집이 활성화된 경우 클라우드로 전송하고 월간 한도(HTTP 429) 도달 시 현 프로세스 실행 스팬을 로컬에서 투명하게 수집해 조회가 끊기지 않게 지원합니다.">ls_client, project_id = configure_langsmith_session(TRACE_PROJECT)</span>
 
@@ -367,14 +596,14 @@ print("Run ID:", run_id)
 print("체인 답변:", answer)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 13 stdout)</span></div>
-        <pre class="nb-output-pre"><code>Run ID: 02c51957-98c5-41d8-bccc-9e6cc5003c2c
+<pre class="nb-output-pre"><code>Run ID: 02c51957-98c5-41d8-bccc-9e6cc5003c2c
 체인 답변: 아니요, 프레시패스 P100 회원이 수령 알림 후 냉동 식품을 6시간 이상 상온에 방치한 경우에는 무상 교환·환불 대상에서 제외됩니다. 따라서 8시간 상온 방치된 경우에도 무상 교환·환불이 되지 않습니다. `[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]`
 </code></pre>
       </div>
       <div class="output-note">답변이 6시간 이상 상온 방치 예외를 언급하는지 보세요. 첫 줄의 Run ID는 다음 셀에서 이 실행을 찾는 키입니다.</div>
       <p>같은 Run ID로 실행 트리를 조회합니다.</p>
       <div class="code-block-header"><span>Python · 같은 Run ID로 실행 트리를 조회 (셀 14)</span></div>
-      <pre><code># ④ 동일한 run_id로 조회합니다. 원격 조회는 SDK Run, 로컬 수집기는 로컬 기록을 반환합니다.
+<pre><code># ④ 동일한 run_id로 조회합니다. 원격 조회는 SDK Run, 로컬 수집기는 로컬 기록을 반환합니다.
 from langsmith.types import Run
 
 trace_runs = fetch_trace_tree(run_id, project_name=TRACE_PROJECT, retries=12, wait=1.5)
@@ -386,7 +615,7 @@ print(f"조회 출처: {trace_source} | 프로젝트: {TRACE_PROJECT} | Run 수:
 print_trace_tree(trace_runs)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 14 stdout)</span></div>
-        <pre class="nb-output-pre"><code>조회 출처: 클라우드 | 프로젝트: llm-agent-lecture-local | Run 수: 9
+<pre class="nb-output-pre"><code>조회 출처: 클라우드 | 프로젝트: llm-agent-lecture-local | Run 수: 9
 unit03_15_first_rag_trace (chain) · success
   └─ RunnableParallel&lt;context,question&gt; (chain) · success
     └─ RunnableSequence (chain) · success
@@ -401,20 +630,20 @@ unit03_15_first_rag_trace (chain) · success
       <div class="output-note">이 기록은 LangSmith 클라우드에서 조회한 9개 Run입니다. 들여쓰기에서 검색기와 출처 포매터가 어느 체인 아래에 있는지 따라가 보세요.</div>
       <p>실행 트리 검증과 클라우드 조회 상태를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 실행 트리 검증과 클라우드 조회 상태를 확인 (셀 15)</span></div>
-      <pre><code># ⑤ 결과 해석: 판정 함수로 확인한 뒤, Root 답변과 Child Retriever가 찾아온 문단을 나란히 봅니다.
+<pre><code># ⑤ 결과 해석: 판정 함수로 확인한 뒤, Root 답변과 Child Retriever가 찾아온 문단을 나란히 봅니다.
 problems = check_trace(trace_runs)
 soft_check(not problems, f"{trace_source} Run {len(trace_runs)}건 · 문제 목록 = {problems}", label="트리 구조")
 print("클라우드 조회:", "동일한 Root Run 확인" if cloud_confirmed else "미확인")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 15 stdout)</span></div>
-        <pre class="nb-output-pre"><code>✅ [통과] 트리 구조: 클라우드 Run 9건 · 문제 목록 = []
+<pre class="nb-output-pre"><code>✅ [통과] 트리 구조: 클라우드 Run 9건 · 문제 목록 = []
 클라우드 조회: 동일한 Root Run 확인
 </code></pre>
       </div>
       <div class="output-note">문제 목록은 빈 리스트이고 클라우드 조회도 동일한 Root Run이 확인되었습니다. 트리 구조 판정과 원격 저장 확인을 함께 통과한 상태입니다.</div>
       <p>루트 실행과 검색기가 반환한 문단을 대조합니다.</p>
       <div class="code-block-header"><span>Python · 루트 실행과 검색기가 반환한 문단을 대조 (셀 16)</span></div>
-      <pre><code>if trace_runs:
+<pre><code>if trace_runs:
     root = trace_runs[0]
     total_tok = root.total_tokens or sum(r.total_tokens or 0 for r in trace_runs if r.run_type == "llm")
     print(f"[Root] name={root.name} | status={root.status} | 총 토큰={total_tok}")
@@ -425,21 +654,21 @@ print("클라우드 조회:", "동일한 Root Run 확인" if cloud_confirmed els
             print(f"  [Child Retriever 문단] {meta['source_file']} ({meta['version']}, {meta['page_num']}쪽)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 16 stdout)</span></div>
-        <pre class="nb-output-pre"><code>[Root] name=unit03_15_first_rag_trace | status=success | 총 토큰=1443
+<pre class="nb-output-pre"><code>[Root] name=unit03_15_first_rag_trace | status=success | 총 토큰=1443
   [Child Retriever 문단] freshmarket_p100_guide_v2.pdf (v2.0, 3쪽)
   [Child Retriever 문단] freshmarket_p100_guide_v2.pdf (v2.0, 2쪽)
   [Child Retriever 문단] freshmarket_p100_guide_v2.pdf (v2.0, 1쪽)
 </code></pre>
       </div>
       <div class="output-note">클라우드에서 읽은 9건에 Root 답변과 Child Retriever 문단이 모두 담겨 있어 구조 검사와 원격 수집 확인을 함께 통과했습니다.</div>
-      
+
       <h2>4. Unit 06 비교 평가를 위한 기준선 명세표(<code>unit03_baseline_manifest.json</code>) 검증</h2>
       <p>
         후반부(Unit 06)에서 자기교정 RAG가 정말로 Unit 03 직선형 RAG보다 좋아졌는지 공정하게 채점하려면, 지금 사용한 프레시마켓 문서 판본·청크 크기(`420/90`, `13`청크)·문항별 정답 문단 ID를 기록해 둔 <strong>기준선 매니페스트(Manifest)</strong>가 현재 색인 상태와 100% 일치해야 합니다.
       </p>
       <p>기준선 파일의 색인 규격과 청크 수를 검사합니다.</p>
       <div class="code-block-header"><span>Python · 기준선 파일의 색인 규격과 청크 수를 검사 (셀 17)</span></div>
-      <pre><code># 1) data/eval/unit03_baseline_manifest.json과 골든 데이터셋을 읽어 현재 420/90 색인(13청크)과의 무결성을 전수 검증합니다!
+<pre><code># 1) data/eval/unit03_baseline_manifest.json과 골든 데이터셋을 읽어 현재 420/90 색인(13청크)과의 무결성을 전수 검증합니다!
 dataset_path = get_data_dir() / "eval" / "rag_golden_dataset.json"
 manifest_path = get_data_dir() / "eval" / "unit03_baseline_manifest.json"
 
@@ -456,7 +685,7 @@ assert len(manifest["questions_snapshot"]) == len(raw_dataset) == 12</code></pre
       <p>다음 셀에서 같은 매니페스트의 문항별 스냅샷을 실제 색인의 출처·쪽수와 대조합니다.</p>
       <p>열두 문항의 기대 근거를 실제 색인과 대조합니다.</p>
       <div class="code-block-header"><span>Python · 열두 문항의 기대 근거를 실제 색인과 대조 (셀 18)</span></div>
-      <pre><code># 2) 12개 평가 문항(dev 8 + holdout 4) 각각의 기대 출처·쪽수·청크 ID가 실제 색인 청크와 일치하는지 교차 단언합니다.
+<pre><code># 2) 12개 평가 문항(dev 8 + holdout 4) 각각의 기대 출처·쪽수·청크 ID가 실제 색인 청크와 일치하는지 교차 단언합니다.
 snap_by_id = {row["id"]: row for row in manifest["questions_snapshot"]}
 for item in raw_dataset:
     qid = item["id"]
@@ -479,7 +708,7 @@ print(f"  - index_version: {manifest['index_version']} ({manifest['chunk_count']
 print(f"  - 검증 완료 문항 수: {len(manifest['questions_snapshot'])}문항 (dev 8 + holdout 4, abstain 3문항 포함)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 18 stdout)</span></div>
-        <pre class="nb-output-pre"><code>✅ 기준선 매니페스트 무결성 검증 완료: unit03_baseline_manifest.json
+<pre class="nb-output-pre"><code>✅ 기준선 매니페스트 무결성 검증 완료: unit03_baseline_manifest.json
   - index_version: unit03_guides_v1_sz420_ov90 (13청크)
   - 검증 완료 문항 수: 12문항 (dev 8 + holdout 4, abstain 3문항 포함)
 </code></pre>
@@ -487,7 +716,7 @@ print(f"  - 검증 완료 문항 수: {len(manifest['questions_snapshot'])}문�
       <div class="output-note">버전명 끝의 sz420_ov90과 13청크를 확인하세요. 12문항에는 dev 8·holdout 4가 있고 그중 보류 문항은 3개입니다.</div>
       <p>고유 태그로 보냉백 질문의 답변을 기록합니다.</p>
       <div class="code-block-header"><span>Python · 고유 태그로 보냉백 질문의 답변을 기록하기 (셀 19)</span></div>
-      <pre><code># 🎛️ MY_TRACE_QUESTION과 MY_TAG를 자유롭게 바꿔 나만의 태그가 붙은 프레시마켓 체인 실행을 테스트해 보세요!
+<pre><code># 🎛️ MY_TRACE_QUESTION과 MY_TAG를 자유롭게 바꿔 나만의 태그가 붙은 프레시마켓 체인 실행을 테스트해 보세요!
 MY_TRACE_QUESTION = "프레시패스 P100 개정약관 v2.0에서 다회용 보냉백 자동 무료 회수가 되려면 어떤 신청 조건이 필요한가요?"
 MY_TAG = "student-lesson15"
 
@@ -500,7 +729,7 @@ with ls.tracing_context(enabled=True, project_name=TRACE_PROJECT, client=ls_clie
 print("답변:", my_ans)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 19 stdout)</span></div>
-        <pre class="nb-output-pre"><code>답변: 프레시패스 P100 개정약관 v2.0에서 다회용 알루미늄 보냉백의 자동 무료 회수를 받으려면 다음 조건을 충족해야 합니다:
+<pre class="nb-output-pre"><code>답변: 프레시패스 P100 개정약관 v2.0에서 다회용 알루미늄 보냉백의 자동 무료 회수를 받으려면 다음 조건을 충족해야 합니다:
 
 1. 다음 주문 결제 시 [보냉백 회수 신청]을 체크해야 합니다.
 2. 잔여 보증금이 0원이어야 합니다.
@@ -513,10 +742,10 @@ print("답변:", my_ans)</code></pre>
       <div class="output-note">답변에서 회수 신청과 잔여 보증금 0원 조건을 찾고, P100 v2.0의 2쪽을 인용했는지 보세요.</div>
       <p>방금 실행한 질문의 추적 트리를 조회합니다.</p>
       <div class="code-block-header"><span>Python · 방금 실행한 질문의 추적 트리를 조회 (셀 20)</span></div>
-      <pre><code>print_trace_tree(fetch_trace_tree(my_run_id, project_name=TRACE_PROJECT))</code></pre>
+<pre><code>print_trace_tree(fetch_trace_tree(my_run_id, project_name=TRACE_PROJECT))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (15_three_caches_and_first_trace.ipynb · 셀 20 stdout)</span></div>
-        <pre class="nb-output-pre"><code>unit03_15_student_trace (chain) · success
+<pre class="nb-output-pre"><code>unit03_15_student_trace (chain) · success
   └─ RunnableParallel&lt;context,question&gt; (chain) · success
     └─ RunnableSequence (chain) · success
       └─ VectorStoreRetriever (retriever) · success
@@ -548,6 +777,6 @@ print("답변:", my_ans)</code></pre>
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v17"></script>
+  <script src="../../assets/js/app.js?v=v18"></script>
 </body>
 </html>

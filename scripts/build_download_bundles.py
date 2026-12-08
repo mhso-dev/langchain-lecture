@@ -141,6 +141,7 @@ def main() -> None:
                 "scripts",
                 "tests",
                 "appendix",
+                "web/assets/images",
             ],
         ),
         (
@@ -151,6 +152,7 @@ def main() -> None:
                 "src",
                 "data/docs",
                 "data/eval",
+                "web/assets/images",
                 *[f"notebooks/{u}" for u in pre_mid_units],
                 *[f"apps/{u}" for u in pre_mid_units if (ROOT / "apps" / u).exists()],
             ],
@@ -165,6 +167,7 @@ def main() -> None:
                 "deploy",
                 "scripts",
                 "tests",
+                "web/assets/images",
                 *[f"notebooks/{u}" for u in post_mid_nb_units],
                 *[f"apps/{u}" for u in post_mid_app_units if (ROOT / "apps" / u).exists()],
             ],
@@ -175,6 +178,7 @@ def main() -> None:
             [
                 ".env.example",
                 "appendix",
+                "web/assets/images",
             ],
         ),
     ]
