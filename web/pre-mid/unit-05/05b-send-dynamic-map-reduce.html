@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>05b. Send로 구현하는 동적 병렬 분기(Map-Reduce) — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/pre-mid/unit-05/05b-send-dynamic-map-reduce.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -37,10 +37,9 @@
 
       <figure class="diagram-card">
         <img src="../../assets/images/anim-u05-send-mapreduce.svg" alt="런타임에 결정된 조항들을 Send(review_clause, payload)로 동적 병렬 팬아웃 실행한 뒤 operator.add 리듀서로 팬인 수합하고 idx로 정렬하는 애니메이션" loading="lazy" />
-        <figcaption class="diagram-caption"><code>Send(worker, payload)</code> 동적 병렬 Map-Reduce — 런타임 항목 수만큼 워커 인스턴스를 동시 실행(Fan-out)하고 <code>operator.add</code> 리듀서로 충돌 없이 수합(Fan-in)한 뒤 <code>idx</code>로 순서를 복원합니다.</figcaption>
+        <figcaption class="diagram-caption"><code>Send(worker, payload)</code> 동적 병렬 Map-Reduce — 실행 시점 항목 수만큼 워커를 동시에 띄우고(Fan-out), <code>operator.add</code> 리듀서로 결과를 모은 뒤(Fan-in) <code>idx</code> 번호표로 입력 순서를 맞춥니다.</figcaption>
       </figure>
 
-      <p class="callout">입력 수와 결과 수 일치는 모든 작업이 성공 완료했다는 전제입니다. max_concurrency=None은 명시 상한 생략이며 실행기의 자원 제한이 사라지는 뜻은 아닙니다.</p>
       <h2>0. 지금까지 배운 조각 → 오늘 하나로 합치기</h2>
       <div class="table-wrap">
         <table>
@@ -339,10 +338,10 @@ for idx, name in [(1, "제7조(상한 없는 지체상금)"), (4, "제15조(사�
       </div>
 
       <p>
-        LLM이 무슨 문장을 쓰든 <strong>"조항 1개 = 워커 1개"</strong>는 <code>Send</code> 구조가 보장하는 결정론적 사실입니다. 그래서 이 구조 검사는 별도 셀에서 하드 <code>assert</code>로 검증합니다.
+        LLM이 어떤 표현으로 판단하든, 모든 워커가 중간에 예외 없이 끝났다면 <strong>"입력 조항 1개 = 워커 결과 1개"</strong>는 <code>Send</code> 그래프 구조가 그대로 맞춰 줍니다. 그래서 결과 개수와 번호표(<code>idx</code>)가 빠짐없이 모였는지는 아래 셀에서 일반 <code>assert</code>로 확인합니다.
       </p>
-      <div class="code-block-header"><span>Python · 결정론 검사 — 워커 결과 수 · idx 완전 일치 assert (셀 8)</span></div>
-<pre data-cell="e32594b7"><code># 결정론 검사: LLM이 어떤 문장을 쓰든 '조항 1개 = 워커 1개'는 Send 구조가 보장합니다 → assert OK
+      <div class="code-block-header"><span>Python · 워커 결과 개수 · 번호표(idx) 일치 확인 assert (셀 8)</span></div>
+<pre data-cell="e32594b7"><code># 구조 검사: 모든 워커가 정상 완료됐다면 '조항 1개 = 워커 1개'는 Send 구조가 맞춰 주므로 assert로 확인합니다
 expected_idx = list(range(len(FRESH_CLAUSES)))
 got_idx = sorted(r["idx"] for r in live_out["reviews"])
 
@@ -355,7 +354,7 @@ print(f"✅ 조항 {len(FRESH_CLAUSES)}개 → 워커 결과 {len(live_out['revi
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>assert</code> 2건이 모두 통과해 조항 5개에 대해 누락·중복 없이 정확히 <code>idx [0, 1, 2, 3, 4]</code> 5건의 워커 결과가 회수되었음이 확정되었습니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>assert</code> 2건이 모두 통과해 조항 5개에 대해 빠지거나 중복된 번호 없이 <code>idx [0, 1, 2, 3, 4]</code> 5건의 워커 결과가 모두 모였습니다(물론 실행 중 특정 워커에서 네트워크 오류 같은 예외가 발생하면 전체 실행이 멈출 수 있으므로, 실무에서는 07b강에서 배울 자동 재시도 정책을 함께 걸어 둡니다).
       </div>
 
       <h2>3. 경계 사례 ①: 빈 리스트(<code>clauses=[]</code>)가 들어오면?</h2>
@@ -387,7 +386,7 @@ print("순진한 그래프 report :", repr(empty_out["report"]), "← summarize_
 
 # 라우터가 갈 수 있는 곳이 2군데(워커 · 보고서)이므로 경로 목록에도 둘 다 적습니다
 safe_graph = build_review_graph(review_clause, router=safe_fan_out,
-                                <span class="code-hl" data-tip="라우터가 갈 수 있는 곳이 워커와 보고서 **두 군데**이므로 경로 목록에도 둘 다 적습니다. 목록을 적었는데 `&quot;summarize_report&quot;`를 빠뜨리면 빈 입력이 들어오는 순간 `KeyError: &#x27;summarize_report&#x27;`로 실행이 멈춥니다(직접 확인한 동작).">targets=("review_clause", "summarize_report"))</span>
+                                <span class="code-hl" data-tip="라우터가 갈 수 있는 곳이 워커와 보고서 **두 군데**이므로 경로 목록에도 둘 다 적습니다. 목록을 적었는데 `&quot;summarize_report&quot;`를 빠뜨리면 빈 입력이 들어오는 순간 `KeyError: &#x27;summarize_report&#x27;`로 실행이 멈춥니다.">targets=("review_clause", "summarize_report"))</span>
 
 for clauses in ([], FRESH_CLAUSES[:2]):
     res = safe_graph.invoke({"clauses": clauses, "reviews": [], "report": ""})
@@ -541,7 +540,7 @@ max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 명시 상한을 생략한 <code>None</code>에서는 워커 5개가 한꺼번에 돌아 약 <code>0.2초</code> 만에 끝났고, <code>max_concurrency=2</code>에서는 동시 실행 최대가 정확히 <code>2개</code>로 억제되어 <code>2+2+1</code> 3배치(약 <code>0.6초</code>)가 걸렸습니다. 두 실행 모두 최종 보고서(<code>총 5건 검토 · 위험 3건</code>)는 완전히 동일합니다.
+        <strong>🔍 출력 결과 읽기:</strong> 별도 상한을 지정하지 않은 <code>None</code>에서는 워커 5개가 한꺼번에 돌아 약 <code>0.2초</code> 만에 끝났고(참고로 <code>None</code>은 직접 상한을 걸지 않겠다는 뜻일 뿐, 파이썬 실행기나 OS의 기본 자원 한도가 사라지는 것은 아닙니다), <code>max_concurrency=2</code>에서는 동시에 실행되는 워커가 최대 <code>2개</code>로 제한되어 <code>2+2+1</code> 세 차례(약 <code>0.6초</code>)에 걸쳐 처리되었습니다. 두 경우 모두 최종 보고서(<code>총 5건 검토 · 위험 3건</code>)는 완전히 같습니다.
       </div>
 
       <h2>7. 정리: Send Map-Reduce 4줄 공식</h2>
@@ -584,6 +583,6 @@ max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v18"></script>
+  <script src="../../assets/js/app.js?v=v19"></script>
 </body>
 </html>

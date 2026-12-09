@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>03. JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/post-mid/unit-08/03-sql-join-and-group-by.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -21,29 +21,29 @@
       </div>
 
       <h1>03. JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계</h1>
-      <p class="verification-scope">집계 FILTER (WHERE ...)는 SQL:2003 표준 문법이며 PostgreSQL·SQLite·DuckDB 등에서 지원합니다. MySQL 등 미지원 DB에서는 CASE WHEN을 사용합니다.</p>
+      <p class="verification-scope">참고: 그룹 안에서 특정 조건만 골라 세는 <code>FILTER (WHERE ...)</code>는 SQL:2003 표준 문법으로 PostgreSQL·SQLite·DuckDB 등에서 편리하게 쓸 수 있으며, 이를 지원하지 않는 MySQL 같은 DB에서는 호환성이 높은 <code>CASE WHEN</code> 구문을 사용합니다.</p>
       <p class="lesson-lead">
-        고객 정보는 <code>customers</code>에, 주문은 <code>orders</code>에, 반품·회수·문의 이력은 <code>service_tickets</code>에 나뉘어 있습니다. 이번 강의에서는 일대다(<code>1:N</code>) 관계로 흩어진 원장을 잇는 <mark class="hl-yellow">INNER JOIN vs LEFT JOIN</mark>의 차이와 <span class="hl-blue">WHERE vs HAVING 실행 순서 · COALESCE · CTE</span> 집계 패턴을 실측으로 익힙니다.
+        실제 서비스 DB에서는 고객 정보는 <code>customers</code>에, 주문 내역은 <code>orders</code>에, 반품·문의 이력은 <code>service_tickets</code>에 깔끔하게 나뉘어 저장됩니다. 이번 강의에서는 일대다(<code>1:N</code>) 관계로 흩어진 표들을 하나로 이어 붙이는 <mark class="hl-yellow">INNER JOIN vs LEFT JOIN</mark>의 결정적 차이를 살펴봅니다. 아울러 그룹을 묶기 전과 묶은 뒤의 필터(<span class="hl-blue">WHERE vs HAVING</span>), 빈 합계를 <code>0</code>으로 채우는 <code>COALESCE</code>, 그리고 임시 요약표(<code>WITH</code>, CTE)로 금액 중복 합산을 막는 실무 패턴까지 직접 익힙니다.
       </p>
 
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 일대다(<code>1:N</code>) 관계와 <code>JOIN</code>의 원리</div>
         <p>
-          고객 <strong>1명</strong>(<code>customers</code>)은 주문 <strong>여러 건(<code>N</code>)</strong>(<code>orders</code>)을 할 수 있는데, 이런 관계를 <strong>일대다(<code>1:N</code>) 관계</strong>라고 부릅니다. <code>1:N</code> 관계에서는 항상 ‘다(<code>N</code>)’ 쪽인 주문서에 <em>“누구의 주문인지(<code>user_id</code> 외래키)”</em>를 적어 두며, <mark class="hl-yellow"><code>JOIN</code>은 이 외래키를 부모 기본키와 맞대어 두 표를 옆으로 이어 붙이는 연산</mark>입니다.
+          고객 <strong>1명</strong>(<code>customers</code>)은 주문 <strong>여러 건(<code>N</code>)</strong>(<code>orders</code>)을 할 수 있는데, 이런 관계를 <strong>일대다(<code>1:N</code>) 관계</strong>라고 부릅니다. <code>1:N</code> 관계에서는 항상 ‘여러 건(<code>N</code>)’ 쪽인 주문서에 <em>“누구의 주문인지(<code>user_id</code> 외래키)”</em>를 적어 두며, <mark class="hl-yellow"><code>JOIN</code>은 이 외래키와 고객표의 기본키를 짝지어 두 표를 옆으로 나란히 이어 붙이는 작업</mark>입니다.
         </p>
       </div>
 <!-- animated-unit-flow:start -->
-<figure class="diagram-card"><img src="../../assets/images/anim-u08-join-groupby-pipeline.svg" alt="JOIN으로 연결한 주문을 고객별로 집계하고 HAVING으로 그룹을 고릅니다." loading="lazy" /><figcaption class="diagram-caption">JOIN으로 연결한 주문을 고객별로 집계하고 HAVING으로 그룹을 고릅니다.</figcaption></figure>
+<figure class="diagram-card"><img src="../../assets/images/anim-u08-join-groupby-pipeline.svg" alt="JOIN으로 연결한 주문을 고객별로 집계하고 HAVING으로 그룹을 고릅니다." loading="lazy" /><figcaption class="diagram-caption">나뉘어 있던 고객표와 주문표를 JOIN으로 이어 붙인 뒤, GROUP BY로 고객별 합계를 내고 HAVING으로 기준 금액 이상인 그룹만 추려내는 흐름입니다.</figcaption></figure>
 <!-- animated-unit-flow:end -->
 
 
       <h2>1. 3개 테이블 <code>INNER JOIN</code>으로 상담 문맥 한눈에 조립하기</h2>
       <p>
-        <code>service_tickets</code>에는 고객 이름이나 배송 등급(모델명)이 없지만, <span class="hl-blue"><code>INNER JOIN ... ON</code></span>으로 <code>orders</code>와 <code>customers</code>를 연결하면 분산된 정보가 하나의 통합 상담 카드로 합쳐집니다.
+        상담 티켓 테이블(<code>service_tickets</code>)만 열어 보면 고객 이름도, 어떤 상품 모델·약관 판본을 샀는지도 적혀 있지 않습니다. 하지만 <span class="hl-blue"><code>INNER JOIN ... ON</code></span>으로 <code>orders</code>와 <code>customers</code>를 차례로 이어 붙이면, 세 테이블에 흩어져 있던 정보가 상담 에이전트가 바로 읽기 좋은 통합 카드로 합쳐집니다.
       </p>
 
       <!--nb:1:begin-->
-      <p>03강 스키마를 초기화한 뒤 조인을 시작할 티켓 수를 확인합니다.</p>
+      <p>먼저 03강 전용 스키마(<code>care_u08_03</code>)에 초기 데이터를 준비하고 출발점이 될 상담 티켓 건수를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 조인할 시드 준비 (셀 1)</span></div>
 <pre><code># 1) 환경 설정 및 03강 전용 스키마(care_u08_03) 초기화
 from langchain_lecture import load_course_env
@@ -60,13 +60,13 @@ print("초기 티켓 수:", counts["service_tickets"])</code></pre>
 <pre class="nb-output-pre"><code>초기 티켓 수: 2
 </code></pre>
       </div>
-      <div class="output-note">티켓이 2건입니다. 각 티켓이 주문과 고객 한 명씩에 연결되면 결과 역시 두 행이어야 합니다.</div>
+      <div class="output-note">초기 티켓은 2건입니다. 각 티켓이 주문 1건, 고객 1명과 정확히 짝지어지면 합친 결과도 똑같이 2줄이 나와야 합니다.</div>
       <!--nb:1:end-->
 
       <!--nb:2:begin-->
-      <p>티켓의 주문번호와 사용자 ID로 두 테이블을 조인해 행을 저장합니다.</p>
+      <p>티켓에 적힌 주문번호(<code>order_id</code>)와 사용자 ID(<code>user_id</code>)를 연결 고리로 삼아 <code>orders</code>, <code>customers</code> 두 테이블을 차례로 이어 붙입니다.</p>
       <div class="code-block-header"><span>Python · 티켓에 주문과 고객 연결 (셀 2)</span></div>
-<pre><code># 2) 정규화되어 나뉜 service_tickets · orders · customers 3개 테이블을 외래키 기준으로 INNER JOIN합니다.
+<pre><code># 2) 역할별로 나뉘어 있는 service_tickets · orders · customers 3개 테이블을 외래키 기준으로 INNER JOIN합니다.
 with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
         cur.execute(
@@ -82,17 +82,17 @@ with get_schema_conn(SCHEMA) as conn:
                 t.ticket_status,
                 t.requested_krw
             FROM service_tickets t
-            <span class="code-hl" data-tip="연속된 두 줄의 `INNER JOIN ... ON` 구문으로 서비스 티켓(`t`)에 연결된 **주문 원장(`orders`)과 고객 정보(`customers`)를 외래키 기준으로 한 번에 결합**합니다. `ON` 조인 조건을 누락하면 모든 행끼리 곱해지는 카티션 곱(Cartesian Product) 폭발이 일어나며, 양쪽 테이블에 모두 매칭되는 행만 남긴다는 점에 유의해야 합니다.">INNER JOIN orders o ON t.order_id = o.order_id</span>
-            <span class="code-hl" data-tip="연속된 두 줄의 `INNER JOIN ... ON` 구문으로 서비스 티켓(`t`)에 연결된 **주문 원장(`orders`)과 고객 정보(`customers`)를 외래키 기준으로 한 번에 결합**합니다. `ON` 조인 조건을 누락하면 모든 행끼리 곱해지는 카티션 곱(Cartesian Product) 폭발이 일어나며, 양쪽 테이블에 모두 매칭되는 행만 남긴다는 점에 유의해야 합니다.">INNER JOIN customers c ON t.user_id = c.user_id</span>
+            <span class="code-hl" data-tip="연속된 두 줄의 `INNER JOIN ... ON`으로 상담 티켓(`t`)에 연결된 **주문(`orders`)과 고객 정보(`customers`)를 외래키 기준으로 한 번에 이어 붙입니다**. `ON` 연결 조건을 빼먹으면 양쪽 모든 행끼리 곱해져 데이터가 폭발하며, `INNER JOIN`은 양쪽 테이블에 짝이 모두 있는 행만 남긴다는 점을 기억하세요.">INNER JOIN orders o ON t.order_id = o.order_id</span>
+            <span class="code-hl" data-tip="티켓의 `user_id`와 고객 테이블의 `user_id`가 일치하는 행을 찾아 고객 이름과 등급 열을 옆에 붙여 줍니다.">INNER JOIN customers c ON t.user_id = c.user_id</span>
             ORDER BY t.ticket_id ASC;
             """
         )
         joined_tickets = cur.fetchall()</code></pre>
-      <p>조인한 행은 <code>joined_tickets</code>에 담겨 있습니다. 다음 셀에서 티켓별로 고객과 주문을 함께 표시합니다.</p>
+      <p>세 테이블이 합쳐진 결과가 <code>joined_tickets</code>에 저장되었습니다. 다음 셀에서 한 줄씩 출력해 상담에 필요한 정보가 모두 모였는지 확인해 보세요.</p>
       <!--nb:2:end-->
 
       <!--nb:3:begin-->
-      <p>연결된 고객 이름과 상품 판본을 티켓 번호 옆에 표시합니다.</p>
+      <p>합쳐진 결과에서 고객 이름·등급, 상품 모델·약관 판본, 티켓 상태와 요청 금액을 한 줄로 읽어 봅니다.</p>
       <div class="code-block-header"><span>Python · 조인한 티켓 읽기 (셀 3)</span></div>
 <pre><code>print(f"[3개 테이블 INNER JOIN · 접수된 서비스 티켓 상세 내역 ({len(joined_tickets)}건)]")
 for r in joined_tickets:
@@ -107,25 +107,25 @@ for r in joined_tickets:
   티켓 #2 | 박민준(BASIC) | ORD-2025-0401 P100(v1.0) | INQUIRY/REJECTED | 요청액=0원
 </code></pre>
       </div>
-      <div class="output-note">1번 티켓의 김서연·VIP와 P100(v2.0)은 서로 다른 테이블에서 왔습니다. 2번은 박민준의 v1.0 주문입니다.</div>
+      <div class="output-note">1번 티켓 옆에 고객표의 <code>김서연(VIP)</code>과 주문표의 <code>P100(v2.0)</code>이 나란히 붙어 나왔고, 2번 티켓에는 <code>박민준(BASIC)</code>의 구약관(<code>v1.0</code>) 주문 정보가 정확히 연결되었습니다.</div>
       <!--nb:3:end-->
 
       <h2>2. <code>INNER JOIN</code> vs <code>LEFT JOIN</code> 결정적 차이 — 사라진 <code>user_chloe</code> 구출하기</h2>
       <p>
-        티켓이 <strong>0건</strong>인 만족 고객 <code>user_chloe</code>는 <code>INNER JOIN</code>에서 통째로 증발합니다. 모든 고객을 보존하려면 <span class="hl-green"><code>LEFT JOIN</code>과 <code>COUNT(t.ticket_id)</code>(<code>NULL</code> 제외 카운트), 그리고 합계가 <code>NULL</code>일 때 <code>0</code>으로 바꿔 주는 <code>COALESCE(SUM(...), 0)</code></span>를 세트로 써야 합니다.
+        불만이나 문의 티켓을 한 번도 남기지 않은 고객 <code>user_chloe</code>는 <code>INNER JOIN</code>을 쓰는 순간 짝이 없다는 이유로 결과표에서 통째로 사라집니다. 전체 고객을 한 명도 빠뜨리지 않고 집계하려면 왼쪽 기준 테이블을 끝까지 지켜 주는 <span class="hl-green"><code>LEFT JOIN</code>과 빈칸을 빼고 세는 <code>COUNT(t.ticket_id)</code>, 그리고 빈 합계를 <code>0</code>원으로 바꿔 주는 <code>COALESCE(SUM(...), 0)</code></span>를 한 세트로 써야 합니다.
       </p>
 
       <!--nb:4:begin-->
-      <p>INNER JOIN으로 매칭한 뒤 고객별 티켓 건수를 셉니다.</p>
+      <p>먼저 <code>INNER JOIN</code>으로 고객별 티켓 건수를 셌을 때 어떤 고객이 결과에서 빠져 버리는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 티켓이 있는 고객 집계 (셀 4)</span></div>
 <pre><code>with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
-        # 1) INNER JOIN 함정: 티켓 접수 이력이 0건인 고객(user_chloe)은 매칭 행이 없어 결과에서 아예 증발합니다!
+        # 1) INNER JOIN 함정: 티켓 접수 이력이 0건인 고객(user_chloe)은 짝이 없어 결과에서 아예 사라집니다!
         cur.execute(
             """
             SELECT c.user_id, c.name, COUNT(t.ticket_id) AS ticket_cnt
             FROM customers c
-            <span class="code-hl" data-tip="`customers`와 `service_tickets`를 `INNER JOIN`하면 티켓 접수 이력이 1건도 없는 **`user_chloe` 고객 행 자체가 결과 집합에서 증발**합니다. 전체 고객 현황 리포트나 0건 고객 포함 집계에서 `INNER JOIN`을 쓰면 이력 없는 고객이 탈퇴한 것처럼 누락되는 왜곡이 발생합니다.">INNER JOIN service_tickets t ON c.user_id = t.user_id</span>
+            <span class="code-hl" data-tip="`customers`와 `service_tickets`를 `INNER JOIN`하면 티켓 접수 이력이 0건인 **`user_chloe` 고객 줄 자체가 결과에서 통째로 빠집니다**. 전체 고객 현황을 집계할 때 `INNER JOIN`을 쓰면 문의가 없던 고객이 아예 없는 사람처럼 누락됩니다.">INNER JOIN service_tickets t ON c.user_id = t.user_id</span>
             GROUP BY c.user_id, c.name
             ORDER BY c.user_id;
             """
@@ -141,11 +141,11 @@ for r in inner_rows:
   user_bob   (박민준) -&gt; ticket_cnt = 1
 </code></pre>
       </div>
-      <div class="output-note">alice와 bob만 각 1건입니다. 티켓이 없는 chloe에게는 매칭할 행이 없어 결과에 이름도 없습니다.</div>
+      <div class="output-note">티켓이 1건씩 있는 <code>user_alice</code>와 <code>user_bob</code> 두 명만 나오고, 티켓이 없는 <code>user_chloe</code>는 명단에서 아예 사라졌습니다.</div>
       <!--nb:4:end-->
 
       <!--nb:5:begin-->
-      <p>LEFT JOIN으로 고객을 남기고 행 수와 실제 티켓 수를 각각 저장합니다.</p>
+      <p>이번에는 <code>LEFT JOIN</code>으로 고객 3명을 모두 살려 둔 채, 초보자가 자주 틀리는 <code>COUNT(*)</code>와 정확한 <code>COUNT(t.ticket_id)</code>를 동시에 계산해 비교합니다.</p>
       <div class="code-block-header"><span>Python · 전체 고객을 기준으로 집계 (셀 5)</span></div>
 <pre><code>with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
@@ -156,21 +156,21 @@ for r in inner_rows:
                 c.user_id,
                 c.name,
                 c.tier,
-                <span class="code-hl" data-tip="`LEFT JOIN` 결과에서 `COUNT(*)`는 `NULL`로 채워진 오른쪽 컬럼과 무관하게 **보존된 왼쪽 고객 행 자체의 개수를 세므로 티켓이 0건인 고객도 `1`건으로 잘못 집계되는 착시**를 일으킵니다. 외부 조인 집계에서 `COUNT(*)`를 습관적으로 쓰면 &#x27;0건 고객&#x27;과 &#x27;1건 고객&#x27;을 구분할 수 없게 됩니다.">COUNT(*) AS wrong_count_star,</span>
-                <span class="code-hl" data-tip="`COUNT(t.ticket_id)`처럼 **오른쪽 테이블의 `NOT NULL` 기본키 컬럼을 지정**하면 `NULL`을 제외한 실제 매칭 행만 세어 티켓 없는 고객을 정확히 `0`건으로 계산합니다. `SUM(t.requested_krw)` 역시 티켓이 없을 때 `NULL`이 되므로 `COALESCE(..., 0)`와 함께 써야 `0`원으로 안전하게 떨어집니다.">COUNT(t.ticket_id) AS exact_ticket_count,</span>
+                <span class="code-hl" data-tip="`LEFT JOIN` 결과에서 `COUNT(*)`는 오른쪽 티켓 칸이 `NULL`로 비어 있더라도 **살아남은 왼쪽 고객 줄 자체를 1줄로 세기 때문에, 티켓이 0건인 고객도 `1`건으로 잘못 집계**됩니다.">COUNT(*) AS wrong_count_star,</span>
+                <span class="code-hl" data-tip="`COUNT(t.ticket_id)`처럼 **오른쪽 테이블의 기본키 열을 콕 집어 세면** `NULL`은 건너뛰고 실제 연결된 티켓만 세므로 티켓 없는 고객이 정확히 `0`건으로 나옵니다. 합계(`SUM`) 역시 짝이 없을 때 `NULL`이 되므로 `COALESCE(..., 0)`로 감싸야 `0`원이 됩니다.">COUNT(t.ticket_id) AS exact_ticket_count,</span>
                 COALESCE(SUM(t.requested_krw), 0) AS total_requested_krw
             FROM customers c
-            <span class="code-hl" data-tip="`LEFT JOIN`은 **왼쪽 기준 테이블(`customers`)의 모든 행을 100% 보존**하고 매칭되는 티켓이 없을 때 오른쪽(`t.*`) 컬럼만 `NULL`로 채웁니다. 단, 이후 `WHERE` 절에서 `t.ticket_status = &#x27;OPEN&#x27;`처럼 오른쪽 컬럼을 필터링하면 `NULL` 행이 탈락해 사실상 `INNER JOIN`으로 변질되므로 조건 위치에 주의해야 합니다.">LEFT JOIN service_tickets t ON c.user_id = t.user_id</span>
+            <span class="code-hl" data-tip="`LEFT JOIN`은 **왼쪽 기준 테이블(`customers`)의 모든 행을 끝까지 보존**하고, 짝이 없는 고객은 오른쪽(`t.*`) 칸만 `NULL`로 비워 둡니다.">LEFT JOIN service_tickets t ON c.user_id = t.user_id</span>
             GROUP BY c.user_id, c.name, c.tier
             ORDER BY c.user_id;
             """
         )
         left_rows = cur.fetchall()</code></pre>
-      <p><code>left_rows</code>에는 티켓이 없는 고객도 포함됩니다. 다음 셀에서 그 고객의 두 카운트를 비교하세요.</p>
+      <p>이제 <code>left_rows</code>에는 티켓이 없는 <code>user_chloe</code>까지 포함해 3명이 모두 담겼습니다. 다음 셀에서 두 카운트 값이 어떻게 갈리는지 확인해 보세요.</p>
       <!--nb:5:end-->
 
       <!--nb:6:begin-->
-      <p>고객별 COUNT(*)와 COUNT(ticket_id)를 나란히 표시합니다.</p>
+      <p>고객별로 <code>COUNT(*)</code>와 <code>COUNT(t.ticket_id)</code>를 나란히 출력해 대조합니다.</p>
       <div class="code-block-header"><span>Python · 빈 티켓 행의 두 가지 개수 비교 (셀 6)</span></div>
 <pre><code>print(f"\n[LEFT JOIN 결과: 전체 {len(left_rows)}명 보존 + COUNT(*) vs COUNT(t.ticket_id) 비교]")
 for r in left_rows:
@@ -189,19 +189,19 @@ for r in left_rows:
   user_chloe (이수빈, PLUS ) | COUNT(*)=1 (착시!) | COUNT(t.ticket_id)=0 (정확!) | 요청합계=0원
 </code></pre>
       </div>
-      <div class="output-note">chloe 행에서 두 값이 1과 0으로 갈립니다. 왼쪽 고객 행은 남아도 연결된 ticket_id가 NULL이므로 두 번째 집계는 0입니다.</div>
+      <div class="output-note">마지막 <code>user_chloe</code> 줄을 보세요! 고객 줄 자체를 센 <code>COUNT(*)</code>는 <code>1</code>이라는 착시를 만들지만, 실제 티켓 번호를 센 <code>COUNT(t.ticket_id)</code>는 정확히 <code>0</code>을 돌려줍니다.</div>
       <!--nb:6:end-->
-      <h3>LEFT JOIN 함정 ② — 오른쪽 테이블 조건을 <code>WHERE</code>에 두면 <code>INNER JOIN</code>이 된다</h3>
+      <h3>LEFT JOIN 함정 ② — 오른쪽 테이블 조건을 <code>WHERE</code>에 적으면 도로 <code>INNER JOIN</code>이 됩니다</h3>
       <p>
-        <code>LEFT JOIN</code>으로 고객 3명을 모두 살려 놓고도, 오른쪽 테이블 조건(<code>t.ticket_status = 'OPEN'</code>)을 <code>WHERE</code>에 두면 짝이 없어 <code>NULL</code>인 행이 걸러져 고객이 다시 사라집니다.
-        같은 조건을 <code>ON</code> 절 안에 두면 "짝으로 붙일 후보"만 제한하므로 왼쪽 고객은 0건으로 그대로 남습니다.
+        애써 <code>LEFT JOIN</code>으로 고객 3명을 모두 살려 놓았더라도, 뒤따르는 <code>WHERE</code> 절에 오른쪽 테이블 조건(<code>t.ticket_status = 'OPEN'</code>)을 적어 버리면 티켓 칸이 비어 있던(<code>NULL</code>) 고객들이 모두 탈락해 버립니다.
+        반면 같은 조건을 <code>ON</code> 절 안에 적으면 “오른쪽에 이어 붙일 티켓만 열린 티켓으로 제한”할 뿐 왼쪽 고객 명단은 0건으로 안전하게 살아남습니다.
       </p>
       <!--nb:7:begin-->
-      <p>LEFT JOIN 뒤에 열린 티켓 조건을 걸어 고객별 건수를 계산합니다.</p>
+      <p><code>LEFT JOIN</code> 뒤에 <code>WHERE t.ticket_status = 'OPEN'</code>을 두었을 때 고객이 몇 명만 남는지 먼저 확인합니다.</p>
       <div class="code-block-header"><span>Python · 조인 뒤 WHERE로 필터링 (셀 7)</span></div>
 <pre><code>with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
-        # 1) [실수] LEFT JOIN 후 WHERE 절에서 오른쪽 컬럼(t.ticket_status)을 필터링 -&gt; NULL 행이 제거되어 INNER JOIN으로 변질됩니다!
+        # 1) [실수] LEFT JOIN 후 WHERE 절에서 오른쪽 열(t.ticket_status)을 필터링 -&gt; NULL 행이 걸러져 사실상 INNER JOIN이 됩니다!
         cur.execute(
             """
             SELECT c.user_id, COUNT(t.ticket_id) AS open_cnt
@@ -219,15 +219,15 @@ print("WHERE 절에 조건 배치 (고객 탈락):", [(r["user_id"], r["open_cnt
 <pre class="nb-output-pre"><code>WHERE 절에 조건 배치 (고객 탈락): [('user_alice', 1)]
 </code></pre>
       </div>
-      <div class="output-note">alice 1건만 남습니다. OPEN과 일치하지 않거나 티켓이 없는 고객은 WHERE를 통과하지 못합니다.</div>
+      <div class="output-note">열린 티켓이 있는 <code>user_alice</code> 한 명만 남고, 반려 티켓만 있는 <code>user_bob</code>과 티켓이 없는 <code>user_chloe</code>는 명단에서 사라졌습니다.</div>
       <!--nb:7:end-->
 
       <!--nb:8:begin-->
-      <p>같은 OPEN 조건을 ON에 옮기고 세 고객이 남는지 확인합니다.</p>
+      <p>같은 <code>t.ticket_status = 'OPEN'</code> 조건을 <code>ON</code> 절 안으로 옮겨 실행하면 고객 3명이 모두 유지되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 조인 조건 안에서 필터링 (셀 8)</span></div>
 <pre><code>with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
-        # 2) [정석] ON 절 안에서 오른쪽 조인 매칭 대상을 제한 -&gt; 왼쪽 전체 고객 3명이 0건 포함 전원 보존됩니다!
+        # 2) [정석] ON 절 안에서 오른쪽에 붙일 티켓만 제한 -&gt; 왼쪽 전체 고객 3명이 0건 포함 전원 보존됩니다!
         cur.execute(
             """
             SELECT c.user_id, COUNT(t.ticket_id) AS open_cnt
@@ -245,13 +245,13 @@ print("ON 절에 조건 배치 (전원 보존!) :", [(r["user_id"], r["open_cnt"
 <pre class="nb-output-pre"><code>ON 절에 조건 배치 (전원 보존!) : [('user_alice', 1), ('user_bob', 0), ('user_chloe', 0)]
 </code></pre>
       </div>
-      <div class="output-note">alice는 1건, bob과 chloe는 0건입니다. OPEN 조건이 매칭할 티켓만 제한하므로 고객 행은 보존됩니다.</div>
+      <div class="output-note"><code>user_alice</code>는 1건, 열린 티켓이 없는 <code>user_bob</code>과 <code>user_chloe</code>는 0건으로 고객 3명이 빠짐없이 집계되었습니다.</div>
       <!--nb:8:end-->
 
       <h2>3. SQL 논리적 실행 순서와 <code>WHERE</code>(그룹 전) vs <code>HAVING</code>(그룹 후) 구분</h2>
 <!-- section-focus:u08-03:start -->
-<div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">WHERE → GROUP BY → HAVING: 행과 그룹 구분</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>JOIN으로 필요한 열을 결합한 행 집합을 받습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>WHERE로 행을 거른 뒤 GROUP BY로 묶고 SUM을 계산합니다. HAVING은 그 합계로 그룹을 거릅니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>고객별 요약을 반환합니다. 집계 전후 조건을 섞거나 1:N JOIN으로 금액을 중복 합산하지 않습니다.</p></div></div></div>
-<figure class="diagram-card"><img src="../../assets/images/focus-u08-03-join-groupby-having.svg" alt="WHERE → GROUP BY → HAVING: 행과 그룹 구분" loading="lazy" /><figcaption class="diagram-caption">WHERE로 행을 거른 뒤 GROUP BY로 묶고 SUM을 계산합니다. HAVING은 그 합계로 그룹을 거릅니다.</figcaption></figure>
+<div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">WHERE → GROUP BY → HAVING: 행과 그룹 구분</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p><code>JOIN</code>으로 고객 정보와 주문 열을 이어 붙인 원본 행들이 들어옵니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>개별 행 조건은 <code>WHERE</code>에서 먼저 거르고, <code>GROUP BY</code>로 고객별 합계(<code>SUM</code>)를 구한 뒤 <code>HAVING</code>에서 그룹 기준을 거릅니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>기준 금액을 넘긴 고객별 요약표만 정확히 추려지며, 여러 <code>1:N</code> 표를 합칠 때도 사전 집계로 중복 합산을 막습니다.</p></div></div></div>
+<figure class="diagram-card"><img src="../../assets/images/focus-u08-03-join-groupby-having.svg" alt="WHERE → GROUP BY → HAVING: 행과 그룹 구분" loading="lazy" /><figcaption class="diagram-caption">SQL은 우리가 글을 적은 순서(SELECT부터)가 아니라 FROM/JOIN → WHERE(개별 행 거르기) → GROUP BY(묶기) → HAVING(묶은 그룹 거르기) 순서로 실행됩니다.</figcaption></figure>
 <div class="wf-sim" data-interval="4200"><div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">단계별 개념 모형 · 실제 요청 없음</span>
 <strong class="wf-sim-title">WHERE → GROUP BY → HAVING: 행과 그룹 구분</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div><div class="wf-scenario active" data-scenario="0"><div class="wf-track">
 <div class="wf-node" data-node="n0">JOIN 결과</div>
@@ -262,65 +262,65 @@ print("ON 절에 조건 배치 (전원 보존!) :", [(r["user_id"], r["open_cnt"
 <div class="wf-edge"><span class="wf-packet"></span></div>
 <div class="wf-node" data-node="n3">HAVING</div>
 </div><div class="wf-steps">
-<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · JOIN 결과</span>설명용 주문 네 행입니다. 금액은 흐름 이해용 숫자입니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 1</span></div><div class="wf-state-kv">
+<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · JOIN 결과</span>이해를 돕기 위한 예시 주문 4건입니다(고객 A 두 건, 고객 B 두 건).</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 1</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">행</span><code class="wf-v">A40(v2), A70(v2), B30(v2), B90(v1)</code></div>
 <div class="wf-kv is-new"><span class="wf-k">행 수</span><code class="wf-v">4</code></div>
 </div></div></div>
-<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · WHERE</span>구판 v1 주문 B90을 집계하기 전에 제외합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 2</span></div><div class="wf-state-kv">
+<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · WHERE</span>합계를 내기 전에 구판(<code>v1</code>) 주문 <code>B90</code>을 개별 행 단계에서 먼저 빼냅니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 2</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">조건</span><code class="wf-v">version = &#x27;v2&#x27;</code></div>
 <div class="wf-kv is-new"><span class="wf-k">남은 행</span><code class="wf-v">A40, A70, B30</code></div>
 <div class="wf-kv is-new"><span class="wf-k">행 수</span><code class="wf-v">3</code></div>
 </div></div></div>
-<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · GROUP BY</span>고객별 버킷을 만든 뒤 각 버킷 안에서 합산합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 3</span></div><div class="wf-state-kv">
+<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · GROUP BY</span>남은 행들을 고객별 바구니로 묶은 뒤 바구니마다 금액 합계를 구합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 3</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">A</span><code class="wf-v">SUM=110</code></div>
 <div class="wf-kv is-new"><span class="wf-k">B</span><code class="wf-v">SUM=30</code></div>
 <div class="wf-kv is-new"><span class="wf-k">그룹 수</span><code class="wf-v">2</code></div>
 </div></div></div>
-<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · HAVING</span>합계가 100 이상인 그룹만 남깁니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 4</span></div><div class="wf-state-kv">
+<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · HAVING</span>바구니 합계가 100 이상인 고객 A 그룹만 최종 통과시킵니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 4</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">조건</span><code class="wf-v">SUM(amount) &gt;= 100</code></div>
 <div class="wf-kv is-new"><span class="wf-k">결과</span><code class="wf-v">A: 110</code></div>
 <div class="wf-kv is-new"><span class="wf-k">그룹 수</span><code class="wf-v">1</code></div>
 </div></div></div>
 </div></div></div>
-<div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>고객별 요약을 반환합니다. 집계 전후 조건을 섞거나 1:N JOIN으로 금액을 중복 합산하지 않습니다.</p></div>
+<div class="callout callout-key"><div class="callout-title">코드에서 확인할 포인트</div><p>아래 셀 9~12에서는 개별 주문 날짜를 먼저 거르는 <code>WHERE</code>와, 고객별 누적 결제액 합계가 80,000원 이상인 그룹만 남기는 <code>HAVING</code>의 역할 차이를 실제 코드로 확인합니다.</p></div>
 <!-- section-focus:u08-03:end -->
 
       <div class="callout callout-primer">
         <div class="callout-title">📐 한눈에 외우는 SQL 실행 순서와 <code>WHERE vs HAVING</code></div>
         <p>
-          <strong>실행 순서:</strong> <code>FROM</code> → <code>JOIN</code> → <mark class="hl-yellow"><code>WHERE</code>(그룹 묶기 전 개별 행 필터)</mark> → <code>GROUP BY</code>(그룹 묶기) → <mark class="hl-yellow"><code>HAVING</code>(그룹 묶은 뒤 집계값 필터)</mark> → <code>SELECT</code> → <code>ORDER BY</code> → <code>LIMIT</code>
+          <strong>실행 순서:</strong> <code>FROM</code> → <code>JOIN</code> → <mark class="hl-yellow"><code>WHERE</code>(그룹 묶기 전 개별 행 거르기)</mark> → <code>GROUP BY</code>(그룹 묶기) → <mark class="hl-yellow"><code>HAVING</code>(그룹 묶은 뒤 합계·개수로 거르기)</mark> → <code>SELECT</code> → <code>ORDER BY</code> → <code>LIMIT</code>
         </p>
         <p style="margin-bottom:0;">
-          개별 주문일을 먼저 거를 때는 <code>WHERE ordered_at &gt;= ...</code>를 쓰고, 그룹으로 묶은 뒤 누적 결제액 합계를 거를 때는 반드시 <strong><code>HAVING COALESCE(SUM(o.amount_krw), 0) &gt;= 80000</code></strong>을 씁니다! <em>(팁: 그룹 내 조건부 건수는 모든 DB에서 호환되는 표준 <code>SUM(CASE WHEN 조건 THEN 1 ELSE 0 END)</code>를 쓰거나, SQL:2003 표준 문법으로 PostgreSQL·SQLite·DuckDB 등에서 지원하는 <code>COUNT(*) FILTER (WHERE 조건)</code>을 쓸 수 있습니다.)</em>
+          주문 날짜처럼 개별 줄에 적힌 값을 먼저 거를 때는 <code>WHERE ordered_at &gt;= ...</code>를 쓰고, 그룹으로 묶어 더한 누적 결제액을 기준으로 거를 때는 반드시 <strong><code>HAVING COALESCE(SUM(o.amount_krw), 0) &gt;= 80000</code></strong>을 씁니다. <em>(팁: 전체 그룹 합계는 유지하면서 미개봉 건수만 따로 세고 싶을 때는 모든 DB에서 쓸 수 있는 <code>SUM(CASE WHEN 조건 THEN 1 ELSE 0 END)</code>이나 PostgreSQL의 <code>COUNT(*) FILTER (WHERE 조건)</code>을 활용하면 깔끔합니다.)</em>
         </p>
       </div>
 
       <!--nb:9:begin-->
-      <p>모델과 판본을 함께 묶고 주문 수, 미개봉 건수, 합계를 계산합니다.</p>
+      <p>상품 모델과 약관 판본 조합별로 묶어 전체 주문 건수, 미개봉 주문 건수, 매출 합계를 한 번에 계산합니다.</p>
       <div class="code-block-header"><span>Python · 모델과 판본별 집계 (셀 9)</span></div>
 <pre><code>with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
-        # 1) 배송 등급(모델) · 약관 판본별 주문 건수, 조건부 미개봉 건수(CASE 집계), 매출 합계를 GROUP BY로 산출합니다.
+        # 1) 상품 모델 · 약관 판본별 주문 건수, 조건부 미개봉 건수(CASE 집계), 매출 합계를 GROUP BY로 구합니다.
         cur.execute(
             """
             SELECT
                 product_model,
                 manual_version,
                 COUNT(*) AS order_cnt,
-                <span class="code-hl" data-tip="`SUM(CASE WHEN is_opened = FALSE THEN 1 ELSE 0 END)`는 전체 주문 그룹을 유지한 채 **미개봉 조건에 부합하는 행만 조건부 카운트(피벗 집계)**하는 표준 SQL 기법입니다. 이를 `WHERE is_opened = FALSE`로 잘못 빼내면 개봉 주문을 포함한 전체 매출 합계(`total_sales_krw`)까지 함께 깎여 집계 기준이 무너집니다.">SUM(CASE WHEN is_opened = FALSE THEN 1 ELSE 0 END) AS unopened_cnt,</span>
+                <span class="code-hl" data-tip="`SUM(CASE WHEN is_opened = FALSE THEN 1 ELSE 0 END)`는 전체 주문 그룹을 그대로 둔 채 **미개봉 주문만 골라 개수를 세는 기법**입니다. 만약 이걸 `WHERE is_opened = FALSE`로 빼 버리면 개봉 주문 금액까지 빠져 전체 매출 합계(`total_sales_krw`)가 함께 줄어듭니다.">SUM(CASE WHEN is_opened = FALSE THEN 1 ELSE 0 END) AS unopened_cnt,</span>
                 SUM(amount_krw) AS total_sales_krw
             FROM orders
             WHERE ordered_at &gt;= DATE '2025-01-01'
-            <span class="code-hl" data-tip="`GROUP BY product_model, manual_version`은 배송 등급(모델)과 약관 판본의 조합별로 행들을 묶어 그룹 단위 집계를 수행합니다. PostgreSQL 표준 규칙상 집계 함수로 감싸지 않은 **`SELECT` 절의 모든 일반 컬럼은 빠짐없이 `GROUP BY`에 명시**해야 `GroupingError`가 발생하지 않습니다.">GROUP BY product_model, manual_version</span>
+            <span class="code-hl" data-tip="`GROUP BY product_model, manual_version`은 모델과 약관 판본 조합별로 행을 묶어 줍니다. PostgreSQL에서는 `COUNT`·`SUM` 같은 집계 함수로 감싸지 않은 **`SELECT` 절의 일반 열을 빠짐없이 `GROUP BY`에 적어 주어야** 에러가 나지 않습니다.">GROUP BY product_model, manual_version</span>
             ORDER BY total_sales_krw DESC, manual_version DESC;
             """
         )
         model_stats = cur.fetchall()</code></pre>
-      <p>모델·판본별 결과는 <code>model_stats</code>에 저장했습니다. 다음 셀에서 한 줄을 한 그룹으로 읽습니다.</p>
+      <p>모델·판본별 집계표가 <code>model_stats</code>에 담겼습니다. 다음 셀에서 그룹별 숫자를 출력해 확인해 보세요.</p>
       <!--nb:9:end-->
 
       <!--nb:10:begin-->
-      <p>집계 결과에서 같은 모델의 서로 다른 판본을 비교합니다.</p>
+      <p>같은 <code>P100</code> 모델이라도 신약관(<code>v2.0</code>)과 구약관(<code>v1.0</code>)이 각각 몇 건이고 매출이 얼마인지 비교합니다.</p>
       <div class="code-block-header"><span>Python · 판본별 주문과 매출 읽기 (셀 10)</span></div>
 <pre><code>print("[모델 · 판본별 주문 집계]")
 for r in model_stats:
@@ -336,14 +336,14 @@ for r in model_stats:
   B200 (v2.0) | 주문 1건 (미개봉 1건) | 합계 39,000원
 </code></pre>
       </div>
-      <div class="output-note">P100 v2.0은 주문 3건 중 미개봉 2건, 합계 201,000원입니다. v1.0은 1건·45,000원으로 별도 집계됩니다.</div>
+      <div class="output-note"><code>P100 (v2.0)</code>은 전체 주문 3건 중 미개봉이 2건이고 총매출은 201,000원이며, 구약관인 <code>P100 (v1.0)</code>은 별도 줄(1건·45,000원)로 나뉘어 집계되었습니다.</div>
       <!--nb:10:end-->
       <!--nb:11:begin-->
-      <p>고객별 합계를 구한 다음 HAVING에 80,000원 기준을 바인딩합니다.</p>
+      <p>이번에는 고객별로 누적 결제액을 합산한 뒤, <code>HAVING</code> 절에 <code>80000</code>원 기준을 전달해 우수 구매 고객만 추려냅니다.</p>
       <div class="code-block-header"><span>Python · 누적 금액으로 고객 선별 (셀 11)</span></div>
 <pre><code>with get_schema_conn(SCHEMA) as conn:
     with conn.cursor() as cur:
-        # 2) 고객별 누적 결제액 집계 후 HAVING + COALESCE로 80,000원 이상 구매한 우수 고객 그룹만 필터링합니다.
+        # 2) 고객별 누적 결제액을 구한 뒤 HAVING + COALESCE로 80,000원 이상 구매한 고객 그룹만 남깁니다.
         cur.execute(
             """
             SELECT
@@ -361,11 +361,11 @@ for r in model_stats:
             (80000,),
         )
         heavy_buyers = cur.fetchall()</code></pre>
-      <p>남은 그룹은 <code>heavy_buyers</code>에 담겼습니다. 다음 셀에서 두 고객의 합계를 확인합니다.</p>
+      <p>기준을 넘긴 고객 그룹이 <code>heavy_buyers</code>에 저장되었습니다. 다음 셀에서 누가 통과했고 누가 제외되었는지 확인합니다.</p>
       <!--nb:11:end-->
 
       <!--nb:12:begin-->
-      <p>남은 고객을 결제액 순서로 읽고 ID 목록을 검증합니다.</p>
+      <p>누적 결제액이 많은 순서대로 출력해 80,000원 기준이 정확히 적용되었는지 검산합니다.</p>
       <div class="code-block-header"><span>Python · 기준을 넘긴 고객 검산 (셀 12)</span></div>
 <pre><code>print("\n[HAVING 누적 결제 80,000원 이상 고객 (user_chloe 54,000원 제외)]")
 for r in heavy_buyers:
@@ -379,19 +379,19 @@ assert [r["user_id"] for r in heavy_buyers] == ["user_alice", "user_bob"]</code>
   user_bob   (박민준, BASIC) | 주문 2건 | 누적 84,000원
 </code></pre>
       </div>
-      <div class="output-note">147,000원의 alice와 84,000원의 bob이 남습니다. 54,000원의 chloe는 합산 후 기준에서 제외되었습니다.</div>
+      <div class="output-note">누적 147,000원인 <code>user_alice</code>와 84,000원인 <code>user_bob</code>만 통과했고, 54,000원인 <code>user_chloe</code>는 그룹 합산 뒤 기준 미달로 제외되었습니다.</div>
       <!--nb:12:end-->
 
-      <h2>4. 다중 <code>1:N</code> 조인의 뻥튀기(Fan-out) 함정과 CTE(<code>WITH</code>) 해법</h2>
+      <h2>4. 여러 <code>1:N</code> 테이블을 한꺼번에 합칠 때 금액이 뻥튀기되는 함정과 CTE(<code>WITH</code>) 해법</h2>
       <p>
-        서로 독립된 두 개의 <code>1:N</code> 테이블(<code>orders</code>, <code>thread_sessions</code>)을 사전 집계 없이 한꺼번에 조인하면 행이 곱셈으로 복제되어 <code>SUM</code>이 부풀려집니다. 실무 정석은 <span class="hl-blue"><code>WITH ... AS</code>(CTE)</span>로 각 테이블을 먼저 고객 단위로 요약한 뒤 <code>1:1</code>로 결합하는 것입니다.
+        고객 한 명에게 주문(<code>orders</code>)도 2건 있고 상담 대화방(<code>thread_sessions</code>)도 2개 있다면 어떨까요? 두 테이블을 미리 요약하지 않고 바로 이어 붙이면 <strong>주문 2건 × 대화방 2개 = 총 4줄</strong>로 행이 복제(Fan-out)되어 결제 금액 합계가 실제의 2배로 부풀려집니다! 실무에서는 임시 요약표를 이름 붙여 만드는 <span class="hl-blue"><code>WITH ... AS</code>(CTE, 공통 테이블 식)</span>로 각 테이블을 먼저 ‘고객당 딱 1줄’로 요약한 뒤 <code>1:1</code>로 안전하게 이어 붙입니다.
       </p>
 
       <!--nb:13:begin-->
-      <p>주문·티켓·스레드를 각각 고객당 한 행으로 묶은 뒤 고객 테이블에 붙이는 쿼리를 준비합니다.</p>
+      <p>주문·티켓·대화방 세 테이블을 각각 <code>WITH</code> 임시 요약표에서 고객당 1줄로 먼저 묶은 뒤, 고객 테이블 옆에 나란히 붙이는 쿼리를 준비합니다.</p>
       <div class="code-block-header"><span>Python · 고객별 사전 집계문 준비 (셀 13)</span></div>
 <pre><code>customer_summary_query = """
-<span class="code-hl" data-tip="주문을 먼저 고객별 한 행으로 줄이면 뒤에서 스레드 수를 결합해도 주문 금액이 반복되지 않습니다.">WITH order_agg AS (</span>
+<span class="code-hl" data-tip="주문 테이블을 먼저 고객당 1줄로 요약해 두면, 뒤에서 대화방 개수 표와 이어 붙여도 주문 금액이 중복해서 더해지지 않습니다.">WITH order_agg AS (</span>
     SELECT user_id, COUNT(*) AS order_cnt, SUM(amount_krw) AS spent_krw
     FROM orders GROUP BY user_id
 ), ticket_agg AS (
@@ -408,13 +408,13 @@ LEFT JOIN ticket_agg t ON c.user_id = t.user_id
 LEFT JOIN thread_agg th ON c.user_id = th.user_id
 ORDER BY c.user_id
 """</code></pre>
-      <p><code>customer_summary_query</code>에는 쿼리 문자열만 들어 있습니다. 다음 셀에서 임시 스레드를 추가한 같은 연결로 실행합니다.</p>
+      <p><code>customer_summary_query</code> 문자열을 준비했습니다. 다음 셀에서는 <code>user_alice</code>의 대화방을 잠시 2개로 늘려 놓고, 무작정 직접 조인했을 때와 사전 집계 후 조인했을 때의 금액 차이를 비교해 봅니다.</p>
       <!--nb:13:end-->
 
       <!--nb:14:begin-->
-      <p>같은 임시 데이터에서 직접 조인과 사전 집계를 실행합니다. 먼저 직접 조인의 주문 합계를 확인하세요.</p>
+      <p>실험이 끝나면 자동으로 취소되는 트랜잭션(<code>force_rollback=True</code>) 안에서 대화방을 하나 더 추가하고, 먼저 직접 조인했을 때 주문 합계가 어떻게 부풀려지는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 스레드 추가 후 직접 조인 (셀 14)</span></div>
-<pre><code><span class="code-hl" data-tip="force_rollback=True는 실험용 스레드 추가를 셀 종료 시 되돌립니다. 두 쿼리 모두 같은 두 스레드를 봅니다.">with get_schema_conn(SCHEMA) as conn, conn.transaction(force_rollback=True):</span>
+<pre><code><span class="code-hl" data-tip="force_rollback=True를 주면 셀이 끝날 때 실험용 대화방 추가를 자동으로 되돌려 실습 데이터를 깨끗하게 유지합니다.">with get_schema_conn(SCHEMA) as conn, conn.transaction(force_rollback=True):</span>
     conn.execute(
         "INSERT INTO thread_sessions (thread_id, user_id, title) VALUES (%s, %s, %s)",
         ("th_alice_join_demo", "user_alice", "반품 진행 확인"),
@@ -422,7 +422,7 @@ ORDER BY c.user_id
     direct = conn.execute("""
         SELECT COUNT(*) AS joined_rows, SUM(o.amount_krw) AS spent_krw
         FROM orders o
-        <span class="code-hl" data-tip="같은 고객의 스레드가 둘이므로 각 주문 행이 두 번 나타납니다.">JOIN thread_sessions th ON th.user_id = o.user_id</span>
+        <span class="code-hl" data-tip="같은 고객의 대화방이 2개이므로 주문 2건이 각각 두 번씩 복제되어 총 4줄로 불어납니다.">JOIN thread_sessions th ON th.user_id = o.user_id</span>
         WHERE o.user_id = 'user_alice'
     """).fetchone()
     customer_360 = conn.execute(customer_summary_query).fetchall()
@@ -432,11 +432,11 @@ print(f"직접 조인 | user_alice | {direct['joined_rows']}행 | 주문 합계 
 <pre class="nb-output-pre"><code>직접 조인 | user_alice | 4행 | 주문 합계 294,000원
 </code></pre>
       </div>
-      <div class="output-note">alice의 주문 2건에 스레드가 2개씩 붙어 4행·294,000원이 됩니다. 실험용 스레드는 트랜잭션이 끝날 때 롤백됩니다.</div>
+      <div class="output-note">실제 결제액은 147,000원인데 주문 2건에 대화방 2개가 곱해져 4행이 되면서 주문 합계가 294,000원(2배!)으로 뻥튀기되었습니다.</div>
       <!--nb:14:end-->
 
       <!--nb:15:begin-->
-      <p>같은 트랜잭션에서 보관한 사전 집계 결과를 읽어 alice의 두 합계를 대조합니다.</p>
+      <p>반면 똑같은 데이터에서 앞서 준비한 <code>WITH</code> 사전 집계 쿼리로 구한 <code>customer_360</code> 결과를 출력해 봅니다.</p>
       <div class="code-block-header"><span>Python · 사전 집계한 고객별 합계 읽기 (셀 15)</span></div>
 <pre><code>print("[고객별 사전 집계 후 조인]")
 for r in customer_360:
@@ -452,33 +452,33 @@ for r in customer_360:
   user_chloe | 이수빈(PLUS ) | 주문 1건(54,000원) | 티켓 0건 | 스레드 0개
 </code></pre>
       </div>
-      <div class="output-note">alice의 주문은 2건·147,000원이고 스레드는 2개입니다. chloe의 티켓과 스레드는 모두 0개로 표시됩니다.</div>
+      <div class="output-note"><code>user_alice</code>의 대화방이 2개로 늘어났어도 주문은 원래대로 2건·147,000원으로 정확히 집계되었고, 티켓·대화방이 0개인 <code>user_chloe</code>까지 완벽한 고객 요약표가 완성되었습니다.</div>
       <!--nb:15:end-->
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수</div>
         <ul>
-          <li><strong><code>LEFT JOIN</code>에서 <code>COUNT(*)</code>로 오른쪽 건수 세기</strong>: <span class="hl-red">오른쪽이 <code>NULL</code>인 행도 <code>1건</code>으로 잡힙니다!</span> 항상 <code>COUNT(오른쪽_기본키)</code>를 사용하세요.</li>
-          <li><strong>집계 조건을 <code>WHERE</code>에 적기</strong>: <code>WHERE SUM(amount_krw) &gt;= 80000</code>은 문법 에러가 발생합니다. 집계 함수 필터는 반드시 <code>GROUP BY</code> 뒤 <code>HAVING</code>에 작성하세요.</li>
+          <li><strong><code>LEFT JOIN</code>에서 <code>COUNT(*)</code>로 오른쪽 건수 세기</strong>: <span class="hl-red">오른쪽이 비어 있는(<code>NULL</code>) 고객 줄도 <code>1건</code>으로 잘못 세어집니다!</span> 항상 <code>COUNT(오른쪽_기본키)</code>처럼 실제 열 이름을 지정하세요.</li>
+          <li><strong>합계·개수 조건을 <code>WHERE</code>에 적기</strong>: 아직 그룹을 묶기 전인 <code>WHERE</code> 절에 <code>WHERE SUM(amount_krw) &gt;= 80000</code>이라고 쓰면 문법 에러가 납니다. 집계 함수 조건은 반드시 <code>GROUP BY</code> 뒤의 <code>HAVING</code>에 적으세요.</li>
         </ul>
       </div>
 
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
-        <p><code>notebooks/unit-08/03_sql_join_and_group_by.ipynb</code> 파일을 엽니다. 셀 16에서 <code>ONLY_V2_MANUAL</code>과 <code>MIN_SPENT_KRW</code>를 하나씩 바꾸세요. 셀 16부터 18까지 다시 실행하고 어느 고객의 합계와 통과 여부가 변했는지 확인하세요.</p>
+        <p><code>notebooks/unit-08/03_sql_join_and_group_by.ipynb</code> 파일을 열고 직접 실험해 보세요. 셀 16에서 <code>ONLY_V2_MANUAL</code>을 <code>False</code>로 바꾸거나 <code>MIN_SPENT_KRW</code> 기준 금액을 <code>80000</code>으로 높인 뒤 셀 16~18을 다시 실행해, 구약관(<code>v1.0</code>) 주문을 가진 <code>user_bob</code>의 합계와 통과 여부가 어떻게 달라지는지 확인해 보세요.</p>
       </div>
 
       <!--nb:16:begin-->
-      <p>v2.0만 포함할지와 고객별 최소 합계를 지정합니다.</p>
+      <p>신약관(<code>v2.0</code>) 주문만 합산할지 여부와, 통과 기준이 될 최소 누적 구매액을 설정합니다.</p>
       <div class="code-block-header"><span>Python · 판본과 구매액 기준 설정 (셀 16)</span></div>
 <pre><code># 1) 아래 기준값을 바꿔 ON 절 사전 필터링(집계 전)과 HAVING 사후 필터링(집계 후)의 차이를 실험해 보세요!
 ONLY_V2_MANUAL = True    # True면 v2.0 주문만 집계, False면 구판(v1.0)까지 합산
 MIN_SPENT_KRW = 50000    # 예: 50000, 80000, 120000 으로 변경</code></pre>
-      <p>두 설정이 준비되었습니다. 다음 셀에서 판본 기준은 ON에, 최소 금액은 HAVING에 전달합니다.</p>
+      <p>두 기준값이 준비되었습니다. 다음 셀에서 약관 판본 조건은 그룹을 묶기 전인 <code>ON</code> 절에, 최소 금액 조건은 합계를 구한 뒤인 <code>HAVING</code> 절에 전달합니다.</p>
       <!--nb:16:end-->
 
       <!--nb:17:begin-->
-      <p>ON에서 판본을 먼저 제한하고 HAVING으로 고객별 합계를 거릅니다.</p>
+      <p><code>LEFT JOIN</code>의 <code>ON</code> 절에서 합산 대상 주문만 먼저 고르고, 고객별 합계를 구한 뒤 <code>HAVING</code>에서 최소 구매액 이상인 고객만 남깁니다.</p>
       <div class="code-block-header"><span>Python · 기준에 맞는 주문 집계 (셀 17)</span></div>
 <pre><code># 2) LEFT JOIN의 ON 절에서 집계 대상 주문을 먼저 거르고, GROUP BY 합산 이후 HAVING에서 기준 금액 이상 그룹만 남깁니다.
 with get_schema_conn(SCHEMA) as conn:
@@ -502,11 +502,11 @@ with get_schema_conn(SCHEMA) as conn:
             (ONLY_V2_MANUAL, MIN_SPENT_KRW),
         )
         lab_summary = cur.fetchall()</code></pre>
-      <p>조회한 고객별 결과는 <code>lab_summary</code>에 담겼습니다. 다음 셀에서 통과한 고객과 금액을 읽으세요.</p>
+      <p>조건을 통과한 고객 요약 결과가 <code>lab_summary</code>에 담겼습니다. 다음 셀에서 누가 남았는지 출력해 확인하세요.</p>
       <!--nb:17:end-->
 
       <!--nb:18:begin-->
-      <p>설정값과 집계된 고객 목록을 표시해 판본 변경이 합계에 미치는 영향을 비교합니다.</p>
+      <p>현재 설정값과 통과한 고객 목록을 출력합니다. <code>ONLY_V2_MANUAL = False</code>로 바꾸면 구약관 주문(45,000원)이 더해진 <code>user_bob</code>이 새로 통과하는지 비교해 보세요.</p>
       <div class="code-block-header"><span>Python · 조건을 통과한 고객 확인 (셀 18)</span></div>
 <pre><code>print(f"설정: ONLY_V2_MANUAL={ONLY_V2_MANUAL}, MIN_SPENT_KRW={MIN_SPENT_KRW:,}원 -&gt; {len(lab_summary)}명 통과")
 for r in lab_summary:
@@ -521,13 +521,13 @@ for r in lab_summary:
   user_chloe (이수빈, PLUS ) -&gt; 조건 부합 주문 1건 | 합계 54,000원
 </code></pre>
       </div>
-      <div class="output-note">기본값에서는 alice 147,000원과 chloe 54,000원이 남습니다. bob의 v2.0 주문은 39,000원이어서 기준에 미달합니다.</div>
+      <div class="output-note">기본값(<code>v2.0</code>만 합산, 최소 50,000원)에서는 <code>user_alice</code>(147,000원)와 <code>user_chloe</code>(54,000원) 두 명이 통과합니다. <code>user_bob</code>은 <code>v2.0</code> 주문이 39,000원뿐이라 기준에 못 미쳐 제외되었습니다.</div>
       <!--nb:18:end-->
 
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v18"></script>
+  <script src="../../assets/js/app.js?v=v19"></script>
 </body>
 </html>

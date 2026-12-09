@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>02. PostgresSaver · PostgresStore 영속 전환과 HumanInTheLoopMiddleware 재연결 복원 검증 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/post-mid/unit-09/02-postgressaver-and-postgresstore-persistence.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -21,39 +21,39 @@
       </div>
 
       <h1>02. <code>PostgresSaver</code> · <code>PostgresStore</code> 영속 전환과 <code>HumanInTheLoopMiddleware</code> 재연결 복원 검증</h1>
-      <p class="verification-scope">이 실습은 같은 프로세스에서 새 연결을 만드는 재연결 복원 실험입니다. namespace는 인증 수단이 아니며 메모리 EXECUTION_LOG는 외부 부작용의 정확히 한 번 실행 보장이 아닙니다.</p>
+      <p class="verification-scope">학습 포인트 미리 보기: 이번 실습에서는 한 노트북 안에서 첫 번째 DB 연결과 에이전트 변수를 완전히 닫고 지운 뒤, 새 DB 연결과 새 에이전트를 띄워 서버 재시작 상황을 재현합니다. 이때 기억 공간 이름표(<code>namespace</code>)는 저장 위치를 구분하는 폴더 역할일 뿐 로그인 권한 검사 자체가 아니므로 05강의 소유권 확인과 함께 써야 합니다. 또한 예제 속 <code>EXECUTION_LOG</code> 파이썬 리스트는 도구 함수가 몇 번 호출되었는지 관찰하는 용도이며, 외부 결제·알림 API의 중복 실행까지 막으려면 별도의 중복 방지 키(멱등성 키) 설계가 필요합니다.</p>
       <p class="lesson-lead">
-        서버가 재배포되거나 오토스케일링된 다른 워커 프로세스가 후속 요청을 받더라도 고객이 승인하려던 <code>HumanInTheLoopMiddleware</code> 대기 상태(<code>HITLRequest</code>)와 개인화 기억이 영속 저장소에 보존되어야 합니다. 비즈니스 원장 테이블 없이 <mark class="hl-yellow">순수 LangGraph 영속 계층(<code>PostgresSaver</code> · <code>PostgresStore</code>)</mark>만으로 <span class="hl-green">1차 에이전트 커넥션을 완전히 닫은 뒤 새로 띄운 2차 에이전트 인스턴스에서 <code>HITLRequest</code>와 장기 기억을 재연결 후 복원·재개</span>해 봅니다.
+        업데이트 때문에 서버가 재시작되거나 다른 서버 프로세스가 다음 요청을 이어받더라도, 고객이 막 승인 버튼을 누르려던 대기 상태(<code>HITLRequest</code>)와 개인별 선호 설정은 사라지지 않고 그대로 이어져야 합니다. 이번 강의에서는 주문·고객 같은 비즈니스 테이블 하나 없이 <mark class="hl-yellow">순수 LangGraph 전용 저장소(<code>PostgresSaver</code> · <code>PostgresStore</code>)</mark>만으로 이를 구현합니다. <span class="hl-green">1차 에이전트의 DB 연결을 완전히 닫고 객체를 지운 뒤, 새로 띄운 2차 에이전트에서 멈춰 있던 승인 요청과 장기 기억을 디스크에서 되살려 끝까지 실행</span>해 봅니다.
       </p>
 
       <div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 왜 별도 커스텀 승인 테이블 없이도 <code>PostgresSaver</code>만으로 <code>HITLRequest</code>가 안전하게 복원될까요?</div>
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 별도 승인 대기 테이블을 직접 안 만들어도 <code>PostgresSaver</code>만으로 <code>HITLRequest</code>가 복원될까요?</div>
         <p>
-          <code>Unit 07-13</code>에서 배운 <code>create_agent(..., middleware=[HumanInTheLoopMiddleware(...)])</code>는 위험한 도구를 실행하기 직전 <code>after_model</code> 단계에서 표준 <code>HITLRequest</code>(<code>action_requests</code> · <code>review_configs</code>)를 발생시키고 멈춥니다.
-          만약 체크포인터를 <code>InMemorySaver</code>로 두면 서버가 재시작되는 순간 이 승인 대기 상태가 증발해 버립니다.
+          <code>Unit 07-13</code>에서 배운 <code>create_agent(..., middleware=[HumanInTheLoopMiddleware(...)])</code>는 위험한 도구를 실행하기 직전 단계(<code>after_model</code>)에서 표준 승인 요청서인 <code>HITLRequest</code>(<code>action_requests</code> · <code>review_configs</code>)를 만들고 그 자리에 멈춰 섭니다.
+          만약 대화 기록 저장소(체크포인터)를 메모리 기반인 <code>InMemorySaver</code>로 두면 서버가 껐다 켜지는 순간 이 승인 대기 상태가 흔적도 없이 날아가 버립니다.
         </p>
         <p>
-          반면 <code>langgraph-checkpoint-postgres</code>의 <mark class="hl-yellow"><code>PostgresSaver</code></mark>와 <mark class="hl-yellow"><code>PostgresStore</code></mark>를 연결하면, 멈춘 지점의 <code>HITLRequest</code> 페이로드가 PostgreSQL의 <code>checkpoints</code>·<code>checkpoint_writes</code> 테이블에 자동 직렬화되고, 고객별 선호 설정은 <code>store</code> 테이블에 영구 기록됩니다.
-          즉 <strong>비즈니스 도메인 테이블을 어지럽히지 않고도 순수 프레임워크 표준만으로 무상태(Stateless) 웹 서버 위에서 영속 HITL과 장기 기억을 완성</strong>할 수 있습니다!
+          반면 <code>langgraph-checkpoint-postgres</code> 패키지의 <mark class="hl-yellow"><code>PostgresSaver</code></mark>와 <mark class="hl-yellow"><code>PostgresStore</code></mark>를 연결하면, 멈춘 시점의 <code>HITLRequest</code> 내용이 PostgreSQL의 <code>checkpoints</code>·<code>checkpoint_writes</code> 테이블에 자동으로 저장되고 고객별 선호 설정은 <code>store</code> 테이블에 영구 기록됩니다.
+          덕분에 <strong>우리 서비스의 주문·티켓 테이블을 건드리지 않고도, 메모리에 상태를 들고 있지 않는(Stateless) 웹 서버 위에서 사람 승인 복원과 장기 기억을 깔끔하게 완성</strong>할 수 있습니다!
         </p>
       </div>
 <!-- animated-unit-flow:start -->
 <div class="wf-sim" data-interval="3200">
 <div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">🎬 단계별 상태 모형 · 실제 요청 없음</span><strong class="wf-sim-title">서버 재시작 전후의 대화와 기억 비교</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div>
 <div class="wf-scenario active" data-scenario="0"><div class="wf-track"><div class="wf-node" data-node="n0">1턴 저장</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n1">서버 재시작</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n2">같은 키 조회</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n3">상태 복원</div></div><div class="wf-steps">
-<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 1턴 완료 · DB 저장</span>대화 상태는 Saver, 사용자별 장기 기억은 Store에 각각 저장합니다. 아래 값은 복원 흐름을 설명하는 예시입니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t1</code></div><div class="wf-kv is-new"><span class="wf-k">checkpoint</span><code class="wf-v">cp1</code></div><div class="wf-kv is-new"><span class="wf-k">messages</span><code class="wf-v">2</code></div><div class="wf-kv is-new"><span class="wf-k">store_key</span><code class="wf-v">(alice, preferences)/language</code></div></div></div></div>
-<div class="wf-step" data-active="n1" data-status="pause"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 프로세스 종료 후 새 앱 기동</span>RAM과 기존 에이전트 객체는 없어집니다. PostgreSQL의 커밋된 데이터는 남아 있습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-warn"><span class="wf-k">ram_agent</span><code class="wf-v">없음</code></div><div class="wf-kv is-warn"><span class="wf-k">db_checkpoint</span><code class="wf-v">cp1</code></div><div class="wf-kv is-warn"><span class="wf-k">db_memory</span><code class="wf-v">ko</code></div></div></div></div>
-<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 동일 DB · 스키마 · thread_id</span>새 앱이 DB에 연결하고 t1의 체크포인트를 조회합니다. 소유권 확인은 별도로 수행합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t1</code></div><div class="wf-kv is-new"><span class="wf-k">checkpoint</span><code class="wf-v">cp1</code></div><div class="wf-kv is-new"><span class="wf-k">backend</span><code class="wf-v">PostgresSaver</code></div></div></div></div>
-<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 대화 상태와 장기 기억 복원</span>이전 두 메시지를 그대로 읽고 Store의 언어 설정도 다시 사용합니다. InMemorySaver만 썼다면 새 프로세스에서 복원할 수 없습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">messages</span><code class="wf-v">2</code></div><div class="wf-kv is-append"><span class="wf-k">checkpoint_matches</span><code class="wf-v">True</code></div><div class="wf-kv is-append"><span class="wf-k">language</span><code class="wf-v">ko</code></div></div></div></div>
+<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 1턴 진행 · DB 영구 저장</span>대화방 진행 상태는 <code>Saver</code>에, 고객별 장기 기억은 <code>Store</code>에 각각 저장합니다(복원 흐름을 보여 주기 위한 예시입니다).</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t1</code></div><div class="wf-kv is-new"><span class="wf-k">checkpoint</span><code class="wf-v">cp1</code></div><div class="wf-kv is-new"><span class="wf-k">messages</span><code class="wf-v">2</code></div><div class="wf-kv is-new"><span class="wf-k">store_key</span><code class="wf-v">(alice, preferences)/language</code></div></div></div></div>
+<div class="wf-step" data-active="n1" data-status="pause"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 기존 서버 종료 후 새 서버 시작</span>파이썬 메모리(RAM) 속 에이전트 객체는 사라지지만, PostgreSQL 디스크에 확정된 기록은 그대로 남아 있습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-warn"><span class="wf-k">ram_agent</span><code class="wf-v">없음</code></div><div class="wf-kv is-warn"><span class="wf-k">db_checkpoint</span><code class="wf-v">cp1</code></div><div class="wf-kv is-warn"><span class="wf-k">db_memory</span><code class="wf-v">ko</code></div></div></div></div>
+<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 같은 DB · 스키마 · thread_id 연결</span>새로 뜬 서버가 DB에 연결해 대화방 <code>t1</code>의 마지막 저장 지점을 읽어 옵니다(대화방 주인 확인은 별도로 거칩니다).</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t1</code></div><div class="wf-kv is-new"><span class="wf-k">checkpoint</span><code class="wf-v">cp1</code></div><div class="wf-kv is-new"><span class="wf-k">backend</span><code class="wf-v">PostgresSaver</code></div></div></div></div>
+<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 대화 상태와 장기 기억 완벽 복원</span>이전 대화와 대기 중이던 승인 요청, <code>Store</code>의 선호 설정까지 그대로 되살아나 대화를 이어갑니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">messages</span><code class="wf-v">2</code></div><div class="wf-kv is-append"><span class="wf-k">checkpoint_matches</span><code class="wf-v">True</code></div><div class="wf-kv is-append"><span class="wf-k">language</span><code class="wf-v">ko</code></div></div></div></div>
 </div></div>
 </div>
-<figure class="diagram-card"><img src="../../assets/images/anim-u09-postgressaver-persistence.svg" alt="서버 재시작 뒤 동일 thread_id의 체크포인트와 사용자 장기 기억을 다시 읽습니다." loading="lazy" /><figcaption class="diagram-caption">서버 재시작 뒤 동일 thread_id의 체크포인트와 사용자 장기 기억을 다시 읽습니다.</figcaption></figure>
+<figure class="diagram-card"><img src="../../assets/images/anim-u09-postgressaver-persistence.svg" alt="서버 재시작 뒤 동일 thread_id의 체크포인트와 사용자 장기 기억을 다시 읽습니다." loading="lazy" /><figcaption class="diagram-caption">서버가 재시작되어 메모리가 비워진 뒤에도 같은 thread_id의 멈춘 지점(PostgresSaver)과 고객별 장기 기억(PostgresStore)을 디스크에서 다시 읽어 이어갑니다.</figcaption></figure>
 <!-- animated-unit-flow:end -->
 
 
-      <h2>1. <code>PostgresSaver</code> vs <code>PostgresStore</code> 책임 경계 명확히 구분하기</h2>
+      <h2>1. <code>PostgresSaver</code> vs <code>PostgresStore</code> 역할 차이 명확히 구분하기</h2>
       <p>
-        두 클래스 모두 PostgreSQL에 데이터를 저장하지만 <strong>식별 키(Key)의 범위와 수명</strong>이 완전히 다릅니다. 이 경계를 정확히 잡아야 스레드가 바뀔 때 초기화되어야 할 단기 대화 상태와 계속 유지되어야 할 고객 프로필이 뒤섞이지 않습니다.
+        두 저장소 모두 PostgreSQL 테이블에 데이터를 적지만 <strong>무엇을 기준으로 묶고 언제까지 유지하는지</strong>가 완전히 다릅니다. 이 역할을 분명히 나눠 두어야 새 채팅방을 열었을 때 비워져야 할 이전 대화와 계속 따라와야 할 고객 선호 설정이 서로 섞이지 않습니다.
       </p>
 
       <div class="table-wrap">
@@ -61,28 +61,28 @@
           <thead>
             <tr>
               <th>구분 기준</th>
-              <th>단기 스레드 체크포인터 (<code>PostgresSaver</code>)</th>
-              <th>교차 스레드 장기 기억 저장소 (<code>PostgresStore</code>)</th>
+              <th>대화방별 단기 기록 (<code>PostgresSaver</code>)</th>
+              <th>대화방을 넘나드는 장기 기억 (<code>PostgresStore</code>)</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>격리 키 단위</strong></td>
-              <td><span class="hl-blue"><code>thread_id</code></span> (예: <code>"u09_persist_th_01"</code>)</td>
-              <td><span class="hl-green">계층형 <code>namespace</code> 튜플</span> (예: <code>("user_alice", "prefs")</code>)</td>
+              <td><strong>구분 이름표(Key)</strong></td>
+              <td><span class="hl-blue">대화방 번호 <code>thread_id</code></span> (예: <code>"u09_persist_th_01"</code>)</td>
+              <td><span class="hl-green">폴더 경로 형태의 <code>namespace</code> 튜플</span> (예: <code>("user_alice", "prefs")</code>)</td>
             </tr>
             <tr>
-              <td><strong>저장하는 대상</strong></td>
-              <td>대화 메시지 이력, <code>HumanInTheLoopMiddleware</code>의 대기 중 <code>HITLRequest</code> 스냅샷</td>
-              <td>고객 선호 알림 채널(<code>kakao_alimtalk</code>), 응답 스타일 등 대화방이 바뀌어도 유지될 기억</td>
+              <td><strong>무엇을 담나요?</strong></td>
+              <td>그 방에서 주고받은 메시지 목록, 멈춰 있는 <code>HITLRequest</code> 승인 대기 상태</td>
+              <td>선호 알림 수단(<code>kakao_alimtalk</code>), 답변 말투 등 새 방을 열어도 기억해야 할 고객 설정</td>
             </tr>
             <tr>
-              <td><strong>새 채팅방 개설 시</strong></td>
-              <td>새 <code>thread_id</code>이므로 이전 대화 없이 깔끔하게 시작</td>
-              <td>동일 <code>user_id</code> 네임스페이스를 조회(<code>InjectedStore</code>)해 기존 선호도를 즉시 재사용</td>
+              <td><strong>새 채팅방을 열면?</strong></td>
+              <td>새 <code>thread_id</code>가 부여되므로 백지 상태에서 새 상담 시작</td>
+              <td>같은 <code>user_id</code> 폴더를 읽어(<code>InjectedStore</code>) 기존 알림 설정을 곧바로 적용</td>
             </tr>
             <tr>
-              <td><strong><code>create_agent</code> 연결</strong></td>
+              <td><strong><code>create_agent</code> 연결법</strong></td>
               <td><code>create_agent(..., checkpointer=saver)</code></td>
               <td><code>create_agent(..., store=store)</code> + 도구 인자 <code>Annotated[BaseStore, InjectedStore()]</code></td>
             </tr>
@@ -90,17 +90,17 @@
         </table>
       </div>
 
-      <h2>2. 빈 스키마(<code>care_u09_02</code>) 준비 · <code>InMemorySaver</code> 휘발 반례 · <code>setup()</code> 영속 테이블 확인</h2>
+      <h2>2. 빈 스키마(<code>care_u09_02</code>) 준비 · <code>InMemorySaver</code> 증발 확인 · <code>setup()</code> 자동 테이블 생성</h2>
       <p>
-        순수 LangGraph 영속 계층만 검증하기 위해 비즈니스 테이블이 전혀 없는 빈 스키마 <code>care_u09_02</code>를 생성합니다. 먼저 <code>InMemorySaver</code>에서 서버 재시작 시 대기 중이던 <code>execute_action</code> 승인이 어떻게 증발하는지 확인한 뒤, <code>PostgresSaver.setup()</code>과 <code>PostgresStore.setup()</code>이 생성하는 6개 영속 테이블을 점검합니다.
+        LangGraph 전용 저장소가 스스로 어떤 테이블을 만들고 관리하는지 또렷하게 보기 위해, 주문·고객 테이블이 하나도 없는 텅 빈 스키마 <code>care_u09_02</code>에서 시작합니다. 먼저 메모리 기반 <code>InMemorySaver</code>를 썼을 때 에이전트를 새로 띄우는 순간 승인 대기 내역이 어떻게 날아가는지 확인하고, 이어서 <code>PostgresSaver.setup()</code>과 <code>PostgresStore.setup()</code>이 만들어 주는 6개 영구 테이블을 살펴봅니다.
       </p>
 
       <h3>2-0. 실습 환경과 에이전트 준비</h3>
       <p>
-        아래 준비 셀은 이 강의의 모든 실습이 기대는 바탕입니다. ① 모듈 임포트 → ② 빈 스키마와 <code>search_path</code> 접속 문자열 → ③ 읽기·쓰기 도구 2개 → ④ 같은 정책의 에이전트를 찍어 내는 팩토리 순서로 읽으세요.
+        아래 준비 코드는 이번 강의의 모든 실험에서 공통으로 쓰는 토대입니다. ① 모듈 불러오기 → ② 빈 스키마와 <code>search_path</code> 접속 주소 만들기 → ③ 조회 도구 1개·실행 도구 1개 정의 → ④ 똑같은 승인 규칙을 가진 에이전트를 찍어 내는 생성 함수(<code>build_hitl_agent</code>) 순서로 따라가 보세요.
       </p>
 
-      <p>메모리 및 PostgreSQL 저장소와 에이전트 도구를 불러옵니다.</p>
+      <p>먼저 메모리 저장소와 PostgreSQL 저장소, 그리고 <code>HumanInTheLoopMiddleware</code> 모듈을 불러옵니다.</p>
       <div class="code-block-header"><span>Python · 영속 저장 모듈 불러오기 (셀 1)</span></div>
 <pre><code># 1) 프로젝트 환경변수(.env) 로드 및 PostgreSQL · LangChain · LangGraph 영속 모듈 임포트
 import json
@@ -121,9 +121,9 @@ from langgraph.store.base import BaseStore
 from langgraph.store.memory import InMemoryStore
 from langgraph.store.postgres import PostgresStore
 from langgraph.types import Command</code></pre>
-      <p>다음 셀에서 접속 환경을 설정합니다.</p>
+      <p>필요한 모듈을 가져왔습니다. 다음 셀에서 환경변수와 검증 도우미를 불러옵니다.</p>
 
-      <p>프로젝트 환경을 읽고 추적 전송을 끈 뒤 모델 결과를 확인할 soft_check를 불러옵니다.</p>
+      <p>프로젝트 환경변수를 읽고 외부 추적 전송을 끈 뒤, LLM 응답을 유연하게 점검하는 <code>soft_check</code>를 준비합니다.</p>
       <div class="code-block-header"><span>Python · 실습 환경 설정 (셀 2)</span></div>
 <pre><code>from langchain_lecture import load_course_env
 from langchain_lecture.post_mid_db import get_postgres_uri, get_schema_conn
@@ -132,9 +132,9 @@ ROOT = load_course_env()
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 from langchain_lecture import soft_check  # LLM 결과 검증은 hard assert 대신 '확인 필요' 경고로</code></pre>
-      <p>이제 실습용 DB 접속 문자열을 만들 수 있습니다.</p>
+      <p>이제 이번 강의 전용 빈 스키마와 접속 문자열을 만듭니다.</p>
 
-      <p>빈 스키마를 만들고 이 스키마를 먼저 찾도록 접속 문자열에 search_path를 지정합니다.</p>
+      <p>텅 빈 <code>care_u09_02</code> 스키마를 새로 만들고, 접속하자마자 이 스키마 안의 테이블부터 찾도록 접속 주소 끝에 <code>search_path</code> 옵션을 붙여 줍니다.</p>
       <div class="code-block-header"><span>Python · 실습 스키마와 접속 범위 지정 (셀 3)</span></div>
 <pre><code># 2) 비즈니스 테이블 없이 순수 LangGraph 영속 테이블만 검증할 빈 스키마(care_u09_02) 초기화
 SCHEMA_NAME = "care_u09_02"
@@ -146,14 +146,14 @@ with psycopg.connect(base_uri, autocommit=True) as conn:
 
 sep = "&amp;" if "?" in base_uri else "?"
 SCOPED_PG_URI = f"{base_uri}{sep}options={quote(f'-c search_path={SCHEMA_NAME},public')}"</code></pre>
-      <p>이후 Saver와 Store는 SCOPED_PG_URI를 사용합니다.</p>
+      <p>앞으로 만들 <code>PostgresSaver</code>와 <code>PostgresStore</code>에는 모두 이 <code>SCOPED_PG_URI</code> 주소를 넘겨줍니다.</p>
 
       <div class="callout callout-primer">
-        <div class="callout-title">🔎 <code>?options=-c search_path=care_u09_02,public</code>는 무슨 뜻일까?</div>
-        <p>PostgreSQL 접속 옵션으로 "이 커넥션에서 테이블 이름만 쓰면 <code>care_u09_02</code> 스키마부터 찾아라"를 지정합니다. 그래서 <code>PostgresSaver.setup()</code>이 만드는 <code>checkpoints</code> 테이블도 다른 실습과 섞이지 않고 이 스키마 안에만 생깁니다.</p>
+        <div class="callout-title">🔎 주소 뒤에 붙은 <code>?options=-c search_path=care_u09_02,public</code>은 무슨 역할일까요?</div>
+        <p>PostgreSQL에 연결할 때 “테이블 이름만 적으면 <code>care_u09_02</code> 방부터 먼저 찾아라”라고 기본 방 위치를 지정하는 옵션입니다. 덕분에 <code>PostgresSaver.setup()</code>이 만드는 <code>checkpoints</code> 테이블이 공용 공간(<code>public</code>)이나 다른 강의 테이블과 절대 섞이지 않고 이 스키마 안에만 깔끔하게 만들어집니다.</p>
       </div>
 
-      <p>사용자 식별자로 네임스페이스를 정해 저장된 알림 채널을 읽는 도구를 정의합니다.</p>
+      <p>고객 ID별 기억 폴더(<code>(user_id, "prefs")</code>)에서 선호 알림 채널을 읽어 오는 안전한 읽기 전용 도구를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 사용자 선호 조회 도구 (셀 4)</span></div>
 <pre><code># 3) 장기 기억 조회용 안전 도구(Read)와 사람 승인이 필요한 고위험 실행 도구(Write) 정의
 EXECUTION_LOG: list[dict] = []
@@ -173,9 +173,9 @@ def get_user_preference(
         {"user_id": user_id, "channel": "email_default", "summary_style": "standard"},
         ensure_ascii=False,
     )</code></pre>
-      <p>선호 기록이 없는 사용자에게 돌려줄 기본값은 email_default입니다.</p>
+      <p>저장된 선호 설정이 아직 없는 고객에게는 기본값으로 <code>email_default</code>를 돌려줍니다.</p>
 
-      <p>승인된 작업의 금액과 알림 채널을 기록하는 함수를 도구로 등록합니다.</p>
+      <p>이어서 사람의 승인을 받아야만 실제로 정산·알림 발송을 수행하는 고위험 실행 도구(<code>execute_action</code>)를 만듭니다.</p>
       <div class="code-block-header"><span>Python · 실행 기록 도구 (셀 5)</span></div>
 <pre><code>@tool
 def execute_action(action_target: str, amount_krw: int, notify_channel: str) -&gt; str:
@@ -188,9 +188,9 @@ def execute_action(action_target: str, amount_krw: int, notify_channel: str) -&g
     }
     EXECUTION_LOG.append(record)
     return json.dumps(record, ensure_ascii=False)</code></pre>
-      <p>나중에 EXECUTION_LOG의 길이로 승인 전후 실행 횟수를 비교합니다.</p>
+      <p>실제로 이 도구가 실행되었는지는 <code>EXECUTION_LOG</code> 리스트에 기록이 쌓였는지로 명확히 확인할 수 있습니다.</p>
 
-      <p>모델에 선호 채널 확인과 작업 승인·반려 처리 순서를 알려 줄 프롬프트를 준비합니다.</p>
+      <p>먼저 선호 채널을 조회한 뒤 정산 도구를 부르고, 반려되면 재시도 없이 취소 안내만 하도록 에이전트 행동 지침을 작성합니다.</p>
       <div class="code-block-header"><span>Python · 모델과 행동 지침 설정 (셀 6)</span></div>
 <pre><code># 4) 모델 · 시스템 프롬프트 · 에이전트 팩토리 (각 에이전트 인스턴스가 모두 이 함수로 같은 에이전트를 만듭니다)
 model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
@@ -201,9 +201,9 @@ AGENT_PROMPT = (
     "선호 설정만 물어본 경우 execute_action을 호출하지 말고 조회된 채널만 간결히 답하세요. "
     "검토자가 execute_action을 reject하면 같은 도구를 재호출하지 말고 반려 사유와 취소 사실만 안내하세요."
 )</code></pre>
-      <p>다음 셀에서 이 모델과 지침에 두 도구를 연결합니다.</p>
+      <p>다음 셀에서 이 모델·지침에 두 도구와 사람 승인 미들웨어를 묶어 주는 생성 함수를 정의합니다.</p>
 
-      <p>저장소를 인자로 받아 같은 승인 정책의 에이전트를 만드는 함수를 정의합니다.</p>
+      <p>어떤 저장소(메모리용 또는 PostgreSQL용)를 넘기더라도 똑같은 승인 규칙으로 에이전트를 만들어 주는 <code>build_hitl_agent</code> 함수입니다.</p>
       <div class="code-block-header"><span>Python · 승인 정책이 있는 에이전트 팩토리 (셀 7)</span></div>
 <pre><code>def build_hitl_agent(checkpointer, store=None):
     """동일한 도구와 HumanInTheLoopMiddleware 정책으로 에이전트를 생성하는 팩토리 함수."""
@@ -223,9 +223,9 @@ AGENT_PROMPT = (
         checkpointer=checkpointer,
         store=store,
     )</code></pre>
-      <p>읽기 도구는 자동 진행하고 execute_action에서만 검토를 요청합니다.</p>
+      <p>선호 조회(<code>get_user_preference</code>)는 멈춤 없이 통과시키고, 실제 정산 실행(<code>execute_action</code>) 직전에만 승인/반려 결정을 기다리게 설정했습니다.</p>
 
-      <p>한 작업을 복원할 스레드 ID와 사용자의 선호도 저장 위치를 출력합니다.</p>
+      <p>재연결 복원 실험에서 사용할 대화방 ID(<code>THREAD_ID</code>)와 고객 선호 기억 폴더 이름(<code>PREF_NAMESPACE</code>)을 지정합니다.</p>
       <div class="code-block-header"><span>Python · 체크포인트와 선호도 식별자 (셀 8)</span></div>
 <pre><code>THREAD_ID = "u09_persist_th_01"
 PREF_NAMESPACE = ("user_alice", "prefs")
@@ -239,10 +239,10 @@ print(f"검증 대상 thread_id={THREAD_ID} | 장기 기억 namespace={PREF_NAME
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 빈 스키마와 검증 대상 <code>thread_id</code>·장기 기억 네임스페이스가 준비되었습니다. 이후 셀은 모두 <code>build_hitl_agent(...)</code> 한 줄로 같은 에이전트를 만듭니다.
+        <strong>🔍 출력 결과 읽기:</strong> 빈 스키마와 실험용 <code>thread_id</code>, 장기 기억 폴더 경로(<code>namespace</code>)가 모두 준비되었습니다. 이제 메모리 저장소와 PostgreSQL 저장소의 차이를 똑같은 조건에서 비교해 볼게요.
       </div>
 
-      <p>첫 에이전트로 정산을 요청하고 승인 대기 도구와 실행 횟수를 확인합니다.</p>
+      <p>먼저 비교 반례로 메모리 저장소(<code>InMemorySaver</code>)를 단 에이전트에게 68,000원 정산 실행을 요청해 승인 대기 상태를 만듭니다.</p>
       <div class="code-block-header"><span>Python · 인메모리 승인 대기 확인 (셀 9)</span></div>
 <pre><code># 1) [비교 반례] InMemorySaver 장착 에이전트에서 execute_action 호출 직전 HITL 일시 정지 발생
 EXECUTION_LOG.clear()
@@ -264,12 +264,12 @@ print(f"[1차 인메모리 에이전트] 일시 정지된 도구={mem_action} | 
 [1차 인메모리 에이전트] 일시 정지된 도구=execute_action | 실행 건수=0건
 </code></pre>
       </div>
-      <div class="output-note">execute_action이 대기 중이고 실행 건수는 0입니다. 이 상태에서 저장소를 새로 만듭니다.</div>
+      <div class="output-note"><code>execute_action</code> 실행 직전에 멈춰 승인 대기 중이고 실제 실행 건수는 <code>0건</code>입니다. 바로 이 순간 서버가 재시작되었다고 가정해 볼까요?</div>
 
-      <p>새 InMemorySaver로 같은 스레드 ID를 열어 대기 노드를 조회합니다.</p>
+      <p>서버 재시작으로 새 <code>InMemorySaver</code>가 만들어진 상황을 흉내 내어 똑같은 <code>thread_id</code>의 상태를 조회해 봅니다.</p>
       <div class="code-block-header"><span>Python · 새 메모리 저장소에서 상태 조회 (셀 10)</span></div>
-<pre><code># 2) 서버 재시작(또는 다른 워커 프로세스 라우팅) 시뮬레이션 -&gt; 새 InMemorySaver 인스턴스 생성
-<span class="code-hl" data-tip="컨테이너 재배포나 멀티 워커 분산 상황을 모사해 새로운 `InMemorySaver()` 인스턴스로 에이전트를 다시 생성한 뒤 동일 `thread_id` 상태를 조회합니다. 이전 프로세스 메모리에 있던 `HITLRequest`가 통째로 사라져(`values={}`, `next=()`) 사용자의 승인 클릭을 영영 처리할 수 없게 됩니다.">mem_agent_v2 = build_hitl_agent(checkpointer=InMemorySaver(), store=InMemoryStore())</span>
+<pre><code># 2) 서버 재시작(또는 다른 워커 프로세스로 요청 전달) 모사 -&gt; 새 InMemorySaver 인스턴스 생성
+<span class="code-hl" data-tip="서버 재배포나 여러 대의 워커 서버 환경을 흉내 내어 새 `InMemorySaver()`로 에이전트를 다시 만든 뒤 같은 `thread_id`를 조회합니다. 이전 메모리에 있던 승인 대기 정보가 텅 비어(`values={}`, `next=()`) 고객이 승인 버튼을 눌러도 이어갈 수 없게 됩니다.">mem_agent_v2 = build_hitl_agent(checkpointer=InMemorySaver(), store=InMemoryStore())</span>
 lost_snap = mem_agent_v2.get_state(mem_cfg)
 print(f"[재시작 모사 · 새 인스턴스] 복원된 values={lost_snap.values} | 대기 노드 next={lost_snap.next}")</code></pre>
       <div class="nb-output">
@@ -279,21 +279,21 @@ print(f"[재시작 모사 · 새 인스턴스] 복원된 values={lost_snap.value
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 1차 에이전트에서는 분명히 <code>execute_action</code> 직전에 멈춰 있었지만, 새 <code>InMemorySaver</code> 인스턴스로 교체하자마자 <strong><code>values={}, next=()</code>로 모든 승인 대기 맥락이 사라졌습니다.</strong>
+        <strong>🔍 출력 결과 읽기:</strong> 1차 에이전트에서는 분명히 <code>execute_action</code> 앞에서 멈춰 있었는데, 새 <code>InMemorySaver</code>로 바꾸자마자 <strong><code>values={}, next=()</code>가 되며 승인 대기 내역이 감쪽같이 증발</strong>해 버렸습니다.
       </div>
 
-      <p>두 저장소의 setup을 실행하고 연결을 닫습니다.</p>
+      <p>이제 이 문제를 해결할 <code>PostgresSaver</code>와 <code>PostgresStore</code>를 연결해 <code>setup()</code>으로 영구 저장 테이블을 설치합니다.</p>
       <div class="code-block-header"><span>Python · Saver와 Store 테이블 설치 (셀 11)</span></div>
 <pre><code># 1) 스키마 격리 접속 문자열(SCOPED_PG_URI)로 PostgresSaver와 PostgresStore 영속 테이블 생성
 with (
     PostgresSaver.from_conn_string(SCOPED_PG_URI) as init_saver,
     PostgresStore.from_conn_string(SCOPED_PG_URI) as init_store,
 ):
-    <span class="code-hl" data-tip="`PostgresSaver.setup()`은 지정 스키마에 그래프 상태와 `HumanInTheLoopMiddleware` 인터럽트 페이로드를 영속 보관할 `checkpoints`·`checkpoint_blobs`·`checkpoint_writes` 테이블을 생성합니다. 멱등 마이그레이션 메서드로 설계되어 있어 서버 기동(`lifespan`) 시 1회 호출해 두는 것이 운영 표준입니다.">init_saver.setup()</span>
-    <span class="code-hl" data-tip="`PostgresStore.setup()`은 스레드 경계를 넘어 유지될 사용자 장기 기억(`namespace`, `key`, `value` JSONB)을 담는 `store`·`store_migrations` 테이블을 생성합니다. `search_path` 옵션이 포함된 `SCOPED_PG_URI`를 전달했기 때문에 `public` 스키마를 오염시키지 않고 `care_u09_02` 안에만 깔끔하게 격리됩니다.">init_store.setup()</span></code></pre>
-      <p>다음 셀은 별도 연결에서 생성된 테이블 이름을 읽습니다.</p>
+    <span class="code-hl" data-tip="`PostgresSaver.setup()`은 대화 진행 상태와 `HumanInTheLoopMiddleware` 승인 대기 정보를 디스크에 보관할 `checkpoints`·`checkpoint_blobs`·`checkpoint_writes` 테이블을 만들어 줍니다. 이미 테이블이 있으면 건너뛰도록 안전하게 설계되어 있어 서버를 켤 때(`lifespan`) 1회 실행해 두면 됩니다.">init_saver.setup()</span>
+    <span class="code-hl" data-tip="`PostgresStore.setup()`은 대화방이 바뀌어도 유지될 고객 장기 기억(`namespace`, `key`, `value` JSONB)을 담는 `store`·`store_migrations` 테이블을 만듭니다. `search_path`가 지정된 주소로 연결했기 때문에 `care_u09_02` 스키마 안에만 깔끔하게 생성됩니다.">init_store.setup()</span></code></pre>
+      <p>테이블 설치 후 연결을 닫았습니다. 다음 셀에서 텅 비어 있던 <code>care_u09_02</code> 스키마에 어떤 테이블들이 생겼는지 확인합니다.</p>
 
-      <p>스키마의 테이블 이름을 읽고 필수 이름이 모두 있는지 검사합니다.</p>
+      <p><code>pg_tables</code>를 조회해 LangGraph가 자동으로 만든 6개 테이블 목록을 확인합니다.</p>
       <div class="code-block-header"><span>Python · 생성된 영속 테이블 확인 (셀 12)</span></div>
 <pre><code># 2) care_u09_02 스키마 전체 테이블을 조회해 순수 LangGraph 영속 테이블만 생성되었는지 검증
 with get_schema_conn(SCHEMA_NAME) as conn:
@@ -317,21 +317,20 @@ print(" ", langgraph_tables)</code></pre>
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 비즈니스 테이블 하나 없이도 <code>setup()</code> 호출만으로 스레드 체크포인트(<code>checkpoints</code>, <code>checkpoint_blobs</code>, <code>checkpoint_writes</code>)와 장기 기억(<code>store</code>) 6개 테이블이 준비되었습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 우리가 직접 <code>CREATE TABLE</code>을 적지 않았는데도 <code>setup()</code> 두 줄만으로 체크포인트용 테이블과 장기 기억(<code>store</code>) 테이블 6개가 한 번에 준비되었습니다.
       </div>
 
       <h2>3. 첫 연결 종료 → 새 연결·에이전트에서 체크포인트 복원 &amp; 표준 <code>Command(resume)</code> 완주</h2>
 <!-- section-focus:u09-02:start -->
-<div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">PostgresSaver 복원과 PostgresStore 기억의 경계</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>종료 전 저장한 thread_id 체크포인트와 사용자별 기억 namespace가 있습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>새 연결·에이전트에 같은 영속 저장소를 연결합니다. Saver는 중단 상태를, Store는 사용자 기억을 복원합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>서버 재시작 뒤에도 승인 대기를 이어갑니다. thread_id만 아는 것은 권한 증명이 아니므로 05강에서 소유권 검사를 연결합니다.</p></div></div></div>
-<div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>서버 재시작 뒤에도 승인 대기를 이어갑니다. thread_id만 아는 것은 권한 증명이 아니므로 05강에서 소유권 검사를 연결합니다.</p></div>
+<div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">PostgresSaver 복원과 PostgresStore 기억의 경계</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>서버가 꺼지기 전에 저장해 둔 대화방(<code>thread_id</code>) 체크포인트와 고객별 장기 기억(<code>namespace</code>)이 DB에 들어 있습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>새로 뜬 에이전트에 같은 DB 저장소를 연결해, <code>Saver</code>로는 멈춘 승인 요청을 되살리고 <code>Store</code>로는 선호 채널을 읽습니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>서버가 재시작된 뒤에도 멈췄던 그 자리부터 승인·반려를 이어갈 수 있습니다.</p></div></div></div>
+<div class="callout callout-key"><div class="callout-title">코드에서 확인할 포인트</div><p>아래 셀 13~17에서는 첫 번째 에이전트의 DB 연결을 완전히 닫고 <code>del agent_1</code>로 변수까지 지운 뒤, 새 DB 연결로 만든 <code>agent_2</code>에서 승인 요청 ID와 도구 인자가 똑같이 살아 있는지 확인하고 <code>Command(resume=...)</code>으로 정산을 마무리합니다(참고로 <code>thread_id</code> 문자열만 안다고 아무나 재개할 수 없도록 05강에서 소유권 검사를 덧붙입니다).</p></div>
 <!-- section-focus:u09-02:end -->
 
       <p>
-        먼저 <code>user_alice</code>의 선호 채널(<code>kakao_alimtalk</code>)을 저장합니다. 다음 셀의 <span class="hl-blue">첫 정산 에이전트</span>에서 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code>를 호출해 <code>HITLRequest</code>에서 멈춘 뒤 <strong>DB 연결을 닫고 에이전트 변수를 삭제합니다.</strong>
-        같은 노트북 커널에서 서버 재시작을 모사합니다. 이어서 <span class="hl-green">새 연결(<code>saver_2</code>, <code>store_2</code>)으로 만든 에이전트</span>에서 <code>agent_2.get_state(config)</code>로 대기 중인 <code>HITLRequest</code>를 복원합니다. 다음 셀은 같은 스레드로 다시 연결해 <code>Command(resume={"decisions": [{"type": "approve"}]})</code>로 실행을 마칩니다.
+        실험 순서를 먼저 머릿속에 그려 볼까요? 먼저 <code>user_alice</code>의 선호 알림 채널(<code>kakao_alimtalk</code>)을 <code>PostgresStore</code>에 저장합니다. 그다음 <span class="hl-blue">첫 번째 에이전트(<code>agent_1</code>)</span>에게 정산 실행을 요청해 승인 대기(<code>HITLRequest</code>) 지점에서 멈추게 한 뒤, <strong><code>with</code> 블록을 빠져나와 DB 연결을 완전히 닫고 <code>del agent_1</code>로 객체까지 삭제</strong>해 서버 재시작 상황을 재현합니다. 이어서 <span class="hl-green">완전히 새로 연 두 번째 연결(<code>saver_2</code>, <code>store_2</code>)과 새 에이전트(<code>agent_2</code>)</span>에서 <code>get_state(config)</code>로 멈춰 있던 승인 요청을 디스크에서 되살리고, 마지막으로 <code>Command(resume={"decisions": [{"type": "approve"}]})</code>를 보내 끝까지 완주합니다.
       </p>
 
-      <p>실행 이력을 비우고 사용자 네임스페이스에 카카오 알림톡 설정을 저장합니다.</p>
+      <p>실행 기록장을 비우고 <code>user_alice</code>의 선호 기억 폴더에 카카오 알림톡 설정을 먼저 저장합니다.</p>
       <div class="code-block-header"><span>Python · Alice의 선호 알림 채널 저장 (셀 13)</span></div>
 <pre><code>from langchain_lecture import soft_check  # LLM 출력은 매번 조금씩 다를 수 있어 '확인 필요' 경고만 띄우는 검증
 
@@ -345,9 +344,9 @@ with (
 ):
     # 1-A) 교차 스레드 장기 기억(PostgresStore)에 user_alice의 알림 채널 선호도 저장
     store_1.put(PREF_NAMESPACE, "notification", {"channel": "kakao_alimtalk", "summary_style": "concise_polite"})</code></pre>
-      <p>다음 셀에서 같은 스키마에 연결해 주문을 요청합니다.</p>
+      <p>장기 기억이 DB에 저장되었습니다. 다음 셀에서 정산 요청을 보내 승인 대기 지점까지 진행합니다.</p>
 
-      <p>정산을 요청하고 인터럽트의 ID와 내용을 보관한 뒤 연결을 닫고 에이전트 참조를 지웁니다.</p>
+      <p>첫 번째 에이전트(<code>agent_1</code>)에게 정산 실행을 요청해 승인 대기(<code>__interrupt__</code>)를 만든 직후, DB 연결을 닫고 <code>agent_1</code> 변수도 지워 버립니다.</p>
       <div class="code-block-header"><span>Python · 첫 정산 요청을 체크포인트에 저장 (셀 14)</span></div>
 <pre><code>with (
     PostgresSaver.from_conn_string(SCOPED_PG_URI) as saver_1,
@@ -363,11 +362,11 @@ with (
     )
     intr_1 = first_run["__interrupt__"][0]
     hitl_req_1, intr_id_1 = intr_1.value, intr_1.id
-# 2) with 블록 종료로 saver_1 · store_1 커넥션이 완전히 닫혔으며, 에이전트 객체 참조까지 삭제합니다.
-<span class="code-hl" data-tip="`with` 컨텍스트 종료로 `saver_1`·`store_1`의 PostgreSQL 연결을 닫은 뒤 `del agent_1`로 에이전트 변수의 참조를 삭제합니다. 새 에이전트가 새 연결을 통해 PostgreSQL 체크포인트에서 `HITLRequest`를 복구하는지 검증하기 위한 격리 절차입니다.">del agent_1</span></code></pre>
-      <p>이제 연결을 열지 않고도 커널에 남겨 둔 ID와 검토 요청 내용을 확인할 수 있습니다.</p>
+# 2) with 블록이 끝나면서 saver_1 · store_1 연결이 완전히 닫혔으며, 에이전트 객체까지 삭제합니다.
+<span class="code-hl" data-tip="`with` 블록을 벗어나 `saver_1`·`store_1`의 PostgreSQL 연결을 완전히 닫은 뒤, `del agent_1`로 메모리 속 에이전트 변수까지 지웁니다. 뒤따르는 2차 에이전트가 오직 디스크 체크포인트만으로 상태를 복원하는지 확실히 확인하기 위함입니다.">del agent_1</span></code></pre>
+      <p>연결이 닫히기 직전 뽑아 둔 승인 요청 ID(<code>intr_id_1</code>)와 요청 내용을 먼저 확인해 둡니다.</p>
 
-      <p>커널에 보관한 도구 실행 횟수와 승인 요청의 세부 내용을 읽습니다.</p>
+      <p>아직 승인을 누르기 전이므로 정산 도구 호출이 <code>0건</code>인지, 그리고 <code>Store</code>에서 읽어 온 카카오 알림톡 설정이 도구 인자에 잘 채워졌는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 연결 종료 후 승인 전 상태 확인 (셀 15)</span></div>
 <pre><code>soft_check(len(EXECUTION_LOG) == 0, "승인 전이므로 execute_action 부작용 0건", label="HITL 정지")
 soft_check(hitl_req_1["action_requests"][0]["args"].get("notify_channel") == "kakao_alimtalk", "Store 선호 채널이 인자에 반영됨")
@@ -388,10 +387,10 @@ print(f"  - review_configs[0] : {hitl_req_1['review_configs'][0]}")</code></pre>
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 에이전트가 먼저 <code>get_user_preference</code>를 호출해 <code>PostgresStore</code>에 저장된 <code>'kakao_alimtalk'</code>을 읽어 들인 뒤, 그 값을 <code>execute_action</code> 인자(<code>notify_channel</code>)에 채워 넣고 정확히 실행 직전에 멈췄습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 에이전트가 스스로 <code>get_user_preference</code>를 먼저 불러 <code>PostgresStore</code>에 있던 <code>'kakao_alimtalk'</code>을 읽고, 그 값을 <code>execute_action</code>의 <code>notify_channel</code> 인자에 채워 넣은 채 정확히 실행 직전에 멈췄습니다.
       </div>
 
-      <p>새 에이전트로 체크포인트를 읽고 인터럽트 ID, 인자, 검토 정책을 비교합니다.</p>
+      <p>이제 완전히 새로운 DB 연결(<code>saver_2</code>, <code>store_2</code>)과 새 에이전트(<code>agent_2</code>)를 만들어, 디스크에서 승인 대기 상태가 원형 그대로 되살아나는지 대조합니다.</p>
       <div class="code-block-header"><span>Python · 새 연결에서 대기 요청 복원 (셀 16)</span></div>
 <pre><code># 1) 재연결: 완전히 새로운 PostgreSQL 커넥션(saver_2, store_2)과 새 에이전트 인스턴스 생성
 with (
@@ -402,7 +401,7 @@ with (
     agent_2 = build_hitl_agent(checkpointer=saver_2, store=store_2)
 
     # 1-A) 디스크 체크포인트에서 대기 중인 HITLRequest 스냅샷 원형 복원 검증
-    <span class="code-hl" data-tip="새로 열린 `saver_2` 커넥션 기반의 `agent_2.get_state(persist_cfg)`를 호출해 대기 노드(`('HumanInTheLoopMiddleware.after_model',)`)와 `tasks[0].interrupts[0]` 속 `HITLRequest`를 디스크에서 복원합니다. 서버가 재시작되거나 웹 브라우저가 새로고침되었을 때 승인 카드를 되살리는 핵심 메커니즘입니다.">snap_before = agent_2.get_state(persist_cfg)</span>
+    <span class="code-hl" data-tip="새 연결 위에 만든 `agent_2.get_state(persist_cfg)`를 호출해 멈춰 있던 대기 노드(`('HumanInTheLoopMiddleware.after_model',)`)와 `HITLRequest` 내용을 PostgreSQL에서 다시 읽어 옵니다. 서버가 재시작되거나 고객이 브라우저를 새로고침(`F5`)했을 때 승인 카드를 되살리는 핵심 원리입니다.">snap_before = agent_2.get_state(persist_cfg)</span>
     restored_intr = snap_before.tasks[0].interrupts[0]
     restored_hitl = restored_intr.value
     soft_check(restored_intr.id == intr_id_1, 'restored_intr.id == intr_id_1')
@@ -423,17 +422,17 @@ with (
   - 복원된 Store 선호도     : {'channel': 'kakao_alimtalk', 'summary_style': 'concise_polite'}
 </code></pre>
       </div>
-      <div class="output-note">ID 일치가 True이고 next에 대기 노드가 남아 있습니다. 이 시점까지 승인은 보내지 않았습니다.</div>
+      <div class="output-note">앞서 <code>InMemorySaver</code>에서는 텅 비었던(<code>next=()</code>) 것과 달리, <code>PostgresSaver</code>에서는 멈춰 있던 노드와 <code>interrupt_id</code>, 도구 인자, 허용 결정 목록이 글자 하나 틀리지 않고 복원되었습니다!</div>
 
-      <p>연결을 다시 열고 같은 스레드에 approve 결정을 보낸 뒤 실행 기록을 확인합니다.</p>
+      <p>이제 새로 연 연결 위에서 같은 대화방에 <code>approve</code>(승인) 결정을 보내 멈춰 있던 정산 도구가 실제로 실행되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 승인 재개와 실행 횟수 검산 (셀 17)</span></div>
 <pre><code>with (
     PostgresSaver.from_conn_string(SCOPED_PG_URI) as saver_2,
     PostgresStore.from_conn_string(SCOPED_PG_URI) as store_2,
 ):
     agent_2 = build_hitl_agent(checkpointer=saver_2, store=store_2)
-    # 1-B) 표준 HumanInTheLoopMiddleware 재개 계약인 decisions 리스트로 승인(approve) 실행
-    <span class="code-hl" data-tip="`Command(resume={'decisions': [{'type': 'approve'}]})`를 전달해 첫 에이전트가 멈췄던 바로 그 도구 호출부터 재개합니다. 처음부터 LLM을 다시 프롬프팅하지 않고 대기 중이던 `execute_action`을 정확히 1회 실행한 뒤 최종 완료 응답을 생성합니다.">resumed_out = agent_2.invoke(</span>
+    # 1-B) 표준 HumanInTheLoopMiddleware 재개 형식인 decisions 리스트로 승인(approve) 실행
+    <span class="code-hl" data-tip="`Command(resume={'decisions': [{'type': 'approve'}]})`를 넘겨 첫 번째 에이전트가 멈췄던 바로 그 도구 호출 지점부터 이어 실행합니다. 처음부터 다시 질문할 필요 없이 대기 중이던 `execute_action`을 딱 1번 실행하고 최종 완료 안내를 만듭니다.">resumed_out = agent_2.invoke(</span>
         Command(resume={"decisions": [{"type": "approve"}]}),
         config=persist_cfg,
     )
@@ -459,15 +458,15 @@ print(f"  - 최종 에이전트 응답: {resumed_out['messages'][-1].content}")<
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 새 연결의 <code>agent_2.get_state(persist_cfg)</code>에서 읽은 <code>interrupt_id</code>와 <code>action_requests</code>가 첫 연결에서 기록한 값과 일치합니다. 이 대조가 PostgreSQL 체크포인트 복원의 근거입니다. <code>EXECUTION_LOG</code>는 현재 커널의 파이썬 리스트로, 승인 후 <code>execute_action</code>이 한 번 호출되었음을 보여 줍니다.
+        <strong>🔍 출력 결과 읽기:</strong> 첫 번째 에이전트가 사라진 뒤에도 두 번째 에이전트가 디스크 체크포인트에서 상태를 이어받아 <code>execute_action</code>을 1회 실행했고, 대기 노드도 비워지며(<code>next=()</code>) 최종 안내까지 깔끔하게 마무리되었습니다.
       </div>
 
-      <h2>4. 교차 스레드 <code>PostgresStore</code> 지속성 vs 타 사용자(<code>user_bob</code>) 네임스페이스 격리</h2>
+      <h2>4. 대화방을 넘나드는 <code>PostgresStore</code> 기억 유지 vs 다른 고객(<code>user_bob</code>)과의 폴더 분리</h2>
       <p>
-        마지막으로 같은 사용자(<code>user_alice</code>)가 새 스레드(<code>u09_persist_th_02</code>)를 열었을 때 장기 기억이 그대로 살아 있는지, 그리고 다른 사용자(<code>user_bob</code>)의 스레드와는 엄격히 격리되는지 검증합니다.
+        마지막으로 같은 고객(<code>user_alice</code>)이 완전히 새로운 채팅방(<code>u09_persist_th_02</code>)을 열었을 때 카카오 알림톡 선호 기억이 그대로 따라오는지, 그리고 다른 고객(<code>user_bob</code>)의 채팅방과는 섞이지 않고 분리되는지 확인합니다.
       </p>
 
-      <p>Alice와 Bob의 새 스레드에서 같은 질문을 한 번씩 보냅니다.</p>
+      <p>Alice의 새 대화방과 Bob의 새 대화방에서 똑같이 “제 선호 알림 채널 설정만 확인해 주세요”라고 물어봅니다.</p>
       <div class="code-block-header"><span>Python · 사용자별 새 스레드에서 선호 조회 (셀 18)</span></div>
 <pre><code># 새 연결에서 검증: 동일 사용자의 새 스레드(장기 기억 유지) vs 타 사용자의 새 스레드(네임스페이스 격리)
 with (
@@ -479,17 +478,17 @@ with (
     # 1) 동일 사용자(user_alice)가 새 스레드(u09_persist_th_02)에서 선호 알림 설정 조회 (중단 없음)
     alice_new_th = agent_3.invoke(
         {"messages": [{"role": "user", "content": "제 선호 알림 채널 설정만 확인해서 알려주세요."}]},
-        <span class="code-hl" data-tip="이전과 다른 새 `thread_id`(`'u09_persist_th_02'`)를 열었지만 `user_id='user_alice'`는 동일하므로 `PostgresStore`의 `('user_alice', 'prefs')` 네임스페이스에서 `kakao_alimtalk` 선호도가 그대로 조회됩니다. 또한 읽기 전용 도구 호출이므로 인터럽트 중단 없이 즉시 응답합니다.">config={"configurable": {"thread_id": "u09_persist_th_02", "user_id": "user_alice"}},</span>
+        <span class="code-hl" data-tip="이전과 다른 새 대화방 번호(`'u09_persist_th_02'`)를 열었지만 `user_id='user_alice'`가 같으므로, `PostgresStore`의 `('user_alice', 'prefs')` 폴더에서 `kakao_alimtalk` 설정을 그대로 찾아냅니다. 읽기 전용 도구만 호출하므로 승인 대기 없이 바로 답변합니다.">config={"configurable": {"thread_id": "u09_persist_th_02", "user_id": "user_alice"}},</span>
     )
 
     # 2) 다른 사용자(user_bob)가 본인 스레드(u09_persist_th_bob)에서 선호 알림 설정 조회
     bob_new_th = agent_3.invoke(
         {"messages": [{"role": "user", "content": "제 선호 알림 채널 설정만 확인해서 알려주세요."}]},
-        <span class="code-hl" data-tip="타 사용자 `user_bob`으로 호출하면 도구가 `('user_bob', 'prefs')` 네임스페이스만 조회하므로 `user_alice`의 선호도가 절대 섞이지 않고 기본값(`email_default`)이 반환됩니다. 멀티 테넌트 서비스에서는 항상 검증된 세션의 `user_id`를 네임스페이스 첫 원소로 고정해야 합니다.">config={"configurable": {"thread_id": "u09_persist_th_bob", "user_id": "user_bob"}},</span>
+        <span class="code-hl" data-tip="다른 사용자 `user_bob`으로 부르면 도구가 `('user_bob', 'prefs')` 폴더만 뒤지므로 `user_alice`의 설정과 절대 섞이지 않고 기본값(`email_default`)이 나옵니다. 다중 사용자 서비스에서는 항상 서버가 확인한 로그인 `user_id`를 폴더 경로 첫 칸에 고정해야 합니다.">config={"configurable": {"thread_id": "u09_persist_th_bob", "user_id": "user_bob"}},</span>
     )</code></pre>
-      <p>두 결과를 보관했습니다. 다음 셀에서 도구가 실제로 읽은 값을 먼저 살펴봅니다.</p>
+      <p>두 대화방의 응답을 모두 받아 두었습니다. 먼저 Alice의 새 채팅방 결과부터 살펴볼게요.</p>
 
-      <p>Alice가 새 스레드에서도 기존 채널을 읽는지 도구 결과와 답변을 살펴봅니다.</p>
+      <p>새 대화방에서도 Alice의 카카오 알림톡 설정이 그대로 조회되었는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 같은 사용자의 장기 기억 확인 (셀 19)</span></div>
 <pre><code>alice_tool = json.loads(next(m.content for m in alice_new_th["messages"] if m.type == "tool"))
 alice_reply = alice_new_th["messages"][-1].content
@@ -503,9 +502,9 @@ print(f"[동일 사용자 새 스레드 · user_alice] Store 조회값={alice_to
 [동일 사용자 새 스레드 · user_alice] Store 조회값=kakao_alimtalk | 응답: 귀하의 선호 알림 채널은 카카오 알림톡입니다.
 </code></pre>
       </div>
-      <div class="output-note">kakao_alimtalk가 새 스레드까지 이어집니다. 선호도 조회는 승인 대기를 만들지 않습니다.</div>
+      <div class="output-note">새 채팅방을 열었는데도 <code>kakao_alimtalk</code> 기억이 그대로 이어졌고, 읽기 전용 작업이라 승인 대기 없이 곧바로 답했습니다.</div>
 
-      <p>Bob의 채널과 답변에서 Alice의 설정이 섞이지 않았는지 확인합니다.</p>
+      <p>이어서 Bob의 대화방 결과에 Alice의 알림톡 설정이 섞여 들어가지 않았는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 다른 사용자의 장기 기억 격리 (셀 20)</span></div>
 <pre><code>bob_tool = json.loads(next(m.content for m in bob_new_th["messages"] if m.type == "tool"))
 bob_reply = bob_new_th["messages"][-1].content
@@ -519,10 +518,10 @@ print(f"[타 사용자 새 스레드   · user_bob  ] Store 조회값={bob_tool[
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 새 채팅방(<code>u09_persist_th_02</code>)에서도 <code>user_alice</code>의 <code>kakao_alimtalk</code> 기억은 그대로 유지되는 반면, <code>user_bob</code>에게는 기본값 <code>email_default</code>만 반환되어 이 두 사용자에 대한 네임스페이스 분리가 확인되었습니다(별도 인증·인가 검증은 필요합니다). (참고: 다음 03강부터 다룰 비동기 FastAPI 서버에서는 이벤트 루프 블로킹을 막기 위해 비동기 쌍둥이 클래스인 <code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code>를 사용합니다.)
+        <strong>🔍 출력 결과 읽기:</strong> 새 채팅방(<code>u09_persist_th_02</code>)에서도 <code>user_alice</code>의 <code>kakao_alimtalk</code> 기억은 그대로 살아 있는 반면, <code>user_bob</code>에게는 기본값 <code>email_default</code>만 돌아와 사용자별 기억 폴더가 깔끔하게 분리되었습니다. 단, 실서비스에서는 호출자가 남의 <code>user_id</code>를 사칭하지 못하도록 05강의 로그인·소유권 검증을 반드시 함께 걸어야 하며, 바로 다음 03강 비동기 FastAPI 서버에서는 서버가 멈추지 않도록 비동기 쌍둥이 클래스인 <code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code>로 확장합니다.
       </div>
 
-      <p>실험할 결정을 정하고 별도 스레드에서 정산 요청을 승인 대기까지 진행합니다.</p>
+      <p>이제 승인(<code>approve</code>)과 반려(<code>reject</code>)를 직접 바꿔 보며 실험할 수 있도록 별도 대화방(<code>u09_persist_th_lab</code>)에서 정산 대기 상태를 만든 뒤 연결을 닫습니다.</p>
       <div class="code-block-header"><span>Python · 학생 실험용 대기 요청 저장 (셀 21)</span></div>
 <pre><code># === 학생 실험 파라미터 ===
 RESUME_DECISION_TYPE = "reject"  # "approve" 또는 "reject"로 변경해 보세요!
@@ -540,9 +539,9 @@ with (
         {"messages": [{"role": "user", "content": "ORD-2026-1004 올리브오일 선물세트 54000원 정산 실행을 진행해 주세요."}]},
         config=lab_cfg,
     )</code></pre>
-      <p>다음 셀은 새 연결에서 이 요청을 재개합니다.</p>
+      <p>승인 대기 상태를 디스크에 저장하고 첫 연결을 닫았습니다. 다음 셀에서 새 연결을 열어 선택한 결정을 보냅니다.</p>
 
-      <p>승인 또는 반려 결정을 보내고 대기 노드와 도구 실행 횟수를 확인합니다.</p>
+      <p>새 DB 연결에서 선택한 결정(<code>approve</code> 또는 <code>reject</code>)으로 재개한 뒤 도구 실행 건수와 최종 안내 문구를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 선택한 결정으로 대기 요청 재개 (셀 22)</span></div>
 <pre><code># 2) 새 커넥션에서 선택한 결정(approve / reject)으로 재개하고 실행 건수 변화 확인
 decision_item = (
@@ -566,14 +565,14 @@ print(f"[최종 안내] {lab_res['messages'][-1].content}")</code></pre>
 [최종 안내] 정산 실행이 반려되었습니다. 수취 계좌를 재확인한 후 다시 요청해 주세요.
 </code></pre>
       </div>
-      <div class="output-note">기본 reject에서는 호출이 0건이고 next=()입니다. 반려 사유가 마지막 안내에 반영됐는지도 읽어 보세요.</div>
+      <div class="output-note">기본값인 <code>reject</code>에서는 정산 도구가 한 번도 실행되지 않고(<code>0건</code>) 대기 노드가 비워지며(<code>()</code>), 입력한 반려 사유가 최종 안내 문구에 자연스럽게 반영됩니다.</div>
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수</div>
         <ul>
-          <li><strong>최초 기동 시 <code>saver.setup()</code> / <code>store.setup()</code> 호출 누락</strong>: <span class="hl-red">영속 테이블이 생성되지 않은 스키마에서 곧바로 에이전트를 호출하면 <code>UndefinedTable: relation "checkpoints" does not exist</code> 오류가 납니다.</span> 애플리케이션 초기 기동(<code>lifespan</code>)에서 1회 실행되도록 구성하세요.</li>
-          <li><strong><code>Command(resume=...)</code>에 단순 문자열(<code>"approve"</code>)을 넘기기</strong>: <code>HumanInTheLoopMiddleware</code>의 표준 재개 계약은 <code>Command(resume={"decisions": [{"type": "approve"}]})</code> 형태의 딕셔너리 리스트입니다.</li>
-          <li><strong><code>PostgresStore</code> 네임스페이스에 <code>user_id</code>를 넣지 않고 전역 키 공유하기</strong>: 모든 고객 데이터를 <code>("global", "prefs")</code> 하나에 저장하면 타인 선호도가 덮어써지므로 반드시 <code>(user_id, ...)</code> 튜플로 격리하세요.</li>
+          <li><strong>처음 서버를 켤 때 <code>saver.setup()</code> / <code>store.setup()</code> 호출 빼먹기</strong>: <span class="hl-red">저장용 테이블이 아직 만들어지지 않은 스키마에서 에이전트를 바로 실행하면 <code>UndefinedTable: relation "checkpoints" does not exist</code> 에러가 납니다.</span> 서버가 켜질 때(<code>lifespan</code>) 1회 자동 실행되도록 넣어 두세요.</li>
+          <li><strong><code>Command(resume=...)</code>에 문자열 <code>"approve"</code>만 덜컥 넘기기</strong>: <code>HumanInTheLoopMiddleware</code>가 약속한 재개 형식은 <code>Command(resume={"decisions": [{"type": "approve"}]})</code>처럼 딕셔너리가 담긴 리스트입니다.</li>
+          <li><strong><code>PostgresStore</code> 폴더 경로(<code>namespace</code>)에 <code>user_id</code>를 빼먹고 공용 이름 쓰기</strong>: 모든 고객 설정을 <code>("global", "prefs")</code> 한곳에 적으면 다른 사람 설정으로 덮어써지므로 반드시 <code>(user_id, ...)</code> 튜플로 고객별 방을 나누세요.</li>
         </ul>
       </div>
 
@@ -592,6 +591,6 @@ print(f"[최종 안내] {lab_res['messages'][-1].content}")</code></pre>
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v18"></script>
+  <script src="../../assets/js/app.js?v=v19"></script>
 </body>
 </html>

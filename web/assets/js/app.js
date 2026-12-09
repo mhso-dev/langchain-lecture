@@ -244,7 +244,7 @@
       ]
     },
     {
-      group: "부록 (선택 심화) · 실무/금융/취업 (10강 + 전체 지도)",
+      group: "부록 (선택 심화) · 실무/금융/취업 (12강 + 전체 지도)",
       isAppendix: true,
       items: [
         { title: "A-00. 부록 전체 지도 · 상황별 발췌 가이드", path: "/appendix/index.html" },
@@ -257,7 +257,9 @@
         { title: "A-07. [선택] 휴먼 평가(Cohen's κ · Bootstrap CI) · 합성셋 · FinOps", path: "/appendix/07-human-eval-alignment-synthetic-data-and-finops.html" },
         { title: "A-08. [워크숍] 다형식 오피스(MarkItDown) RAG & 음성 AI(STT/TTS)", path: "/appendix/08-multiformat-markitdown-and-voice-agent-workshop.html" },
         { title: "A-09. [워크숍] 자동 레드팀(Red Teaming)과 ASR 정량 보안 리포트", path: "/appendix/09-automated-red-teaming-and-asr-security-report.html" },
-        { title: "A-10. [커리어] 취업·프로젝트 마감 핸드북 (루브릭·ADR·면접 15선)", path: "/appendix/10-career-interview-adr-postmortem-handbook.html" }
+        { title: "A-10. [커리어] 취업·프로젝트 마감 핸드북 (루브릭·ADR·면접 15선)", path: "/appendix/10-career-interview-adr-postmortem-handbook.html" },
+        { title: "A-11. [선택] GraphRAG ① 지식 그래프 구축과 다중 홉(Local) 탐색", path: "/appendix/11-graphrag-knowledge-graph-and-local-search.html" },
+        { title: "A-12. [선택] GraphRAG ② 커뮤니티 요약(Global)과 하이브리드 라우팅", path: "/appendix/12-graphrag-community-summary-and-hybrid-routing.html" }
       ]
     }
   ];

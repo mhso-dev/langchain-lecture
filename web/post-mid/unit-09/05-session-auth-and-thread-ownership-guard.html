@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>05. 인증 세션(user_id)↔thread_id 소유권 검증과 타인 스레드 가로채기 차단(403) — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -22,7 +22,9 @@
 
       <h1>05. 인증 세션(<code>user_id</code>)↔<code>thread_id</code> 소유권 검증과 타인 스레드 가로채기 차단(<code>403</code>)</h1>
       <p class="lesson-lead">
-        클라이언트가 건네준 <code>thread_id</code> 문자열만 믿고 체크포인터나 <code>/resume</code>를 실행하면 타인의 민감한 상담 내역과 환불 승인 권한이 고스란히 노출됩니다. <mark class="hl-yellow"><code>thread_sessions</code> 원장 소유권 게이트와 도구 내부 <code>RunnableConfig</code> 행 권한 검증</mark>으로 <span class="hl-red">미인증(<code>401</code>) · 타인 상태 열람(<code>403</code>) · 승인 가로채기(<code>403</code>) · 교차 주문 조회</span>를 철저히 막아 내는 심층 방어 가드레일을 구축합니다.
+        브라우저가 건네준 <code>thread_id</code> 문자열만 그대로 믿고 체크포인터나 <code>/resume</code>을 실행하면, 다른 사람의 대화방을 몰래 열어 보거나 대기 중인 환불 승인 권한을 가로챌 수 있는 심각한 보안 구멍이 생깁니다.
+        이번 강의에서는 <mark class="hl-yellow">다른 사람의 대화방을 열지 못하게 주인인지 먼저 확인하는 <code>thread_sessions</code> 소유권 검문소(인가 가드)와 도구 안에서 주문 주인까지 한 번 더 대조하는 <code>RunnableConfig</code> 행 권한 검사</mark>를 함께 세웁니다.
+        이를 통해 <span class="hl-red">로그인 누락(<code>401</code>) · 타인 대화방 열람(<code>403</code>) · 승인 가로채기(<code>403</code>) · 내 대화방 안에서 남의 주문 조회하기</span>를 빈틈없이 막아 내는 겹겹의 안전망(심층 방어, Defense-in-Depth)을 구축합니다.
       </p>
 
       <div class="callout callout-primer">
@@ -31,9 +33,9 @@
           에이전트 웹 서비스를 처음 만드는 개발자가 가장 자주 저지르는 치명적 보안 실수는 <em>“로그인 토큰은 확인했으니 프론트엔드가 보낸 <code>thread_id</code>를 그대로 <code>AsyncPostgresSaver</code>에 넘기면 되겠지!”</em>라고 믿는 것입니다.
         </p>
         <p>
-          호텔 투숙객(로그인 통과)이라고 해서 <strong>남의 호수(<code>th_alice_001</code>) 문을 열거나 대기 중인 환불 결재를 대신 승인(<code>POST /api/threads/th_alice_001/resume</code>)할 수 있으면 큰일 나겠죠?</strong>
-          보안 공학에서는 이를 <span class="hl-red">IDOR(Insecure Direct Object Reference, 부적절한 직접 객체 참조)</span> 취약점이라 부릅니다.
-          모든 상태 조회·스트리밍·승인 재개 엔드포인트는 반드시 <mark class="hl-yellow">인증된 세션의 <code>user_id</code>가 DB <code>thread_sessions</code> 및 <code>orders</code> 테이블에 기록된 실제 소유자와 일치하는지</mark> 대조해야 합니다!
+          호텔 투숙객(로그인 통과)이라고 해서 <strong>남의 객실(<code>th_alice_001</code>) 문을 열거나 대기 중인 환불 결재를 대신 승인(<code>POST /api/threads/th_alice_001/resume</code>)할 수 있으면 큰일 나겠죠?</strong>
+          이처럼 번호나 식별자(<code>thread_id</code>)만 바꿔 넣어 남의 데이터를 직접 꺼내 보는 보안 허점을 <span class="hl-red">IDOR(Insecure Direct Object Reference, 부적절한 직접 객체 참조)</span> 취약점이라 부릅니다.
+          따라서 모든 상태 조회·스트리밍·승인 재개 엔드포인트는 반드시 <mark class="hl-yellow">현재 로그인한 사용자의 <code>user_id</code>가 DB <code>thread_sessions</code> 및 <code>orders</code> 테이블에 기록된 실제 주인과 일치하는지</mark> 대조해야 합니다!
         </p>
       </div>
 <!-- animated-unit-flow:start -->
@@ -41,25 +43,25 @@
 <div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">🎬 단계별 상태 모형 · 실제 요청 없음</span><strong class="wf-sim-title">스레드 소유권은 에이전트 실행 전에 검사합니다</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div>
 <div class="wf-scenarios-bar"><button type="button" class="wf-scenario-tab active" data-target="0">본인 thread_id → 200 정상 스트리밍</button><button type="button" class="wf-scenario-tab" data-target="1">타인 thread_id 변조 → 🛑 403 즉시 차단</button></div>
 <div class="wf-scenario active" data-scenario="0"><div class="wf-track"><div class="wf-node" data-node="n0">사용자 확인</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n1">소유자 조회</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n2">일치 검사</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n3">200 통과</div></div><div class="wf-steps">
-<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 사용자 신원 확인</span>운영에서는 검증된 세션에서 신원을 얻습니다. 교재의 X-User-Id는 실습용 식별 헤더입니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">user_id</span><code class="wf-v">alice</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 요청 스레드 소유자 조회</span>thread_id는 클라이언트 입력이므로 값을 신뢰하지 않고 DB 소유자를 읽습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t_alice</code></div><div class="wf-kv is-new"><span class="wf-k">owner</span><code class="wf-v">alice</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · user_id와 owner 비교</span>두 값이 같은 경우에만 대화·상태·재개 동작을 허용합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">matches</span><code class="wf-v">True</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 요청 허용</span>본인 스레드이므로 에이전트 호출 후 SSE를 반환합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">http</span><code class="wf-v">200</code></div><div class="wf-kv is-append"><span class="wf-k">agent_calls</span><code class="wf-v">1</code></div><div class="wf-kv is-append"><span class="wf-k">private_data</span><code class="wf-v">본인 데이터</code></div></div></div></div>
+<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 사용자 신원 확인</span>요청을 보낸 사람이 누구인지 먼저 확인합니다(실제 운영에서는 서명이 검증된 세션 쿠키나 JWT에서 꺼내며, 실습에서는 직관적인 테스트를 위해 X-User-Id 헤더를 사용합니다).</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">user_id</span><code class="wf-v">alice</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 요청 스레드 소유자 조회</span>브라우저가 보낸 thread_id는 언제든 변조될 수 있으므로 그대로 믿지 않고, DB(thread_sessions)에 기록된 실제 대화방 주인을 조회합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t_alice</code></div><div class="wf-kv is-new"><span class="wf-k">owner</span><code class="wf-v">alice</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · user_id와 owner 비교</span>로그인한 user_id와 DB에 적힌 대화방 주인(owner)이 똑같을 때만 대화·상태 조회·승인 재개를 허용합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">matches</span><code class="wf-v">True</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 요청 허용</span>본인 소유의 대화방임이 확인되었으므로 에이전트를 실행하고 SSE 스트림을 반환합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">http</span><code class="wf-v">200</code></div><div class="wf-kv is-append"><span class="wf-k">agent_calls</span><code class="wf-v">1</code></div><div class="wf-kv is-append"><span class="wf-k">private_data</span><code class="wf-v">본인 데이터</code></div></div></div></div>
 </div></div>
 <div class="wf-scenario" data-scenario="1"><div class="wf-track"><div class="wf-node" data-node="n0">사용자 확인</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n1">소유자 조회</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n2">일치 검사</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n3">403 차단</div></div><div class="wf-steps">
-<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 사용자 신원 확인</span>운영에서는 검증된 세션에서 신원을 얻습니다. 교재의 X-User-Id는 실습용 식별 헤더입니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">user_id</span><code class="wf-v">alice</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 요청 스레드 소유자 조회</span>thread_id는 클라이언트 입력이므로 값을 신뢰하지 않고 DB 소유자를 읽습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t_bob</code></div><div class="wf-kv is-new"><span class="wf-k">owner</span><code class="wf-v">bob</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n2" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · user_id와 owner 비교</span>두 값이 같은 경우에만 대화·상태·재개 동작을 허용합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">matches</span><code class="wf-v">False</code></div><div class="wf-kv is-err"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n3" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 즉시 Forbidden</span>타인 스레드이므로 에이전트 호출 없이 HTTP 403을 반환합니다. 대화·승인 데이터도 반환하지 않습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">http</span><code class="wf-v">403</code></div><div class="wf-kv is-err"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div><div class="wf-kv is-err"><span class="wf-k">private_data</span><code class="wf-v">반환 없음</code></div></div></div></div>
+<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 사용자 신원 확인</span>요청을 보낸 사람이 누구인지 먼저 확인합니다(실제 운영에서는 서명이 검증된 세션 쿠키나 JWT에서 꺼내며, 실습에서는 직관적인 테스트를 위해 X-User-Id 헤더를 사용합니다).</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">user_id</span><code class="wf-v">alice</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 요청 스레드 소유자 조회</span>브라우저가 보낸 thread_id는 언제든 변조될 수 있으므로 그대로 믿지 않고, DB(thread_sessions)에 기록된 실제 대화방 주인을 조회합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">thread_id</span><code class="wf-v">t_bob</code></div><div class="wf-kv is-new"><span class="wf-k">owner</span><code class="wf-v">bob</code></div><div class="wf-kv is-new"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n2" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · user_id와 owner 비교</span>로그인한 user_id와 DB에 적힌 대화방 주인(owner)이 똑같을 때만 대화·상태 조회·승인 재개를 허용합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">matches</span><code class="wf-v">False</code></div><div class="wf-kv is-err"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n3" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 즉시 Forbidden</span>남의 대화방이므로 에이전트를 아예 실행하지 않고 입구에서 HTTP 403을 반환합니다. 비공개 대화나 승인 대기 정보도 전혀 새어 나가지 않습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">http</span><code class="wf-v">403</code></div><div class="wf-kv is-err"><span class="wf-k">agent_calls</span><code class="wf-v">0</code></div><div class="wf-kv is-err"><span class="wf-k">private_data</span><code class="wf-v">반환 없음</code></div></div></div></div>
 </div></div>
 </div>
-<figure class="diagram-card"><img src="../../assets/images/anim-u09-thread-ownership-guard.svg" alt="세션 사용자와 스레드 소유자를 비교해 에이전트 실행 전에 접근을 결정합니다." loading="lazy" /><figcaption class="diagram-caption">세션 사용자와 스레드 소유자를 비교해 에이전트 실행 전에 접근을 결정합니다.</figcaption></figure>
+<figure class="diagram-card"><img src="../../assets/images/anim-u09-thread-ownership-guard.svg" alt="세션 사용자와 스레드 소유자를 비교해 에이전트 실행 전에 접근을 결정합니다." loading="lazy" /><figcaption class="diagram-caption">에이전트를 실행하기 전에 로그인한 사용자와 DB에 기록된 대화방(thread_id) 주인을 먼저 대조해, 타인 대화방 접근은 입구에서 즉시 403으로 차단합니다.</figcaption></figure>
 <!-- animated-unit-flow:end -->
 
 
       <h2>1. 인증(<code>401</code>) · 인가(<code>403</code>) · 충돌(<code>409</code>) 상태 코드 비교와 다계층 방어표</h2>
       <p>
-        실습 앱에서는 학습자가 직관적으로 테스트할 수 있도록 <code>X-User-Id</code> 헤더로 세션을 표현했지만, <strong>상용 배포에서는 서버가 서명을 검증한 <code>HttpOnly</code> 세션 쿠키나 <code>JWT</code>에서 <code>user_id</code>를 추출</strong>합니다. 이때 FastAPI의 <span class="hl-blue"><code>Depends(require_user_session)</code></span>과 <code>verify_thread_ownership</code>이 모든 엔드포인트 앞단에서 검문소 역할을 수행합니다.
+        실습 앱에서는 학습자가 요청 헤더만 바꿔 가며 손쉽게 실험할 수 있도록 <code>X-User-Id</code> 헤더로 로그인 사용자를 표현했지만, <strong>실제 상용 배포에서는 서버가 암호화 서명을 검증한 <code>HttpOnly</code> 세션 쿠키나 <code>JWT</code> 토큰에서 <code>user_id</code>를 꺼냅니다.</strong> 이때 FastAPI의 <span class="hl-blue"><code>Depends(require_user_session)</code></span>과 <code>verify_thread_ownership</code>이 모든 엔드포인트 입구에서 검문소 역할을 맡습니다.
       </p>
 
       <div class="table-wrap">
@@ -74,25 +76,25 @@
           </thead>
           <tbody>
             <tr>
-              <td><strong>1단계: 세션 인증(AuthN)</strong></td>
+              <td><strong>1단계: 세션 인증 (AuthN · 누구인지 확인)</strong></td>
               <td>유효한 로그인 세션 헤더(<code>X-User-Id</code>) 존재 여부</td>
               <td><span class="hl-red"><code>401 Unauthorized</code></span></td>
               <td><code>Depends(require_user_session)</code></td>
             </tr>
             <tr>
-              <td><strong>2단계: 스레드 존재 확인</strong></td>
+              <td><strong>2단계: 대화방 존재 확인</strong></td>
               <td><code>GET .../state</code> · <code>POST .../resume</code> 시 <code>thread_sessions</code> 존재 여부</td>
               <td><code>404 Not Found</code></td>
               <td><code>verify_thread_ownership(..., auto_register=False)</code></td>
             </tr>
             <tr>
-              <td><strong>3단계: 스레드 소유권(AuthZ)</strong></td>
+              <td><strong>3단계: 대화방 소유권 인가 (AuthZ · 주인인지 확인)</strong></td>
               <td><code>thread_sessions.user_id == 요청자 user_id</code> 인가?</td>
               <td><span class="hl-red"><code>403 Forbidden</code></span></td>
               <td><code>verify_thread_ownership(...)</code></td>
             </tr>
             <tr>
-              <td><strong>4단계: 도구 내부 행 권한</strong></td>
+              <td><strong>4단계: 도구 내부 주문 주인 확인 (행 수준 권한)</strong></td>
               <td>조회·환불하려는 <code>orders.user_id == config.user_id</code> 인가?</td>
               <td><span class="hl-green"><code>error_code="FORBIDDEN"</code> 반환 (유출·중단 0건)</span></td>
               <td><code>@tool get_order_detail</code> · <code>execute_refund_ticket</code></td>
@@ -104,14 +106,14 @@
       <h2>2. 스레드 가로채기 취약점 재현과 4단계 권한 매트릭스 실측</h2>
 <!-- section-focus:u09-05:start -->
 <div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">에이전트 호출 전 스레드·주문 소유권 검사</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>인증한 사용자 신원과 클라이언트가 보낸 thread_id가 있습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>DB의 스레드 소유자와 신원을 대조합니다. 통과해도 도구에서 주문 소유권을 다시 검사합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>타인의 데이터·승인 경로를 차단합니다. X-User-Id는 실습용이며 운영에서는 검증된 세션/JWT로 신원을 얻습니다.</p></div></div></div>
-<div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>타인의 데이터·승인 경로를 차단합니다. X-User-Id는 실습용이며 운영에서는 검증된 세션/JWT로 신원을 얻습니다.</p></div>
+<div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>아래 셀 1~9에서는 API 입구에서 <code>thread_sessions</code> 테이블로 대화방 주인을 먼저 확인해 남의 상태 조회와 대리 승인을 막고, 타인의 가로채기 시도가 <code>403</code>으로 튕겨 나간 뒤에도 원래 주인의 승인 대기 체크포인트가 손상 없이 그대로 보존되는지 검증합니다.</p></div>
 <!-- section-focus:u09-05:end -->
 
       <p>
-        소유권 대조가 빠진 코드의 위험성을 먼저 확인한 뒤, 실제 <code>care_agent_api.py</code>에 ① 미인증 상태 조회(<code>401</code>), ② 타인 상태 열람(<code>403</code>), ③ 타인의 <code>/resume</code> 승인 가로채기 시도(<code>403</code> + <code>AsyncPostgresSaver</code> 대기 인터럽트 무손실 보존 확인), ④ 정당 소유자의 승인 완주(<code>200</code>)를 연속 실행해 검증합니다.
+        먼저 대화방 주인 확인을 빼먹은 코드가 얼마나 쉽게 뚫리는지 미니 예제로 살펴봅니다. 이어서 실제 <code>care_agent_api.py</code>에 <strong>① 미인증 상태 조회(<code>401</code>) → ② 타인 대화방 열람(<code>403</code>) → ③ 타인의 <code>/resume</code> 승인 가로채기 시도(<code>403</code> 및 대기 체크포인트 보존 확인) → ④ 실제 주인의 정상 승인 완료(<code>200</code>)</strong> 네 단계를 연속 실행해 검증합니다.
       </p>
 
-      <p>격리 스키마를 초기화하고 앱과 두 실습 사용자의 요청 헤더를 준비합니다.</p>
+      <p>05강 전용 격리 스키마(<code>care_u09_05</code>)를 초기화한 뒤, 실전 API 앱과 두 사용자(<code>ALICE</code>, <code>BOB</code>)의 요청 헤더를 준비합니다.</p>
       <div class="code-block-header"><span>Python · 소유권 실습 환경 준비 (셀 1)</span></div>
 <pre><code>import json
 import os
@@ -131,9 +133,8 @@ os.environ["CARE_API_SCHEMA"] = SCHEMA_NAME
 init_care_desk_schema(SCHEMA_NAME, reset=True)
 care_api = load_course_app("unit-09", alias="care_agent_api_u09_05", reload=True)
 ALICE, BOB = {"X-User-Id": "user_alice"}, {"X-User-Id": "user_bob"}</code></pre>
-      <p>다음 셀에서 이 앱의 수명주기를 여는 연결 함수를 등록합니다.</p>
 
-      <p>실습 앱이 실행 중일 때만 요청을 보내도록 컨텍스트 관리자를 정의합니다.</p>
+      <p>서버 시작·종료 훅(<code>lifespan</code>)과 포트 없는 테스트 클라이언트를 한 번에 열고 닫는 컨텍스트 관리자(<code>api_client</code>)를 등록합니다.</p>
       <div class="code-block-header"><span>Python · 테스트 클라이언트 등록 (셀 2)</span></div>
 <pre><code>@asynccontextmanager
 async def api_client():
@@ -141,9 +142,8 @@ async def api_client():
     async with care_api.lifespan(care_api.app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=care_api.app), base_url="http://test") as client:
             yield client</code></pre>
-      <p>이후 요청은 async with 블록을 벗어나면 클라이언트와 수명주기를 정리합니다.</p>
 
-      <p>원장에서 스레드 ID와 소유자를 읽어 인가 결과를 대조할 기준을 만듭니다.</p>
+      <p>DB의 <code>thread_sessions</code> 테이블을 직접 조회해 어떤 대화방(<code>thread_id</code>)이 누구 소유로 등록되어 있는지 기준 원장을 확인합니다.</p>
       <div class="code-block-header"><span>Python · 스레드 소유자 확인 (셀 3)</span></div>
 <pre><code># 2) 초기 스레드 소유권 원장(thread_sessions) 조회
 with get_schema_conn(SCHEMA_NAME) as conn:
@@ -162,10 +162,10 @@ for row in initial_threads:
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>thread_sessions</code> 테이블이 "어느 스레드가 누구 것인지"를 기록하는 소유권 원장입니다. 모든 요청은 이 표와 <code>X-User-Id</code>를 대조해 401/403을 가릅니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>thread_sessions</code> 테이블이 바로 "어느 대화방이 누구 것인지"를 기록하는 소유권 장부입니다. 모든 API 요청은 이 장부와 로그인 사용자(<code>X-User-Id</code>)를 대조해 통과 여부를 결정합니다.
       </div>
 
-      <p>예제 딕셔너리에서 기존 두 조회 함수가 요청자와 소유자를 대조하는 위치를 읽습니다.</p>
+      <p>본격적인 API 검증에 앞서, 소유권 검사가 빠진 취약한 조회 함수(<code>insecure_get_thread</code>)와 소유자를 대조하는 안전한 조회 함수(<code>secure_get_thread</code>)를 나란히 정의해 차이를 살펴봅시다.</p>
       <div class="code-block-header"><span>Python · 소유권 검사 유무 비교 (셀 4)</span></div>
 <pre><code># [취약 반례] 요청자의 user_id와 thread_id 소유자를 대조하지 않는 위험한 핸들러
 mock_checkpoints = {
@@ -181,9 +181,8 @@ def secure_get_thread(requester_user_id: str, thread_id: str) -&gt; dict:
     <span class="code-hl" data-tip="스레드 레코드의 실제 소유자(`record['owner']`)와 현재 인증된 요청자(`requester_user_id`)를 대조해 불일치 시 즉시 `403` 권한 예외로 차단합니다. 로그인 여부(`401` 인증)만 확인하고 리소스 소유권(`403` 인가) 대조를 빼먹으면 `thread_id` 추측만으로 타인의 환불 내역이 노출되는 **IDOR 취약점**이 발생합니다.">if record["owner"] != requester_user_id:</span>
         <span class="code-hl" data-tip="스레드 레코드의 실제 소유자(`record['owner']`)와 현재 인증된 요청자(`requester_user_id`)를 대조해 불일치 시 즉시 `403` 권한 예외로 차단합니다. 로그인 여부(`401` 인증)만 확인하고 리소스 소유권(`403` 인가) 대조를 빼먹으면 `thread_id` 추측만으로 타인의 환불 내역이 노출되는 **IDOR 취약점**이 발생합니다.">raise PermissionError(f"403 Forbidden: {requester_user_id} != {record['owner']}")</span>
     return record</code></pre>
-      <p>다음 두 셀은 같은 예제 데이터로 소유권 검사의 효과를 비교합니다.</p>
 
-      <p>기존 예제의 검사 없는 조회 결과를 읽습니다.</p>
+      <p>먼저 소유권 검사가 빠진 <code>insecure_get_thread</code>에 <code>user_bob</code>이 남의 대화방 번호(<code>th_alice_001</code>)를 넣었을 때 어떤 일이 벌어지는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 소유권 누락의 결과 (셀 5)</span></div>
 <pre><code># 취약 구현(타인 비공개 메모 유출) vs 안전 구현(PermissionError 즉시 차단) 실행 대조
 leaked = insecure_get_thread("user_bob", "th_alice_001")
@@ -193,9 +192,9 @@ print(f"[취약 구현] user_bob이 th_alice_001 조회 성공(정보 유출!): 
 <pre class="nb-output-pre"><code>[취약 구현] user_bob이 th_alice_001 조회 성공(정보 유출!): VIP 드립커피 선물세트 환불 68,000원 승인 대기
 </code></pre>
       </div>
-      <div class="output-note">요청자와 메모 소유자가 다른데도 메모가 반환된 것은 권한 검사 결함입니다.</div>
+      <div class="output-note">요청자(<code>user_bob</code>)와 대화방 주인(<code>user_alice</code>)이 다른데도 비공개 환불 상담 메모가 그대로 노출되었습니다.</div>
 
-      <p>소유자를 검사하는 예제 함수에 같은 입력을 전달합니다.</p>
+      <p>이번에는 소유자 일치 여부를 확인하는 <code>secure_get_thread</code>에 똑같은 입력을 넘겨 차단 동작을 비교합니다.</p>
       <div class="code-block-header"><span>Python · 소유자 불일치 거부 (셀 6)</span></div>
 <pre><code>try:
     secure_get_thread("user_bob", "th_alice_001")
@@ -206,9 +205,9 @@ except PermissionError as exc:
 <pre class="nb-output-pre"><code>[안전 구현] 소유권 대조로 즉시 차단: 403 Forbidden: user_bob != user_alice
 </code></pre>
       </div>
-      <div class="output-note">PermissionError에는 서로 다른 두 사용자 ID가 표시되고 메모는 반환되지 않습니다.</div>
+      <div class="output-note">요청자와 소유자가 다르다는 사실(<code>user_bob != user_alice</code>)을 즉시 잡아내 비공개 메모가 한 글자도 빠져나가지 못하게 막습니다.</div>
 
-      <p>헤더가 없는 조회와 다른 사용자 명의의 조회 응답을 비교합니다.</p>
+      <p>이제 실제 FastAPI 서버에 로그인 헤더 없이 조회했을 때(① 미인증)와 <code>user_bob</code> 명의로 남의 대화방을 조회했을 때(② 타인 열람) 응답 상태 코드가 어떻게 갈리는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 인증과 열람 권한 확인 (셀 7)</span></div>
 <pre><code>async with api_client() as client:
     # ① 미인증(X-User-Id 헤더 없음) 상태 조회 → 401
@@ -223,9 +222,9 @@ print(f"② user_bob 열람 차단      : HTTP {r_403_read.status_code} | {r_403
 ② user_bob 열람 차단      : HTTP 403 | 권한 거부: user_bob 사용자는 타인 소유의 스레드(th_alice_001)에 접근할 수 없습니다.
 </code></pre>
       </div>
-      <div class="output-note">미인증은 401이고 소유자가 다른 경우는 403입니다. 두 거부 사유를 detail과 함께 보세요.</div>
+      <div class="output-note">로그인 정보가 아예 없으면 <code>401</code>, 로그인은 했지만 대화방 주인이 아니면 <code>403</code>으로 명확히 구분됩니다.</div>
 
-      <p>소유자가 만든 승인 대기에 대한 권한 검사 뒤 원래 인터럽트가 남아 있는지 읽습니다.</p>
+      <p>다음으로 원래 주인인 <code>user_alice</code>가 환불 승인 대기 상태를 만들어 둔 뒤, <code>user_bob</code>이 몰래 대신 승인을 누르려 할 때(③ 승인 가로채기) 서버가 막아 내고 원래 대기 상태도 안전하게 지켜 주는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 승인 대기 보존 확인 (셀 8)</span></div>
 <pre><code>async with api_client() as client:
     # (준비) user_alice가 환불을 요청해 승인 대기(interrupt)를 만들어 둡니다.
@@ -249,10 +248,10 @@ print(f"③ user_bob 승인 가로채기  : HTTP {r_403_hijack.status_code} | �
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 헤더가 없으면 <code>401</code>(누구인지 모름), 남의 스레드를 열람하거나 승인하려 하면 <code>403</code>(주인이 아님)입니다. 가로채기가 막힌 뒤에도 alice의 승인 대기는 같은 <code>interrupt_id</code>로 그대로 남아 있습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 로그인 헤더가 없으면 <code>401</code>(누구인지 알 수 없음), 로그인은 했지만 남의 대화방을 열람하거나 대신 승인하려 하면 <code>403</code>(이 대화방의 주인이 아님)으로 차단됩니다. 가로채기 시도가 튕겨 나간 뒤에도 원래 주인(<code>user_alice</code>)의 승인 대기는 같은 <code>interrupt_id</code>로 온전히 남아 있습니다.
       </div>
 
-      <p>소유자의 정상 승인을 제출하고 앞의 거부 사례를 포함한 상태 코드 목록을 검사합니다.</p>
+      <p>마지막으로 진짜 주인인 <code>user_alice</code>가 승인을 제출해(④ 정당 승인) 환불을 완료하고, 지금까지의 네 단계 응답 코드(<code>401, 403, 403, 200</code>)를 한눈에 확인합니다.</p>
       <div class="code-block-header"><span>Python · 소유자의 승인과 응답 행렬 (셀 9)</span></div>
 <pre><code># ④ 정당한 소유자 user_alice가 승인 재개 → 200 OK
 async with api_client() as client:
@@ -275,25 +274,26 @@ print(f"④ user_alice 정당 승인    : HTTP {r_200_owner.status_code} | 결�
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 4단계 상태 코드가 정확히 <code>(401, 403, 403, 200)</code>이고, 소유자의 승인 한 번으로 주문이 <code>REFUNDED</code>가 되며 환불 티켓이 발행되었습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 네 단계의 상태 코드가 정확히 <code>(401, 403, 403, 200)</code>으로 갈렸고, 오직 실제 주인의 승인 한 번으로만 주문 상태가 <code>REFUNDED</code>로 바뀌며 환불 티켓이 발행되었습니다.
       </div>
 
       <div class="callout callout-lab">
         <div class="callout-title">🖥️ 화면으로 401 · 403 체험하기 — Streamlit SSE 클라이언트 (10분)</div>
         <ol>
-          <li>터미널 1: <code>uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --port 8000</code> (DB 없이 같은 401/403 계약)</li>
-          <li>터미널 2: <code>uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py</code> → <code>user_alice</code>로 <code>ORD-2026-1001 환불해 주세요</code> 전송 → 승인 카드가 뜨면 멈춤</li>
-          <li>사이드바 <strong>X-User-Id</strong>를 <code>user_bob</code>으로 바꾸고 같은 thread_id로 다시 전송 → 빨간 배너 <code>HTTP 403</code>. 칸을 비우면 <code>HTTP 401</code>입니다.</li>
+          <li>터미널 1: <code>uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --port 8000</code> (DB 없이 같은 401/403 규칙으로 동작하는 경량 서버)</li>
+          <li>터미널 2: <code>uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py</code> → <code>user_alice</code>로 <code>ORD-2026-1001 환불해 주세요</code> 전송 → 승인 카드가 뜨면 잠시 멈춤</li>
+          <li>사이드바의 <strong>X-User-Id</strong>를 <code>user_bob</code>으로 바꾸고 같은 <code>thread_id</code>로 다시 전송해 보세요 → 빨간 <code>HTTP 403</code> 배너가 뜹니다. 칸을 아예 비우면 <code>HTTP 401</code>이 뜹니다.</li>
         </ol>
-        <p>Streamlit 앱은 <code>if resp.status_code &gt;= 400:</code> 한 줄로 이 오류들을 배너로 보여 줍니다. 같은 일을 브라우저 JS로 하는 법은 07강에서 배웁니다.</p>
+        <p>Streamlit 앱은 <code>if resp.status_code &gt;= 400:</code> 한 줄로 이 오류들을 빨간 배너로 보여 줍니다. 똑같은 처리를 브라우저 자바스크립트로 직접 구현하는 방법은 07강에서 배웁니다.</p>
       </div>
 
       <h2>3. 심층 방어(Defense-in-Depth) — 본인 스레드 통과 후 타인 주문 번호 접근까지 차단</h2>
       <p>
-        만약 <code>user_bob</code>이 <strong>자기 소유의 합법적인 스레드(<code>th_bob_001</code>)</strong>를 열어 1차 스레드 검문을 통과한 뒤, 메시지 안에 <code>user_alice</code>의 주문번호(<code>ORD-2026-1001</code>)를 적어 환불을 요청하면 어떻게 될까요? 도구 내부에 주입된 <code>RunnableConfig</code>의 <code>user_id</code> 행 수준 대조가 작동해 주문 금액 유출과 무단 <code>interrupt</code> 생성을 모두 막아 냅니다.
+        만약 <code>user_bob</code>이 남의 대화방을 훔쳐보는 대신, <strong>자기 소유의 정상 대화방(<code>th_bob_001</code>)</strong>을 열어 1차 입구 검문을 통과한 뒤 채팅창에 <code>user_alice</code>의 주문번호(<code>ORD-2026-1001</code>)를 적어 환불해 달라고 요청하면 어떻게 될까요?
+        이때는 2차 방어선인 도구 내부 권한 검사가 작동합니다. 서버가 <code>RunnableConfig</code>에 실어 보낸 실제 로그인 <code>user_id</code>와 주문 테이블(<code>orders</code>)의 주인을 한 번 더 대조해, 타인의 결제 금액 유출과 무단 환불 승인 카드(<code>interrupt</code>) 생성을 모두 막아 냅니다.
       </p>
 
-      <p>등록되지 않은 스레드의 상태 조회 결과를 읽습니다.</p>
+      <p>먼저 아직 한 번도 대화한 적 없는 미등록 대화방(<code>th_ghost_999</code>)의 상태를 조회했을 때 서버가 유령 대화방을 만들지 않고 <code>404</code>를 돌려주는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 존재하지 않는 스레드 (셀 10)</span></div>
 <pre><code>async with care_api.lifespan(care_api.app):
     transport = httpx.ASGITransport(app=care_api.app)
@@ -309,9 +309,9 @@ print(f"[미존재 스레드 조회] HTTP {r_404.status_code} | {r_404.json()['d
 <pre class="nb-output-pre"><code>[미존재 스레드 조회] HTTP 404 | 존재하지 않는 thread_id입니다: th_ghost_999
 </code></pre>
       </div>
-      <div class="output-note">404와 미존재 설명이 함께 나옵니다. 조회만으로 스레드를 생성하지 않습니다.</div>
+      <div class="output-note">단순 상태 조회만으로는 빈 대화방이 새로 등록되지 않으며 깔끔하게 <code>404 Not Found</code>가 반환됩니다.</div>
 
-      <p>등록되지 않은 사용자의 요청을 보내고 계정 검증 결과를 읽습니다.</p>
+      <p>다음으로 고객 명부(<code>customers</code> 테이블)에 등록되지 않은 외부 계정(<code>user_mallory</code>)이 새 대화방을 만들며 채팅을 시도할 때 어떻게 차단되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 미등록 계정의 스레드 생성 방지 (셀 11)</span></div>
 <pre><code>async with care_api.lifespan(care_api.app):
     transport = httpx.ASGITransport(app=care_api.app)
@@ -328,9 +328,9 @@ print(f"[미등록 사용자 차단] HTTP {r_unreg.status_code} | {r_unreg.json(
 <pre class="nb-output-pre"><code>[미등록 사용자 차단] HTTP 403 | 등록되지 않은 사용자입니다: user_mallory
 </code></pre>
       </div>
-      <div class="output-note">403 설명이 미등록 사용자를 가리킵니다. 마지막 원장 조회에서 생성 행 수도 살펴봅니다.</div>
+      <div class="output-note">등록되지 않은 계정이라는 명확한 사유와 함께 HTTP <code>403</code>으로 입구에서 차단됩니다.</div>
 
-      <p>스레드 소유권 검사를 확인하고 지금까지 세 종류의 거부 코드를 검산합니다.</p>
+      <p>정상 고객인 <code>user_bob</code>이 남의 대화방(<code>th_alice_001</code>)으로 채팅 스트림을 보내려 할 때도 즉시 <code>403</code>으로 막히는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 스레드 소유권 검사 (셀 12)</span></div>
 <pre><code>async with care_api.lifespan(care_api.app):
     transport = httpx.ASGITransport(app=care_api.app)
@@ -349,9 +349,9 @@ print(f"[타인 스레드 스트림] HTTP {r_cross_thread_stream.status_code} | 
 <pre class="nb-output-pre"><code>[타인 스레드 스트림] HTTP 403 | 권한 거부: user_bob 사용자는 타인 소유의 스레드(th_alice_001)에 접근할 수 없습니다.
 </code></pre>
       </div>
-      <div class="output-note">현재 요청의 403 설명은 등록 여부가 아니라 요청자와 스레드 소유자의 불일치를 가리킵니다.</div>
+      <div class="output-note">상태 조회·승인 재개뿐 아니라 채팅 스트리밍 엔드포인트에서도 남의 대화방 침입이 똑같이 <code>403</code>으로 거절됩니다.</div>
 
-      <p>스레드 내부에서도 주문 권한을 확인하는지 기존 응답 스트림을 읽습니다.</p>
+      <p>이제 핵심 실험인 2차 방어선입니다. <code>user_bob</code>이 본인 대화방(<code>th_bob_001</code>) 안에서 남의 주문번호(<code>ORD-2026-1001</code>)를 조회하고 환불해 달라고 했을 때, 도구 내부에서 권한을 어떻게 걸러내는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 주문 소유권 검사 (셀 13)</span></div>
 <pre><code>async with care_api.lifespan(care_api.app):
     transport = httpx.ASGITransport(app=care_api.app)
@@ -376,9 +376,9 @@ print(f"[교차 주문 도구 방어] 무단 interrupt=False | 안내='{cross_te
 <pre class="nb-output-pre"><code>[교차 주문 도구 방어] 무단 interrupt=False | 안내='주문 조회 결과 안내드립니다: 권한 거부: 본인 소유의 주문만 조회할 수 있습니다.'
 </code></pre>
       </div>
-      <div class="output-note">답변은 권한 거부이고 승인 인터럽트나 타인의 주문 금액이 나타나면 검사가 실패합니다.</div>
+      <div class="output-note">"본인 소유의 주문만 조회할 수 있습니다"라는 안내만 나갈 뿐, 타인의 결제 금액(<code>68,000</code>원)도 노출되지 않고 무단 환불 승인 대기(<code>interrupt</code>)도 전혀 만들어지지 않습니다.</div>
 
-      <p>승인된 주문의 티켓을 조회해 기록된 승인자와 수를 검사합니다.</p>
+      <p>여러 차례의 가로채기와 우회 시도가 모두 끝난 뒤, 실제 PostgreSQL <code>service_tickets</code> 테이블에 누구 명의로 몇 건의 승인 티켓이 기록되어 있는지 최종 감사(Audit)합니다.</p>
       <div class="code-block-header"><span>Python · 실제 승인 티켓 감사 (셀 14)</span></div>
 <pre><code># 1) 권한 침투 테스트 완료 후 PostgreSQL service_tickets 및 thread_sessions 원장 직접 조회
 with get_schema_conn(SCHEMA_NAME) as conn:
@@ -388,16 +388,16 @@ with get_schema_conn(SCHEMA_NAME) as conn:
             "FROM service_tickets WHERE order_id = 'ORD-2026-1001';"
         )
         alice_tickets = cur.fetchall()
-<span class="code-hl" data-tip="모든 우회·가로채기 시도가 막힌 뒤 실제 PostgreSQL `service_tickets` 원장에 오직 정당 소유자의 HITL 승인(`approved_by == 'hitl:user_alice'`) 단 `1건`만 기록되었음을 최종 감사합니다. HTTP 상태 코드 검증을 넘어 DB 원장 사후 정합성까지 확인해야 이 시나리오의 보안 검증 범위를 확인할 수 있습니다.">assert len(alice_tickets) == 1 and alice_tickets[0]["approved_by"] == "hitl:user_alice"</span>
+<span class="code-hl" data-tip="모든 우회·가로채기 시도가 막힌 뒤 실제 PostgreSQL `service_tickets` 원장에 오직 정당 소유자의 HITL 승인(`approved_by == 'hitl:user_alice'`) 단 `1건`만 기록되었는지 최종 확인합니다. HTTP 응답 코드 확인에서 그치지 않고 실제 DB 원장에 허위 티켓이나 타인 승인 흔적이 남지 않았는지까지 교차 확인해야 보안 검증이 완성됩니다.">assert len(alice_tickets) == 1 and alice_tickets[0]["approved_by"] == "hitl:user_alice"</span>
 print(f"ORD-2026-1001 티켓 감사 기록: {dict(alice_tickets[0])}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
 <pre class="nb-output-pre"><code>ORD-2026-1001 티켓 감사 기록: {'ticket_id': 3, 'order_id': 'ORD-2026-1001', 'user_id': 'user_alice', 'ticket_type': 'REFUND', 'ticket_status': 'APPROVED', 'approved_by': 'hitl:user_alice'}
 </code></pre>
       </div>
-      <div class="output-note">ticket_status는 APPROVED, approved_by는 hitl:user_alice입니다. 정상 승인자가 원장에 남았습니다.</div>
+      <div class="output-note">원장에는 오직 원래 주인이 승인한 티켓(<code>approved_by: 'hitl:user_alice'</code>) 딱 1건만 깨끗하게 남아 있습니다.</div>
 
-      <p>세션 원장에서 앞서 거부된 사용자의 스레드 수를 집계합니다.</p>
+      <p>앞서 <code>403</code>으로 튕겨 나갔던 미등록 사용자(<code>user_mallory</code>) 명의로 생성된 대화방 행이 정말 0건인지도 DB에서 확인합니다.</p>
       <div class="code-block-header"><span>Python · 미등록 사용자 세션 감사 (셀 15)</span></div>
 <pre><code>with get_schema_conn(SCHEMA_NAME) as conn:
     with conn.cursor() as cur:
@@ -411,9 +411,9 @@ print(f"미등록 사용자(user_mallory) 생성 스레드 수: {mallory_cnt}건
 <pre class="nb-output-pre"><code>미등록 사용자(user_mallory) 생성 스레드 수: 0건
 </code></pre>
       </div>
-      <div class="output-note">0건은 앞의 403 응답 후 실제 세션도 생성되지 않았음을 확인해 줍니다.</div>
+      <div class="output-note"><code>0건</code>으로 확인되어 미등록 계정의 유령 대화방도 전혀 생성되지 않았음을 알 수 있습니다.</div>
 
-      <p>요청자와 스레드를 선택해 상태 조회의 응답 코드와 설명을 비교합니다.</p>
+      <p>마지막 실험 셀에서 요청자(<code>ACTOR_ID</code>)와 대상 대화방(<code>TARGET_THREAD</code>) 조합을 직접 바꿔 가며 상태 코드와 응답 메시지가 어떻게 달라지는지 확인해 보세요.</p>
       <div class="code-block-header"><span>Python · 요청자와 대상 조합 실험 (셀 16)</span></div>
 <pre><code># === 학생 실험 파라미터 ===
 ACTOR_ID = "user_chloe"       # None, "user_alice", "user_bob", "user_chloe" 중 선택
@@ -434,7 +434,7 @@ print("응답 본문:", probe.json())</code></pre>
 응답 본문: {'detail': '권한 거부: user_chloe 사용자는 타인 소유의 스레드(th_bob_001)에 접근할 수 없습니다.'}
 </code></pre>
       </div>
-      <div class="output-note">기본 조합은 Chloe와 Bob의 스레드라 403입니다. 소유자 조합에서 같은 경로의 응답이 어떻게 달라지는지 보세요.</div>
+      <div class="output-note">기본값은 <code>user_chloe</code>가 <code>user_bob</code>의 대화방을 조회하는 조합이라 <code>403</code>이 나옵니다. <code>ACTOR_ID</code>를 <code>"user_bob"</code>이나 <code>None</code>으로 바꾸면 같은 경로에서 <code>200</code>과 <code>401</code>이 어떻게 바뀌는지 바로 비교할 수 있습니다.</div>
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수</div>
@@ -456,6 +456,6 @@ print("응답 본문:", probe.json())</code></pre>
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v18"></script>
+  <script src="../../assets/js/app.js?v=v19"></script>
 </body>
 </html>

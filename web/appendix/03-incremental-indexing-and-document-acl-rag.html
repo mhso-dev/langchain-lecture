@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A-03. 엔터프라이즈 RAG: 증분 색인(RecordManager), 문서 단위 권한 제어(ACL)와 pgvector 튜닝 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/appendix/03-incremental-indexing-and-document-acl-rag.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -21,29 +21,29 @@
       </div>
 
       <h1>A-03. 증분 색인(<code>RecordManager</code>) · 문서 권한 제어(ACL)와 <code>pgvector</code> 튜닝</h1>
-      <p class="lesson-lead">전체 재임베딩 없이 변경·폐기 청크만 정밀 반영하는 <mark class="hl-yellow">SHA-256 증분 색인</mark>부터, 금융권 필수 요건인 <span class="hl-blue">DB 계층 문서 권한 필터링(ACL)</span>, 그리고 <code>EXPLAIN ANALYZE</code> · <code>hnsw.iterative_scan</code> · <code>tsvector</code> 하이브리드 RRF까지 실제 PostgreSQL 16 위에서 완성합니다.</p>
+      <p class="lesson-lead">문서 전체를 처음부터 다시 임베딩하지 않고 바뀐 문단과 삭제된 문단만 골라 반영하는 <mark class="hl-yellow">SHA-256 증분 색인(<code>RecordManager</code>)</mark>부터 먼저 익힙니다. 이어서 금융권 필수 보안 요건인 <span class="hl-blue">DB 계층의 문서 열람 권한 제어(ACL)</span>와 <code>EXPLAIN ANALYZE</code> 실행 계획 분석, 검색 누락을 막는 <code>hnsw.iterative_scan</code>, 키워드·벡터 하이브리드 검색(<code>tsvector</code> RRF)까지 실제 PostgreSQL 16 위에서 완성합니다.</p>
 
       <div class="callout callout-primer" style="border-left-color:#059669;">
         <div class="callout-title">🧭 [선택 심화 부록 — 정규 본선(600h) 완주 후 필요한 주제만 골라 보세요!]</div>
-        <p>이 페이지는 비전공자·입문자가 정규 수업(<code>Unit 01~12</code>)에서 학습 과부하를 겪지 않도록 분리한 <strong>프로덕션·금융 규제·취업 실전 부록</strong>입니다. 실습은 루트 환경을 건드리지 않는 격리 워크스페이스(<code>cd appendix &amp;&amp; uv sync --locked</code>)에서 안전하게 실행됩니다.</p>
+        <p>이 부록은 정규 수업(<code>Unit 01~12</code>)을 따라가는 동안 내용이 너무 많아 숨이 차지 않도록 따로 떼어 둔 <strong>실무 배포·금융 규제·취업 심화 가이드</strong>입니다. 모든 실습은 기존 수업 환경을 건드리지 않는 부록 전용 폴더(<code>cd appendix &amp;&amp; uv sync --locked</code>)에서 안전하게 돌아갑니다.</p>
       </div>
 
 
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 상용 RAG에서 가장 먼저 터지는 두 가지 사고</div>
         <p>
-          데모 RAG를 사내·금융 운영 환경에 올리면 첫 주에 두 가지 문제가 터집니다. 첫째, 약관 한 줄이 바뀔 때마다 폴더를 통째로 지우고(<code>rmtree</code>) 수만 페이지를 다시 임베딩하느라 서비스가 끊기거나 폐기된 옛 약관이 유령처럼 계속 검색됩니다(<mark class="hl-yellow">증분 색인 부재</mark>). 둘째, 일반 직원이나 고객에게 임원 전용 여신(대출)·FDS(이상거래 탐지 시스템) 기밀 문서가 인용되어 나갑니다(<mark class="hl-yellow">문서 단위 ACL 부재</mark>).
+          연습용 데모 RAG를 사내·금융 운영 환경에 올리면 첫 주에 두 가지 문제가 터지기 쉽습니다. 첫째, 약관 한 줄이 바뀔 때마다 저장 폴더를 통째로 지우고(<code>rmtree</code>) 수만 페이지를 다시 임베딩하느라 서비스가 끊기거나, 이미 폐기된 옛 약관이 유령처럼 계속 검색됩니다(<mark class="hl-yellow">변경분만 반영하는 증분 색인 부재</mark>). 둘째, 열람 권한이 없는 일반 직원이나 고객에게 임원 전용 여신(대출)·FDS(이상거래 탐지 시스템) 기밀 문서가 답변 근거로 딸려 나갑니다(<mark class="hl-yellow">문서별 접근 권한 제어, ACL 부재</mark>).
         </p>
       </div>
 
       <figure class="diagram-card">
         <img src="../assets/images/appendix-03-rag-acl-and-incremental-index.svg" alt="증분 색인과 문서 단위 권한 제어 아키텍처" />
-        <figcaption class="diagram-caption">그림 A-03 · RecordManager SHA-256 증분 색인(Skip/Update/Delete)과 pgvector DB 권한 필터링 + iterative_scan 구조</figcaption>
+        <figcaption class="diagram-caption">그림 A-03 · <code>RecordManager</code>가 SHA-256 해시를 대조해 변경 없는 문단은 건너뛰고(Skip) 수정·폐기 문단만 갱신·삭제(Update/Delete)하는 흐름과, <code>pgvector</code>가 DB 쿼리 안에서 권한 필터링과 추가 탐색(<code>iterative_scan</code>)을 함께 처리하는 구조를 보여 줍니다.</figcaption>
       </figure>
 
       <h2>1. 무중단 증분 색인: <code>langchain_core.indexing.RecordManager</code></h2>
       <p>
-        LangChain의 표준 인덱싱 API(<code>index</code>)는 각 청크의 본문+메타데이터 SHA-256 해시(<code>key_encoder="sha256"</code>)를 계산해 장부(<code>RecordManager</code>)와 대조합니다. 바뀐 문단만 임베딩하고, 원본 문서에서 삭제된 구판 문단은 <span class="hl-blue"><code>cleanup="full"</code></span> 옵션으로 자동 청소합니다.
+        LangChain의 표준 인덱싱 API(<code>index</code>)는 각 문서 조각(청크)의 본문과 메타데이터를 합쳐 고유 지문인 SHA-256 해시(<code>key_encoder="sha256"</code>)를 계산한 뒤 관리 장부(<code>RecordManager</code>)와 대조합니다. 덕분에 내용이 바뀐 문단만 새로 임베딩하고, 원본 문서에서 삭제된 구판 문단은 <span class="hl-blue"><code>cleanup="full"</code></span> 옵션으로 벡터 DB에서 자동 청소합니다.
       </p>
       <div class="code-block-header"><span>Python · 증분 색인 및 관계형 DB pgvector 연결 초기화 (셀 2)</span></div>
 <pre><code>from appendix_lab import get_postgres_uri, get_runtime_dir, load_appendix_env, soft_check
@@ -81,7 +81,7 @@ assert cols == ["ns", "key", "group_id", "updated_at"]</code></pre>
 <pre class="nb-output-pre"><code>SQLiteRecordManager 원장 컬럼: ['ns', 'key', 'group_id', 'updated_at']
 </code></pre>
       </div>
-      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 원장 테이블이 <code>ns</code>(이름공간)·<code>key</code>(청크 SHA-256 해시)·<code>group_id</code>(원본 문서 식별자)·<code>updated_at</code>(갱신 시각) 4개 컬럼으로 준비되었습니다. 다음 셀에서 <code>index()</code> 엔진에 연결해 3단계 생애주기를 검증합니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 관리 장부(원장) 테이블이 <code>ns</code>(이름공간)·<code>key</code>(청크 SHA-256 해시)·<code>group_id</code>(원본 문서 식별자)·<code>updated_at</code>(갱신 시각) 4개 컬럼으로 만들어졌습니다. 다음 셀에서 이 장부를 <code>index()</code> 엔진에 연결해 초기 등록 → 무변경 건너뛰기 → 부분 개정·삭제 3단계를 실험합니다.</div>
       <div class="code-block-header"><span>Python · 무변경 0호출(Skip) · 부분 개정(Update) · 폐기 삭제(Delete) 3단계 실측 (셀 5)</span></div>
 <pre><code>chroma_dir = RUNTIME_DIR / "inc_chroma"
 if chroma_dir.exists():
@@ -99,7 +99,7 @@ batch_v1 = [
     Document(page_content="냉동식품 해동 접수는 수령 후 24시간 이내입니다.", metadata={"source": "refund.md"}),
     Document(page_content="[구판 프로모션] 첫 달 보냉백 보증금 면제 이벤트", metadata={"source": "old_event.md"}),
 ]
-<span class="code-hl" data-tip="cleanup=&#x27;full&#x27;의 의미(실제 삭제는 아래 3차 실행 `r3`에서 발생): 이번 배치에 포함되지 않은 옛 문서(`old_event.md`)와 개정 전 구판 문단(`4,900원`)을 벡터 저장소에서 자동으로 영구 삭제합니다.">r1 = index(batch_v1, rm, vs, cleanup="full", source_id_key="source", key_encoder="sha256")</span>
+<span class="code-hl" data-tip="cleanup=&#x27;full&#x27; 옵션은 이번 입력 목록에서 빠진 옛 문서(`old_event.md`)나 수정 전의 구판 문단(`4,900원`)을 벡터 저장소에서 자동으로 찾아 삭제해 줍니다(실제 삭제는 아래 3차 실행 `r3`에서 발생합니다).">r1 = index(batch_v1, rm, vs, cleanup="full", source_id_key="source", key_encoder="sha256")</span>
 <span class="code-hl" data-tip="기본 SHA-1 대신 금융권 감사 기준에 맞춰 명시적으로 `SHA-256` 콘텐츠 해시 키 인코더를 지정합니다.">r2 = index(batch_v1, rm, vs, cleanup="full", source_id_key="source", key_encoder="sha256")</span>
 
 batch_v2 = [
@@ -118,16 +118,16 @@ assert r1["num_added"] == 3 and r2["num_skipped"] == 3 and r3["num_deleted"] == 
 3차 부분 개정·폐기: {'num_added': 1, 'num_updated': 0, 'num_skipped': 1, 'num_deleted': 2} -&gt; 구판 청크+폐기 이벤트 자동 삭제!
 </code></pre>
       </div>
-      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1차 초기 적재(<code>num_added=3</code>) → 2차 무변경(<code>num_skipped=3</code>, 추가 임베딩 비용 $0) → 3차 가격 개정 및 구판 이벤트 폐기(<code>num_added=1, num_deleted=2</code>)가 <code>shutil.rmtree</code> 없이 무중단으로 처리되었습니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1차 초기 적재(<code>num_added=3</code>) 뒤 아무것도 바꾸지 않고 다시 돌린 2차 실행에서는 3건 모두 건너뛰어(<code>num_skipped=3</code>) 추가 임베딩 비용이 0원이 들었습니다. 이어서 가격을 고치고 종료된 이벤트를 뺀 3차 실행에서는 폴더 삭제(<code>shutil.rmtree</code>) 없이도 개정 문단 1건 추가(<code>num_added=1</code>)와 구판 2건 삭제(<code>num_deleted=2</code>)가 무중단으로 처리되었습니다.</div>
 
-      <h2>2. 문서 단위 접근 제어(Document ACL): 왜 Post-filtering은 실패하는가?</h2>
+      <h2>2. 문서별 열람 권한 제어(Document ACL): 왜 검색 뒤 거르기(Post-filtering)는 실패할까?</h2>
       <p>
-        프롬프트에 <span class="hl-red">"일반 고객에게는 임원 문서를 말하지 마세요"</span>라고 적는 것은 보안 통제가 아닙니다. 또한 벡터 검색 후 애플리케이션에서 권한을 거르는 <strong>Post-filtering</strong>은 상위 K개 슬롯을 고권한 문서가 다 차지해 버려 정작 고객이 볼 수 있는 공개 문서가 0건이 되는 기아(Starvation) 사고를 일으킵니다.
+        프롬프트에 <span class="hl-red">"일반 고객에게는 임원 문서를 절대 말하지 마세요"</span>라고 적는 것은 보안 장치가 아닙니다. 그렇다고 전체 문서에서 유사도 상위 K개를 먼저 뽑은 뒤 코드에서 권한 없는 문서를 빼버리는 <strong>사후 필터링(Post-filtering)</strong>을 쓰면 또 다른 사고가 터집니다. 상위 K개 자리를 높은 권한의 기밀 문서가 다 차지해 버리는 바람에, 정작 고객이 볼 수 있는 공개 문서가 뒤에 있어도 최종 결과가 0건이 되는 <strong>검색 기아(Starvation, 검색 결과를 하나도 못 건지는 현상)</strong>가 일어나기 때문입니다.
       </p>
       <!-- app-section-spotlight -->
       <figure class="diagram-card">
         <img src="../assets/images/focus-app-03-acl-prefilter-vs-postfilter.svg" alt="권한 RAG 검색 경로 중 쿼리 내부 권한 사전 필터 단계에 스포트라이트를 비추고, 검색 후 거르기에서 임원 기밀 3건이 Top-3를 독점해 0건이 되는 경우와 WHERE acl_role = ANY(roles) 사전 필터로 공개 문서 P1 1건을 찾는 경우를 비교하는 애니메이션" loading="lazy" />
-        <figcaption class="diagram-caption">그림 A-03-2 · 🎯 집중 클로즈업 — 같은 질의·같은 <code>k=3</code>인데 권한을 <strong>검색 뒤</strong>에 거르면 0건(기아), <strong>검색 쿼리 안</strong>(<code>WHERE acl_role = ANY(roles)</code>)에서 거르면 공개 문서 <code>P1</code> 1건을 찾습니다</figcaption>
+        <figcaption class="diagram-caption">그림 A-03-2 · 🎯 집중 클로즈업 — 같은 질문으로 상위 3개(<code>k=3</code>)를 뽑을 때, 권한을 <strong>검색 뒤</strong>에 거르면 임원 문서 3건만 뽑혔다 버려져 0건(기아 현상)이 되지만, <strong>검색 쿼리 안</strong>(<code>WHERE acl_role = ANY(roles)</code>)에서 미리 거르면 공개 문서 <code>P1</code> 1건을 정확히 찾아냅니다.</figcaption>
       </figure>
       <div class="code-block-header"><span>Python · Post-filtering 0건 기아(Starvation) 참사 재현 vs Pre-filtering 방어 (셀 7)</span></div>
 <pre><code>acl_docs = [
@@ -142,10 +142,10 @@ user_allowed_roles = ["public"]
 
 # ❌ Post-filtering: 전체에서 Top-3를 먼저 뽑은 뒤 권한 없는 문서를 제거하면?
 raw_top3 = acl_vs.similarity_search(query, k=3)
-<span class="code-hl" data-tip="❌ 전체 문서에서 Top-3를 먼저 뽑으면 유사도가 높은 임원 문서 3건(`E1·E2·E3`)이 상위 3자리를 모두 독점해, 사후에 권한을 걸렀을 때 일반 고객용 공개 문서까지 `0건`이 되는 기아(Starvation) 현상이 발생합니다.">post_filtered = [d for d in raw_top3 if d.metadata["acl_role"] in user_allowed_roles]</span>
+<span class="code-hl" data-tip="❌ 전체 문서에서 Top-3를 먼저 뽑으면 유사도가 높은 임원 문서 3건(`E1·E2·E3`)이 상위 3자리를 모두 독점합니다. 그 뒤에 권한을 검사해 걸러 내면 일반 고객이 볼 수 있는 공개 문서(`P1`)까지 밀려나 최종 결과가 `0건`이 되는 기아(Starvation) 현상이 발생합니다.">post_filtered = [d for d in raw_top3 if d.metadata["acl_role"] in user_allowed_roles]</span>
 
 # ✅ Pre-filtering: 벡터 탐색 단계에서 허용 역할 집합으로만 후보를 한정!
-<span class="code-hl" data-tip="✅ 검색 단계에서 허용 역할 집합 안에서만 Top-K를 뽑으므로 기밀 유출 차단과 공개 문서(`P1`) 검색을 동시에 보장합니다.">pre_filtered = acl_vs.similarity_search(query, k=3, filter={"acl_role": {"$in": user_allowed_roles}})</span>
+<span class="code-hl" data-tip="✅ 검색 단계에서부터 허용된 역할 집합 안에서만 Top-K를 뽑으므로 기밀 유출 차단과 공개 문서(`P1`) 검색을 동시에 보장합니다.">pre_filtered = acl_vs.similarity_search(query, k=3, filter={"acl_role": {"$in": user_allowed_roles}})</span>
 print(f"❌ Post-filtering 결과 수: {len(post_filtered)}건 (상위 3개를 임원 기밀 E1·E2·E3가 독점해 공개 문서가 0건 기아 상태!)")
 print(f"✅ Pre-filtering 결과 수 : {len(pre_filtered)}건 -&gt; {[d.metadata['doc_id'] for d in pre_filtered]}")
 assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].metadata["doc_id"] == "P1" </code></pre>
@@ -155,7 +155,7 @@ assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].me
 ✅ Pre-filtering 결과 수 : 1건 -&gt; ['P1']
 </code></pre>
       </div>
-      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 실측 출력 그대로 Post-filtering은 공개 문서(<code>P1</code>)가 존재함에도 <code>0건</code> 기아에 빠진 반면, Pre-filtering은 임원 기밀 3건을 배제하고 <code>1건(['P1'])</code>을 정확히 찾아냈습니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 실측 결과 그대로 사후 필터링(Post-filtering)은 공개 문서(<code>P1</code>)가 존재함에도 <code>0건</code>을 돌려준 반면, 사전 필터링(Pre-filtering)은 임원 기밀 3건을 처음부터 후보에서 제외하고 공개 문서 <code>1건(['P1'])</code>을 정확히 찾아냈습니다.</div>
 
       <div class="wf-sim" data-interval="3000">
         <div class="wf-sim-header">
@@ -204,7 +204,7 @@ assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].me
             <div class="wf-step" data-active="embed" data-status="flow">
               <div class="wf-step-explain">
                 <span class="wf-step-num">Step 2 · 1차 결과</span>
-                <strong>처음 보는 해시 3개 → 전부 임베딩 후 저장.</strong> 원장에 3행이 기록됩니다.
+                <strong>처음 보는 해시 지문 3개이므로 모두 임베딩한 뒤 저장합니다.</strong> 원장에도 3행이 기록됩니다.
               </div>
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>📦 State 스냅샷</span><span>t = 1</span></div>
@@ -218,7 +218,7 @@ assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].me
             <div class="wf-step" data-active="ledger" data-status="done">
               <div class="wf-step-explain">
                 <span class="wf-step-num">Step 3 · 2차 무변경 재실행</span>
-                <strong>해시가 모두 원장과 일치 → 임베딩 API 호출 0건.</strong> 매일 밤 배치를 돌려도 바뀐 문단이 없으면 비용이 들지 않습니다.
+                <strong>3개 문단의 해시가 모두 원장과 일치하므로 임베딩 API를 한 번도 호출하지 않습니다(0건).</strong> 매일 밤 동기화 배치를 돌려도 바뀐 문단이 없으면 비용이 들지 않습니다.
               </div>
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>📦 State 스냅샷</span><span>t = 2</span></div>
@@ -300,7 +300,7 @@ assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].me
             <div class="wf-step" data-active="scan" data-status="flow">
               <div class="wf-step-explain">
                 <span class="wf-step-num">Step 3 · Recall 보정 탐색</span>
-                <strong><code>SET LOCAL hnsw.iterative_scan = 'relaxed_order'</code></strong>로 필터가 좁아도 그래프를 더 탐색해 Top-K를 채웁니다.
+                <strong><code>SET LOCAL hnsw.iterative_scan = 'relaxed_order'</code> 설정으로 검색 누락을 막습니다.</strong> 권한 조건이 좁아도 HNSW 그래프를 이어서 더 탐색해 Top-K를 채웁니다.
               </div>
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>📦 State 스냅샷</span><span>t = 2</span></div>
@@ -379,7 +379,7 @@ assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].me
 
       <h2>3. <code>pgvector</code> 실전: DB 권한 필터 · <code>EXPLAIN ANALYZE</code> · <code>hnsw.iterative_scan</code> · <code>tsvector</code> RRF</h2>
       <p>
-        본선 <code>Unit 09-01</code>에서 <em>"사용자 권한은 별도 검증 필요"</em>로 남겨 두었던 숙제를 실제 PostgreSQL 16 단일 쿼리로 완결합니다. SQL <code>WHERE acl_role = ANY(...)</code>가 결과 집합의 권한 인가를 엄격히 보장하고, 좁은 필터에서 HNSW 근사 탐색 후보가 일찍 끊겨 ANN Recall이 저하되는 현상은 <span class="hl-blue"><code>SET LOCAL hnsw.iterative_scan = 'relaxed_order'</code></span>(탐색 한도 내 그래프 추가 순회)로 완화합니다. 여기에 고유 코드명(<code>CS-COMP-15K</code>) 검색을 위한 <span class="hl-green"><code>tsvector</code> GIN 역색인 + 벡터 RRF 하이브리드</span>까지 단일 트랜잭션으로 통합합니다.
+        본선 <code>Unit 09-01</code>에서 <em>"사용자 권한은 별도 검증 필요"</em>로 남겨 두었던 숙제를 실제 PostgreSQL 16 단일 쿼리로 마무리합니다. 먼저 SQL <code>WHERE acl_role = ANY(...)</code> 조건이 허용된 권한의 문서만 결과에 담도록 강제합니다. 이때 권한 조건이 좁으면 HNSW 벡터 탐색 후보가 일찍 끊겨 검색 재현율(ANN Recall, 정답 문서를 빠짐없이 찾아내는 비율)이 떨어질 수 있는데, 이는 <span class="hl-blue"><code>SET LOCAL hnsw.iterative_scan = 'relaxed_order'</code></span>(한도 안에서 그래프를 이어서 더 순회하는 옵션)로 보완합니다. 여기에 고유 코드명(<code>CS-COMP-15K</code>)을 정확히 집어 내기 위한 <span class="hl-green"><code>tsvector</code> GIN 키워드 역색인 + 벡터 RRF 하이브리드 검색</span>까지 하나의 트랜잭션으로 통합합니다.
       </p>
       <!-- app-section-spotlight -->
       <div class="focus-map">
@@ -397,15 +397,15 @@ assert len(post_filtered) == 0 and len(pre_filtered) == 1 and pre_filtered[0].me
         <div class="focus-map-zoom">
           <div class="focus-zoom-col">
             <span class="focus-zoom-label in">📥 받는 입력 / 전제</span>
-            <p>질문 임베딩 <code>q_vec</code>, 키워드 질의, 그리고 서버가 JWT에서 꺼낸 <code>viewer_roles</code> 목록입니다. 역할은 프롬프트가 아니라 인증 계층이 정합니다.</p>
+            <p>질문 임베딩 <code>q_vec</code>, 키워드 질의, 그리고 서버가 JWT에서 직접 꺼낸 <code>viewer_roles</code> 목록입니다. 열람 역할은 프롬프트가 아니라 인증 계층이 결정합니다.</p>
           </div>
           <div class="focus-zoom-col focus">
             <span class="focus-zoom-label core">🔧 지금 집중해서 구현할 핵심</span>
-            <p>셀 9에서 <code>acl_role</code> B-Tree · <code>tsv</code> GIN · <code>embedding</code> HNSW 인덱스 3종을 만들고, 셀 10에서 벡터 CTE와 키워드 CTE <strong>양쪽 모두</strong>에 <code>WHERE acl_role = ANY(%(roles)s)</code>를 넣습니다. 트랜잭션 안에서 <code>SET LOCAL hnsw.iterative_scan = 'relaxed_order'</code>를 켜고 <code>EXPLAIN ANALYZE</code>로 실행 계획을 확인합니다.</p>
+            <p>셀 9에서 <code>acl_role</code> B-Tree · <code>tsv</code> GIN · <code>embedding</code> HNSW 인덱스 3종을 먼저 만듭니다. 이어서 셀 10에서는 벡터 검색 CTE와 키워드 검색 CTE <strong>양쪽 모두</strong>에 <code>WHERE acl_role = ANY(%(roles)s)</code>를 빠짐없이 넣고, 트랜잭션 안에서 <code>hnsw.iterative_scan</code>을 켠 뒤 <code>EXPLAIN ANALYZE</code>로 실행 계획을 확인합니다.</p>
           </div>
           <div class="focus-zoom-col">
             <span class="focus-zoom-label out">📤 넘기는 출력 &amp; 막아내는 사고</span>
-            <p>권한 안의 문서만 RRF 점수로 정렬해 반환합니다. CTE 한쪽에서 조건절이 빠지면 임원 기밀이 키워드 경로로 LLM 컨텍스트에 흘러 들어갑니다.</p>
+            <p>허용된 권한 범위 안의 문서만 RRF 합산 점수로 정렬해 반환합니다. 만약 두 CTE 중 한쪽이라도 권한 조건절이 빠지면 임원 기밀이 키워드 경로를 타고 LLM 컨텍스트로 새어 나갑니다.</p>
           </div>
         </div>
       </div>
@@ -471,7 +471,7 @@ print("관계형 DB pgvector + B-Tree(ACL) + GIN(tsvector) + HNSW 3종 인덱스
     with psycopg.connect(PG_URI) as conn:
         register_vector(conn)
         with conn.transaction():
-            <span class="code-hl" data-tip="`pgvector 0.8+` 핵심 설정! DB `WHERE` 필터와 HNSW 근사 탐색을 함께 쓸 때 조건에 맞는 후보가 부족하면 탐색 한도 내에서 그래프를 추가 순회해 필터링 시의 ANN Recall 저하를 완화합니다.">conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")</span>
+            <span class="code-hl" data-tip="`pgvector 0.8+` 핵심 설정입니다! DB의 `WHERE` 권한 필터와 HNSW 탐색을 함께 쓸 때 조건에 맞는 후보가 부족하면, 지정된 한도 안에서 그래프를 추가로 순회해 검색 결과가 누락되는 현상(Recall 저하)을 막아 줍니다.">conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")</span>
             plan = [r[0] for r in conn.execute(f"EXPLAIN ANALYZE {sql}", {"qv": q_vec, "kw": keyword_query, "roles": viewer_roles, "k": top_k}).fetchall()]
             rows = conn.execute(sql, {"qv": q_vec, "kw": keyword_query, "roles": viewer_roles, "k": top_k}).fetchall()
     return rows, plan
@@ -513,7 +513,7 @@ FDS-OVR-99는 '권한 범위 내 문서에 없습니다'.
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — <code>viewer_roles</code>를 클라이언트 요청 본문이나 LLM 도구 인자에서 받는 실수</div>
         <p>
-          RAG 검색 함수의 <code>viewer_roles</code>를 LLM이 스스로 고르는 <code>@tool</code> 파라미터로 열어 두면, 프롬프트 인젝션이 <code>viewer_roles=["exec_risk"]</code>를 호출해 모든 기밀을 열람합니다! <strong>권한 배열은 반드시 서버가 서명을 검증한 JWT/세션 객체에서 직접 꺼내 검색 쿼리에 하드 바인딩</strong>해야 합니다.
+          RAG 검색 함수의 <code>viewer_roles</code>(열람 권한 목록)를 LLM이 스스로 채우는 <code>@tool</code> 파라미터로 열어 두거나 클라이언트 요청에서 그대로 받으면 어떻게 될까요? 프롬프트 인젝션 공격이 <code>viewer_roles=["exec_risk"]</code>를 호출하는 순간 모든 임원 기밀이 열람됩니다! <strong>권한 배열은 반드시 서버가 서명을 검증한 JWT나 세션 객체에서 직접 꺼내 검색 쿼리에 곧바로 고정(하드 바인딩)</strong>해야 합니다.
         </p>
       </div>
 
@@ -528,10 +528,10 @@ print("임원 권한 조회 결과:", [(r[0], r[1], float(r[3])) for r in exec_r
 <pre class="nb-output-pre"><code>임원 권한 조회 결과: [('DOC-EXEC-01', 'exec_risk', 0.01639), ('DOC-CS-01', 'cs_staff', 0.01613)]
 </code></pre>
       </div>
-      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 코드 변경 없이 서버 측 역할 배열만으로 열람 경계가 결정론적으로 제어됩니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 검색 쿼리 코드를 한 줄도 고치지 않고, 서버가 검증한 역할 목록(<code>VIEWER_ROLES</code>)만으로 누가 어떤 문서까지 볼 수 있는지가 빈틈없이 통제됩니다.</div>
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
-        <p><code>appendix/notebooks/03_incremental_indexing_and_document_acl_rag.ipynb</code>을 열고 <code>batch_v2</code>에 새 약관 문서를 추가하거나 기존 문서를 빼면서 <code>num_added / num_skipped / num_deleted</code> 카운트가 어떻게 변하는지 확인해 보세요.</p>
+        <p><code>appendix/notebooks/03_incremental_indexing_and_document_acl_rag.ipynb</code> 노트북을 열고 <code>batch_v2</code>에 새 약관 문서를 추가하거나 기존 문서를 빼 보세요. 실행할 때마다 <code>num_added / num_skipped / num_deleted</code> 숫자가 어떻게 달라지는지 직접 눈으로 확인할 수 있습니다.</p>
       </div>
 
 
@@ -539,6 +539,6 @@ print("임원 권한 조회 결과:", [(r[0], r[1], float(r[3])) for r in exec_r
     </main>
   </div>
 
-  <script src="../assets/js/app.js?v=v18"></script>
+  <script src="../assets/js/app.js?v=v19"></script>
 </body>
 </html>

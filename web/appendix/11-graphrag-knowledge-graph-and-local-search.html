@@ -1,0 +1,864 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-11. GraphRAG ① 지식 그래프 구축과 다중 홉(Local) 탐색 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../assets/css/style.css?v=v19" />
+</head>
+<body data-page="/appendix/11-graphrag-knowledge-graph-and-local-search.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">부록 A-11 · GraphRAG 입문 ①</span>
+        <span class="badge badge-time">선택 심화 · 모듈형 RAG 확장</span>
+        <span class="badge badge-nb">appendix/notebooks/11_graphrag_knowledge_graph_and_local_search.ipynb</span>
+      </div>
+
+      <h1>A-11. GraphRAG ① 지식 그래프 구축과 다중 홉(Local) 탐색</h1>
+      <p class="lesson-lead">회사 문서를 찾다 보면 답이 한 문서에 다 적혀 있지 않을 때가 많습니다. <strong>누가 어떤 프로젝트를 맡았는지</strong>는 발령 공지에 있고, <strong>그 프로젝트가 얼마를 벌었는지</strong>는 완료 보고서에 따로 적혀 있는 식입니다. 이번 장에서는 가상의 회사 <strong>한빛솔루션</strong>의 사내 문서 7개로 <mark class="hl-yellow">사람과 프로젝트를 점으로, '참여'·'매출액'을 선으로 이은 연결 지도(지식 그래프, Knowledge Graph)</mark>를 만듭니다. 그런 다음 다르게 적힌 이름표를 하나로 합치고(<span class="hl-blue">별칭 통합, Entity Resolution</span>), 연결선을 두 걸음 따라가 숨은 근거 문서를 찾는 <mark class="hl-yellow">다중 홉 탐색(Local GraphRAG)</mark>을 바닥부터 직접 완성합니다.</p>
+
+      <div class="callout callout-primer" style="border-left-color:#059669;">
+        <div class="callout-title">🧭 [선택 심화 부록 — 정규 본선(600h) 완주 후 또는 RAG 심화 단계에서 바로 펼쳐 보세요!]</div>
+        <p>이 부록은 기본 벡터 RAG(<code>Unit 03</code>)와 SQL 조회(<code>Unit 08</code>)를 익힌 뒤 언제든 이어서 학습할 수 있는 <strong>실무 RAG 심화 가이드</strong>입니다. 무거운 외부 그래프 서버를 설치하지 않습니다. 부록 전용 환경(<code>cd appendix &amp;&amp; uv sync --locked</code>)과 파이썬 기본 자료구조만으로 모든 과정이 눈에 보이게 동작합니다.</p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — SQL로 풀 일과 GraphRAG로 풀 일은 어떻게 다를까요?</div>
+        <p>
+          오늘 풀 질문은 <strong>"영업팀 홍길동 부장이 참여한 프로젝트들의 평균 매출액은 얼마이고, 각 프로젝트의 핵심 성과는 무엇인가요?"</strong>입니다. <code>Unit 08</code>을 배운 분이라면 곧바로 <code>JOIN</code>과 <code>AVG</code>가 떠오를 것입니다.
+        </p>
+        <p>
+          맞습니다. <span class="hl-green">이미 회사 ERP나 정형 DB 테이블에 깔끔한 표로 정리된 숫자라면 SQL(<code>JOIN</code> + <code>AVG</code>)로 조회하는 것이 맞습니다.</span> 하지만 실제 회사에서는 <strong>TF 발령 공지, 주간 회의록, 워드/PDF 프로젝트 완료 보고서처럼 아직 하나의 DB 테이블로 합쳐지지 않은 비정형 문서들</strong> 곳곳에 누가 어떤 프로젝트에 투입됐고 어떤 실적·이슈가 났는지 흩어져 있을 때가 많습니다. 바로 이때 <strong>GraphRAG</strong>가 진가를 발휘합니다.
+        </p>
+        <p>
+          지하철 노선도를 떠올리면 쉽습니다. 문서에 나오는 사람·프로젝트를 '역'으로, 둘 사이의 관계를 '노선'으로 이어 둡니다. 그러면 <code>홍길동 부장</code> 역에서 출발해 <code>참여</code> 노선으로 프로젝트 역에 가고, 다시 <code>매출액</code> 노선으로 금액에 도착할 수 있습니다. 이렇게 <mark class="hl-yellow">여러 문서에 흩어진 단서를 연결선을 따라 두세 걸음 건너가며 찾는 방식</mark>을 <strong>다중 홉 탐색(Multi-hop Search)</strong>이라고 부릅니다.
+        </p>
+      </div>
+
+      <div class="code-block-header"><span>SQL · 숫자가 이미 표로 정리되어 있다면 이 한 문장으로 끝납니다 (참고용, 이번 실습에서는 실행하지 않음)</span></div>
+<pre><code>SELECT AVG(p.revenue) AS avg_revenue
+FROM employees e
+JOIN project_members m ON m.employee_id = e.id
+JOIN projects p ON p.id = m.project_id
+WHERE e.name = '홍길동';</code></pre>
+      <p>
+        문제는 이 <code>employees</code>·<code>project_members</code>·<code>projects</code> 표가 <strong>아직 없다</strong>는 점입니다. 정보는 사람이 쓴 문장 속에만 있습니다. 이번 장은 그 문장들에서 "누가 → 어느 프로젝트 → 얼마"라는 연결을 직접 뽑아내는 과정입니다.
+      </p>
+
+      <figure class="diagram-card">
+        <img src="../assets/images/anim-app-11-graphrag-local-hop.svg" alt="상단에서는 단순 벡터 검색(k=3)이 세미나 메모·발령 공지·회의록만 가져와 매출 숫자를 하나도 얻지 못하고, 하단에서는 별칭 통합 후 홍길동 부장에서 참여 연결선으로 프로젝트 두 개, 매출액 연결선으로 4억 원과 6억 원에 도달해 파이썬으로 평균 5억 원을 계산하는 비교 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 A-11 · 상단의 단순 벡터 검색(<code>k=3</code>)은 질문과 겉모습 단어가 겹치는 <code>DOC-06·01·02</code>만 가져와 매출 숫자를 하나도 얻지 못합니다. 하단의 <strong>Local GraphRAG</strong>는 다르게 적힌 이름표(<code>홍 부장</code>, <code>알파 페이</code>)를 대표 이름으로 합친 뒤 <code>참여 → 매출액</code> 연결선을 2홉 따라가 <code>DOC-01~04</code>를 회수하고, 평균 <code>(4 + 6) / 2 = 5억 원</code>은 파이썬으로 계산합니다.</figcaption>
+      </figure>
+
+      <h2>1. 왜 일반 벡터 검색만으로는 '홍길동 부장의 프로젝트 매출'을 못 찾을까?</h2>
+      <p>
+        눈으로 직접 확인해 보겠습니다. 한빛솔루션의 여러 부서가 남긴 문서 조각 7개(<code>DOC-01</code>~<code>DOC-07</code>)를 <code>Chroma</code> 벡터 저장소에 넣고, 단순 벡터 검색(<code>k=3</code>)이 어떤 문서를 골라 오는지 순위를 끝까지 펼쳐 봅니다. 먼저 실습 폴더와 모델을 준비합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 부록 격리 폴더와 OpenAI 모델 준비 (셀 2)</span></div>
+<pre><code>from collections import defaultdict, deque
+import re
+import shutil
+from statistics import mean
+from typing import Literal
+
+from appendix_lab import get_runtime_dir, load_appendix_env, soft_check
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from pydantic import BaseModel, Field
+
+APP_ROOT = load_appendix_env()
+<span class="code-hl" data-tip="이 노트북만 쓰는 전용 폴더입니다. 다른 부록 실습의 Chroma 폴더와 섞이지 않습니다.">RUNTIME_DIR = get_runtime_dir("a11_company_local_graphrag")</span>
+
+# 문서에서 관계를 뽑을 때와 답변을 비교할 때 결과가 흔들리지 않도록 temperature=0으로 고정합니다.
+<span class="code-hl" data-tip="문서에서 관계를 뽑을 때와 답변을 비교할 때 결과가 흔들리지 않도록 `temperature=0`으로 고정합니다.">llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)</span>
+emb_model = OpenAIEmbeddings(model="text-embedding-3-small")
+
+print("부록 루트:", APP_ROOT.name, "| 격리 런타임 폴더:", RUNTIME_DIR.name)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 2 stdout)</span></div>
+<pre class="nb-output-pre"><code>부록 루트: appendix | 격리 런타임 폴더: a11_company_local_graphrag</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 외부 그래프 DB나 추가 패키지는 쓰지 않습니다. 파이썬 표준 도구(<code>defaultdict</code>, <code>deque</code>, <code>re</code>, <code>statistics.mean</code>)와 기본 OpenAI 모델만으로 실습할 전용 폴더가 준비되었습니다.</div>
+
+      <p>
+        이제 문서 7개를 살펴봅니다. 아래 표에서 <span class="hl-green">정답을 만들려면 <code>DOC-01·02</code>(누가 참여했나)와 <code>DOC-03·04</code>(얼마를 벌었나) 네 조각이 모두 필요하다</span>는 점을 눈여겨보세요. 그리고 <span class="hl-red">매출액이 적힌 <code>DOC-03</code>·<code>DOC-04</code>에는 <code>홍길동</code>이나 <code>영업팀</code>이라는 글자가 한 글자도 없습니다.</span>
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>문서</th><th>누가 남긴 문서인가</th><th>적힌 내용</th><th>이번 질문에서의 역할</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>DOC-01</code></td><td>인사팀 · TF 발령 공지</td><td><strong>영업1팀 홍길동 부장</strong>을 '알파 페이 도입' 총괄 PM으로 배정</td><td>✅ 참여 프로젝트 ① (매출액 없음)</td></tr>
+            <tr><td><code>DOC-02</code></td><td>경영지원실 · 임원 주간 회의록</td><td><strong>홍 부장</strong>이 '스마트 물류 구축'에도 추가 참여</td><td>✅ 참여 프로젝트 ② (매출액 없음, 별칭 등장)</td></tr>
+            <tr><td><code>DOC-03</code></td><td>재무기획팀 · 완료 보고서 A</td><td>'알파 페이 도입' 최종 확정 매출액 <strong>4억 원</strong>, 간편결제 전환율 개선</td><td>✅ 매출·성과 ① (<code>홍길동</code> 글자 없음)</td></tr>
+            <tr><td><code>DOC-04</code></td><td>재무기획팀 · 완료 보고서 B</td><td>'스마트 물류 구축' 최종 확정 매출액 <strong>6억 원</strong>, 센서 납품 지연 극복</td><td>✅ 매출·성과 ② (<code>홍길동</code> 글자 없음)</td></tr>
+            <tr><td><code>DOC-05</code></td><td>재무기획팀 · 완료 보고서 C</td><td>영업2팀 <strong>김철수 차장</strong>의 '클라우드 전환' 매출액 <strong>10억 원</strong></td><td>⚠️ 함정 ① 남의 프로젝트 매출</td></tr>
+            <tr><td><code>DOC-06</code></td><td>영업본부 · 분기 세미나 메모</td><td>홍길동 부장이 '프로젝트의 평균 매출액 증대 방안'을 발표</td><td>⚠️ 함정 ② 단어만 같고 숫자가 없음</td></tr>
+            <tr><td><code>DOC-07</code></td><td>인사총무팀 · 사내 경비 규정</td><td>출장 식비 한도, 경조사비 신청 기한</td><td>➖ 질문과 무관</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block-header"><span>Python · 한빛솔루션 사내 문서 7개를 Chroma 벡터 저장소에 색인 (셀 4)</span></div>
+<pre><code># 한빛솔루션의 여러 부서가 각자 남긴 사내 문서 조각 7개입니다. (다음 편 A-12에서도 같은 회사 이야기가 이어집니다.)
+RAW_DOCS = [
+    ("DOC-01", "인사팀", "TF 발령 공지",
+     "2026년 상반기 전략 사업 강화를 위해 영업1팀 홍길동 부장을 '알파 페이 도입' 프로젝트의 총괄 PM으로 배정한다."),
+    ("DOC-02", "경영지원실", "임원 주간 회의록",
+     "홍 부장은 기존 알파 페이 건에 더해 하반기 신규 수주 건인 '스마트 물류 구축' 프로젝트에도 영업 대표로 추가 참여하기로 확정했다."),
+    ("DOC-03", "재무기획팀", "프로젝트 완료 보고서 A",
+     "'알파 페이 도입' 프로젝트는 핀테크 고객사 정식 오픈을 마쳤으며, 최종 확정 매출액은 4억 원이다. 간편결제 전환율 개선이 핵심 성과로 평가되었다."),
+    ("DOC-04", "재무기획팀", "프로젝트 완료 보고서 B",
+     "'스마트 물류 구축' 프로젝트는 창고 자동화 검수를 통과해 최종 확정 매출액 6억 원을 기록했다. 초기 센서 납품 지연을 조기 극복한 것이 주효했다."),
+    ("DOC-05", "재무기획팀", "프로젝트 완료 보고서 C",
+     "영업2팀 김철수 차장이 총괄한 '클라우드 전환' 프로젝트의 최종 확정 매출액은 10억 원이며, 올해 영업본부 단일 최대 실적을 달성했다."),
+    ("DOC-06", "영업본부", "분기 세미나 메모",
+     "영업1팀 홍길동 부장은 분기 전략 세미나에서 기업 고객 프로젝트의 평균 매출액 증대 방안을 발표했다."),
+    ("DOC-07", "인사총무팀", "사내 경비 규정",
+     "국내 출장 식비 한도는 1일 5만 원이며, 경조사비 신청은 사유 발생일로부터 30일 이내에 사내 포털에 접수해야 한다."),
+]
+
+CORPUS_DOCS = [
+    Document(page_content=text, metadata={"chunk_id": cid, "team": team, "kind": kind})
+    for cid, team, kind, text in RAW_DOCS
+]
+# 나중에 연결선에 적힌 chunk_id 번호표만으로 원본 문서를 바로 꺼낼 수 있게 사전을 만들어 둡니다.
+<span class="code-hl" data-tip="나중에 연결선에 적힌 `chunk_id` 번호표만으로 원본 문서를 바로 꺼낼 수 있도록 사전(`DOC_BY_ID`)을 만들어 둡니다.">DOC_BY_ID = {d.metadata["chunk_id"]: d for d in CORPUS_DOCS}</span>
+
+chroma_dir = RUNTIME_DIR / "chroma_company_docs"
+if chroma_dir.exists():
+    shutil.rmtree(chroma_dir)
+
+vectorstore = Chroma.from_documents(
+    documents=CORPUS_DOCS,
+    embedding=emb_model,
+    collection_name="hanbit_graphrag_a11",
+    persist_directory=str(chroma_dir),
+)
+print(f"총 {len(CORPUS_DOCS)}개 사내 문서 Chroma 색인 완료")
+for d in CORPUS_DOCS:
+    print(f"  {d.metadata['chunk_id']} · {d.metadata['team']} · {d.metadata['kind']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 4 stdout)</span></div>
+<pre class="nb-output-pre"><code>총 7개 사내 문서 Chroma 색인 완료
+  DOC-01 · 인사팀 · TF 발령 공지
+  DOC-02 · 경영지원실 · 임원 주간 회의록
+  DOC-03 · 재무기획팀 · 프로젝트 완료 보고서 A
+  DOC-04 · 재무기획팀 · 프로젝트 완료 보고서 B
+  DOC-05 · 재무기획팀 · 프로젝트 완료 보고서 C
+  DOC-06 · 영업본부 · 분기 세미나 메모
+  DOC-07 · 인사총무팀 · 사내 경비 규정</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 인사팀·경영지원실·재무기획팀·영업본부·인사총무팀이 남긴 문서 7개가 모두 벡터 저장소에 들어갔습니다. 이제 질문을 던졌을 때 각 문서가 몇 등을 차지하는지 확인해 봅시다.</div>
+
+      <div class="code-block-header"><span>Python · 단순 벡터 검색(k=3) 순위 실측 (셀 5)</span></div>
+<pre><code>QUESTION = "영업팀 홍길동 부장이 참여한 프로젝트들의 평균 매출액은 얼마이고, 각 프로젝트의 핵심 성과는 무엇인가요?"
+
+# 7개 문서 전체의 벡터 거리 순위를 모두 찍어, 정답 문서가 어디로 밀려나는지 직접 확인합니다.
+<span class="code-hl" data-tip="Chroma의 기본 거리 점수는 작을수록 질문과 가깝다는 뜻입니다. 7개 전체 순위를 찍어 보면 정답 문서가 어디로 밀려났는지 한눈에 보입니다.">ranked_all = vectorstore.similarity_search_with_score(QUESTION, k=len(CORPUS_DOCS))</span>
+print("=== 전체 문서 벡터 검색 순위 (거리 숫자가 작을수록 질문과 겉모습이 비슷함) ===")
+for rank, (doc, dist) in enumerate(ranked_all, 1):
+    tag = "✅ Top-3 포함" if rank &lt;= 3 else "❌ Top-3 탈락"
+    cid = doc.metadata["chunk_id"]
+    print(f"{rank}위 [{tag}] {cid} ({doc.metadata['kind']}, 거리={dist:.4f}) -&gt; {doc.page_content}")
+
+top3_docs = [doc for doc, _ in ranked_all[:3]]
+top3_ids = [d.metadata["chunk_id"] for d in top3_docs]
+<span class="code-hl" data-tip="홍길동 부장이 참여한 두 프로젝트의 매출액이 적힌 문서입니다. 이 두 문서가 Top-3에 없으면 평균을 계산할 수 없습니다.">answer_ids = {"DOC-03", "DOC-04"}  # 홍길동 부장 프로젝트의 매출액·성과가 적힌 진짜 정답 문서</span>
+rank_of = {doc.metadata["chunk_id"]: rank for rank, (doc, _) in enumerate(ranked_all, 1)}
+
+print("\n단순 벡터 검색(k=3)이 가져온 문서:", top3_ids)
+print("놓쳐 버린 정답 매출 보고서:", sorted(answer_ids - set(top3_ids)))
+print(
+    "매출 보고서 3건의 순위:",
+    f"김철수 차장 DOC-05={rank_of['DOC-05']}위 | 홍길동 부장 DOC-03={rank_of['DOC-03']}위 · DOC-04={rank_of['DOC-04']}위",
+)
+assert not (answer_ids &amp; set(top3_ids))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 5 stdout)</span></div>
+<pre class="nb-output-pre"><code>=== 전체 문서 벡터 검색 순위 (거리 숫자가 작을수록 질문과 겉모습이 비슷함) ===
+1위 [✅ Top-3 포함] DOC-06 (분기 세미나 메모, 거리=0.6170) -&gt; 영업1팀 홍길동 부장은 분기 전략 세미나에서 기업 고객 프로젝트의 평균 매출액 증대 방안을 발표했다.
+2위 [✅ Top-3 포함] DOC-01 (TF 발령 공지, 거리=1.1882) -&gt; 2026년 상반기 전략 사업 강화를 위해 영업1팀 홍길동 부장을 '알파 페이 도입' 프로젝트의 총괄 PM으로 배정한다.
+3위 [✅ Top-3 포함] DOC-02 (임원 주간 회의록, 거리=1.2742) -&gt; 홍 부장은 기존 알파 페이 건에 더해 하반기 신규 수주 건인 '스마트 물류 구축' 프로젝트에도 영업 대표로 추가 참여하기로 확정했다.
+4위 [❌ Top-3 탈락] DOC-05 (프로젝트 완료 보고서 C, 거리=1.3317) -&gt; 영업2팀 김철수 차장이 총괄한 '클라우드 전환' 프로젝트의 최종 확정 매출액은 10억 원이며, 올해 영업본부 단일 최대 실적을 달성했다.
+5위 [❌ Top-3 탈락] DOC-03 (프로젝트 완료 보고서 A, 거리=1.3489) -&gt; '알파 페이 도입' 프로젝트는 핀테크 고객사 정식 오픈을 마쳤으며, 최종 확정 매출액은 4억 원이다. 간편결제 전환율 개선이 핵심 성과로 평가되었다.
+6위 [❌ Top-3 탈락] DOC-04 (프로젝트 완료 보고서 B, 거리=1.4004) -&gt; '스마트 물류 구축' 프로젝트는 창고 자동화 검수를 통과해 최종 확정 매출액 6억 원을 기록했다. 초기 센서 납품 지연을 조기 극복한 것이 주효했다.
+7위 [❌ Top-3 탈락] DOC-07 (사내 경비 규정, 거리=1.6540) -&gt; 국내 출장 식비 한도는 1일 5만 원이며, 경조사비 신청은 사유 발생일로부터 30일 이내에 사내 포털에 접수해야 한다.
+
+단순 벡터 검색(k=3)이 가져온 문서: ['DOC-06', 'DOC-01', 'DOC-02']
+놓쳐 버린 정답 매출 보고서: ['DOC-03', 'DOC-04']
+매출 보고서 3건의 순위: 김철수 차장 DOC-05=4위 | 홍길동 부장 DOC-03=5위 · DOC-04=6위</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1위는 실제 매출 숫자가 하나도 없는 세미나 메모(<code>DOC-06</code>)입니다. 질문의 <code>홍길동 부장</code>·<code>프로젝트</code>·<code>평균 매출액</code>이 그대로 들어 있어 2위와의 거리 차이도 큽니다. 2·3위(<code>DOC-01</code>·<code>DOC-02</code>)에는 누가 참여했는지만 있고 매출액이 없습니다. 정작 4억 원·6억 원이 적힌 <code>DOC-03</code>·<code>DOC-04</code>는 5·6위로 밀려났습니다. 더 눈여겨볼 점은 <strong>김철수 차장의 10억 원 보고서(<code>DOC-05</code>)가 4위로 정답 보고서보다 앞에 있다</strong>는 것입니다. <code>k</code>를 4로 늘리면 남의 프로젝트 매출이 가장 먼저 딸려 옵니다.</div>
+
+      <h2>2. 문서에서 '대상'과 '연결 고리' 뽑아내기 — 세 칸짜리 메모 카드(<code>GraphTriple</code>)</h2>
+      <p>
+        해결의 첫걸음은 문서를 읽을 때 <mark class="hl-yellow">문서에 나오는 사람·프로젝트 같은 대상(개체, Entity)과 둘 사이의 연결 고리(관계, Relation)</mark>를 미리 뽑아 두는 것입니다. 어렵게 생각할 필요가 없습니다. <strong><code>(출발 대상) — [연결 고리] → (도착 대상)</code> 세 칸짜리 메모 카드(트리플, Triple)</strong>를 한 장씩 만든다고 생각하면 됩니다. 예를 들어 <code>DOC-01</code>은 <code>(홍길동 부장) — [참여] → (알파 페이 도입)</code> 카드가 됩니다.
+      </p>
+      <p>
+        이때 두 가지를 꼭 지킵니다. 첫째, 카드마다 <span class="hl-blue">이 사실이 어느 문서에서 나왔는지 알려 주는 출처 번호표(<code>chunk_id</code>)</span>를 답니다. 그래야 연결선을 따라간 뒤 원문 문장 전체를 다시 꺼낼 수 있습니다. 둘째, 연결 고리 이름은 LLM이 마음대로 짓지 못하게 <span class="hl-blue"><code>참여</code>·<code>매출액</code>·<code>핵심성과</code>·<code>기타</code> 네 가지 중에서만 고르게</span> 합니다(<code>Literal</code>). 이름이 통일되어야 나중에 "참여 연결선만 따라가라" 같은 규칙을 코드로 쓸 수 있습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Pydantic 구조화 추출로 (출발 대상, 관계, 도착 대상) 뽑기 (셀 7)</span></div>
+<pre><code>class GraphTriple(BaseModel):
+    source: str = Field(description="출발 대상 이름 (사람 또는 프로젝트의 고유 명칭)")
+    <span class="code-hl" data-tip="관계 이름을 네 가지 중에서만 고르게 묶어 둡니다. 이름이 통일되어야 나중에 `참여` 연결선만 따라가는 규칙을 코드로 쓸 수 있습니다.">relation: Literal["참여", "매출액", "핵심성과", "기타"] = Field(</span>
+        description="관계 종류. 참여=사람이 프로젝트에 PM·영업 대표 등으로 배정·총괄·참여, 매출액=프로젝트의 최종 확정 매출액, "
+        "핵심성과=프로젝트의 핵심 성과·성공 요인, 기타=그 밖의 모든 관계(세미나 발표, 규정 등)"
+    )
+    target: str = Field(description="도착 대상 이름 (프로젝트명, 금액, 성과를 나타내는 짧은 표현)")
+
+
+class ChunkGraphExtraction(BaseModel):
+    triples: list[GraphTriple] = Field(description="문서 조각에서 뽑아낸 핵심 (출발 대상, 관계, 도착 대상) 목록 (1~3개)")
+
+
+extract_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 사내 문서를 읽고 핵심 대상(사람·프로젝트)과 둘 사이의 연결 고리(관계)를 뽑아내는 도우미입니다.\n"
+        "문서마다 가장 중요한 연결만 1~3개 뽑고, 이름은 문서에 적힌 표현 그대로 적으세요(예: '홍 부장', '알파 페이').\n"
+        "관계 종류는 네 가지 중 하나만 고르세요.\n"
+        "- 참여: 사람이 '프로젝트'에 PM·영업 대표 등으로 배정·총괄·참여한 경우 (출발=사람, 도착=프로젝트명)\n"
+        "- 매출액: 프로젝트의 최종 확정 매출액 (출발=프로젝트명, 도착=금액. 예: '4억 원')\n"
+        "- 핵심성과: 프로젝트의 핵심 성과나 성공 요인 (출발=프로젝트명, 도착=성과를 나타내는 짧은 표현)\n"
+        "- 기타: 세미나 발표, 사내 규정 등 위 세 가지에 해당하지 않는 모든 관계\n"
+        "'회사', '고객' 같은 흔한 일반 명사는 대상으로 뽑지 마세요.",
+    ),
+    ("human", "[문서 {chunk_id}]\n{text}"),
+])
+
+# with_structured_output을 쓰면 문자열을 직접 쪼갤 필요 없이 검증된 Pydantic 객체로 결과를 받습니다.
+<span class="code-hl" data-tip="`with_structured_output(ChunkGraphExtraction)`을 쓰면 문자열을 직접 쪼갤 필요 없이 검증된 Pydantic 객체 목록으로 결과를 받습니다.">graph_extractor = extract_prompt | llm.with_structured_output(ChunkGraphExtraction)</span>
+batch_inputs = [{"chunk_id": d.metadata["chunk_id"], "text": d.page_content} for d in CORPUS_DOCS]
+extractions = graph_extractor.batch(batch_inputs)
+
+raw_edges: list[dict[str, str]] = []
+for doc, ext in zip(CORPUS_DOCS, extractions):
+    for t in ext.triples:
+        raw_edges.append({
+            "chunk_id": doc.metadata["chunk_id"],
+            "source": t.source.strip(),
+            "relation": t.relation,
+            "target": t.target.strip(),
+        })
+
+print(f"총 {len(raw_edges)}개의 원본 연결 고리 추출 완료:")
+for e in raw_edges:
+    print(f"  [{e['chunk_id']}] ({e['source']}) --[{e['relation']}]--&gt; ({e['target']})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 7 stdout)</span></div>
+<pre class="nb-output-pre"><code>총 13개의 원본 연결 고리 추출 완료:
+  [DOC-01] (홍길동 부장) --[참여]--&gt; (알파 페이 도입)
+  [DOC-02] (홍 부장) --[참여]--&gt; (스마트 물류 구축)
+  [DOC-03] (알파 페이 도입) --[매출액]--&gt; (4억 원)
+  [DOC-03] (알파 페이 도입) --[핵심성과]--&gt; (간편결제 전환율 개선)
+  [DOC-04] (스마트 물류 구축) --[매출액]--&gt; (6억 원)
+  [DOC-04] (스마트 물류 구축) --[핵심성과]--&gt; (초기 센서 납품 지연 조기 극복)
+  [DOC-05] (김철수 차장) --[참여]--&gt; (클라우드 전환)
+  [DOC-05] (클라우드 전환) --[매출액]--&gt; (10억 원)
+  [DOC-05] (클라우드 전환) --[핵심성과]--&gt; (올해 영업본부 단일 최대 실적 달성)
+  [DOC-06] (홍길동 부장) --[기타]--&gt; (분기 전략 세미나)
+  [DOC-06] (기업 고객 프로젝트) --[매출액]--&gt; (평균 매출액 증대 방안)
+  [DOC-07] (국내 출장 식비 한도) --[기타]--&gt; (1일 5만 원)
+  [DOC-07] (경조사비 신청) --[기타]--&gt; (사유 발생일로부터 30일 이내에 사내 포털에 접수)</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 문서 7개에서 연결선 13개가 뽑혔습니다. 두 군데를 눈여겨보세요. ① <code>DOC-01</code>은 <code>홍길동 부장</code>, <code>DOC-02</code>는 <code>홍 부장</code>으로 <strong>출발 대상 이름이 서로 다릅니다.</strong> ② <code>DOC-06</code>의 <code>(기업 고객 프로젝트) --[매출액]--&gt; (평균 매출액 증대 방안)</code>은 <span class="hl-red">LLM이 발표 주제를 매출액으로 착각한 줄</span>입니다. 금액 숫자가 없습니다. 두 문제 모두 다음 단계에서 정리합니다.</div>
+
+      <h2>3. 같은 대상을 다르게 부른 이름표 하나로 합치기 (별칭 통합)</h2>
+      <p>
+        사람 눈에는 <code>홍길동 부장</code>과 <code>홍 부장</code>이 같은 사람입니다. 하지만 컴퓨터는 글자가 한 글자만 달라도 완전히 다른 두 역으로 취급합니다. 지금 상태에서는 <code>홍길동 부장</code> 역에서 출발해도 <code>스마트 물류 구축</code>으로 가는 길이 없습니다.
+      </p>
+      <ul>
+        <li><code>DOC-01</code>의 <strong><code>홍길동 부장</code></strong> ≠ <code>DOC-02</code>의 <strong><code>홍 부장</code></strong> (같은 사람인데 역이 둘로 쪼개짐)</li>
+        <li>회의록 본문의 <strong><code>알파 페이</code></strong> ≠ 정식 이름 <strong><code>알파 페이 도입</code></strong> (프로젝트 이름도 줄여 씀)</li>
+      </ul>
+      <p>
+        회사 문서에서는 부서마다 약칭·직함·줄임말을 섞어 쓰는 일이 아주 흔합니다. 그래서 <mark class="hl-yellow">같은 대상을 다르게 부른 이름표를 하나의 대표 이름으로 합치는 작업(별칭 통합, Entity Resolution)</mark>이 그래프 품질을 좌우합니다. 사내 별칭 사전(<code>ALIAS_GROUPS</code>)과 정리 함수(<code>normalize_entity</code>)를 거치면 끊어졌던 길이 어떻게 이어지는지 확인해 봅시다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">❌ 이름표를 합치기 전 (같은 사람이 두 역으로 쪼개짐)</div>
+          <div class="io-panel-body">
+            <code>홍길동 부장</code> ──참여──▶ <code>알파 페이 도입</code> ──매출액──▶ <code>4억 원</code><br />
+            <code>홍 부장</code> ──참여──▶ <code>스마트 물류 구축</code> ──매출액──▶ <code>6억 원</code><br />
+            → <code>홍길동 부장</code>에서 출발하면 <strong>4억 원 하나만</strong> 찾습니다.
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">✅ 이름표를 합친 후 (한 역에서 두 프로젝트로 모두 연결)</div>
+          <div class="io-panel-body">
+            <strong><code>홍길동 부장</code></strong> ──참여(<code>DOC-01</code>)──▶ <strong><code>알파 페이 도입</code></strong> ──매출액(<code>DOC-03</code>)──▶ <strong><code>4억 원</code></strong><br />
+            <strong><code>홍길동 부장</code></strong> ──참여(<code>DOC-02</code>)──▶ <strong><code>스마트 물류 구축</code></strong> ──매출액(<code>DOC-04</code>)──▶ <strong><code>6억 원</code></strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="code-block-header"><span>Python · 별칭 사전으로 이름표를 합치고 지식 그래프 만들기 (셀 9)</span></div>
+<pre><code># 문서마다 다르게 적힌 이름을 하나의 대표 이름표로 묶어 주는 사내 별칭 사전입니다.
+ALIAS_GROUPS: dict[str, list[str]] = {
+    "홍길동 부장": ["홍길동 부장", "영업1팀 홍길동 부장", "홍 부장", "홍길동"],
+    "김철수 차장": ["김철수 차장", "영업2팀 김철수 차장", "김 차장", "김철수"],
+    "알파 페이 도입": ["알파 페이 도입", "알파 페이 도입 프로젝트", "알파 페이"],
+    "스마트 물류 구축": ["스마트 물류 구축", "스마트 물류 구축 프로젝트", "스마트 물류"],
+    "클라우드 전환": ["클라우드 전환", "클라우드 전환 프로젝트"],
+}
+SORTED_ALIASES = sorted(
+    [(alias, canonical) for canonical, aliases in ALIAS_GROUPS.items() for alias in aliases],
+    key=lambda item: len(item[0]), reverse=True,
+)
+AMOUNT_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*억")
+
+
+def normalize_entity(raw_name: str) -&gt; str:
+    """추출된 이름을 사내 대표 이름표로 통일합니다. 긴 별칭부터 검사해 수식어가 붙은 이름도 놓치지 않습니다."""
+    cleaned = " ".join(raw_name.strip().strip("'\"").split())
+    compact = cleaned.replace(" ", "")
+    <span class="code-hl" data-tip="긴 별칭부터 먼저 검사합니다. 그래서 `'알파 페이 도입 프로젝트'`처럼 수식어가 붙은 이름도 대표 이름표 `'알파 페이 도입'`으로 합쳐집니다.">for alias, canonical in SORTED_ALIASES:</span>
+        if alias.replace(" ", "") in compact:
+            return canonical
+    return cleaned
+
+
+knowledge_graph: dict[str, list[dict]] = defaultdict(list)
+unified_edges: list[dict[str, str]] = []
+for e in raw_edges:
+    src, dst = normalize_entity(e["source"]), normalize_entity(e["target"])
+    if e["relation"] == "매출액":
+        found = AMOUNT_PATTERN.search(dst)
+        <span class="code-hl" data-tip="세미나 메모에서 잘못 뽑힌 `매출액` 연결처럼 금액 숫자가 없는 줄은 그래프에 넣지 않습니다.">if not found:  # 금액 숫자가 없는 '매출액' 연결은 근거가 될 수 없으므로 버립니다.</span>
+            continue
+        dst = f"{float(found.group(1)):g}억 원"
+    if src == dst:
+        continue
+    unified_edges.append({**e, "source": src, "target": dst})
+    # 사람 쪽에서 물어도, 프로젝트 쪽에서 물어도 길을 찾도록 정방향·역방향 연결선을 함께 등록합니다.
+    <span class="code-hl" data-tip="사람에서 프로젝트로도, 프로젝트에서 사람으로도 건너갈 수 있게 정방향과 역방향 연결선을 함께 넣습니다.">knowledge_graph[src].append({"neighbor": dst, "relation": e["relation"], "chunk_id": e["chunk_id"], "forward": True})</span>
+    knowledge_graph[dst].append({"neighbor": src, "relation": e["relation"], "chunk_id": e["chunk_id"], "forward": False})
+
+print("별칭 사전 확인:", {name: normalize_entity(name) for name in ["영업1팀 홍길동 부장", "홍 부장", "알파 페이"]})
+print("\n❌ 별칭 통합 전: 같은 사람이 이름표마다 따로 떨어져 있습니다")
+for e in raw_edges:
+    if normalize_entity(e["source"]) == "홍길동 부장":
+        print(f"    [{e['chunk_id']}] '{e['source']}' --[{e['relation']}]--&gt; '{e['target']}'")
+print("✅ 별칭 통합 후: '홍길동 부장' 한 곳에서 이어지는 참여 프로젝트 -&gt;", [x["neighbor"] for x in knowledge_graph["홍길동 부장"] if x["relation"] == "참여"])
+print(f"\n=== 대표 이름표로 정리된 연결선 {len(unified_edges)}개 (원본 {len(raw_edges)}개 중 숫자 없는 매출액 연결 제외) ===")
+for e in unified_edges:
+    print(f"  [{e['chunk_id']}] ({e['source']}) --[{e['relation']}]--&gt; ({e['target']})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 9 stdout)</span></div>
+<pre class="nb-output-pre"><code>별칭 사전 확인: {'영업1팀 홍길동 부장': '홍길동 부장', '홍 부장': '홍길동 부장', '알파 페이': '알파 페이 도입'}
+
+❌ 별칭 통합 전: 같은 사람이 이름표마다 따로 떨어져 있습니다
+    [DOC-01] '홍길동 부장' --[참여]--&gt; '알파 페이 도입'
+    [DOC-02] '홍 부장' --[참여]--&gt; '스마트 물류 구축'
+    [DOC-06] '홍길동 부장' --[기타]--&gt; '분기 전략 세미나'
+✅ 별칭 통합 후: '홍길동 부장' 한 곳에서 이어지는 참여 프로젝트 -&gt; ['알파 페이 도입', '스마트 물류 구축']
+
+=== 대표 이름표로 정리된 연결선 12개 (원본 13개 중 숫자 없는 매출액 연결 제외) ===
+  [DOC-01] (홍길동 부장) --[참여]--&gt; (알파 페이 도입)
+  [DOC-02] (홍길동 부장) --[참여]--&gt; (스마트 물류 구축)
+  [DOC-03] (알파 페이 도입) --[매출액]--&gt; (4억 원)
+  [DOC-03] (알파 페이 도입) --[핵심성과]--&gt; (간편결제 전환율 개선)
+  [DOC-04] (스마트 물류 구축) --[매출액]--&gt; (6억 원)
+  [DOC-04] (스마트 물류 구축) --[핵심성과]--&gt; (초기 센서 납품 지연 조기 극복)
+  [DOC-05] (김철수 차장) --[참여]--&gt; (클라우드 전환)
+  [DOC-05] (클라우드 전환) --[매출액]--&gt; (10억 원)
+  [DOC-05] (클라우드 전환) --[핵심성과]--&gt; (올해 영업본부 단일 최대 실적 달성)
+  [DOC-06] (홍길동 부장) --[기타]--&gt; (분기 전략 세미나)
+  [DOC-07] (국내 출장 식비 한도) --[기타]--&gt; (1일 5만 원)
+  [DOC-07] (경조사비 신청) --[기타]--&gt; (사유 발생일로부터 30일 이내에 사내 포털에 접수)</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 합치기 전에는 <code>'홍길동 부장'</code>과 <code>'홍 부장'</code>이 따로 떨어져 있었습니다. 합친 뒤에는 <code>홍길동 부장</code> 한 곳에서 <code>알파 페이 도입</code>과 <code>스마트 물류 구축</code> 두 프로젝트로 바로 이어집니다. 연결선은 13개에서 12개로 줄었습니다. 금액 숫자가 없던 <code>DOC-06</code>의 가짜 <code>매출액</code> 연결이 빠졌기 때문입니다.</div>
+
+      <h2>4. 연결선을 따라 두 정거장 건너기 — 다중 홉 탐색(<code>BFS</code>)과 출처 문서 회수</h2>
+      <p>
+        연결 지도(<code>knowledge_graph</code>)가 준비되었습니다. 이제 질문이 들어오면 길을 따라갑니다. 순서는 세 단계입니다.
+      </p>
+      <ol>
+        <li><strong>출발 역 찾기(<code>find_seed_entities</code>)</strong>: 질문 문장에서 그래프에 있는 이름이나 별칭을 찾습니다. <code>홍 부장</code>이라고 물어도 출발 역은 <code>['홍길동 부장']</code>이 됩니다.</li>
+        <li><strong>한 정거장씩 넓혀 가기(<span class="hl-blue">너비 우선 탐색, <code>BFS</code> · <code>collections.deque</code></span>)</strong>: 출발 역에서 1걸음(1홉) 떨어진 이웃을 먼저 다 보고, 그다음 2걸음(2홉) 이웃을 봅니다. <span class="hl-green">이미 들른 역을 <code>visited</code> 집합에 적어 두면</span> 양방향 연결선이 있어도 왔던 길을 끝없이 맴돌지 않습니다.</li>
+        <li><strong>필요한 종류의 연결선만 따라가기(<code>FOLLOW_RELATIONS</code>)</strong>: 질문은 "참여한 프로젝트의 매출액과 성과"를 묻습니다. 그래서 <code>참여</code>·<code>매출액</code>·<code>핵심성과</code> 연결선만 건너고, 세미나 발표 같은 <code>기타</code> 연결선은 건너지 않습니다.</li>
+      </ol>
+      <p>
+        걸음을 옮길 때마다 연결선에 달린 출처 번호표(<code>chunk_id</code>)를 함께 모읍니다. 아래 시뮬레이터에서 한 단계씩 따라가 보세요.
+      </p>
+
+      <div class="wf-sim" data-interval="3000">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 단계별 그래프 탐색 시뮬레이터</span>
+            <strong class="wf-sim-title">홍길동 부장의 프로젝트 평균 매출액을 2홉 탐색으로 찾기 vs 별칭 누락 · 단순 벡터 검색의 함정</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+        <div class="wf-scenarios-bar">
+          <button type="button" class="wf-scenario-tab active" data-target="0">① Local GraphRAG 2홉 탐색 (정석)</button>
+          <button type="button" class="wf-scenario-tab" data-target="1">② 별칭 통합을 빼먹었을 때 (틀린 평균)</button>
+          <button type="button" class="wf-scenario-tab" data-target="2">③ 단순 벡터 검색 k=3 (비교)</button>
+        </div>
+
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="seed">📍 출발 역 찾기<small>홍길동 부장</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="hop1">1️⃣ 1홉 · 참여<small>프로젝트 2개</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="hop2">2️⃣ 2홉 · 매출액<small>4억 원 · 6억 원</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="calc">🐍 Python 평균<small>(4 + 6) / 2</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="answer">🤖 근거 결합 답변<small>평균 5억 원</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="seed" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 출발 대상 확정</span>
+                <strong>질문에서 <code>홍길동 부장</code>을 찾아 탐색 큐(<code>deque</code>)에 넣습니다.</strong> <code>홍 부장</code>이나 <code>영업1팀 홍길동 부장</code>이라고 물어도 별칭 사전이 같은 출발 역으로 안내합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 탐색 상태</span><span>hop = 0</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">seeds</span><code class="wf-v">['홍길동 부장']</code></div>
+                  <div class="wf-kv"><span class="wf-k">evidence_ids</span><code class="wf-v">[]</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="hop1" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · 1홉: 참여 연결선 따라가기</span>
+                <strong>발령 공지(<code>DOC-01</code>)와 회의록(<code>DOC-02</code>)의 <code>참여</code> 연결선을 건너 프로젝트 두 개에 도착합니다.</strong> 세미나 메모(<code>DOC-06</code>)로 가는 <code>기타</code> 연결선은 건너지 않습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 탐색 상태</span><span>hop = 1</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">reached</span><code class="wf-v">['알파 페이 도입', '스마트 물류 구축']</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">evidence_ids</span><code class="wf-v">['DOC-01', 'DOC-02']</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="hop2" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 3 · 2홉: 매출액·핵심성과 도달</span>
+                <strong>각 프로젝트에서 <code>매출액</code>·<code>핵심성과</code> 연결선을 건너 완료 보고서(<code>DOC-03</code>, <code>DOC-04</code>)에 도착합니다.</strong> 벡터 검색에서 5·6위로 밀려났던 두 문서를 건져 올렸습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 탐색 상태</span><span>hop = 2</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">reached</span><code class="wf-v">['4억 원', '간편결제 전환율 개선', '6억 원', '초기 센서 납품 지연 조기 극복']</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">evidence_ids</span><code class="wf-v">['DOC-01', 'DOC-02', 'DOC-03', 'DOC-04']</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="calc" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 4 · 평균은 파이썬이 계산</span>
+                <strong>그래프에서 꺼낸 금액이 원문 숫자와 같은지 정규식으로 확인한 뒤 <code>statistics.mean</code>으로 평균을 냅니다.</strong> LLM에게 암산을 시키지 않습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 계산 결과</span><span>Python</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">by_project</span><code class="wf-v">{'알파 페이 도입': 4.0, '스마트 물류 구축': 6.0}</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">formula</span><code class="wf-v">(4 + 6) / 2 = 5.0억 원</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="answer" data-status="done">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 5 · 경로 + 계산 결과 + 원문을 묶어 답변</span>
+                <strong>연결 경로, 파이썬 계산 결과, 원문 4개(<code>DOC-01~04</code>)를 프롬프트에 함께 넣어 답합니다.</strong> 김철수 차장 보고서(<code>DOC-05</code>)와 세미나 메모(<code>DOC-06</code>)는 한 건도 섞이지 않았습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 최종 답변</span><span>PASS</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">answer</span><code class="wf-v">"평균 매출액은 5억 원입니다(알파 페이 도입 4억 원 + 스마트 물류 구축 6억 원)"</code></div>
+                  <div class="wf-kv"><span class="wf-k">noise_docs</span><code class="wf-v">0건</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wf-scenario" data-scenario="1">
+          <div class="wf-track">
+            <div class="wf-node" data-node="rawseed">📍 출발 역<small>홍길동 부장</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="half">🚧 반쪽짜리 연결<small>'홍 부장' 역과 단절</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="wrongavg">📉 틀린 평균<small>4억 원</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="rawseed,half" data-status="block">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 이름표가 달라 프로젝트 하나를 놓침</span>
+                <strong>회의록(<code>DOC-02</code>)에는 <code>홍 부장</code>이라고만 적혀 있어 <code>홍길동 부장</code>과 다른 역으로 쪼개집니다.</strong> 그래서 <code>스마트 물류 구축</code>으로 가는 길이 사라집니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 탐색 상태</span><span>단절</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">reached_projects</span><code class="wf-v">['알파 페이 도입']</code></div>
+                  <div class="wf-kv is-err"><span class="wf-k">missing</span><code class="wf-v">'홍 부장' → '스마트 물류 구축' 연결 끊김</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="wrongavg" data-status="block">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · 교훈: 조용히 틀린 숫자가 더 위험합니다</span>
+                <strong>프로젝트를 하나만 찾았으므로 평균이 <code>(4) / 1 = 4.0억 원</code>으로 계산됩니다.</strong> 오류 메시지 없이 그럴듯한 숫자가 나오기 때문에 "모르겠습니다"보다 더 위험합니다. 그래프 구축의 절반이 이름표 정리인 이유입니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 계산 결과</span><span>오답</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">evidence_ids</span><code class="wf-v">['DOC-01', 'DOC-03']</code></div>
+                  <div class="wf-kv is-err"><span class="wf-k">formula</span><code class="wf-v">(4) / 1 = 4.0억 원 (정답은 5.0억 원)</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wf-scenario" data-scenario="2">
+          <div class="wf-track">
+            <div class="wf-node" data-node="vsearch">🔍 겉모습 유사도 Top-3<small>단어 겹침 위주</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="nonum">⚠️ 매출 숫자 0건<small>DOC-06 · 01 · 02</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="noans">❌ 답변 불가<small>"확인할 수 없습니다"</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="vsearch,nonum" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 단어가 닮은 문서만 올라옴</span>
+                <strong><code>홍길동 부장</code>·<code>평균 매출액</code>이 그대로 적힌 세미나 메모(<code>DOC-06</code>)가 1위, 발령 공지와 회의록이 2·3위를 차지합니다.</strong> 세 문서 어디에도 매출 숫자는 없습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 검색 결과</span><span>k = 3</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">top3_ids</span><code class="wf-v">['DOC-06', 'DOC-01', 'DOC-02']</code></div>
+                  <div class="wf-kv is-err"><span class="wf-k">missed_reports</span><code class="wf-v">['DOC-03', 'DOC-04']</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="noans" data-status="block">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · 숫자가 없어 계산 자체가 불가능</span>
+                <strong>LLM은 근거가 없으므로 "제공된 문서만으로는 확인할 수 없습니다"라고 답합니다.</strong> <code>k</code>를 4로 늘려도 먼저 들어오는 것은 김철수 차장의 10억 원 보고서(<code>DOC-05</code>, 4위)입니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📦 최종 답변</span><span>FAIL</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-err"><span class="wf-k">vector_answer</span><code class="wf-v">"제공된 문서만으로는 확인할 수 없습니다."</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">rank_4</span><code class="wf-v">DOC-05 (김철수 차장 · 10억 원)</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="code-block-header"><span>Python · 출발 대상 찾기와 큐(deque) 기반 2홉 탐색 (셀 11)</span></div>
+<pre><code>FOLLOW_RELATIONS = {"참여", "매출액", "핵심성과"}  # 질문에 답하는 데 필요한 종류의 연결선만 따라갑니다.
+
+
+def find_seed_entities(question: str) -&gt; list[str]:
+    """질문 문장에서 그래프의 출발 대상을 찾습니다. 별칭('홍 부장')으로 물어도 대표 이름표로 바꿔 줍니다."""
+    remaining, found = question, []
+    candidates = SORTED_ALIASES + [(node, node) for node in sorted(knowledge_graph, key=len, reverse=True)]
+    for surface, canonical in candidates:
+        if len(surface) &gt;= 3 and surface in remaining:
+            if canonical in knowledge_graph and canonical not in found:
+                found.append(canonical)
+            <span class="code-hl" data-tip="긴 이름 `'홍길동 부장'`을 먼저 찾아 문장에서 지워야, 그 안에 들어 있는 짧은 별칭 `'홍길동'`이 한 번 더 잡히지 않습니다.">remaining = remaining.replace(surface, " ")  # 긴 이름을 먼저 지워 같은 사람이 두 번 잡히지 않게 합니다.</span>
+    return found
+
+
+def local_graph_bfs(question: str, max_hops: int = 2, follow: set[str] | None = FOLLOW_RELATIONS) -&gt; dict:
+    """출발 대상에서 max_hops 걸음까지 연결선을 따라가며 경로·사실·출처 문서를 모읍니다(너비 우선 탐색)."""
+    seeds = find_seed_entities(question)
+    visited: set[str] = set(seeds)
+    <span class="code-hl" data-tip="파이썬 표준 `deque`에 `(현재 대상, 걸음 수, 지금까지의 경로)`를 담아 1홉, 2홉 순서로 넓혀 가며 탐색합니다.">queue = deque([(seed, 0, seed) for seed in seeds])  # (현재 대상, 걸음 수, 지금까지 걸어온 경로)</span>
+    hop_traces, facts, evidence_ids = [], [], []
+
+    while queue:
+        current, hop, path = queue.popleft()
+        if hop &gt;= max_hops:
+            continue
+        for edge in knowledge_graph.get(current, []):
+            nxt, cid, rel = edge["neighbor"], edge["chunk_id"], edge["relation"]
+            <span class="code-hl" data-tip="이미 들른 대상은 다시 가지 않고, 따라가기로 한 관계 종류가 아닌 연결선(예: `기타`)은 건너지 않습니다.">if nxt in visited or (follow is not None and rel not in follow):</span>
+                continue
+            visited.add(nxt)
+            if cid not in evidence_ids:
+                evidence_ids.append(cid)
+            arrow = f"--[{rel} ({cid})]--&gt;" if edge["forward"] else f"&lt;--[{rel} ({cid})]--"
+            new_path = f"{path} {arrow} {nxt}"
+            hop_traces.append(f"{hop + 1}홉: {new_path}")
+            facts.append({"source": current, "relation": rel, "target": nxt, "chunk_id": cid, "forward": edge["forward"]})
+            queue.append((nxt, hop + 1, new_path))
+
+    return {"seeds": seeds, "hop_traces": hop_traces, "facts": facts, "evidence_ids": sorted(evidence_ids)}
+
+
+bfs_result = local_graph_bfs(QUESTION, max_hops=2)
+print("찾아낸 출발 대상(Seed):", bfs_result["seeds"])
+print("\n=== 연결선을 따라 찾은 경로 (max_hops=2) ===")
+for trace in bfs_result["hop_traces"]:
+    print(" ", trace)
+print("\n회수된 출처 문서:", bfs_result["evidence_ids"])
+hit_all = soft_check(bfs_result["evidence_ids"] == ["DOC-01", "DOC-02", "DOC-03", "DOC-04"], "2홉 탐색으로 DOC-01~04만 빠짐없이 회수함")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 11 stdout)</span></div>
+<pre class="nb-output-pre"><code>찾아낸 출발 대상(Seed): ['홍길동 부장']
+
+=== 연결선을 따라 찾은 경로 (max_hops=2) ===
+  1홉: 홍길동 부장 --[참여 (DOC-01)]--&gt; 알파 페이 도입
+  1홉: 홍길동 부장 --[참여 (DOC-02)]--&gt; 스마트 물류 구축
+  2홉: 홍길동 부장 --[참여 (DOC-01)]--&gt; 알파 페이 도입 --[매출액 (DOC-03)]--&gt; 4억 원
+  2홉: 홍길동 부장 --[참여 (DOC-01)]--&gt; 알파 페이 도입 --[핵심성과 (DOC-03)]--&gt; 간편결제 전환율 개선
+  2홉: 홍길동 부장 --[참여 (DOC-02)]--&gt; 스마트 물류 구축 --[매출액 (DOC-04)]--&gt; 6억 원
+  2홉: 홍길동 부장 --[참여 (DOC-02)]--&gt; 스마트 물류 구축 --[핵심성과 (DOC-04)]--&gt; 초기 센서 납품 지연 조기 극복
+
+회수된 출처 문서: ['DOC-01', 'DOC-02', 'DOC-03', 'DOC-04']
+[✅ PASS] 2홉 탐색으로 DOC-01~04만 빠짐없이 회수함</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1홉에서 프로젝트 두 개(<code>DOC-01</code>, <code>DOC-02</code>)에 닿고, 2홉에서 각 프로젝트의 매출액과 핵심 성과(<code>DOC-03</code>, <code>DOC-04</code>)에 닿았습니다. 벡터 검색에서 5·6위였던 매출 보고서가 연결선을 타고 회수되었습니다. 김철수 차장 보고서(<code>DOC-05</code>)와 세미나 메모(<code>DOC-06</code>)는 따라오지 않았습니다.</div>
+
+      <h2>5. 평균은 LLM 암산이 아니라 파이썬으로 계산하기</h2>
+      <p>
+        근거 문서가 모였으니 이제 평균을 낼 차례입니다. 여기서 한 가지 원칙을 세웁니다. <span class="hl-red">숫자 계산을 LLM에게 맡기지 않습니다.</span> LLM은 글을 읽고 정리하는 일은 잘하지만, 덧셈·나눗셈은 가끔 틀립니다. 프로젝트가 2개일 때는 맞히더라도 20개가 되면 장담할 수 없습니다.
+      </p>
+      <p>
+        그래서 역할을 셋으로 나눕니다. <strong>그래프</strong>는 어느 프로젝트의 매출이 얼마인지 <code>매출액</code> 연결선에서 꺼냅니다. <strong>정규식</strong>은 그 금액이 원문 문장에 실제로 적힌 숫자와 같은지 한 번 더 확인합니다. <strong>파이썬</strong>은 확인이 끝난 숫자로 평균을 계산합니다(<code>statistics.mean</code>). <span class="hl-green">LLM에게는 계산이 끝난 숫자를 그대로 전달하고 문장으로 정리하는 일만 맡깁니다.</span>
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 입력 — 그래프 탐색이 건넨 재료</div>
+          <div class="io-panel-body">
+            <code>알파 페이 도입</code> ──매출액(<code>DOC-03</code>)──▶ <code>4억 원</code><br />
+            <code>스마트 물류 구축</code> ──매출액(<code>DOC-04</code>)──▶ <code>6억 원</code><br />
+            원문 대조: "최종 확정 매출액은 <strong>4억</strong> 원", "매출액 <strong>6억</strong> 원" ✓
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 출력 — 파이썬이 계산한 결과</div>
+          <div class="io-panel-body">
+            <code>by_project = {'알파 페이 도입': 4.0, '스마트 물류 구축': 6.0}</code><br />
+            <strong><code>(4 + 6) / 2 = 5.0억 원</code></strong><br />
+            → 이 숫자를 그대로 프롬프트에 넣습니다.
+          </div>
+        </div>
+      </div>
+
+      <div class="code-block-header"><span>Python · 매출 숫자를 원문과 대조하고 평균 계산 (셀 13)</span></div>
+<pre><code>def compute_average_revenue(bfs: dict) -&gt; dict:
+    """탐색이 지나간 '매출액' 연결선에서 금액을 꺼내 원문 숫자와 대조한 뒤, 평균을 파이썬으로 계산합니다."""
+    by_project: dict[str, float] = {}
+    for fact in bfs["facts"]:
+        if fact["relation"] != "매출액" or not fact["forward"]:
+            continue
+        graph_amount = float(AMOUNT_PATTERN.search(fact["target"]).group(1))
+        # LLM이 뽑은 금액이 원문 문장에 실제로 적힌 숫자와 같은지 정규식으로 한 번 더 확인합니다.
+        <span class="code-hl" data-tip="LLM이 뽑은 금액을 그대로 믿지 않고, 원문 문장에 적힌 숫자와 같은지 정규식으로 한 번 더 대조합니다.">in_text = re.search(r"매출액은?\s*(\d+(?:\.\d+)?)\s*억", DOC_BY_ID[fact["chunk_id"]].page_content)</span>
+        if in_text and float(in_text.group(1)) == graph_amount:
+            by_project[fact["source"]] = graph_amount
+    if not by_project:
+        return {"by_project": {}, "average": None, "formula": "계산 불가 (매출액 문서에 닿지 못함)"}
+    amounts = list(by_project.values())
+    <span class="code-hl" data-tip="평균은 LLM에게 시키지 않고 파이썬 `statistics.mean`으로 계산합니다. 프로젝트가 몇 개든 틀리지 않습니다.">average = mean(amounts)  # 평균은 LLM 암산이 아니라 파이썬이 계산합니다.</span>
+    formula = f"({' + '.join(f'{a:g}' for a in amounts)}) / {len(amounts)} = {average:.1f}억 원"
+    return {"by_project": by_project, "average": average, "formula": formula}
+
+
+revenue = compute_average_revenue(bfs_result)
+evidence_docs = [DOC_BY_ID[cid] for cid in bfs_result["evidence_ids"]]
+
+print("=== 회수된 출처 문서 원문 ===")
+for doc in evidence_docs:
+    print(f"  - [{doc.metadata['chunk_id']} · {doc.metadata['kind']}] {doc.page_content}")
+print("\n=== 원문 숫자와 대조를 마친 프로젝트별 매출액 ===")
+for project, amount in revenue["by_project"].items():
+    print(f"  - {project}: {amount:g}억 원")
+print("\nPython 평균 계산:", revenue["formula"])
+avg_ok = soft_check(revenue["average"] == 5.0, "파이썬으로 계산한 평균 매출액이 5.0억 원임")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 13 stdout)</span></div>
+<pre class="nb-output-pre"><code>=== 회수된 출처 문서 원문 ===
+  - [DOC-01 · TF 발령 공지] 2026년 상반기 전략 사업 강화를 위해 영업1팀 홍길동 부장을 '알파 페이 도입' 프로젝트의 총괄 PM으로 배정한다.
+  - [DOC-02 · 임원 주간 회의록] 홍 부장은 기존 알파 페이 건에 더해 하반기 신규 수주 건인 '스마트 물류 구축' 프로젝트에도 영업 대표로 추가 참여하기로 확정했다.
+  - [DOC-03 · 프로젝트 완료 보고서 A] '알파 페이 도입' 프로젝트는 핀테크 고객사 정식 오픈을 마쳤으며, 최종 확정 매출액은 4억 원이다. 간편결제 전환율 개선이 핵심 성과로 평가되었다.
+  - [DOC-04 · 프로젝트 완료 보고서 B] '스마트 물류 구축' 프로젝트는 창고 자동화 검수를 통과해 최종 확정 매출액 6억 원을 기록했다. 초기 센서 납품 지연을 조기 극복한 것이 주효했다.
+
+=== 원문 숫자와 대조를 마친 프로젝트별 매출액 ===
+  - 알파 페이 도입: 4억 원
+  - 스마트 물류 구축: 6억 원
+
+Python 평균 계산: (4 + 6) / 2 = 5.0억 원
+[✅ PASS] 파이썬으로 계산한 평균 매출액이 5.0억 원임</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 회수된 원문 4개 가운데 <code>DOC-03</code>에서 4억 원, <code>DOC-04</code>에서 6억 원이 나왔고 두 숫자 모두 원문과 일치했습니다. 평균 <code>(4 + 6) / 2 = 5.0억 원</code>은 LLM이 아니라 파이썬이 계산한 값입니다. 프로젝트가 몇 개로 늘어나도 계산은 틀리지 않습니다.</div>
+
+      <h2>6. 일반 벡터 RAG vs Local GraphRAG 답변 정면 비교 &amp; 선택 기준</h2>
+      <p>
+        이제 완전히 같은 답변 프롬프트에 두 가지 근거를 각각 넣어 최종 답변을 비교합니다. ① 단순 벡터 검색(<code>k=3</code>)이 가져온 문서 3개와 ② Local GraphRAG가 만든 <strong><code>[그래프 연결 경로] + [Python 계산 결과] + [출처 원문]</code></strong>입니다. 경로만 넣지 않고 <strong>원문을 함께 넣는 이유</strong>는 <em>"간편결제 전환율 개선"</em>이나 <em>"초기 센서 납품 지연 극복"</em>처럼 연결선 이름에서 줄어든 세부 내용까지 살리기 위해서입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 같은 프롬프트로 일반 벡터 RAG vs Local GraphRAG 답변 비교 (셀 15)</span></div>
+<pre><code>rag_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 한빛솔루션 사내 문서 안내 도우미입니다.\n"
+        "반드시 [근거 자료]에 적힌 사실만 사용해 답하세요. 질문에 필요한 매출액 근거가 자료에 없으면 추측하지 말고 "
+        "'제공된 문서만으로는 확인할 수 없습니다'라고 답하세요.\n"
+        "[Python 계산 결과]가 있으면 평균 숫자는 거기 적힌 값을 그대로 쓰고, 직접 다시 계산하지 마세요. "
+        "평균을 답할 때는 '평균 매출액은 N억 원입니다(○○ A억 원 + △△ B억 원)'처럼 계산에 쓰인 프로젝트별 매출액을 괄호 안에 꼭 함께 적으세요.\n"
+        "답변 마지막 줄에 '근거 문서:' 형태로 사용한 문서 번호(DOC-XX)를 모두 적어 주세요.",
+    ),
+    ("human", "[근거 자료]\n{context}\n\n[질문]\n{question}"),
+])
+answer_chain = rag_prompt | llm | StrOutputParser()
+
+vector_context = "\n".join(f"- [{d.metadata['chunk_id']}] {d.page_content}" for d in top3_docs)
+# 경로(논리 뼈대) + 파이썬이 계산한 숫자 + 원문(세부 내용)을 함께 넣어 LLM이 계산 없이 정리만 하게 합니다.
+<span class="code-hl" data-tip="연결 경로(논리 뼈대), 파이썬 계산 결과(정확한 숫자), 출처 원문(세부 내용)을 함께 넣습니다. LLM은 계산하지 않고 정리만 합니다.">graph_context = (</span>
+    "[그래프 연결 경로]\n"
+    + "\n".join(f"- {t}" for t in bfs_result["hop_traces"])
+    + "\n\n[Python 계산 결과]\n"
+    + "\n".join(f"- {project} 매출액: {amount:g}억 원" for project, amount in revenue["by_project"].items())
+    + f"\n- 평균 매출액: {revenue['average']:g}억 원 (계산식: {revenue['formula']})"
+    + "\n\n[출처 원문]\n"
+    + "\n".join(f"- [{d.metadata['chunk_id']}] {d.page_content}" for d in evidence_docs)
+)
+
+vector_answer = answer_chain.invoke({"context": vector_context, "question": QUESTION})
+graph_answer = answer_chain.invoke({"context": graph_context, "question": QUESTION})
+
+print("❌ [일반 벡터 RAG (k=3) 답변]")
+print(vector_answer)
+print("\n" + "=" * 72 + "\n")
+print("✅ [Local GraphRAG (2홉 탐색 + Python 평균) 답변]")
+print(graph_answer)
+print()
+
+has_avg = re.compile(r"(?&lt;!\d)5(\.0)?\s*억")
+checks = [
+    soft_check(not has_avg.search(vector_answer), "일반 벡터 RAG(k=3)는 매출 보고서를 놓쳐 평균 5억 원을 답하지 못함"),
+    soft_check(
+        bool(has_avg.search(graph_answer)) and "4억" in graph_answer and "6억" in graph_answer,
+        "Local GraphRAG는 평균 5억 원(알파 페이 도입 4억 원 + 스마트 물류 구축 6억 원)을 정확히 답함",
+    ),
+    soft_check("전환율" in graph_answer and "센서" in graph_answer, "Local GraphRAG는 두 프로젝트의 핵심 성과도 함께 답함"),
+]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 15 stdout)</span></div>
+<pre class="nb-output-pre"><code>❌ [일반 벡터 RAG (k=3) 답변]
+제공된 문서만으로는 확인할 수 없습니다. 
+
+근거 문서: DOC-01, DOC-02, DOC-06
+
+========================================================================
+
+✅ [Local GraphRAG (2홉 탐색 + Python 평균) 답변]
+영업팀 홍길동 부장이 참여한 프로젝트들의 평균 매출액은 5억 원입니다(알파 페이 도입 4억 원 + 스마트 물류 구축 6억 원). 각 프로젝트의 핵심 성과는 다음과 같습니다:
+- 알파 페이 도입: 간편결제 전환율 개선
+- 스마트 물류 구축: 초기 센서 납품 지연 조기 극복
+
+근거 문서: DOC-01, DOC-02, DOC-03, DOC-04
+
+[✅ PASS] 일반 벡터 RAG(k=3)는 매출 보고서를 놓쳐 평균 5억 원을 답하지 못함
+[✅ PASS] Local GraphRAG는 평균 5억 원(알파 페이 도입 4억 원 + 스마트 물류 구축 6억 원)을 정확히 답함
+[✅ PASS] Local GraphRAG는 두 프로젝트의 핵심 성과도 함께 답함</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 일반 벡터 RAG는 <span class="hl-red">매출 숫자가 하나도 없는 문서 3개(<code>DOC-01·02·06</code>)만 받아 "확인할 수 없습니다"</span>라고 답했습니다. 지어내지 않은 것은 다행이지만 질문에는 답하지 못했습니다. Local GraphRAG는 <strong>평균 5억 원(알파 페이 도입 4억 원 + 스마트 물류 구축 6억 원)</strong>과 두 프로젝트의 핵심 성과를 근거 문서 <code>DOC-01~04</code>와 함께 정확히 답했습니다.</div>
+
+      <p>
+        그렇다면 모든 서비스에 GraphRAG를 써야 할까요? 그렇지 않습니다. 색인할 때 문서마다 LLM으로 연결 고리를 뽑는 비용이 추가로 듭니다. 아래 표처럼 <strong>데이터 모양과 질문 성격에 맞춰 가장 가벼운 방법부터 고르는 것</strong>이 실무의 기본입니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>방법</th><th>가장 잘 푸는 질문</th><th>준비·운영 비용</th><th>실무 선택 기준</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>SQL 조회</strong><br>(<code>JOIN · AVG</code>, <code>Unit 08</code>)</td><td>이미 표로 정리된 숫자의 합계·평균<br>(<em>"영업1팀 3분기 매출 합계는?"</em>)</td><td>낮음 (표가 이미 있을 때)</td><td>ERP·정형 DB에 데이터가 있으면 <strong>무조건 SQL이 먼저</strong>입니다</td></tr>
+            <tr><td><strong>일반 벡터 RAG</strong><br>(<code>Chroma · pgvector</code>)</td><td>한 문단 안에 답이 다 들어 있는 질문<br>(<em>"국내 출장 식비 한도가 얼마인가요?"</em>)</td><td>낮음 (임베딩만 수행)</td><td>모든 RAG의 <strong>기본 출발점</strong>. 단일 조항 질문은 대부분 이것으로 충분합니다</td></tr>
+            <tr><td><strong>키워드 + 벡터 하이브리드</strong><br>(<code>BM25 · tsvector RRF</code>)</td><td>정확한 프로젝트 코드·규정 번호 검색<br>(<em>"PRJ-2026-014 완료 보고서 찾아 줘"</em>)</td><td>낮음 (역색인 추가)</td><td>고유 코드·약어가 자주 나오는 사내 문서 검색(<code>Unit 03</code> · <code>부록 A-03</code>)</td></tr>
+            <tr><td><strong>Local GraphRAG</strong><br>(이번 장 <code>A-11</code> · 다중 홉)</td><td>여러 문서에 흩어진 사실을 2~3단계 이어야 풀리는 질문<br>(<em>"홍길동 부장이 참여한 프로젝트들의 평균 매출액은?"</em>)</td><td>중간~높음 (문서마다 관계 추출 LLM 호출 + 별칭 사전 관리)</td><td>사람 ↔ 프로젝트 ↔ 실적처럼 <strong>문서 사이를 건너가야</strong> 답이 나올 때 도입합니다</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 흔한 단어까지 역으로 만들고, 걸음 수를 크게 잡고, 계산을 LLM에게 맡기는 실수</div>
+        <p>
+          처음 지식 그래프를 만들 때 문장에 나오는 모든 명사(예: <span class="hl-red"><code>프로젝트</code>, <code>매출액</code>, <code>영업팀</code>, <code>고객</code></span>)를 다 역으로 뽑으면 어떻게 될까요? 거의 모든 문서에 <code>프로젝트</code>라는 단어가 있으므로, <code>프로젝트</code> 역 하나가 수백 개 문서를 한꺼번에 이어 버립니다(만능 허브, 슈퍼노드). 여기에 걸음 수(<code>max_hops</code>)까지 5~6으로 키우면 두 걸음 만에 회사 전체 문서가 딸려 올라옵니다.
+        </p>
+        <p>
+          <strong>안전한 설계 4원칙:</strong> ① 추출 프롬프트에서 흔한 일반 명사는 빼고 <strong>사람 이름·프로젝트 이름 같은 고유 명칭</strong>만 뽑기, ② 질문에 필요한 <strong>관계 종류만</strong> 따라가기(<code>FOLLOW_RELATIONS</code>), ③ 걸음 수는 <strong><code>max_hops=2~3</code> 안쪽</strong>으로 좁게 유지하기, ④ 합계·평균 같은 <strong>계산은 반드시 코드로</strong> 하기입니다. 참고로 <code>4억 원</code> 같은 금액은 두 프로젝트가 우연히 같은 값을 가질 수 있습니다. 금액 역을 다리 삼아 다른 프로젝트로 넘어가지 않도록 걸음 수를 제한하는 것도 같은 이유입니다.
+        </p>
+      </div>
+
+      <h2>🧪 직접 값을 바꿔 실험해 보기</h2>
+      <p>
+        노트북 마지막 셀에서는 세 가지를 실험합니다. 첫째, 질문에 정식 이름 대신 별칭인 <strong><code>"홍 부장"</code></strong>을 써도 출발 역을 정확히 찾는지 봅니다. 둘째, 걸음 수(<code>MAX_HOPS</code>)를 <code>1</code>로 줄였을 때와 <code>2</code>로 열었을 때 도달 범위를 비교합니다. 셋째, 관계 필터(<code>MY_FOLLOW</code>)를 껐을 때 어떤 문서가 더 딸려 오는지 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 별칭 질문과 탐색 걸음 수(MAX_HOPS = 1 vs 2) 비교 실험 (셀 17)</span></div>
+<pre><code># [실습 미션] MY_QUESTION 문구, MAX_HOPS(1 vs 2), MY_FOLLOW(관계 필터)를 직접 바꿔 탐색 범위를 비교해 보세요!
+<span class="code-hl" data-tip="정식 이름 대신 별칭 `'홍 부장'`으로 물었습니다. `find_seed_entities`가 별칭 사전으로 `'홍길동 부장'`을 찾아 줍니다.">MY_QUESTION = "홍 부장이 참여한 프로젝트들의 평균 매출액은 얼마인가요?"</span>
+<span class="code-hl" data-tip="`None`으로 바꾸면 관계 종류를 가리지 않습니다. 세미나 발표 같은 `기타` 연결선까지 따라가 무관한 문서가 섞입니다.">MY_FOLLOW = FOLLOW_RELATIONS  # None으로 바꾸면 연결선 종류를 가리지 않고 모두 따라갑니다.</span>
+
+for MAX_HOPS in (1, 2):
+    exp = local_graph_bfs(MY_QUESTION, max_hops=MAX_HOPS, follow=MY_FOLLOW)
+    calc = compute_average_revenue(exp)
+    print(f"[MAX_HOPS={MAX_HOPS}] 출발={exp['seeds']} | 회수 문서={exp['evidence_ids']}")
+    print(f"             프로젝트별 매출(억 원)={calc['by_project']} | 평균={calc['formula']}")
+
+no_filter = local_graph_bfs(MY_QUESTION, max_hops=2, follow=None)
+print("\n[관계 필터를 껐을 때] 회수 문서 =", no_filter["evidence_ids"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (11_graphrag_knowledge_graph_and_local_search.ipynb · 셀 17 stdout)</span></div>
+<pre class="nb-output-pre"><code>[MAX_HOPS=1] 출발=['홍길동 부장'] | 회수 문서=['DOC-01', 'DOC-02']
+             프로젝트별 매출(억 원)={} | 평균=계산 불가 (매출액 문서에 닿지 못함)
+[MAX_HOPS=2] 출발=['홍길동 부장'] | 회수 문서=['DOC-01', 'DOC-02', 'DOC-03', 'DOC-04']
+             프로젝트별 매출(억 원)={'알파 페이 도입': 4.0, '스마트 물류 구축': 6.0} | 평균=(4 + 6) / 2 = 5.0억 원
+
+[관계 필터를 껐을 때] 회수 문서 = ['DOC-01', 'DOC-02', 'DOC-03', 'DOC-04', 'DOC-06']</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>홍 부장</code>이라고 물어도 출발 역은 <code>['홍길동 부장']</code>으로 잡혔습니다. <code>MAX_HOPS=1</code>일 때는 프로젝트 문서(<code>DOC-01·02</code>)까지만 닿아 평균을 계산하지 못합니다. <code>MAX_HOPS=2</code>로 넓히면 완료 보고서(<code>DOC-03·04</code>)까지 건너가 <code>5.0억 원</code>이 나옵니다. 관계 필터를 끄면 <code>기타</code> 연결선까지 따라가 세미나 메모(<code>DOC-06</code>)가 딸려 옵니다.</div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>appendix/notebooks/11_graphrag_knowledge_graph_and_local_search.ipynb</code>의 마지막 셀에서 <code>MY_QUESTION</code>을 <code>"김철수 차장이 맡은 프로젝트의 매출액은?"</code>으로 바꿔 실행해 보세요. 출발 대상이 <code>['김철수 차장']</code>으로 바뀌고, 회수 문서는 <code>['DOC-05']</code> 하나뿐입니다. <code>MAX_HOPS=2</code>일 때 <code>클라우드 전환</code> 10억 원이 나옵니다. 이어서 <code>MY_FOLLOW = None</code>으로 바꿔 홍 부장 질문을 다시 실행하고, 세미나 메모가 왜 딸려 오는지 설명해 보세요.
+        </p>
+        <p>
+          다음 편(<code>A-12</code>)에서는 출발 역 하나를 찍기 어려운 <em>"회사 문서 전체의 큰 흐름과 주제별 핵심 이슈를 요약해 줘"</em> 같은 큰 질문을 푸는 <strong>Global GraphRAG</strong>로 시야를 넓힙니다.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../assets/js/app.js?v=v19"></script>
+</body>
+</html>

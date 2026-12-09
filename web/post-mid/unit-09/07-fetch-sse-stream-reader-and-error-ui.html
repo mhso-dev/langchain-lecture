@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>07. 브라우저 fetch + ReadableStream 실시간 SSE 파서와 로딩·오류 처리 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/post-mid/unit-09/07-fetch-sse-stream-reader-and-error-ui.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -21,47 +21,49 @@
       </div>
 
       <h1>07. 브라우저 <code>fetch</code> + <code>ReadableStream</code> 실시간 SSE 파서와 로딩·오류 처리</h1>
-      <p class="verification-scope">split("\n\n") 파서는 우리 FastAPI 서버의 단일 data: ...\n\n(LF) 규약에 맞춘 경량 파서입니다. CRLF, 다중 data: 줄, 주석(:) 등 범용 SSE 규격 전체를 구현한 파서가 아닙니다.</p>
+      <p class="verification-scope">실습 범위 안내: 이 강의에서 구현하는 <code>split("\n\n")</code> 파서는 우리 FastAPI 서버가 한 줄짜리 <code>data: {...}\n\n</code>(LF 줄바꿈) 형식으로 이벤트를 보내는 규약에 맞춰 간결하게 작성한 경량 파서입니다(외부 타사 SSE 서버와 연동할 때는 <code>\r\n</code> 줄바꿈, 여러 줄의 <code>data:</code>, 주석 줄 <code>:</code> 등 범용 SSE 표준 문법까지 처리하는 파서를 사용합니다).</p>
       <p class="lesson-lead">
-        [전송] 버튼을 누르면 답변이 한 글자씩 흘러나오는 화면, 그 뒤에는 <mark class="hl-yellow">18줄짜리 JS 루프</mark> 하나가 있습니다. 오늘은 JS 필수 문법 10개를 파이썬과 짝지어 익힌 뒤, ① 서버 없이 여는 <code>lab07_sse.html</code>로 스트리밍을 눈으로 보고 ② <code>split("\n\n")</code> + <code>parts.pop()</code> 버퍼 원리를 파이썬 <code>print</code>로 한 단계씩 따라가고 ③ 작은 FastAPI SSE 서버와 <span class="hl-green">두 겹의 오류 배너(스트림 시작 전 HTTP 오류 vs 스트림 도중 <code>error</code> 프레임)</span>를 확인합니다.
+        [전송] 버튼을 누르면 AI의 답변이 한 글자씩 부드럽게 흘러나오는 화면, 그 뒤에는 단 <mark class="hl-yellow">18줄짜리 JS 스트리밍 루프</mark> 하나가 있습니다.
+        이번 강의에서는 JS 필수 문법 10개를 익숙한 파이썬 문장과 짝지어 익힌 뒤, ① 서버 없이 바로 여는 <code>lab07_sse.html</code>로 실시간 스트리밍을 눈으로 확인하고 ② 네트워크로 조각나서 도착하는 텍스트를 버퍼에 이어 붙여 완성된 프레임만 꺼내는(<code>split("\n\n")</code> + <code>parts.pop()</code>) 원리를 파이썬 <code>print</code>로 한 단계씩 따라갑니다.
+        마지막으로 ③ 미니 FastAPI SSE 서버와 연동해 <span class="hl-green">두 겹의 오류 배너(스트림 시작 전 HTTP 오류 vs 스트림 도중 <code>error</code> 프레임)</span>까지 빈틈없이 처리해 봅니다.
       </p>
 
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 왜 <code>EventSource</code>가 아니라 <code>fetch</code> + <code>ReadableStream</code>일까요?</div>
         <p>
-          브라우저에는 SSE 전용 도구 <code>EventSource</code>가 있지만 <strong><code>GET</code> 요청만 보낼 수 있고 <code>X-User-Id</code> 같은 헤더도 못 붙입니다.</strong>
-          우리 서버는 질문을 JSON 본문으로 받는 <code>POST /api/chat/stream</code>이므로, 실무 콘솔은 <code>fetch</code>로 요청을 보내고 응답 본문을 <code>resp.body.getReader()</code>로 <strong>조금씩</strong> 읽습니다.
-          오늘 배울 것은 결국 이 한 문장입니다: <mark class="hl-yellow">"조각이 오면 버퍼에 붙이고, <code>\n\n</code>으로 잘라서, 완성된 프레임만 화면에 그린다."</mark>
+          브라우저에는 SSE 전용 내장 객체인 <code>EventSource</code>가 있지만, 아쉽게도 <strong><code>GET</code> 요청만 보낼 수 있고 <code>X-User-Id</code>나 인증 토큰 같은 커스텀 헤더도 붙일 수 없습니다.</strong>
+          우리 백엔드는 질문과 대화방 번호를 JSON 본문에 담아 보내는 <code>POST /api/chat/stream</code>이므로, 실무 웹 콘솔에서는 일반 <code>fetch</code>로 요청을 보낸 뒤 응답 본문을 <code>resp.body.getReader()</code>로 <strong>조각조각</strong> 읽어 옵니다.
+          결국 오늘 배울 핵심 원리는 이 한 문장으로 요약됩니다: <mark class="hl-yellow">"네트워크로 조각나서 도착하는 텍스트를 버퍼에 이어 붙이고, 빈 줄(<code>\n\n</code>) 단위로 잘라서 완성된 프레임만 화면에 그린다."</mark>
         </p>
       </div>
 <!-- animated-unit-flow:start -->
 <div class="wf-sim" data-interval="3200">
 <div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">🎬 단계별 상태 모형 · 실제 요청 없음</span><strong class="wf-sim-title">청크 두 개를 모아 SSE 프레임 하나 읽기</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div>
 <div class="wf-scenario active" data-scenario="0"><div class="wf-track"><div class="wf-node" data-node="n0">청크 수신</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n1">버퍼 누적</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n2">프레임 파싱</div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="n3">DOM 갱신</div></div><div class="wf-steps">
-<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 첫 청크 도착</span>네트워크 청크 끝이 JSON이나 UTF-8 글자 끝이라는 보장은 없습니다. TextDecoder를 stream 옵션으로 사용합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">chunk</span><code class="wf-v">data: {&quot;type&quot;:&quot;to</code></div><div class="wf-kv is-new"><span class="wf-k">frames</span><code class="wf-v">0</code></div></div></div></div>
-<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 두 번째 청크 도착</span>디코딩한 텍스트를 기존 buffer에 이어 붙이고 빈 줄 구분자가 나올 때까지 기다립니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">chunk</span><code class="wf-v">ken&quot;,&quot;text&quot;:&quot;안녕&quot;}\n\n</code></div><div class="wf-kv is-new"><span class="wf-k">buffer</span><code class="wf-v">data: {&quot;type&quot;:&quot;token&quot;,&quot;text&quot;:&quot;안녕&quot;}\n\n</code></div></div></div></div>
-<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 완성된 프레임만 JSON 파싱</span>빈 줄까지 한 프레임으로 꺼냅니다. 뒤에 미완성 꼬리가 있으면 다음 청크를 위해 남깁니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">event</span><code class="wf-v">{&quot;type&quot;:&quot;token&quot;,&quot;text&quot;:&quot;안녕&quot;}</code></div><div class="wf-kv is-new"><span class="wf-k">buffer</span><code class="wf-v"></code></div></div></div></div>
-<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · event.type에 따른 화면 변경</span>token은 텍스트 누적, interrupt는 승인 카드, error는 오류 안내, done은 완료 처리로 나뉩니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">ui</span><code class="wf-v">streaming</code></div><div class="wf-kv is-append"><span class="wf-k">answer</span><code class="wf-v">안녕</code></div><div class="wf-kv is-append"><span class="wf-k">frames_parsed</span><code class="wf-v">1</code></div></div></div></div>
+<div class="wf-step active" data-active="n0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 첫 청크 도착</span>네트워크 조각의 끝이 항상 JSON 끝이나 한글 글자 끝과 맞아떨어지지는 않습니다. TextDecoder에 stream 옵션을 켜고 안전하게 글자로 복원합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">chunk</span><code class="wf-v">data: {&quot;type&quot;:&quot;to</code></div><div class="wf-kv is-new"><span class="wf-k">frames</span><code class="wf-v">0</code></div></div></div></div>
+<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 두 번째 청크 도착</span>뒤이어 도착한 텍스트를 기존 buffer 뒤에 이어 붙이고, 프레임 하나가 끝났음을 알리는 빈 줄(\n\n) 구분자가 나타날 때까지 모읍니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">chunk</span><code class="wf-v">ken&quot;,&quot;text&quot;:&quot;안녕&quot;}\n\n</code></div><div class="wf-kv is-new"><span class="wf-k">buffer</span><code class="wf-v">data: {&quot;type&quot;:&quot;token&quot;,&quot;text&quot;:&quot;안녕&quot;}\n\n</code></div></div></div></div>
+<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 완성된 프레임만 JSON 파싱</span>빈 줄 앞까지 완성된 프레임만 꺼내 JSON으로 읽고, 뒤에 아직 덜 온 꼬리 조각이 남아 있으면 다음 조각과 합치기 위해 buffer에 보관합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">event</span><code class="wf-v">{&quot;type&quot;:&quot;token&quot;,&quot;text&quot;:&quot;안녕&quot;}</code></div><div class="wf-kv is-new"><span class="wf-k">buffer</span><code class="wf-v"></code></div></div></div></div>
+<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · event.type에 따른 화면 변경</span>읽어 낸 event.type에 따라 token은 말풍선 글자 누적, interrupt는 승인 카드 표시, error는 오류 배너, done은 완료 처리로 분기합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">ui</span><code class="wf-v">streaming</code></div><div class="wf-kv is-append"><span class="wf-k">answer</span><code class="wf-v">안녕</code></div><div class="wf-kv is-append"><span class="wf-k">frames_parsed</span><code class="wf-v">1</code></div></div></div></div>
 </div></div>
 </div>
-<figure class="diagram-card"><img src="../../assets/images/anim-u09-browser-sse-dom-state.svg" alt="청크 경계와 이벤트 경계를 구별하고 빈 줄까지 버퍼링한 후 JSON을 읽습니다." loading="lazy" /><figcaption class="diagram-caption">청크 경계와 이벤트 경계를 구별하고 빈 줄까지 버퍼링한 후 JSON을 읽습니다.</figcaption></figure>
+<figure class="diagram-card"><img src="../../assets/images/anim-u09-browser-sse-dom-state.svg" alt="청크 경계와 이벤트 경계를 구별하고 빈 줄까지 버퍼링한 후 JSON을 읽습니다." loading="lazy" /><figcaption class="diagram-caption">네트워크로 조각나서 도착하는 청크 경계와 실제 SSE 이벤트 경계가 서로 다르기 때문에, 빈 줄(\n\n)이 나올 때까지 버퍼에 이어 붙인 뒤 완성된 프레임만 JSON으로 읽습니다.</figcaption></figure>
 <!-- animated-unit-flow:end -->
 
 
       <div class="callout callout-key">
         <div class="callout-title">🧭 오늘의 순서 (4시간) — 파이썬으로 먼저, 브라우저로 확인</div>
         <ol>
-          <li><strong>JS 필수 문법 10개 카드</strong> (30분) — 낯선 문법을 파이썬 짝으로 번역</li>
+          <li><strong>JS 필수 문법 10개 카드</strong> (30분) — 낯선 문법을 익숙한 파이썬 짝으로 번역</li>
           <li><strong>18줄 스트리밍 루프 읽기 + <code>lab07_sse.html</code> 체험</strong> (1시간)</li>
-          <li><strong><code>split("\n\n")</code> + <code>parts.pop()</code> 버퍼 추적</strong> (1시간)</li>
+          <li><strong><code>split("\n\n")</code> + <code>parts.pop()</code> 조각 이어 붙이기 추적</strong> (1시간)</li>
           <li><strong>FastAPI SSE 서버 2개 경로</strong>와 <strong>두 겹 오류 배너</strong> (1시간)</li>
-          <li><strong>Streamlit 클라이언트 ↔ 브라우저 JS 비교</strong> 후 실제 콘솔 실행 (30분)</li>
+          <li><strong>Streamlit 클라이언트 ↔ 브라우저 JS 비교</strong> 후 실전 콘솔 실행 (30분)</li>
         </ol>
       </div>
 
       <h2>1. 초보자를 위한 JS 필수 문법 10개 카드</h2>
       <p>
-        오늘 읽을 JS 코드는 아래 10개 문법만 알면 전부 읽힙니다. 왼쪽 JS 한 줄과 오른쪽 파이썬 한 줄이 <strong>같은 뜻</strong>입니다.
+        오늘 읽을 자바스크립트 코드는 아래 10개 문법만 알면 막힘없이 다 읽힙니다. 왼쪽 JS 한 줄과 오른쪽 파이썬 한 줄이 <strong>완전히 똑같은 뜻</strong>입니다.
       </p>
       <div class="table-wrap">
         <table>
@@ -85,7 +87,7 @@
 
       <h2>2. 핵심 18줄 — 실제 콘솔의 스트리밍 루프 읽기</h2>
       <p>
-        <code>apps/unit-09/static/index.html</code>의 <code>sendChat()</code> 안에 있는 루프입니다. 10개 카드의 번호를 주석으로 달아 두었습니다.
+        실전 콘솔(<code>apps/unit-09/static/index.html</code>)의 <code>sendChat()</code> 함수 안에 들어 있는 스트리밍 루프입니다. 바로 위 문법 카드 10개의 번호를 주석으로 달아 두었으니 대조하며 읽어 보세요.
       </p>
 
       <div class="code-block-header"><span>JavaScript · static/index.html sendChat()의 스트리밍 루프 (번호 = 문법 카드)</span></div>
@@ -109,10 +111,10 @@ while (true) {
 }</code></pre>
 
       <p>
-        파이썬으로 실제 파일에서 같은 부분을 꺼내 확인해 봅시다. 줄 번호 찾기 같은 복잡한 코드 없이, 시작 문장의 위치만 찾아 18줄을 잘라 냅니다.
+        실제 <code>static/index.html</code> 파일에서도 똑같은 루프가 들어 있는지 파이썬으로 해당 구간 18줄을 바로 꺼내 확인해 봅시다.
       </p>
 
-      <p>실제 페이지에서 getReader가 있는 줄을 찾아 18줄을 읽습니다.</p>
+      <p><code>static/index.html</code>에서 <code>reader = resp.body.getReader();</code>가 시작되는 줄을 찾아 이어지는 18줄을 그대로 출력합니다.</p>
       <div class="code-block-header"><span>Python · 콘솔의 스트림 읽기 루프 (셀 1)</span></div>
 <pre><code>import json
 import textwrap
@@ -220,7 +222,7 @@ while (true) {
       <h2>3. <code>split("\n\n")</code> + <code>parts.pop()</code> — 반쪽 프레임은 왜 버퍼에 남겨야 할까?</h2>
 <!-- section-focus:u09-07:start -->
 <div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">ReadableStream: 반쪽 프레임은 buffer에 남기기</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>read()의 바이트 조각은 SSE 이벤트 경계와 일치하지 않습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>TextDecoder의 스트림 모드로 누적하고 split(&quot;\n\n&quot;) 후 parts.pop()을 다음 buffer로 남깁니다. 완성된 부분만 JSON으로 읽습니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>한 조각의 여러 이벤트도 순서대로 반영합니다. 이 수업 서버의 한 줄 data + LF 빈 줄 계약이며 범용 SSE의 모든 문법을 구현한 것은 아닙니다.</p></div></div></div>
-<figure class="diagram-card"><img src="../../assets/images/focus-u09-07-sse-chunk-buffer-zoom.svg" alt="ReadableStream: 반쪽 프레임은 buffer에 남기기" loading="lazy" /><figcaption class="diagram-caption">TextDecoder의 스트림 모드로 누적하고 split(&quot;\n\n&quot;) 후 parts.pop()을 다음 buffer로 남깁니다. 완성된 부분만 JSON으로 읽습니다.</figcaption></figure>
+<figure class="diagram-card"><img src="../../assets/images/focus-u09-07-sse-chunk-buffer-zoom.svg" alt="ReadableStream: 반쪽 프레임은 buffer에 남기기" loading="lazy" /><figcaption class="diagram-caption">네트워크 조각이 이벤트 중간에서 잘려 도착하더라도 미완성 꼬리(parts.pop())를 buffer에 남겨 다음 조각과 이어 붙임으로써 깨짐 없는 JSON 파싱을 보장합니다.</figcaption></figure>
 <div class="wf-sim" data-interval="4200"><div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">단계별 개념 모형 · 실제 요청 없음</span>
 <strong class="wf-sim-title">ReadableStream: 반쪽 프레임은 buffer에 남기기</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div><div class="wf-scenario active" data-scenario="0"><div class="wf-track">
 <div class="wf-node" data-node="n0">조각 1</div>
@@ -231,35 +233,35 @@ while (true) {
 <div class="wf-edge"><span class="wf-packet"></span></div>
 <div class="wf-node" data-node="n3">parse / 반복</div>
 </div><div class="wf-steps">
-<div class="wf-step active" data-active="n0" data-status="pause"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 조각 1</span>구분자까지 오지 않았으므로 JSON.parse를 호출하지 않습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 1</span></div><div class="wf-state-kv">
+<div class="wf-step active" data-active="n0" data-status="pause"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 조각 1</span>아직 빈 줄(\n\n) 구분자가 오지 않았으므로 성급하게 JSON.parse를 호출하지 않고 buffer에 담아 둡니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 1</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">받은 조각</span><code class="wf-v">data: {&quot;type&quot;:&quot;to</code></div>
 <div class="wf-kv is-new"><span class="wf-k">buffer</span><code class="wf-v">data: {&quot;type&quot;:&quot;to</code></div>
 <div class="wf-kv is-new"><span class="wf-k">파싱 수</span><code class="wf-v">0</code></div>
 </div></div></div>
-<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 조각 2</span>이전 buffer에 이어 붙입니다. 완성된 이벤트 뒤에 다음 이벤트 조각도 있습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 2</span></div><div class="wf-state-kv">
+<div class="wf-step" data-active="n1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 조각 2</span>아까 남겨 둔 buffer 뒤에 새 조각을 이어 붙입니다. 완성된 이벤트 뒤에 다음 이벤트의 앞머리가 함께 딸려 왔습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 2</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">받은 조각</span><code class="wf-v">ken&quot;}\n\ndata: {</code></div>
 <div class="wf-kv is-new"><span class="wf-k">누적</span><code class="wf-v">data: {&quot;type&quot;:&quot;token&quot;}\n\ndata: {</code></div>
 </div></div></div>
-<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · split / pop</span>빈 줄로 나누고 마지막 미완성 조각을 pop하여 남깁니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 3</span></div><div class="wf-state-kv">
+<div class="wf-step" data-active="n2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · split / pop</span>빈 줄(\n\n) 기준으로 쪼갠 뒤 맨 마지막 미완성 조각만 pop()으로 꺼내 다음 buffer로 남겨 둡니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 3</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">parts[0]</span><code class="wf-v">data: {&quot;type&quot;:&quot;token&quot;}</code></div>
 <div class="wf-kv is-new"><span class="wf-k">buffer</span><code class="wf-v">data: {</code></div>
 <div class="wf-kv is-new"><span class="wf-k">완성 프레임</span><code class="wf-v">1</code></div>
 </div></div></div>
-<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · parse / 반복</span>완성된 data 프레임만 JSON으로 변환합니다. buffer는 다음 read에 이어 씁니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 4</span></div><div class="wf-state-kv">
+<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · parse / 반복</span>완성된 앞쪽 data 프레임만 안전하게 JSON으로 읽고, 남은 buffer는 다음 read() 조각과 이어 붙입니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 4</span></div><div class="wf-state-kv">
 <div class="wf-kv is-new"><span class="wf-k">event.type</span><code class="wf-v">token</code></div>
 <div class="wf-kv is-new"><span class="wf-k">파싱 수</span><code class="wf-v">1</code></div>
 <div class="wf-kv is-new"><span class="wf-k">다음 시작 buffer</span><code class="wf-v">data: {</code></div>
 </div></div></div>
 </div></div></div>
-<div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>한 조각의 여러 이벤트도 순서대로 반영합니다. 이 수업 서버의 한 줄 data + LF 빈 줄 계약이며 범용 SSE의 모든 문법을 구현한 것은 아닙니다.</p></div>
+<div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>아래 셀 2~4에서는 한 조각 안에 완성된 이벤트와 잘린 반쪽 이벤트가 한꺼번에 섞여 들어오더라도, 완성된 앞쪽 이벤트는 즉시 화면에 반영하고 잘린 꼬리만 다음 조각으로 넘기는 과정을 파이썬 출력으로 한 줄씩 확인합니다.</p></div>
 <!-- section-focus:u09-07:end -->
 
       <p>
-        네트워크는 서버가 보낸 프레임 경계를 지켜 주지 않습니다. 아래처럼 <strong>조각 1의 끝이 두 번째 프레임 한가운데</strong>(<code>'data: {"type":"to'</code>)에서 잘릴 수 있습니다.
-        이 반쪽을 바로 <code>JSON.parse</code>하면 오류가 나므로, <strong>마지막 조각은 꺼내서(<code>pop</code>) 다음 조각이 올 때까지 <code>buffer</code>에 보관</strong>합니다. 파이썬으로 한 단계씩 찍어 봅시다.
+        인터넷 네트워크는 서버가 보낸 이벤트 경계를 예쁘게 맞춰 주지 않습니다. 아래 예시처럼 <strong>첫 번째 조각의 끝이 두 번째 JSON 프레임 한가운데</strong>(<code>'data: {"type":"to'</code>)에서 뚝 끊긴 채 도착할 수 있습니다.
+        이 반쪽짜리 문자열을 그대로 <code>JSON.parse</code>에 넘기면 즉시 문법 오류가 나므로, <strong>맨 마지막 조각은 꺼내서(<code>pop</code>) 다음 조각이 도착할 때까지 <code>buffer</code>에 잠시 맡겨 둡니다.</strong> 파이썬으로 한 단계씩 눈으로 확인해 봅시다.
       </p>
 
-      <p>조각 세 개를 준비하고 이전 버퍼와 새 조각을 받아 완성된 프레임만 읽는 함수를 정의합니다.</p>
+      <p>네트워크에서 임의로 잘린 조각 세 개를 준비하고, 이전 <code>buffer</code>에 새 조각을 이어 붙여 완성된 프레임만 파싱하는 <code>consume_chunk</code> 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 네트워크 조각 한 개 처리 (셀 2)</span></div>
 <pre><code># 서버가 보낸 SSE 문자열이 네트워크에서 3조각으로 잘려 도착했다고 가정합니다(lab07_sse.html과 같은 조각).
 chunks = [
@@ -277,9 +279,8 @@ def consume_chunk(buffer, chunk, step):
         evt = json.loads(frame[len("data: "):])   # ④ 완성 프레임만 JSON으로
         print(f"          → 화면에 그리기: {evt}")
     return buffer</code></pre>
-      <p>이 함수는 남은 문자열을 반환합니다. 반환값을 다음 조각을 처리할 때 다시 넘깁니다.</p>
 
-      <p>빈 버퍼에 첫 네트워크 조각만 넣어 처리합니다.</p>
+      <p>이 함수가 돌려준 미완성 꼬리(<code>buffer</code>)를 다음 호출에 그대로 넘기면 됩니다. 먼저 빈 버퍼에 첫 번째 조각만 넣어 실행해 봅니다.</p>
       <div class="code-block-header"><span>Python · 첫 조각과 미완성 버퍼 (셀 3)</span></div>
 <pre><code>buffer = ""
 buffer = consume_chunk(buffer, chunks[0], 1)</code></pre>
@@ -289,9 +290,9 @@ buffer = consume_chunk(buffer, chunks[0], 1)</code></pre>
           → 화면에 그리기: {'type': 'token', 'text': '안녕하세요. '}
 </code></pre>
       </div>
-      <div class="output-note">첫 토큰은 화면에 그릴 수 있지만 다음 JSON은 to에서 끊겼습니다. 그 앞부분이 buffer에 남아 있어야 합니다.</div>
+      <div class="output-note">첫 번째 토큰은 온전히 도착해 바로 화면에 그렸고, 중간에 끊긴 두 번째 프레임의 앞머리(<code>'data: {"type":"to'</code>)는 파싱하지 않고 <code>buffer</code>에 안전하게 남겨 두었습니다.</div>
 
-      <p>남은 버퍼에 두 번째와 세 번째 조각을 차례로 붙입니다.</p>
+      <p>이제 남아 있는 <code>buffer</code> 뒤에 두 번째와 세 번째 조각을 차례로 이어 붙여 잘렸던 프레임이 어떻게 완성되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 다음 조각으로 프레임 완성 (셀 4)</span></div>
 <pre><code>for step, chunk in enumerate(chunks[1:], 2):
     buffer = consume_chunk(buffer, chunk, step)</code></pre>
@@ -305,7 +306,7 @@ buffer = consume_chunk(buffer, chunks[0], 1)</code></pre>
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <strong>[조각 1]</strong>에서 첫 프레임만 완성되어 그려지고, 잘린 <code>'data: {"type":"to'</code>는 <code>buffer</code>에 남습니다. <strong>[조각 2]</strong>가 오자 둘이 합쳐져 두 번째 프레임이 완성됩니다. 프레임이 딱 맞게 끝나면 <code>buffer</code>는 빈 문자열 <code>''</code>이 됩니다.
+        <strong>🔍 출력 결과 읽기:</strong> <strong>[조각 1]</strong>에서 미완성으로 남았던 <code>'data: {"type":"to'</code>가 <strong>[조각 2]</strong>의 앞머리와 만나 온전한 두 번째 프레임으로 합쳐졌습니다. 조각 끝이 정확히 <code>\n\n</code>으로 맞아떨어졌을 때는 <code>parts.pop()</code>이 빈 문자열 <code>''</code>을 돌려주어 <code>buffer</code>가 깔끔히 비워집니다.
       </div>
 
       <div class="callout callout-primer">
@@ -320,22 +321,22 @@ console.log(JSON.stringify(decoder.decode(bytes.slice(2))));</code></pre>
 <pre><code>""
 "한"</code></pre>
         </div>
-        <p>첫 두 바이트로는 글자가 완성되지 않아 빈 문자열이 나옵니다. 같은 디코더에 마지막 바이트를 주면 ‘한’이 됩니다. 이렇게 복원된 문자열을 위 예시의 <code>buffer</code>에 모은 뒤 빈 줄을 기준으로 JSON 프레임을 꺼냅니다.</p>
+        <p>UTF-8에서 한글 한 글자는 3바이트이므로 앞의 2바이트만으로는 글자가 완성되지 않아 일단 빈 문자열(<code>""</code>)을 돌려줍니다. 이어서 같은 디코더에 나머지 1바이트를 건네주면 그제야 온전한 <code>"한"</code>이 나옵니다. 이렇게 깨짐 없이 복원된 문자열을 <code>buffer</code>에 이어 붙인 뒤 빈 줄 기준으로 JSON 프레임을 잘라 내는 것입니다.</p>
 
         <p>
-          ① 네트워크 조각은 사실 글자가 아니라 <strong>바이트</strong>이고, 한글 한 글자는 UTF-8에서 3바이트라 글자 한가운데서 잘릴 수도 있습니다.<br />
-          ② 브라우저의 <code>decoder.decode(value, { stream: true })</code>는 덜 온 바이트를 기억해 두었다가 다음 조각과 이어 붙여 <strong>완성된 글자만</strong> 돌려줍니다.<br />
-          ③ 파이썬 <code>httpx</code>의 <code>resp.iter_text()</code>도 똑같이 처리하므로 우리는 위처럼 <strong>문자열 단위의 <code>split</code> + <code>pop</code>만</strong> 신경 쓰면 됩니다.
+          ① 네트워크로 날아오는 원본 조각은 글자가 아니라 <strong>바이트 배열</strong>이라서, 한글 글자 한가운데서 바이트가 쪼개질 수 있습니다.<br />
+          ② 브라우저의 <code>decoder.decode(value, { stream: true })</code>는 아직 덜 온 바이트를 내부에 기억해 두었다가 다음 조각과 합쳐 <strong>완성된 글자만</strong> 내보내 줍니다.<br />
+          ③ 파이썬 <code>httpx</code>의 <code>resp.iter_text()</code> 역시 이 바이트 조합을 자동으로 처리해 주므로, 애플리케이션 코드에서는 <strong>문자열 단위의 <code>split("\n\n")</code> + <code>pop()</code>만</strong> 신경 쓰면 충분합니다.
         </p>
       </div>
 
       <h2>4. SSE를 '보내는' 쪽 — FastAPI 2개 경로로 정상 스트림과 오류 만들기</h2>
       <p>
-        받는 쪽을 이해했으니 보내는 쪽도 직접 만들어 봅니다(09-04의 12줄 생산자와 같은 모양). <code>/chat/stream</code>은 프레임 3개를 차례로 <code>yield</code>하고,
-        <code>X-User-Id</code>가 없으면 스트림을 시작하기 <strong>전에</strong> <code>401</code>로 거절합니다. 메시지가 <code>"boom"</code>이면 스트림 <strong>도중에</strong> <code>error</code> 프레임을 보냅니다. <code>/broken-proxy</code>는 앞단 프록시 장애(<code>502</code>)를 흉내 냅니다.
+        받는 쪽 파서를 이해했으니 서버에서 보내는 쪽도 미니 앱으로 직접 만들어 봅시다(09-04강의 12줄 생산자와 똑같은 구조입니다).
+        <code>/chat/stream</code>은 <code>X-User-Id</code> 헤더가 빠졌을 때 스트림을 시작하기 <strong>전</strong>에 <code>401</code>로 거절하고, 메시지가 <code>"boom"</code>이면 스트림이 이미 시작된 <strong>도중</strong>에 <code>error</code> 프레임을 내보냅니다. 비교용 <code>/broken-proxy</code> 경로는 앞단 프록시 서버 장애(<code>502</code>) 상황을 재현합니다.
       </p>
 
-      <p>미니 앱을 만들고 이벤트를 data 줄과 빈 줄로 만드는 함수를 정의합니다.</p>
+      <p>먼저 미니 FastAPI 앱을 만들고 파이썬 딕셔너리를 <code>data: JSON\n\n</code> 규격 문자열로 감싸 주는 도우미 함수(<code>sse</code>)를 정의합니다.</p>
       <div class="code-block-header"><span>Python · SSE 프레임 직렬화 (셀 5)</span></div>
 <pre><code>import httpx
 from fastapi import FastAPI, Header, HTTPException
@@ -346,9 +347,8 @@ demo_app = FastAPI()
 
 def sse(evt: dict) -&gt; str:
     return f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"   # SSE 프레임 1개 = data: JSON + 빈 줄</code></pre>
-      <p>다음 라우트는 이 함수를 호출해 스트림 본문을 만듭니다.</p>
 
-      <p>헤더를 검사한 뒤 토큰과 종료 또는 오류 프레임을 보내는 라우트를 등록합니다.</p>
+      <p>입구에서 로그인 헤더를 먼저 검사(시작 전 <code>401</code>)하고, 스트림 도중 문제가 생기면 <code>error</code> 프레임을 흘려보내는 채팅 스트림 경로를 등록합니다.</p>
       <div class="code-block-header"><span>Python · 채팅 스트림 경로 정의 (셀 6)</span></div>
 <pre><code>@demo_app.post("/chat/stream")
 async def chat_stream(body: dict, x_user_id: str | None = Header(default=None)):
@@ -364,20 +364,18 @@ async def chat_stream(body: dict, x_user_id: str | None = Header(default=None)):
         yield sse({"type": "done"})
 
     return StreamingResponse(gen(), media_type="text/event-stream")</code></pre>
-      <p>서버가 응답을 시작하기 전 오류와 스트림 내부 오류가 다른 위치에서 발생합니다.</p>
 
-      <p>비교용 경로가 항상 502 응답을 반환하도록 등록합니다.</p>
+      <p>이어서 게이트웨이나 프록시 장애를 흉내 내어 항상 HTTP <code>502</code>를 돌려주는 비교용 경로도 하나 등록합니다.</p>
       <div class="code-block-header"><span>Python · 프록시 오류 경로 정의 (셀 7)</span></div>
 <pre><code>@demo_app.post("/broken-proxy")
 async def broken_proxy():
     raise HTTPException(status_code=502, detail="Bad Gateway: 업스트림 응답 없음")</code></pre>
-      <p>세 경로 조건을 이용해 클라이언트의 정상 출력과 오류 표시를 시험할 수 있습니다.</p>
 
       <p>
-        서버를 따로 띄우지 않고 09-03에서 배운 <code>httpx.ASGITransport</code>(포트 없이 같은 요청을 보내는 테스트용 연결)로 두 번 요청해 봅니다.
+        별도 포트로 서버를 띄우지 않고 09-03강에서 배운 <code>httpx.ASGITransport</code>로 바로 요청을 보내 정상 스트림과 인증 누락 응답을 비교해 봅시다.
       </p>
 
-      <p>data 프레임을 딕셔너리로 바꾸고 정상 요청의 응답을 순서대로 읽습니다.</p>
+      <p>응답 문자열에서 <code>data: </code> 프레임들을 꺼내는 <code>parse_sse</code>를 만들고, 정상 질문에 어떤 프레임들이 순서대로 돌아오는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 정상 응답 파싱 (셀 8)</span></div>
 <pre><code>def parse_sse(text: str) -&gt; list[dict]:
     """응답 전체 문자열을 \n\n 로 잘라 data: 프레임만 dict로 바꿉니다."""
@@ -397,9 +395,9 @@ for evt in parse_sse(ok.text):
     {'type': 'done'}
 </code></pre>
       </div>
-      <div class="output-note">200 뒤에 두 token과 done이 나옵니다. 전송 형식도 text/event-stream인지 확인하세요.</div>
+      <div class="output-note">HTTP <code>200</code> 및 <code>text/event-stream</code> 헤더와 함께 두 개의 <code>token</code> 프레임과 마무리 <code>done</code> 프레임이 순서대로 도착합니다.</div>
 
-      <p>같은 경로에 헤더를 생략하고 서버가 보낸 오류 본문을 읽습니다.</p>
+      <p>이번에는 같은 경로에 <code>X-User-Id</code> 헤더를 빼고 요청을 보내 스트림 시작 전 오류 응답을 확인합니다.</p>
       <div class="code-block-header"><span>Python · 인증 헤더 누락 응답 (셀 9)</span></div>
 <pre><code>async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_url="http://demo") as client:
     no_user = await client.post("/chat/stream", json={"message": "환불 되나요?"})
@@ -411,16 +409,17 @@ print("헤더 X :", no_user.status_code, no_user.json())</code></pre>
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 정상 요청은 <code>200</code> + <code>text/event-stream</code>으로 프레임 3개(<code>token</code>, <code>token</code>, <code>done</code>)가 도착했고, 헤더가 없는 요청은 스트림이 시작되기도 전에 <code>401</code> JSON 본문으로 거절되었습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 정상 요청은 <code>200</code> + <code>text/event-stream</code> 스트림으로 프레임 3개가 도착한 반면, 헤더가 빠진 요청은 스트림이 열리기도 전에 일반 HTTP <code>401</code> JSON 응답으로 차단되었습니다.
       </div>
 
       <h2>5. 두 겹의 오류 배너 — "시작 전 HTTP 오류" vs "도중 <code>error</code> 프레임"</h2>
       <p>
-        스트리밍 화면은 오류를 <strong>두 곳</strong>에서 잡아야 합니다. <strong>1층</strong>은 스트림이 시작되기 전의 HTTP 오류(<code>401</code>·<code>403</code>·<code>409</code>·<code>502</code>)로, JS에서는 <code>if (!resp.ok)</code>입니다.
-        <strong>2층</strong>은 이미 <code>200</code>을 보낸 뒤 생긴 오류로, 상태 코드를 바꿀 수 없으니 서버가 <code>{"type": "error"}</code> 프레임을 보냅니다. 두 경우 모두 같은 빨간 배너로 보여 줍니다.
+        이 차이 때문에 스트리밍 화면은 오류를 반드시 <strong>두 군데</strong>에서 잡아야 합니다.
+        <strong>1층</strong>은 스트림이 열리기 전에 거절당한 HTTP 상태 코드 오류(<code>401</code>·<code>403</code>·<code>409</code>·<code>502</code>)로, 브라우저 JS에서는 <code>if (!resp.ok)</code>로 확인합니다.
+        <strong>2층</strong>은 이미 <code>HTTP 200</code>으로 스트림 문을 연 뒤에 터진 타임아웃이나 모델 오류입니다. 이미 떠나간 상태 코드는 무를 수 없으므로 서버가 <code>{"type": "error"}</code> 프레임을 흘려보내고, 화면은 이를 받아 똑같은 빨간 오류 배너로 안내합니다.
       </p>
 
-      <p>응답 상태와 스트림 안의 error를 차례로 검사하는 배너 함수를 정의합니다.</p>
+      <p>1층 HTTP 상태 코드와 2층 스트림 내부 <code>error</code> 프레임을 차례대로 검사해 사용자 안내 문구를 돌려주는 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · HTTP 오류와 프레임 오류 분기 (셀 10)</span></div>
 <pre><code>async def fetch_with_banner(client: httpx.AsyncClient, url: str, headers: dict, body: dict) -&gt; str:
     resp = await client.post(url, headers=headers, json=body)
@@ -431,9 +430,8 @@ print("헤더 X :", no_user.status_code, no_user.json())</code></pre>
         if evt["type"] == "error":                       # 2층: 스트림 도중 error 프레임
             return f"🚨 배너 (스트림 도중) {evt['detail']}"
     return "✅ 정상: " + "".join(e["text"] for e in events if e["type"] == "token")</code></pre>
-      <p>다음 셀에서 정상 경로가 어떤 답변을 조립하는지 먼저 확인합니다.</p>
 
-      <p>인증 헤더를 넣어 정상 질문을 보내고 배너 함수의 반환값을 봅니다.</p>
+      <p>먼저 정상 헤더와 질문을 보냈을 때 토큰 조각들이 한 문장으로 잘 합쳐지는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 정상 질문의 답변 표시 (셀 11)</span></div>
 <pre><code>alice = {"X-User-Id": "user_alice"}
 cases = [
@@ -447,9 +445,9 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_u
 <pre class="nb-output-pre"><code>정상 질문    → ✅ 정상: 환불 규정을 확인했습니다.
 </code></pre>
       </div>
-      <div class="output-note">두 토큰이 한 문장으로 이어지고 정상 표시가 붙습니다.</div>
+      <div class="output-note">오류 없이 두 토큰이 이어 붙어 완성된 한 문장이 출력됩니다.</div>
 
-      <p>헤더 누락, 프록시 장애, 생성 중 타임아웃을 같은 함수로 실행합니다.</p>
+      <p>이제 인증 헤더 누락(<code>401</code>), 프록시 장애(<code>502</code>), 답변 생성 중 타임아웃(<code>"boom"</code>) 세 가지 오류 상황을 같은 함수에 통과시켜 어느 방어층이 배너를 띄우는지 비교합니다.</p>
       <div class="code-block-header"><span>Python · 오류 위치별 배너 비교 (셀 12)</span></div>
 <pre><code>cases = [
     ("헤더 없음", "/chat/stream", {}, {"message": "환불 되나요?"}),
@@ -468,12 +466,12 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_u
       </div>
 
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>401</code>과 <code>502</code>는 1층(<code>status_code &gt;= 400</code>)에서, 타임아웃은 이미 <code>200</code>으로 시작된 뒤라 2층(<code>error</code> 프레임)에서 잡혔습니다. 실무 <code>static/index.html</code>은 여기에 더해 <code>catch</code>에서 네트워크 끊김을, <code>finally</code>에서 버튼 잠금 해제를 처리합니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>401</code>과 <code>502</code>는 스트림이 열리기 전인 1층(<code>status_code &gt;= 400</code>)에서 잡혔고, 답변 생성 타임아웃은 이미 <code>200</code>으로 출발한 뒤라 2층(<code>error</code> 프레임)에서 잡혔습니다. 실전 <code>static/index.html</code>은 여기에 더해 <code>catch</code> 블록에서 인터넷 연결 끊김을 잡고, <code>finally</code> 블록에서 잠가 두었던 [전송] 버튼을 다시 풀어 줍니다.
       </div>
 
       <h2>6. 같은 흐름, 두 가지 클라이언트 — Streamlit(파이썬) ↔ 브라우저(JS)</h2>
       <p>
-        <code>apps/unit-09/01_streamlit_sse_care_client.py</code>는 오늘 배운 흐름을 파이썬으로 그대로 옮긴 105줄짜리 앱입니다. 아래 표로 한 줄씩 짝지어 보면 JS 코드가 훨씬 쉽게 읽힙니다.
+        <code>apps/unit-09/01_streamlit_sse_care_client.py</code>는 오늘 배운 스트리밍과 오류 처리 흐름을 파이썬으로 그대로 옮긴 105줄짜리 앱입니다. 아래 표로 한 줄씩 짝지어 보면 브라우저 JS 코드가 한결 친숙하게 읽힙니다.
       </p>
       <div class="table-wrap">
         <table>
@@ -497,28 +495,28 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_u
       <div class="callout callout-lab">
         <div class="callout-title">🖥️ 실제 서버로 두 클라이언트 모두 실행하기 (터미널 2개)</div>
         <ol>
-          <li><strong>터미널 1 (서버)</strong>: <code>uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --port 8000</code> (DB 없이 같은 API 계약을 따르는 약 110줄 축소판)</li>
-          <li><strong>터미널 2 (파이썬 화면)</strong>: <code>uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py</code> → <code>ORD-2026-1001 미개봉 선물세트 환불해 주세요</code> 입력 → 말풍선 스트리밍 → <strong>[✅ 환불 승인]</strong> 클릭</li>
-          <li><strong>브라우저 화면</strong>: <code>http://127.0.0.1:8000/</code>를 열고 같은 질문 전송 → <kbd>F12</kbd> → Network 탭에서 <code>stream</code> 요청의 응답이 조금씩 늘어나는 모습 확인 (thread_id는 Streamlit과 다르게!)</li>
+          <li><strong>터미널 1 (서버)</strong>: <code>uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --port 8000</code> (DB 없이도 똑같은 API 규약으로 동작하는 약 110줄 경량 서버)</li>
+          <li><strong>터미널 2 (파이썬 화면)</strong>: <code>uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py</code> → <code>ORD-2026-1001 미개봉 선물세트 환불해 주세요</code> 입력 → 말풍선 스트리밍 확인 → <strong>[✅ 환불 승인]</strong> 클릭</li>
+          <li><strong>브라우저 화면</strong>: <code>http://127.0.0.1:8000/</code>를 열고 같은 질문 전송 → <kbd>F12</kbd> → Network 탭에서 <code>stream</code> 요청의 응답이 실시간으로 늘어나는 모습 확인 (충돌이 나지 않도록 <code>thread_id</code>는 Streamlit과 다른 값으로 적어 주세요!)</li>
         </ol>
-        <p>서버를 아직 못 켰다면 Streamlit 사이드바의 <strong>[🧪 데모 모드]</strong>로 화면 흐름만 먼저 볼 수 있습니다.</p>
+        <p>아직 서버를 켜지 않았다면 Streamlit 사이드바의 <strong>[🧪 데모 모드]</strong>를 켜서 화면 동작 흐름만 먼저 체험해 볼 수도 있습니다.</p>
       </div>
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수</div>
         <ul>
-          <li><strong>받은 조각을 바로 <code>JSON.parse</code>하기</strong>: 조각은 프레임 경계와 무관하게 잘립니다. 반드시 <code>split("\n\n")</code> 후 <code>parts.pop()</code>으로 마지막 조각을 보관하세요.</li>
-          <li><strong><code>try / catch / finally</code>를 빼먹기</strong>: <span class="hl-red">네트워크가 끊기면 <code>finally</code>가 없어서 [전송] 버튼이 영원히 잠긴 채로 남습니다.</span></li>
-          <li><strong><code>!resp.ok</code>일 때 무조건 <code>resp.json()</code>하기</strong>: 프록시의 <code>502</code>는 JSON이 아닌 평문일 수 있어 <code>.catch(() =&gt; ({ detail: resp.statusText }))</code> 같은 대비책이 필요합니다.</li>
+          <li><strong>방금 받은 조각을 곧바로 <code>JSON.parse</code>에 넣기</strong>: 네트워크 조각은 JSON 중간에서 언제든 끊길 수 있습니다. 반드시 버퍼에 이어 붙인 뒤 <code>split("\n\n")</code>과 <code>parts.pop()</code>으로 미완성 꼬리를 남겨 두세요.</li>
+          <li><strong><code>try / catch / finally</code>를 빼먹기</strong>: <span class="hl-red">중복 클릭을 막으려고 잠가 둔 [전송] 버튼을 <code>finally</code>에서 풀어 주지 않으면, 네트워크가 끊겼을 때 버튼이 영원히 잠긴 채로 남습니다.</span></li>
+          <li><strong><code>!resp.ok</code>일 때 무조건 <code>await resp.json()</code>만 호출하기</strong>: 앞단 웹 서버나 프록시가 돌려주는 <code>502 Bad Gateway</code>는 JSON이 아니라 일반 HTML/평문일 때가 많으므로 <code>.catch(() =&gt; ({ detail: resp.statusText }))</code> 같은 안전장치를 꼭 붙여 주세요.</li>
         </ul>
       </div>
 
       <h2>🧪 직접 값을 바꿔 실험해 보기</h2>
       <p>
-        <code>CHUNK_SIZE</code>를 <code>1</code>, <code>5</code>, <code>17</code>, <code>200</code>으로 바꿔 보세요. 조각을 아무리 잘게(1글자씩) 잘라도 <code>split</code> + <code>pop</code> 덕분에 결과는 항상 같습니다.
+        아래 셀에서 <code>CHUNK_SIZE</code>를 <code>1</code>, <code>5</code>, <code>17</code>, <code>200</code> 등으로 자유롭게 바꿔 보세요. 전체 스트림을 아무리 잘게(심지어 1글자씩) 쪼개더라도 <code>split("\n\n")</code> + <code>pop()</code> 버퍼 덕분에 복원된 최종 문장은 한 글자도 틀리지 않고 똑같습니다.
       </p>
 
-      <p>전체 스트림을 설정한 글자 수로 잘라 프레임을 다시 조립합니다.</p>
+      <p>전체 SSE 응답 문자열을 지정한 글자 수(<code>CHUNK_SIZE</code>) 단위로 잘라 넣으며 프레임을 다시 조립합니다.</p>
       <div class="code-block-header"><span>Python · 다른 크기의 조각 재조립 (셀 13)</span></div>
 <pre><code># === 학생 실험 파라미터 ===
 CHUNK_SIZE = 7  # 1, 5, 17, 200 등으로 바꿔 보세요!
@@ -537,7 +535,7 @@ print(f"{CHUNK_SIZE}글자씩 {len(range(0, len(full_stream), CHUNK_SIZE))}조�
 <pre class="nb-output-pre"><code>7글자씩 16조각 → 복원된 답변: '안녕하세요. 환불을 도와드릴게요.'
 </code></pre>
       </div>
-      <div class="output-note">예시는 7글자씩 16조각입니다. 크기를 바꾸어도 복원된 한국어 문장은 같아야 합니다.</div>
+      <div class="output-note">기본값인 7글자씩 16조각으로 잘라도 원래 한국어 답변이 온전히 복원됩니다. 조각 크기를 <code>1</code>로 줄여도 똑같은 문장이 나오는지 직접 확인해 보세요.</div>
 
       <div class="callout callout-primer">
         <div class="callout-title">📚 선택 심화 — 바이트 단위로 직접 디코딩해 보고 싶다면</div>
@@ -551,6 +549,6 @@ print(f"{CHUNK_SIZE}글자씩 {len(range(0, len(full_stream), CHUNK_SIZE))}조�
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v18"></script>
+  <script src="../../assets/js/app.js?v=v19"></script>
 </body>
 </html>

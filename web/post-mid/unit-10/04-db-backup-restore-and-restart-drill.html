@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>04. 컨테이너 재시작·장애 대비 훈련: PostgreSQL 스냅샷 백업과 무결성 복원 — 한경 × 토스뱅크 LLM 과정</title>
-  <link rel="stylesheet" href="../../assets/css/style.css?v=v18" />
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v19" />
 </head>
 <body data-page="/post-mid/unit-10/04-db-backup-restore-and-restart-drill.html">
   <div class="reading-progress" id="reading-progress"></div>
@@ -22,26 +22,26 @@
 
       <h1>04. 컨테이너 재시작·장애 대비 훈련: PostgreSQL 4대 원장 + <code>PostgresSaver</code> HITL 스냅샷 백업·복원</h1>
       <p class="lesson-lead">
-        03강에서 연결한 영속 볼륨(<code>pgdata</code>)은 컨테이너가 재시작될 때 디스크 파일을 지켜 주지만, <strong>사람이나 버그가 저지른 <code>DELETE</code> · <code>TRUNCATE</code> 실수까지 그대로 디스크에 영속화</strong>해 버립니다.
-        이번 강의에서는 실제 PostgreSQL 16의 <code>care_u10_backup</code> 스키마에서 <strong>4대 비즈니스 원장 테이블(<code>customers</code>, <code>orders</code>, <code>thread_sessions</code>, <code>service_tickets</code>)과 <code>PostgresSaver</code> 4대 체크포인트 테이블</strong>을 묶어 <mark class="hl-yellow"><code>HumanInTheLoopMiddleware</code> 미결재 <code>HITLRequest</code> 체크포인트 영속화 → 단일 시점 스냅샷 백업 → 원장·체크포인트 삭제 장애 재현 → 클린 복구 스키마(<code>care_u10_recovery</code>) 복원 후 <code>Command(resume=approve)</code> 완주</mark> 훈련을 진행합니다.
+        03강에서 연결한 데이터 보존 볼륨(<code>pgdata</code>)은 컨테이너를 껐다 켜도 디스크 파일을 지켜 주지만, <strong>사람이나 버그가 잘못 실행한 <code>DELETE</code> · <code>TRUNCATE</code> 삭제 실수까지 그대로 디스크에 반영</strong>해 버립니다.
+        이번 강의에서는 실제 PostgreSQL 16의 <code>care_u10_backup</code> 스키마에서 <strong>4개 핵심 업무 테이블(<code>customers</code>, <code>orders</code>, <code>thread_sessions</code>, <code>service_tickets</code>)과 <code>PostgresSaver</code> 체크포인트 4개 테이블</strong>을 한 묶음으로 관리해 봅니다. <mark class="hl-yellow">담당자 승인을 기다리는 멈춘 상태(<code>HITLRequest</code>)를 DB에 저장한 뒤 → 한 시점 통째 백업 → 데이터·체크포인트 삭제 사고 재현 → 별도 복구 스키마(<code>care_u10_recovery</code>)에 먼저 되살리고 <code>Command(resume=approve)</code>로 승인 끝까지 이어 가기</mark>까지 실전 복구 리허설을 완주합니다.
       </p>
 
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 왜 비즈니스 4대 테이블과 <code>PostgresSaver</code> 체크포인트 테이블을 반드시 한 세트로 백업해야 할까요?</div>
         <p>
           문서 작업 중 ‘자동 저장’ 기능이 켜져 있으면 전원이 꺼져도 파일은 남지만, 실수로 문단 전체를 지우고 저장하면 지워진 상태가 최신본이 되어 버리죠?
-          Docker의 <code>pgdata</code> 볼륨이 바로 이 <strong>자동 저장 디스크</strong>이고, 배포 직전 시점의 데이터를 외부 파일로 따로 떠 두는 것이 <mark class="hl-yellow">스냅샷 백업(Snapshot Backup)</mark>입니다.
+          Docker의 <code>pgdata</code> 볼륨이 바로 이 <strong>자동 저장 디스크</strong>이고, 배포 직전 시점의 데이터를 바깥 파일로 따로 떠 두는 것이 <mark class="hl-yellow">스냅샷 백업(Snapshot Backup)</mark>입니다.
         </p>
         <p>
-          특히 표준 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 아키텍처에서는 담당자 승인을 기다리는 미결재 요청(<code>HITLRequest</code>)이 별도 보조 테이블이 아닌 <strong><code>PostgresSaver</code>의 체크포인트 테이블(<code>checkpoints</code>, <code>checkpoint_blobs</code>, <code>checkpoint_writes</code>)</strong> 안에 직렬화되어 있습니다.
-          따라서 <span class="hl-red">비즈니스 원장만 백업하고 체크포인트 테이블을 빼먹으면 복원 직후 고객이 기다리던 환불 승인 카드가 증발</span>해 버립니다! 평소 클린 복구 스키마에서 <span class="hl-green">업무 원장 선택 열의 지문과 체크포인트 테이블별 행 수 일치 + 같은 <code>interrupt_id</code>의 승인 대기 복원 + <code>Command(resume)</code> 재개 완주</span>까지 검증하는 복구 리허설(Restore Drill)이 필수입니다.
+          특히 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 구조에서는 담당자 승인을 기다리는 요청(<code>HITLRequest</code>)이 별도 보조 테이블이 아니라 <strong><code>PostgresSaver</code>의 체크포인트 테이블(<code>checkpoints</code>, <code>checkpoint_blobs</code>, <code>checkpoint_writes</code>)</strong> 안에 이진 데이터로 저장되어 있습니다.
+          그래서 <span class="hl-red">주문·티켓 테이블만 백업하고 체크포인트 테이블을 빼먹으면 복원 직후 고객이 기다리던 환불 승인 카드가 흔적도 없이 사라져 버립니다!</span> 평소에 깨끗한 복구용 스키마를 따로 만들어 <span class="hl-green">업무 테이블 체크섬(데이터 요약 지문)과 체크포인트 행 수 대조 → 똑같은 <code>interrupt_id</code>의 승인 대기 복원 확인 → <code>Command(resume)</code>으로 남은 처리 완주</span>까지 확인하는 복구 훈련(Restore Drill)이 꼭 필요합니다.
         </p>
       </div>
 
       <!-- u10-visual-figure -->
       <figure class="diagram-card">
-        <img src="../../assets/images/anim-u10-db-backup-restore-drill.svg" alt="업무 원장 4개와 체크포인트 4개를 스냅샷 백업한 뒤 삭제 장애가 나면 격리 스키마 care_u10_recovery에 복원하고 지문·행 수·interrupt_id를 대조한 다음 Command(resume)로 재개하는 리허설 타임라인 애니메이션" loading="lazy" />
-        <figcaption class="diagram-caption">그림 1 — T0 정상 운영 → T1 8개 테이블 스냅샷 → T2 삭제 장애(승인 카드 증발) → T3 클린 스키마 <code>care_u10_recovery</code> 복원 → T4 지문·행 수 대조 후 <code>Command(resume)</code> 완주까지가 한 번의 복구 리허설입니다.</figcaption>
+        <img src="../../assets/images/anim-u10-db-backup-restore-drill.svg" alt="업무 테이블 4개와 체크포인트 4개를 스냅샷 백업한 뒤 삭제 장애가 나면 별도 복구 스키마 care_u10_recovery에 먼저 복원하고 체크섬·행 수·interrupt_id를 대조한 다음 Command(resume)로 이어서 완료하는 리허설 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 1 — T0 정상 운영 → T1 8개 테이블 동시 백업 → T2 삭제 사고 발생(승인 대기 카드 소실) → T3 별도 복구 스키마(<code>care_u10_recovery</code>)에 먼저 복원 → T4 데이터 체크섬·행 수 대조 후 <code>Command(resume)</code>으로 멈췄던 환불 승인 완주까지 이어지는 전체 복구 리허설 흐름입니다.</figcaption>
       </figure>
 
       <h2>0. 워밍업 — 가짜 채팅 모델 6줄: 대본대로만 답하는 '배우'</h2>
@@ -72,16 +72,17 @@ print(actor.invoke("아무 질문").content, "→", actor.invoke("또 질문").c
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 호출할 때마다 대본의 다음 줄이 나옵니다. 아래부터는 같은 원리를 공용 모듈로 옮긴 <code>from langchain_lecture.fakes import ScriptedChatModel</code>을 쓰므로, 이전 판의 <code>BaseChatModel</code> 상속 40줄(<code>_generate</code>, <code>ChatResult</code> …)은 더 이상 필요 없습니다. 10B-03 · 11-04도 같은 배우를 씁니다.
+        <strong>🔍 출력 결과 읽기:</strong> 호출할 때마다 대본에 적어 둔 다음 대사가 순서대로 나옵니다. 아래 본 실습부터는 이 원리를 그대로 공용 모듈로 묶어 둔 <code>from langchain_lecture.fakes import ScriptedChatModel</code>을 가져다 쓰므로 복잡한 모델 클래스를 길게 작성할 필요가 없으며, 이어지는 Unit 10B-03과 Unit 11-04에서도 똑같은 대본 모델을 활용합니다.
       </div>
 
-      <h2>1. 4대 비즈니스 원장 초기화 및 <code>HumanInTheLoopMiddleware</code> 대기 체크포인트 영속화</h2>
+      <h2>1. 4대 업무 테이블 초기화 및 <code>HumanInTheLoopMiddleware</code> 승인 대기 체크포인트 저장</h2>
       <p>
-        먼저 프레시마켓(FreshMarket) 백업 원본 스키마(<code>care_u10_backup</code>)에 4대 비즈니스 테이블을 생성하고 기처리 환불 티켓 1건(<code>ORD-2026-1004</code> 프리미엄 올리브오일 선물세트, <code>54,000원</code>, <code>ticket_id=3</code>)을 적재한 뒤, <code>PostgresSaver</code>가 연결된 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code>에서 <code>user_alice</code>의 <code>ORD-2026-1001</code>(유기농 드립커피 선물세트, <code>68,000원</code>) 환불 요청을 실행해 미결재 <code>HITLRequest</code> 체크포인트를 PostgreSQL에 영속화합니다.
+        먼저 프레시마켓(FreshMarket) 백업 원본 스키마(<code>care_u10_backup</code>)에 4개 핵심 업무 테이블을 만들고, 이미 처리된 환불 티켓 1건(<code>ORD-2026-1004</code> 프리미엄 올리브오일 선물세트, <code>54,000원</code>, <code>ticket_id=3</code>)을 미리 넣어 둡니다.
+        그다음 <code>PostgresSaver</code>가 연결된 에이전트에서 <code>user_alice</code>의 새 환불 요청(<code>ORD-2026-1001</code> 유기농 드립커피 선물세트, <code>68,000원</code>)을 실행해, 담당자 승인을 기다리며 멈춘 상태(<code>HITLRequest</code>)를 PostgreSQL 체크포인트 테이블에 저장합니다.
       </p>
 
       <p>
-        이번 셀에서는 이 강의에서 쓸 모듈을 한꺼번에 불러옵니다. 표준 라이브러리, PostgreSQL 드라이버 <code>psycopg</code>, 에이전트와 HITL 미들웨어, 체크포인터 <code>PostgresSaver</code>, 그리고 위 워밍업 모델의 공용판인 <code>ScriptedChatModel</code>입니다.
+        실습에 필요한 표준 모듈, PostgreSQL 드라이버(<code>psycopg</code>), 에이전트와 HITL 미들웨어, <code>PostgresSaver</code>, 그리고 위 워밍업에서 살펴본 공용 대본 모델(<code>ScriptedChatModel</code>)을 먼저 불러옵니다.
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ①-a 모듈 import: 표준 라이브러리 · psycopg · 에이전트 · 대본 모델(ScriptedChatModel) (셀 2)</span></div>
@@ -110,11 +111,7 @@ from langgraph.types import Command
 from langchain_lecture.fakes import ScriptedChatModel, make_tool_call_msg  # 위 6줄 배우 모델의 공용판
 from langchain_lecture.post_mid_db import get_postgres_uri, get_schema_conn, init_care_desk_schema</code></pre>
       <p>
-        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. import가 오류 없이 끝났다면(조용히 끝나면 성공입니다), 다음 셀에서 스키마 이름과 백업 폴더를 정합니다.
-      </p>
-
-      <p>
-        이번 셀에서는 이 강의 전체에서 쓸 이름 세 가지를 정합니다. 사고가 날 원본 스키마(<code>care_u10_backup</code>), 백업을 먼저 풀어 볼 깨끗한 복구 스키마(<code>care_u10_recovery</code>), 그리고 스냅샷 파일을 둘 임시 폴더입니다. 함께 정의하는 <code>get_scoped_pg_uri()</code>는 접속 URI 뒤에 <code>search_path</code>를 붙여 <code>PostgresSaver</code>가 지정한 스키마 안에만 체크포인트 테이블을 만들게 하는 도우미입니다.
+        모듈을 모두 불러왔다면, 이어서 사고를 재현할 원본 스키마(<code>care_u10_backup</code>), 백업 파일을 먼저 안전하게 풀어 볼 별도 복구 스키마(<code>care_u10_recovery</code>), 그리고 백업 파일을 담아 둘 임시 폴더를 준비합니다. 함께 작성하는 <code>get_scoped_pg_uri()</code>는 접속 주소 뒤에 <code>search_path</code> 옵션을 붙여 <code>PostgresSaver</code>가 지정한 스키마 안에만 테이블을 만들도록 격리해 주는 도우미 함수입니다.
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ①-b 원본·복구 스키마 이름 · 임시 백업 폴더 · search_path URI 도우미 (셀 3)</span></div>
@@ -167,7 +164,7 @@ print(f"초기 4대 비즈니스 시드 행 수: {seed_counts} + 기처리 환�
       </div>
 
       <p>
-        이번 셀에서는 에이전트를 조립하는 팩토리 함수 <code>build_drill_agent()</code>를 정의합니다. 안에 든 것은 세 가지입니다. ① 주문을 조회하는 도구 <code>get_order_detail</code>, ② 환불 티켓을 발행하는 도구 <code>execute_refund_ticket</code>, ③ 환불 도구가 실행되기 직전에 멈춰 사람 승인을 기다리게 하는 <code>HumanInTheLoopMiddleware</code>입니다. 스키마 이름·체크포인터·대본을 인자로 받으므로, 같은 함수로 원본 스키마용과 복구 스키마용 에이전트를 각각 만들 수 있습니다.
+        이제 에이전트 조립 함수 <code>build_drill_agent()</code>를 정의합니다. 주문 조회 도구(<code>get_order_detail</code>), 환불 처리 도구(<code>execute_refund_ticket</code>), 그리고 환불 실행 직전에 멈춰 사람 승인을 기다리는 <code>HumanInTheLoopMiddleware</code> 세 가지를 묶어 주며, 스키마 이름만 바꿔 원본용과 복구용 에이전트를 똑같은 구조로 만들 수 있습니다.
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ③-a 에이전트 팩토리: 원장 연결 도구 2개 + HITL 정책 + 대본 모델 (셀 5)</span></div>
@@ -200,11 +197,7 @@ print(f"초기 4대 비즈니스 시드 행 수: {seed_counts} + 기처리 환�
     return create_agent(model=ScriptedChatModel(messages=script), tools=[get_order_detail, execute_refund_ticket],
                         middleware=[hitl], checkpointer=checkpointer)</code></pre>
       <p>
-        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 팩토리 함수를 메모리에 등록했다면, 다음 셀에서 대본 1막을 실행해 '환불 직전 승인 대기' 상태를 실제로 만들어 DB에 저장합니다.
-      </p>
-
-      <p>
-        이번 셀에서는 방금 만든 팩토리로 에이전트를 조립해 대본 1막(<code>ACT1</code>: 주문 조회 → 환불 도구 호출)을 실행합니다. 환불 도구는 HITL 정책에 걸려 실행 직전에 멈추고, 그 '멈춘 상태'가 <code>PostgresSaver</code>를 통해 원본 스키마의 체크포인트 테이블에 저장됩니다. 멈춘 지점의 식별자(<code>interrupt_id</code>)와 승인 요청 내용은 나중에 복원 결과와 비교하기 위해 변수에 보관합니다.
+        팩토리 함수를 등록했으니, 바로 아래 셀에서 대본 1막(<code>ACT1</code>: 주문 조회 → 환불 도구 호출)을 실행해 봅니다. 환불 도구가 실행되기 직전에 미들웨어가 멈춰 세우고, 그 대기 상태가 <code>PostgresSaver</code>를 통해 DB에 기록됩니다(멈춘 지점의 <code>interrupt_id</code>와 승인 요청 내용은 나중에 복원 결과와 대조하기 위해 변수에 따로 담아 둡니다).
       </p>
 
       <div class="code-block-header"><span>Python · 준비 ③-b 대본 1막 실행 → 환불 직전 HITL 대기 체크포인트 영속화 (셀 6)</span></div>
@@ -215,7 +208,7 @@ ACT1 = [
                                                  "reason": "P100 v2.0 미개봉 반품 규정 충족"}, call_id="call_u10_refund"),
 ]
 THREAD_CONFIG = {"configurable": {"thread_id": "th_alice_001"}}
-<span class="code-hl" data-tip="`search_path`가 격리 스키마(`care_u10_backup`)로 고정된 `PostgresSaver`를 열어 체크포인트 4개 테이블을 생성합니다. 컨테이너가 재시작되거나 장애 복구가 일어나도 **미결재 중단 지점(`interrupt_id`)을 그대로 되살리는 핵심 영속 계층**입니다.">with PostgresSaver.from_conn_string(get_scoped_pg_uri(SOURCE_SCHEMA)) as saver:</span>
+<span class="code-hl" data-tip="`search_path`가 격리 스키마(`care_u10_backup`)로 맞춰진 `PostgresSaver`를 열어 체크포인트 테이블 4개를 준비합니다. 컨테이너가 다시 켜지거나 장애 복구가 일어나도 **승인을 기다리며 멈춰 있던 지점(`interrupt_id`)을 그대로 되살려 주는 핵심 저장 장치**입니다.">with PostgresSaver.from_conn_string(get_scoped_pg_uri(SOURCE_SCHEMA)) as saver:</span>
     saver.setup()
     paused = build_drill_agent(SOURCE_SCHEMA, saver, ACT1).invoke(
         {"messages": [HumanMessage("ORD-2026-1001 유기농 드립커피 선물세트 미개봉 반품 환불 진행해 주세요.")]},
@@ -266,17 +259,18 @@ checkpoint_writes 채널별 행 수: {'branch:to:HumanInTheLoopMiddleware.after_
         <strong>🔍 출력 결과 읽기:</strong> 대화가 한 단계(step) 진행될 때마다 <code>checkpoints</code>에 저장 지점이 1행씩 쌓였고, 마지막 저장 지점에 매달린 <code>checkpoint_writes</code>의 <code>__interrupt__</code> 채널이 바로 "승인 대기 중"이라는 기록입니다. 이 행들이 사라지면 승인 카드도 사라집니다. <strong>👀 중점 확인:</strong> <code>step</code> 열이 <code>-1</code>부터 <code>4</code>까지 한 칸씩 올라가는 6행인지, 마지막 줄 사전에 <strong><code>'__interrupt__': 1</code></strong>이 있는지 보세요. <code>checkpoint_id</code>는 실행 시각으로 만들어지는 값이라 여러분 화면에서는 다른 글자가 나오는 것이 정상입니다. 비교할 것은 ID 글자가 아니라 행 수 6과 <code>__interrupt__</code> 채널의 존재입니다.
       </div>
 
-      <h2>2. 업무 원장 선택 열의 지문과 체크포인트 행 수 측정 및 8개 테이블 스냅샷 백업</h2>
+      <h2>2. 업무 테이블 데이터 지문(체크섬) · 체크포인트 행 수 측정 및 8개 테이블 동시 백업</h2>
 <!-- spotlight-round2:focus-u10-04-consistent-backup-restore.svg -->
 <div class="focus-map">
 <div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">8개 테이블의 일관된 스냅샷</strong></div>
 <div class="focus-map-pipeline"><div class="focus-stage is-done"><span class="focus-stage-tag">이전 단계</span>Compose·pgdata</div><span class="focus-arrow is-active">→</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>8개 테이블의 일관된 스냅샷</div><span class="focus-arrow is-active">→</span><div class="focus-stage is-next"><span class="focus-stage-tag">다음 연결</span>AWS 가드레일</div></div>
-<div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 받는 입력 / 전제</span><p>4대 업무 원장과 PostgresSaver 4개 테이블을 같은 복구 단위로 묶습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 지금 구현할 핵심</span><p>REPEATABLE READ에서 COPY 백업을 만들고, FK 순서로 격리 스키마에 복원한 뒤 기준선과 대조합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 막아내는 사고</span><p>원장 선택 열 지문·행 수와 체크포인트 생존을 확인하고 승인 대기 상태를 재개합니다.</p></div></div></div>
-<figure class="diagram-card"><img src="../../assets/images/focus-u10-04-consistent-backup-restore.svg" alt="8개 테이블의 일관된 스냅샷。선택 열 체크섬과 체크포인트 행 수 검증입니다. 전체 DB 내용의 완전 동등성 증명은 아닙니다." loading="lazy"/><figcaption class="diagram-caption">선택 열 체크섬과 체크포인트 행 수 검증입니다. 전체 DB 내용의 완전 동등성 증명은 아닙니다.</figcaption></figure>
-<div class="callout callout-key"><div class="callout-title">코딩 전 확인</div><p>REPEATABLE READ에서 COPY 백업을 만들고, FK 순서로 격리 스키마에 복원한 뒤 기준선과 대조합니다.</p></div>
+<div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 받는 입력 / 전제</span><p>4개 핵심 업무 테이블과 <code>PostgresSaver</code> 체크포인트 4개 테이블을 하나의 백업·복구 세트로 묶습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 지금 구현할 핵심</span><p>같은 시점(<code>REPEATABLE READ</code>)을 고정해 <code>COPY</code> 이진 백업을 뜨고, 외래키 순서에 맞춰 별도 스키마에 복원한 뒤 기준선과 대조합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 막아내는 사고</span><p>데이터 체크섬·행 수와 승인 대기 체크포인트가 온전히 살아났는지 확인하고 멈췄던 환불 승인을 끝까지 이어 갑니다.</p></div></div></div>
+<figure class="diagram-card"><img src="../../assets/images/focus-u10-04-consistent-backup-restore.svg" alt="업무 테이블 4개와 체크포인트 테이블 4개를 동일 시점 트랜잭션으로 백업하고, 격리된 복구 스키마에서 체크섬·행 수 대조와 승인 재개까지 확인하는 구조도" loading="lazy"/><figcaption class="diagram-caption">이번 실습에서는 핵심 업무 테이블의 주요 열 체크섬과 체크포인트 테이블 행 수를 대조하고, 복원된 승인 대기 요청을 실제로 이어서 실행해 보며 복구 무결성을 확인합니다(DB 내부의 모든 메타데이터 바이트를 일일이 비교하는 것보다 빠르고 실용적인 운영 검증 방식입니다).</figcaption></figure>
+<div class="callout callout-key"><div class="callout-title">코딩 전 확인</div><p>백업 도중 다른 쿼리가 끼어들어 주문 테이블과 체크포인트 테이블의 시각이 어긋나지 않도록 <code>REPEATABLE READ</code>로 한 시점을 고정하고, 복원할 때는 외래키 충돌이 나지 않게 부모 테이블부터 순서대로 채우는 것이 핵심입니다.</p></div>
 
       <p>
-        복원된 원장 값과 체크포인트 행 수를 백업 전 상태와 대조하기 위해 <strong>① 4대 비즈니스 테이블 행 수와 주문·티켓 금액 합계(<code>285,000원</code> · <code>60,000원</code>)</strong>, <strong>② 4대 업무 원장에서 선택한 열의 정규화 <code>SHA-256</code> 체크섬</strong>, <strong>③ <code>PostgresSaver</code> 4대 테이블 행 수</strong>를 기준선으로 기록한 뒤, 단일 읽기 일관성 트랜잭션(<code>REPEATABLE READ</code>)에서 <code>COPY ... TO STDOUT (FORMAT BINARY)</code>로 8개 테이블 전체를 백업합니다.
+        나중에 복원한 데이터가 백업 직전과 정말 똑같은지 대조하려면 먼저 '정답지(기준선)'를 남겨 두어야 합니다.
+        여기서는 <strong>① 4개 업무 테이블 행 수와 주문·티켓 금액 합계(<code>285,000원</code> · <code>60,000원</code>)</strong>, <strong>② 주요 열 값을 정렬해 뽑은 <code>SHA-256</code> 데이터 지문(체크섬)</strong>, <strong>③ <code>PostgresSaver</code> 4개 테이블의 행 수</strong>를 기준선으로 기록합니다. 그 직후 백업 도중 다른 쓰기 작업이 끼어들어도 처음과 똑같은 시점만 읽는 트랜잭션 모드(<code>REPEATABLE READ</code>)를 걸어 <code>COPY ... TO STDOUT (FORMAT BINARY)</code>로 8개 테이블 전체를 한꺼번에 저장합니다.
       </p>
 
       <p>
@@ -360,11 +354,11 @@ assert baseline_fp["checkpoint_counts"]["checkpoints"] &gt;= 1 and baseline_fp["
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>rows_by_table</code>에는 4대 업무 원장에서 선택한 열만 담습니다. 출력의 16자리는 그 값을 정규화한 SHA-256의 앞부분입니다. 체크포인트는 테이블별 <code>COUNT(*)</code>로 행 수를 따로 비교합니다. 5절에서는 같은 <code>interrupt_id</code>와 대기 중인 HITL 요청 내용을 다시 읽고 승인을 재개해 복원된 상태가 실제로 작동하는지 확인합니다. <strong>👀 중점 확인:</strong> 네 줄의 숫자를 메모해 두세요. 행 수 <code>3 / 5 / 2 / 3</code>, 주문 합계 <strong><code>285,000원</code></strong>, 티켓 합계 <code>60,000원</code>, 그리고 16자리 체크섬입니다. 3절에서 사고를 낸 뒤 이 숫자들이 어떻게 무너지는지, 4절에서 복원한 뒤 한 글자도 다르지 않게 돌아오는지를 이 출력과 대조합니다.
+        <strong>🔍 출력 결과 읽기:</strong> 4개 핵심 업무 테이블의 주요 열 값을 일정한 순서로 모아 계산한 SHA-256 체크섬(앞 16자리)과 체크포인트 테이블별 행 수(<code>COUNT(*)</code>)가 기준선으로 기록되었습니다(복원된 체크포인트가 실제로 잘 작동하는지는 뒤에서 같은 <code>interrupt_id</code>를 읽어 승인을 이어 가는 단계에서 한 번 더 검증합니다). <strong>👀 중점 확인:</strong> 네 줄의 숫자를 기억해 두세요. 행 수 <code>3 / 5 / 2 / 3</code>, 주문 합계 <strong><code>285,000원</code></strong>, 티켓 합계 <code>60,000원</code>, 그리고 16자리 체크섬입니다. 곧이어 삭제 사고를 냈을 때 이 숫자들이 어떻게 깨지고, 복원 후 한 글자도 틀리지 않고 돌아오는지 비교하게 됩니다.
       </div>
 
       <p>
-        이번 셀에서는 백업 함수 <code>export_full_schema_snapshot()</code>을 정의합니다. 트랜잭션을 <code>REPEATABLE READ READ ONLY</code>로 열어 '한 시점'을 고정한 뒤, 그 안에서 지문을 측정하고 8개 테이블을 차례로 <code>COPY ... TO STDOUT (FORMAT BINARY)</code>로 내려받아 <code>테이블명.pgcopy</code> 파일로 저장합니다. 마지막으로 테이블 순서·파일 크기·지문·대기 중인 <code>interrupt_id</code>를 적은 매니페스트 JSON을 함께 남깁니다.
+        이어서 실제 백업을 수행하는 <code>export_full_schema_snapshot()</code> 함수를 정의합니다. <code>REPEATABLE READ READ ONLY</code>로 한 시점을 고정한 채 8개 테이블을 <code>COPY ... TO STDOUT (FORMAT BINARY)</code>로 내려받아 <code>테이블명.pgcopy</code> 파일로 저장하고, 테이블 순서·크기·기준선 지문·대기 중인 <code>interrupt_id</code>를 요약한 안내표(<code>snapshot_manifest.json</code>)도 함께 남깁니다.
       </p>
 
       <div class="code-block-header"><span>Python · Step 1 · REPEATABLE READ 단일 시점 8개 테이블 COPY 이진 스냅샷 백업 함수 정의 (셀 11)</span></div>
@@ -372,12 +366,12 @@ assert baseline_fp["checkpoint_counts"]["checkpoints"] &gt;= 1 and baseline_fp["
     """한 시점(REPEATABLE READ)에서 8개 테이블을 COPY 이진 스냅샷 + 매니페스트로 백업합니다."""
     with get_schema_conn(schema_name) as conn:
         # 백업 도중 다른 트랜잭션이 끼어들어도 시점이 흔들리지 않도록 REPEATABLE READ 로 읽습니다.
-        <span class="code-hl" data-tip="백업 도중 다른 세션의 쓰기가 끼어들어 원장과 체크포인트 시점이 어긋나지 않도록 `REPEATABLE READ READ ONLY` 트랜잭션 스냅샷을 고정합니다. `pg_dump`가 내부적으로 보장하는 **시점 일관성(Point-in-Time Consistency)** 원리와 동일합니다.">conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;")</span>
+        <span class="code-hl" data-tip="백업 도중 다른 세션의 수정 쿼리가 끼어들어 주문 테이블과 체크포인트 테이블의 시점이 어긋나지 않도록 `REPEATABLE READ READ ONLY`로 읽는 시점을 고정합니다. 실무 표준 도구인 `pg_dump`가 일관된 백업을 만들 때 내부에서 쓰는 것과 똑같은 원리입니다.">conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;")</span>
         fp = measure_full_backup_fingerprint(schema_name, conn=conn)
         dumped_bytes = {}
         with conn.cursor() as cur:
             for tbl in ALL_BACKUP_TABLES:
-                <span class="code-hl" data-tip="PostgreSQL 네이티브 `FORMAT BINARY` 스트림으로 텍스트·날짜 컬럼은 물론 `checkpoint_blobs`의 `BYTEA` 이진 직렬화 데이터까지 1바이트 손실 없이 추출합니다. 복원 시 **직렬화 포맷 깨짐 없이 미결재 `HITLRequest`를 완벽히 되살리는 비결**입니다.">with cur.copy(f"COPY {schema_name}.{tbl} TO STDOUT (FORMAT BINARY)") as copy_out:</span>
+                <span class="code-hl" data-tip="PostgreSQL 고유 이진 형식(`FORMAT BINARY`)으로 내려받아 일반 문자열·날짜는 물론 `checkpoint_blobs` 테이블의 `BYTEA` 이진 데이터까지 1바이트 손실 없이 그대로 저장합니다. 덕분에 복원 후에도 **데이터 형식 깨짐 없이 승인 대기 상태(`HITLRequest`)를 온전히 되살릴 수 있습니다.**">with cur.copy(f"COPY {schema_name}.{tbl} TO STDOUT (FORMAT BINARY)") as copy_out:</span>
                     raw_blob = b"".join(bytes(chunk) for chunk in copy_out)
                 (out_dir / f"{tbl}.pgcopy").write_bytes(raw_blob)
                 dumped_bytes[tbl] = len(raw_blob)
@@ -388,11 +382,7 @@ assert baseline_fp["checkpoint_counts"]["checkpoints"] &gt;= 1 and baseline_fp["
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest_path</code></pre>
       <p>
-        위 셀은 정의·준비만 하므로 화면에 아무것도 출력되지 않습니다. 백업 함수를 메모리에 등록했다면, 다음 셀에서 실제로 백업을 실행하고 매니페스트를 읽어 결과를 확인합니다.
-      </p>
-
-      <p>
-        이번 셀에서는 백업 함수를 실행해 임시 백업 폴더에 스냅샷을 만들고, 함께 저장된 매니페스트 파일을 다시 읽어 총 바이트 수와 체크섬을 한 줄로 출력합니다.
+        백업 함수를 등록했으니, 바로 아래 셀에서 스냅샷 백업을 실행하고 생성된 <code>snapshot_manifest.json</code>에서 전체 저장 크기와 체크섬을 확인해 봅니다.
       </p>
 
       <div class="code-block-header"><span>Python · Step 2 · 스냅샷 백업 실행 → 매니페스트의 총 바이트 수 · 체크섬 확인 (셀 12)</span></div>
@@ -414,7 +404,8 @@ print(f"COPY 스냅샷 백업 완료: {len(ALL_BACKUP_TABLES)}개 테이블 ({to
       </p>
 
       <p>
-        이번 셀에서는 운영 표준 도구 <code>pg_dump</code>로 원본 스키마만 덤프 파일로 내려받고, <code>pg_restore --list</code>로 그 파일의 목차를 읽어 데이터가 담긴 테이블 수를 셉니다. 핵심은 <strong>종료 코드를 출력만 하고 넘어가지 않는 것</strong>입니다. <code>fail_if_nonzero()</code>는 <code>pg_dump</code>·<code>pg_restore</code>가 비영 종료 코드로 끝나면 stderr 끝부분을 붙여 즉시 <code>RuntimeError</code>를 냅니다. 실패했거나 0바이트인 덤프 파일은 지우고, 종료 코드 0 · 비어 있지 않음 · 목차가 백업 대상 8개 테이블과 일치함을 모두 통과한 경우에만 <code>DUMP_VERIFIED = True</code>로 표시합니다. 마지막에는 없는 DB 이름으로 덤프하는 대조군을 한 번 실행해 검사 함수가 실제로 예외를 내는지 확인합니다. <code>docker</code> 명령을 찾지 못하면 건너뛴다는 안내만 출력합니다.
+        아래 셀에서는 실무 표준 도구인 <code>pg_dump</code>로 원본 스키마만 덤프 파일로 뜨고, <code>pg_restore --list</code>로 파일 안쪽 목차를 읽어 8개 테이블 데이터가 모두 들어갔는지 확인합니다(<code>docker</code> 명령어가 없는 환경에서는 안내만 출력하고 넘어갑니다).
+        여기서 꼭 챙겨야 할 원칙은 <strong>종료 코드를 확인하지 않은 채 빈 파일만 만들어 놓고 안심하지 않는 것</strong>입니다. <code>fail_if_nonzero()</code> 함수로 종료 코드가 <code>0</code>이 아니면 곧장 에러(<code>RuntimeError</code>)를 띄우고 실패한 빈 파일은 즉시 지우며, 종료 코드 <code>0</code> · 파일 크기 · 8개 테이블 목차를 모두 통과했을 때만 <code>DUMP_VERIFIED = True</code> 도장을 찍습니다. 마지막에는 일부러 없는 DB 이름으로 덤프를 시도해 이 방어 함수가 오류를 제대로 잡아내는지도 함께 시험합니다.
       </p>
 
       <div class="code-block-header"><span>Python · pg_dump -Fc -n 스키마 덤프 + 종료 코드 검사 + pg_restore --list 목차 확인 (docker 가드) (셀 13)</span></div>
@@ -511,9 +502,9 @@ else:
 </div></div>
 </div>
 
-      <h2>3. 삭제 장애 시뮬레이션과 클린 복구 스키마(<code>care_u10_recovery</code>) 원자적 복원 → <code>Command(resume)</code> 완주</h2>
+      <h2>3. 삭제 장애 시뮬레이션과 별도 복구 스키마(<code>care_u10_recovery</code>) 안전 복원 → <code>Command(resume)</code> 완주</h2>
       <p>
-        이제 운영자가 실수로 VIP 고객(<code>user_alice</code>)의 티켓·주문을 삭제하고 체크포인트 테이블까지 비워 버린 사고를 일으킨 뒤, 깨끗한 복구 스키마(<code>care_u10_recovery</code>)에 스냅샷을 복원하고 <code>PostgresSaver</code>를 재연결해 미결재 환불 요청을 끝까지 승인(<code>approve</code>) 처리해 봅시다!
+        이제 운영자가 실수로 VIP 고객(<code>user_alice</code>)의 티켓·주문을 삭제하고 체크포인트 테이블까지 통째로 비워 버린 사고를 재현한 뒤, 깨끗한 별도 복구 스키마(<code>care_u10_recovery</code>)에 백업본을 되살리고 <code>PostgresSaver</code>를 다시 연결해 멈춰 있던 환불 요청을 끝까지 승인(<code>approve</code>) 처리해 봅시다!
       </p>
 
       <div class="table-wrap">
@@ -578,9 +569,9 @@ with get_schema_conn(SOURCE_SCHEMA) as conn:
     with conn.cursor() as cur:
         cur.execute("DELETE FROM service_tickets WHERE user_id = 'user_alice';")
         deleted_tickets = cur.rowcount
-        <span class="code-hl" data-tip="운영자의 잘못된 `DELETE` 쿼리가 `COMMIT`되는 순간 `pgdata` 볼륨 디스크에서도 VIP 고객의 주문 2건(`147,000원`)이 즉시 사라집니다. **디스크 볼륨 영속성만으로는 인적·논리적 삭제 장애를 막을 수 없음**을 실증합니다.">cur.execute("DELETE FROM orders WHERE user_id = 'user_alice';")</span>
+        <span class="code-hl" data-tip="운영자가 잘못 날린 `DELETE` 쿼리가 `COMMIT`되는 순간 `pgdata` 볼륨 디스크에서도 VIP 고객의 주문 2건(`147,000원`)이 곧바로 지워집니다. **볼륨(`pgdata`)을 연결해 두었더라도 사람이 잘못 실행한 삭제 쿼리까지는 막아 주지 못한다는 사실**을 직접 보여 줍니다.">cur.execute("DELETE FROM orders WHERE user_id = 'user_alice';")</span>
         deleted_orders = cur.rowcount
-        <span class="code-hl" data-tip="`PostgresSaver` 체크포인트 테이블까지 초기화된 복합 유실 사고를 재현합니다. 이 상태에서는 고객이 승인 버튼을 눌러도 **재개할 `HITLRequest` 중단점이 사라져 복구 없이는 결재 진행이 불가능**합니다.">cur.execute("TRUNCATE TABLE checkpoint_writes, checkpoint_blobs, checkpoints;")</span>
+        <span class="code-hl" data-tip="`PostgresSaver` 체크포인트 테이블까지 비워진 복합 사고를 재현합니다. 이 상태에서는 담당자가 승인 버튼을 눌러도 **이어서 실행할 `HITLRequest` 대기 정보가 사라져 백업 복원 없이는 결재를 마칠 수 없습니다.**">cur.execute("TRUNCATE TABLE checkpoint_writes, checkpoint_blobs, checkpoints;")</span>
     conn.commit()
 
 # 삭제 직후 유실된 주문 금액과 증발한 체크포인트 상태를 확인합니다.
@@ -692,7 +683,8 @@ print(f"setval 후 신규 티켓 번호 = {new_id} (기존 1~3과 충돌 없음)
       </div>
 
       <p>
-        이번 셀에서는 정식 복원을 두 곳에 수행합니다. 깨끗한 복구 스키마는 COPY 스냅샷(<code>setval</code> 포함)으로 복원하고, 사고가 난 원본 스키마는 docker가 있고 <strong>검증을 통과한 덤프(<code>DUMP_VERIFIED</code>)가 있을 때만</strong> 운영 표준 <code>pg_restore</code>로, 아니면 같은 COPY 스냅샷으로 복원합니다. <code>pg_restore</code>가 비영 종료 코드로 끝나면 <code>fail_if_nonzero()</code>가 즉시 예외를 내므로, 실패한 복원이 지문 비교 단계로 넘어가지 않습니다. 두 스키마의 지문을 각각 측정해 기준선과 비교하고, 마지막 <code>assert</code>로 둘 다 일치하는지 검산합니다.
+        이제 정식 복원을 두 곳에 모두 실행합니다. 깨끗한 복구 스키마(<code>care_u10_recovery</code>)는 방금 검증한 <code>COPY</code> 스냅샷(<code>setval</code> 포함)으로 되살리고, 사고가 났던 원본 스키마(<code>care_u10_backup</code>)는 Docker와 검증된 덤프(<code>DUMP_VERIFIED</code>)가 준비되어 있으면 실무 표준인 <code>pg_restore</code>로, 그렇지 않으면 똑같은 <code>COPY</code> 스냅샷으로 복원합니다.
+        만약 <code>pg_restore</code>에서 오류 종료 코드가 나오면 <code>fail_if_nonzero()</code>가 그 자리에서 멈춰 세우며, 복원이 끝난 뒤에는 두 스키마의 데이터 지문이 백업 전 기준선과 100% 일치하는지 대조합니다.
       </p>
 
       <div class="code-block-header"><span>Python · 정식 복원: 클린 복구 스키마(COPY) + 원본 스키마(pg_restore 또는 COPY) 지문 검증 (셀 18)</span></div>
@@ -768,7 +760,7 @@ with get_schema_conn(RECOVERY_SCHEMA) as conn:
 
 print(f"[3] 원장 반영: ORD-2026-1001={ord_1001['order_status']} | 신규 ticket_id={new_ticket['ticket_id']} "
       f"({new_ticket['ticket_status']}, {new_ticket['requested_krw']:,}원)")
-<span class="code-hl" data-tip="재개 직후 `ORD-2026-1001`이 `REFUNDED`로 바뀌고 `ticket_id=4`(`APPROVED`, `68,000원`)가 충돌 없이 발급되었으며 그래프 대기 상태가 종료(`idle`)되었음을 최종 단언합니다.">assert ord_1001["order_status"] == "REFUNDED" and new_ticket["ticket_id"] == 4 and not after_resume_state.next</span></code></pre>
+<span class="code-hl" data-tip="승인 재개 직후 `ORD-2026-1001` 상태가 `REFUNDED`로 바뀌고 새 티켓 `ticket_id=4`(`APPROVED`, `68,000원`)가 번호 충돌 없이 발급되었으며, 그래프의 남은 대기 단계도 깔끔히 비워졌는지(`not after_resume_state.next`) 최종 확인합니다.">assert ord_1001["order_status"] == "REFUNDED" and new_ticket["ticket_id"] == 4 and not after_resume_state.next</span></code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · 원장 반영 확인 stdout)</span></div>
 <pre class="nb-output-pre"><code>[3] 원장 반영: ORD-2026-1001=REFUNDED | 신규 ticket_id=4 (APPROVED, 68,000원)
@@ -813,9 +805,9 @@ assert after_recovery == baseline_fp</code></pre>
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수</div>
         <ul>
-          <li><strong>비즈니스 테이블만 백업하고 <code>PostgresSaver</code> 체크포인트 테이블을 제외하기</strong>: <span class="hl-red"><code>HumanInTheLoopMiddleware</code>의 대기 중 <code>HITLRequest</code>는 체크포인트 테이블에 저장됩니다!</span> 운영 <code>pg_dump</code> 백업 시 반드시 비즈니스 원장과 체크포인터 테이블을 단일 시점으로 함께 묶으세요.</li>
-          <li><strong>백업 파일을 DB와 똑같은 EC2 디스크 안에만 보관하기</strong>: EBS 볼륨 손상이나 인스턴스 종료 시 원본과 백업이 함께 사라지므로 S3 등 분리된 원격 저장소로 소산 보관하세요.</li>
-          <li><strong>명시적 기본키 복원 후 <code>setval(...)</code> 시퀀스 동기화를 빼먹기</strong>: 복원 직후 첫 환불 승인에서 <code>ticket_id=1</code> 중복 충돌(<code>UniqueViolation</code>) 장애가 터집니다.</li>
+          <li><strong>업무 테이블만 백업하고 <code>PostgresSaver</code> 체크포인트 테이블을 빼놓기</strong>: <span class="hl-red"><code>HumanInTheLoopMiddleware</code>의 대기 중 승인 요청(<code>HITLRequest</code>)은 체크포인트 테이블 안에 저장됩니다!</span> 운영 환경에서 <code>pg_dump</code>로 백업할 때도 반드시 업무 테이블과 체크포인트 테이블을 같은 시점에 함께 묶어 두세요.</li>
+          <li><strong>백업 파일을 DB가 돌아가는 똑같은 EC2 서버 디스크 안에만 두기</strong>: 서버 디스크(EBS)가 손상되거나 인스턴스를 실수로 종료하면 원본과 백업 파일이 한꺼번에 사라지므로, S3 같은 별도 외부 저장소에 따로 떨어뜨려 보관하세요.</li>
+          <li><strong>기본키 번호가 포함된 데이터를 직접 복원한 뒤 <code>setval(...)</code> 시퀀스 번호 맞추기를 빼먹기</strong>: 복원 직후에는 멀쩡해 보이다가 첫 신규 티켓이나 환불 승인이 들어오는 순간 <code>ticket_id=1</code> 중복 오류(<code>UniqueViolation</code>)가 터집니다.</li>
         </ul>
       </div>
 
@@ -831,6 +823,6 @@ assert after_recovery == baseline_fp</code></pre>
     </main>
   </div>
 
-  <script src="../../assets/js/app.js?v=v18"></script>
+  <script src="../../assets/js/app.js?v=v19"></script>
 </body>
 </html>
