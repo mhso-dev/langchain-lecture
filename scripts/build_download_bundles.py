@@ -1,4 +1,4 @@
-"""웹 교재(web/index.html)에서 수강생이 원클릭으로 내려받을 수 있는 실습 소스코드 ZIP 번들 4종을 생성합니다."""
+"""웹 교재에서 내려받는 실습 소스와 독립 실습 별책 번들을 생성합니다."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ EXCLUDED_DIR_NAMES = {
 }
 
 EXCLUDED_FILE_NAMES = {
+    ".runtime.json",
     ".DS_Store",
     ".env",
     ".env.local",
@@ -45,7 +46,11 @@ SECRET_PATTERNS = [
 
 def should_skip(rel_path: Path) -> bool:
     parts = rel_path.parts
-    if any(part in EXCLUDED_DIR_NAMES for part in parts):
+    excluded = EXCLUDED_DIR_NAMES
+    if parts[:3] == ("web", "practice-book", "post"):
+        # These folders contain the workflow and hook templates students edit.
+        excluded = excluded - {".github", ".claude"}
+    if any(part in excluded for part in parts):
         return True
     if any(part.startswith("chroma_") for part in parts):
         return True
@@ -128,6 +133,11 @@ def main() -> None:
     post_mid_app_units = ["unit-07", "unit-09", "unit-10b", "unit-11", "daypilot"]
 
     bundles = [
+        (
+            "practice-book.zip",
+            "langchain-practice",
+            ["web/practice-book", "web/appendix-b", "web/assets/css", "web/assets/js"],
+        ),
         (
             "langchain-lecture-full.zip",
             "langchain-lecture",

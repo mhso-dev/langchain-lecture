@@ -1,0 +1,2 @@
+-- 출석률의 분모 정하기
+SELECT st.name,COUNT(*) FILTER(WHERE a.outcome='attended') AS attended,COUNT(*) FILTER(WHERE a.outcome='absent') AS absent,ROUND(100.0*COUNT(*) FILTER(WHERE a.outcome='attended')/NULLIF(COUNT(*),0),1) AS attendance_pct FROM attendance a JOIN reservations r USING(reservation_id) JOIN sessions s USING(session_id) JOIN classes c USING(class_id) JOIN studios st USING(studio_id) GROUP BY st.name ORDER BY st.name;

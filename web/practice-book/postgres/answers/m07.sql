@@ -1,0 +1,2 @@
+-- 매출 장부와 JOIN 중복 합계
+WITH paid AS (SELECT reservation_id,SUM(CASE WHEN kind='charge' THEN amount_won ELSE -amount_won END) AS net FROM payments GROUP BY reservation_id) SELECT st.name,SUM(p.net) AS net_received_won FROM paid p JOIN reservations r USING(reservation_id) JOIN sessions s USING(session_id) JOIN classes c USING(class_id) JOIN studios st USING(studio_id) GROUP BY st.name ORDER BY st.name;

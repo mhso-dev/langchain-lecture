@@ -1,0 +1,203 @@
+<p class="pb-kicker">Unit 10 미션 · 학생용 단계 안내</p>
+<h1>미션: 배포·복구 훈련</h1>
+<p class="lead">아래 8단계를 순서대로 진행합니다. 띄우기 전 점검(S1) → 이미지(S2) → 묶어 띄우기(S3) → 망가뜨리고 되돌리기(S4) → 클라우드 설정 점검(S5) → 테스트(S6) → 배포 게이트(S7) → CI(S8). 정답 파일은 이 페이지에 없습니다. 뼈대의 <code>TODO</code> 힌트를 먼저 읽고, 막히면 <a href="solution.html">해설</a>의 해당 단계를 보세요.</p>
+
+<div class="callout callout-key">
+  <p><strong>작업 규칙</strong></p>
+  <ul>
+    <li><code>starter/</code> 폴더를 <strong>하나의 저장소 루트</strong>라고 생각하고 작업합니다. <code>docker compose</code>와 <code>bash scripts/…</code> 명령은 그 폴더 안에서 실행합니다.</li>
+    <li><code>app/</code> 폴더는 고치지 않습니다. 이번 단원에서 만드는 것은 앱을 담는 그릇입니다.</li>
+    <li>비밀번호를 <code>compose.yaml</code>·<code>Dockerfile</code>·워크플로에 직접 적지 않습니다. <code>.env</code>(저장소에 올리지 않음)와 <code>${변수}</code>, <code>secrets</code>로만 받습니다.</li>
+    <li><strong><code>OPENAI_API_KEY</code>도 비밀번호와 똑같이 다룹니다.</strong> 앱은 실제 OpenAI 모델을 부르므로 키가 꼭 필요하지만, 키 값은 어떤 파일에도 직접 적지 않습니다(<code>.env</code> 제외). <code>compose.yaml</code>은 <code>${OPENAI_API_KEY}</code>로 받아 <code>api</code>에만 넘기고, 이미지에는 넣지 않습니다. 키 값을 화면에 출력하는 명령(<code>echo $OPENAI_API_KEY</code>, <code>docker compose config</code>)은 캡처·공유 중에 쓰지 않습니다.</li>
+    <li>모델의 문장은 실행마다 조금씩 다릅니다. 확인은 문장이 아니라 편성표 시각·요청 상태·<code>usage</code>(실제 토큰 수)로 합니다. 금액은 계산하지 않습니다.</li>
+    <li>서비스 이름(<code>db</code> · <code>api</code> · <code>proxy</code>), 환경변수 이름, 출력 문구(<code>BACKUP_OK</code> 등)는 바꾸지 않습니다. 검사기와 제공 스크립트가 이 이름을 씁니다.</li>
+    <li>TODO를 다 채운 파일에서는 <code>TODO(S2)</code> 같은 표시를 지웁니다. 검사기는 표시가 남아 있으면 '미구현'으로 봅니다.</li>
+  </ul>
+</div>
+
+<h2>먼저 앱을 읽어 봅니다 (20분)</h2>
+<div class="table-wrap">
+<table class="table pb-files">
+  <thead><tr><th>파일</th><th>확인할 것</th></tr></thead>
+  <tbody>
+    <tr><td><code>app/schedule_core.py</code></td><td><code>get_postgres_uri()</code> — 접속 정보를 환경변수 <code>DATABASE_URL</code> 하나로 받고, 없으면 켜지지 않습니다</td></tr>
+    <tr><td><code>app/schedule_api.py</code></td><td><code>/health</code>가 돌려주는 값(<code>version</code>, <code>model</code>, 건수). <code>lifespan</code>은 표가 비어 있을 때만 적재합니다. <code>GET /api/usage</code>는 컨테이너가 켜진 뒤 실제로 쓴 토큰 수를 돌려줍니다</td></tr>
+    <tr><td><code>app/schedule_model.py</code></td><td><code>require_api_key()</code> — 환경변수 <code>OPENAI_API_KEY</code>가 없으면 <code>RuntimeError</code>로 멈춥니다. 컨테이너 안에서는 <code>.env</code>를 찾지 않습니다(이미지에 <code>.env</code>가 없어야 하므로)</td></tr>
+    <tr><td><code>app/requirements.txt</code></td><td>이미지에 들어갈 실행 의존성(<code>langchain-openai</code>·<code>openai</code> 포함). 버전이 고정돼 있고 pytest는 없습니다</td></tr>
+    <tr><td><code>.env.example</code> · <code>.dockerignore</code></td><td>필요한 값의 이름(맨 아래 <code>OPENAI_API_KEY</code>는 주석 — 셸에 이미 있으면 그대로 둡니다). 이미지에 넣지 않을 것(<code>.env</code>, <code>backups/</code>, <code>tests/</code>)</td></tr>
+  </tbody>
+</table>
+</div>
+
+{{stage:S1|프리플라이트|약 50분 · 레슨 01}}
+<p><strong>목표</strong> — <code>docker compose up</code>이 실패한 뒤 로그를 뒤지지 않도록, 띄우기 전에 걸리는 것을 찾는 함수를 만듭니다(<code>ops_tools.py</code>).</p>
+<ul>
+  <li><code>load_env_file</code> — <code>KEY=VALUE</code> 파일을 dict로. 주석·빈 줄은 건너뛰고 따옴표는 벗깁니다.</li>
+  <li><code>missing_env</code> — 없거나 빈 필수 값의 이름.</li>
+  <li><code>port_in_use</code> — 그 포트에서 누가 듣고 있는가(소켓으로 접속해 보기).</li>
+  <li><code>preflight</code> — 위 셋을 묶어 <code>{"ok", "problems"}</code>. 문제 코드: <code>ENV_FILE_MISSING</code> · <code>ENV_MISSING</code> · <code>WEAK_PASSWORD</code> · <code>PORT_IN_USE</code>.</li>
+  <li><strong>API 키 확인</strong> — <code>OPENAI_API_KEY</code>는 <code>.env</code> 파일이나 셸 환경변수(<code>process_env</code>) <strong>어느 한쪽</strong>에 있으면 통과, 둘 다 없으면 <code>ENV_MISSING:OPENAI_API_KEY</code>입니다. 있는지만 보고 값은 출력하지 않습니다.</li>
+</ul>
+{{check}}
+<ul>
+  <li><code>.env.example</code>을 그대로 쓰면 <code>WEAK_PASSWORD:POSTGRES_PASSWORD</code>로 막힙니다.</li>
+  <li>포트를 누가 쓰고 있으면 <code>PORT_IN_USE:&lt;포트&gt;(명령 pid=번호)</code>가 나옵니다.</li>
+  <li>파일이 없으면 <code>ENV_FILE_MISSING:&lt;이름&gt;</code>이 맨 앞에 옵니다.</li>
+  <li>키가 파일에도 셸에도 없으면 <code>ENV_MISSING:OPENAI_API_KEY</code>, 파일에만 있어도 통과합니다.</li>
+</ul>
+{{/check}}
+{{sh|확인 (starter 폴더에서)
+cp .env.example .env
+uv run python ops_tools.py preflight      # PREFLIGHT_BLOCK WEAK_PASSWORD:…  → 비밀번호를 바꾸고 다시
+                                          # ENV_MISSING:OPENAI_API_KEY 가 보이면 export OPENAI_API_KEY=... 또는 .env에 추가
+{{/sh}}
+{{/stage}}
+
+{{stage:S2|Dockerfile|약 70분 · 레슨 02}}
+<p><strong>목표</strong> — <code>app/</code>을 이미지로 만듭니다. 빌드가 빠르고, root로 돌지 않고, 준비됐는지 스스로 알릴 수 있어야 합니다.</p>
+<ul>
+  <li><strong>층 순서</strong> — <code>requirements.txt</code>만 먼저 복사해 설치하고, 앱 코드는 그 뒤에 복사합니다.</li>
+  <li><strong>버전 표시</strong> — <code>ARG APP_VERSION</code>을 받아 <code>ENV</code>로 넘깁니다. <code>/health</code>의 <code>version</code>에 보입니다.</li>
+  <li><strong>사용자</strong> — root가 아닌 사용자를 만들어 <code>USER</code>로 전환합니다.</li>
+  <li><strong>헬스체크</strong> — <code>/health</code>가 200인지 확인합니다. 이미지에 <code>curl</code>이 없으므로 파이썬으로 요청합니다.</li>
+  <li><strong>키는 이미지에 넣지 않습니다</strong> — <code>OPENAI_API_KEY</code>를 <code>ARG</code>·<code>ENV</code>로 받지 않습니다. 빌드 인자로 넘긴 값은 <code>docker history</code>에 남습니다. 키는 실행할 때 Compose가 넣습니다(S3).</li>
+</ul>
+{{check}}
+<ul>
+  <li>이미지가 빌드됩니다.</li>
+  <li>앱 코드 한 줄을 고치고 다시 빌드하면 <code>pip install</code> 층은 <code>CACHED</code>, 소스 복사 층만 다시 만들어집니다.</li>
+  <li>컨테이너 안에서 <code>id -u</code>가 0이 아닙니다.</li>
+  <li>이미지 안에 <code>.env</code>가 없습니다.</li>
+  <li>이미지 설정(<code>docker image inspect</code>)과 빌드 기록(<code>docker history</code>)에 <code>OPENAI_API_KEY</code>가 없습니다.</li>
+  <li>키 없이 켠 컨테이너는 <code>require_api_key()</code>에서 멈춥니다(대체 모델로 넘어가지 않습니다).</li>
+</ul>
+{{/check}}
+<div class="callout callout-pitfall"><p><strong>자주 하는 실수</strong> — ① <code>COPY . .</code> 한 줄로 전부 복사 — 코드 한 글자만 바꿔도 의존성을 처음부터 다시 설치합니다. ② <code>USER</code>를 <code>pip install</code>보다 앞에 둠 — 설치 권한이 없어 실패합니다. ③ 헬스체크에 <code>curl</code>을 씀 — slim 이미지에는 없어서 늘 unhealthy가 됩니다.</p></div>
+{{/stage}}
+
+{{stage:S3|Compose와 프록시|약 90분 · 레슨 03 · 06}}
+<p><strong>목표</strong> — 서비스 세 개를 한 파일로 묶습니다. 준비된 순서대로 뜨고, 바깥으로 여는 문은 프록시 하나입니다.</p>
+<ul>
+  <li><code>db</code> — 데이터 폴더를 이름 붙인 볼륨 <code>pgdata</code>에. 포트는 <code>127.0.0.1</code>에만. <code>pg_isready</code> 헬스체크.</li>
+  <li><code>api</code> — 이 폴더의 Dockerfile로 빌드. <code>DATABASE_URL</code>을 <code>${…}</code> 조합으로. <code>OPENAI_API_KEY: ${OPENAI_API_KEY:-}</code>로 키를 넘깁니다(<code>db</code>·<code>proxy</code>에는 주지 않음). <code>db</code>가 healthy일 때 시작. <code>ports</code> 없음.</li>
+  <li><code>proxy</code> — nginx 설정 파일을 읽기 전용으로 연결. <code>api</code>가 healthy일 때 시작.</li>
+  <li><code>nginx/default.conf</code> — SSE가 한 줄씩 바로 전달되도록 버퍼링을 끕니다.</li>
+</ul>
+{{check}}
+<ul>
+  <li><code>docker compose up -d --build --wait</code>가 성공하고, <code>http://127.0.0.1:&lt;프록시 포트&gt;/health</code>가 편성 24 · 요청 8 · 규정 6을 돌려줍니다.</li>
+  <li>열린 포트는 모두 <code>127.0.0.1</code>에 묶여 있고, API의 8000번은 직접 열리지 않습니다.</li>
+  <li><code>compose.yaml</code>에 비밀번호 글자가 없습니다.</li>
+  <li><code>OPENAI_API_KEY</code>를 받는 서비스는 <code>api</code> 하나이고, 파일에는 <code>${OPENAI_API_KEY…}</code>만 있습니다. 컨테이너 안에 키가 들어 있고 <code>/health</code>의 <code>model</code>에 실제 모델 이름이 보입니다.</li>
+  <li>규정 조문 적재에 실제 임베딩 API가 쓰였습니다(<code>/api/usage</code>의 임베딩 호출 1회 이상).</li>
+</ul>
+{{/check}}
+<div class="callout callout-pitfall"><p><strong>자주 하는 실수</strong> — ① <code>depends_on: [db]</code>만 씀 — 컨테이너가 '시작됨'과 DB가 '접속 받을 준비됨'은 다릅니다. <code>condition: service_healthy</code>가 필요합니다. ② <code>DATABASE_URL</code>의 호스트를 <code>localhost</code>로 씀 — 컨테이너 안에서 localhost는 자기 자신입니다. 서비스 이름 <code>db</code>를 씁니다. ③ 포트를 <code>"25439:5432"</code>로 씀 — 모든 네트워크 인터페이스에 열립니다. 앞에 <code>127.0.0.1:</code>을 붙입니다. ④ api가 계속 unhealthy — <code>docker compose logs api</code>에 <code>OPENAI_API_KEY가 없습니다</code>가 보이면 키가 컨테이너까지 오지 않은 것입니다. 셸에 <code>export</code>했는지, <code>environment</code>에 줄을 넣었는지 확인합니다. ⑤ <code>.env</code>에 <code>OPENAI_API_KEY=</code>를 빈 값으로 둠 — 스크립트가 <code>.env</code>를 읽으면서 셸의 키를 빈 값으로 덮어씁니다. 쓰지 않을 거면 주석으로 둡니다.</p></div>
+{{/stage}}
+
+{{stage:S4|백업 · 사고 · 복구 · 재시작|약 90분 · 레슨 04}}
+<p><strong>목표</strong> — 백업은 되돌려 봐야 백업입니다. 스크립트 두 개를 쓰고 훈련을 끝까지 돌립니다.</p>
+<ul>
+  <li><code>scripts/backup.sh</code> — DB 컨테이너 안의 <code>pg_dump -Fc</code>로 <code>backups/&lt;이름&gt;.dump</code>. 빈 파일이면 실패. <code>BACKUP_OK …</code> 출력.</li>
+  <li><code>scripts/restore.sh</code> — 없는 파일이면 아무것도 건드리지 않고 실패. API 멈춤 → <code>pg_restore --clean --if-exists --single-transaction</code> → API 켬 → <code>/health</code> 확인 → <code>RESTORE_OK …</code>.</li>
+</ul>
+<p><strong>훈련 순서</strong> (운영 콘솔 또는 터미널)</p>
+<ol>
+  <li><code>CR-0408-01</code>을 심사해 자동 확정시키고(BS-0410-02가 16:00), <code>CR-0408-02</code>를 심사해 승인 대기를 만듭니다. 두 심사 모두 컨테이너 안에서 실제 모델이 진행하고, 스트림의 마지막 <code>done</code> 프레임에 그 심사가 쓴 토큰 수가 실립니다.</li>
+  <li>백업 → <code>bash scripts/incident.sh</code>(사고) → <code>/health</code>의 <code>slots</code>가 0.</li>
+  <li>복구 → 건수와 BS-0410-02의 시각, 승인 대기를 확인합니다.</li>
+  <li><code>docker compose restart api</code> → 승인 대기 확인. <code>docker compose down</code> → <code>up -d --wait</code> → 다시 확인하고 승인합니다.</li>
+</ol>
+{{check}}
+<ul>
+  <li>복구 뒤 건수가 백업 시점과 같고(변경 기록 1건 포함), BS-0410-02는 처음 값 14:00이 아니라 <strong>16:00</strong>입니다.</li>
+  <li>승인 대기가 복구·API 재시작·<code>down → up</code>을 모두 넘어 남고, 마지막에 승인하면 BS-0409-01이 09:00이 됩니다.</li>
+  <li>준비 단계의 심사가 실제 모델 호출로 진행됐습니다(<code>usage.model_calls ≥ 1</code>).</li>
+</ul>
+{{/check}}
+<div class="callout callout-pitfall"><p><strong>자주 하는 실수</strong> — ① <code>docker compose exec</code>에 <code>-T</code>를 빼먹음 — 터미널 제어 문자가 섞여 덤프가 깨집니다. ② API를 켜 둔 채 복구 — 복구 도중 API가 표를 읽고 쓰면 결과가 섞입니다. ③ 훈련 중 습관적으로 <code>down -v</code> — 볼륨이 지워져 "재시작을 넘어 남는가"를 확인할 수 없습니다.</p></div>
+{{/stage}}
+
+{{stage:S5|보안 그룹 · 예산 알람 · 런북|약 70분 · 레슨 05 · 06}}
+<p><strong>목표</strong> — 실제 서버를 만들기 전에 해 둘 준비입니다. <strong>AWS에는 접속하지 않습니다.</strong> 설정을 파일로 적고 코드로 점검합니다.</p>
+<ul>
+  <li><code>audit_security_group</code> — 인바운드 규칙에서 위험한 것을 찾습니다: <code>PUBLIC_PORT:&lt;포트&gt;</code>(80·443 말고 전체 공개), <code>SSH_NOT_SINGLE_IP</code>, <code>NO_DESCRIPTION:&lt;포트&gt;</code>, <code>NO_WEB_PORT</code>.</li>
+  <li><code>audit_billing_alarm</code> — <code>NO_THRESHOLD</code> · <code>THRESHOLD_TOO_HIGH:&lt;값&gt;</code> · <code>NO_NOTIFY_TARGET</code>.</li>
+  <li><code>aws/security-group.json</code> — 전임자가 남긴 초안입니다. 점검 함수가 빈 목록을 돌려줄 때까지 고칩니다.</li>
+  <li><code>RUNBOOK.md</code> — 일곱 절을 채웁니다. 로컬에서 실제로 실행해 본 명령만 "로컬 재현"에 적고, AWS 절에는 "미실행"이라고 표시합니다.</li>
+</ul>
+{{check}}
+<ul>
+  <li>위험한 규칙 세 개(22·5432·8000 전체 공개)에서 문제 코드 여섯 개가 정렬돼 나옵니다.</li>
+  <li>고친 <code>security-group.json</code>과 제공된 <code>billing-alarm.json</code>이 점검을 통과합니다.</li>
+  <li>런북에 띄우기·배포·복구·롤백 명령과 확인 방법이 있습니다.</li>
+</ul>
+{{/check}}
+{{/stage}}
+
+{{stage:S6|스모크 테스트|약 80분 · 레슨 07}}
+<p><strong>목표</strong> — 떠 있는 스택에 바깥에서 요청을 보내 "배포해도 되는 상태인가"를 확인하는 테스트를 씁니다(<code>tests/test_smoke.py</code>). 서비스 코드를 import하지 않습니다.</p>
+<ul>
+  <li>읽기만 하는 테스트는 <code>api</code> 픽스처, 데이터를 바꾸는 테스트는 <code>fresh</code> 픽스처(시작할 때 데이터를 처음 상태로 되돌림)를 씁니다.</li>
+  <li>본보기 2개가 있습니다. TODO에 적힌 7개를 더 씁니다.</li>
+  <li>데이터를 바꾸는 테스트는 심사를 <strong>실제 모델</strong>로 돌립니다. 그래서 전체 실행에 15~30초가 걸리고 토큰을 씁니다(심사 5건, 모델 호출 13회 안팎). 모델의 문장은 비교하지 않습니다. 편성표 시각·요청 상태·<code>done</code> 프레임의 <code>usage</code>를 봅니다.</li>
+  <li>읽기 전용 테스트는 모델을 부르지 않습니다. 운영 중인 스택에서는 이것만 돌립니다.</li>
+</ul>
+{{check}}
+<ul>
+  <li>정상 스택에서 6개 이상 전부 통과하고, 두 번 돌려도 결과가 같습니다.</li>
+  <li><code>SMOKE_READONLY=1</code>로 돌리면 3개 이상 통과·나머지는 건너뛰고, <strong>변경 기록과 승인 대기가 그대로</strong>입니다.</li>
+  <li>결함을 켠 스택(<code>PB_FAULT=no_auth</code>)에서는 읽기 전용 테스트만으로도 실패합니다.</li>
+</ul>
+{{/check}}
+<div class="callout callout-pitfall"><p><strong>가장 위험한 실수</strong> — 데이터를 초기화하는 테스트를 운영 중인 스택에 그대로 돌리는 것입니다. 테스트는 통과하고, 승인 대기와 변경 기록은 사라집니다. 그래서 초기화는 <code>fresh</code> 픽스처 한 곳에만 두고, 읽기 전용 모드에서는 그 픽스처가 테스트를 건너뛰게 합니다.</p></div>
+{{/stage}}
+
+{{stage:S7|배포 게이트와 롤백|약 60분 · 레슨 08}}
+<p><strong>목표</strong> — "배포해도 되는가"를 코드로 판정합니다(<code>ops_tools.deploy_gate</code>). 제공된 <code>scripts/deploy.sh</code>가 이 함수를 부릅니다.</p>
+<ul>
+  <li>테스트가 실패했거나 오류면 <code>SMOKE_FAILED(…)</code>, 통과 개수가 모자라면 <code>TOO_FEW_TESTS(n&lt;m)</code>.</li>
+  <li>백업이 없으면 <code>NO_BACKUP</code>, 비었으면 <code>EMPTY_BACKUP(…)</code>, 1시간보다 오래됐으면 <code>STALE_BACKUP(…)</code>.</li>
+  <li>걸린 이유를 <strong>전부</strong> 적습니다. 첫 번째에서 멈추지 않습니다.</li>
+</ul>
+{{check}}
+<ul>
+  <li>정상이면 <code>DEPLOY_OK</code>, 위 다섯 경우에 각각 해당 코드가 나옵니다.</li>
+  <li><code>bash scripts/deploy.sh &lt;버전&gt;</code>: 정상 버전은 배포되고(<code>/health</code>의 version이 바뀜), 변경 기록과 승인 대기가 그대로입니다.</li>
+  <li>결함을 켠 버전은 <code>DEPLOY_BLOCK</code> → <code>ROLLBACK_OK</code>, 종료 코드 1, version이 이전 값으로 돌아옵니다.</li>
+</ul>
+{{/check}}
+{{sh|직접 해 보기 (starter 폴더에서, 내 스택이 떠 있는 상태)
+bash scripts/deploy.sh v2                       # DEPLOY_DONE v2
+PB_FAULT=no_auth bash scripts/deploy.sh v3      # DEPLOY_BLOCK … → ROLLBACK_OK v2
+curl -s http://127.0.0.1:18080/health           # "version":"v2"
+{{/sh}}
+{{/stage}}
+
+{{stage:S8|CI 워크플로|약 50분 · 레슨 08}}
+<p><strong>목표</strong> — 지금까지 손으로 한 순서를 워크플로 파일로 옮깁니다(<code>.github/workflows/ci.yml</code>). <strong>GitHub에 올려 실행하지는 않습니다.</strong> 검사기가 구조를 봅니다.</p>
+<ul>
+  <li><code>test</code> — 스택 올리기(<code>--wait</code>) → pytest → 실패하면 로그 저장 → <strong>항상</strong> 스택 내리기.</li>
+  <li><code>deploy</code> — <code>needs: test</code>, main에 push될 때만, <code>environment: production</code>, 서버에서 <code>scripts/deploy.sh</code> 실행.</li>
+  <li>비밀값은 <code>${{ secrets.… }}</code>로만. 권한은 <code>contents: read</code>. 작업마다 <code>timeout-minutes</code>.</li>
+</ul>
+{{check}}
+<ul>
+  <li>push(main)와 pull_request에서 실행되고, 작업이 <code>test → deploy</code> 순서입니다.</li>
+  <li><code>docker compose down</code> 단계에 <code>if: always()</code>가 있습니다.</li>
+  <li>파일 안에 비밀번호·키 글자가 없습니다.</li>
+  <li><code>test</code> 작업의 <code>env</code>가 <code>OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}</code>로 키를 받습니다(스모크 테스트가 실제 모델을 부르므로).</li>
+</ul>
+{{/check}}
+<p class="output-note"><strong>실제로 돌려 보고 싶다면</strong> — <code>starter/</code> 폴더를 새 저장소로 올리고 Secrets에 <code>CI_POSTGRES_PASSWORD</code>와 <code>OPENAI_API_KEY</code>(CI 전용으로 따로 발급한 키)를 넣으면 <code>test</code> 작업은 그대로 돕니다. 실행할 때마다 토큰을 쓴다는 점은 기억하세요. <code>deploy</code> 작업은 서버가 있어야 하므로 <code>environment</code> 보호 규칙으로 막아 두세요. 이 별책에서는 실행하지 않았습니다.</p>
+{{/stage}}
+
+<h2>제출물</h2>
+<ul>
+  <li><code>check_acceptance.py</code> 전체 실행 결과(마지막의 실제 사용량 합계 포함. 키 값이 보이지 않는지 제출 전에 확인)</li>
+  <li>운영 콘솔 캡처 4장: 승인 대기(복구 전), 사고 직후, 복구·재시작 뒤 승인 대기 유지, <code>DEPLOY_BLOCK</code></li>
+  <li><code>RUNBOOK.md</code></li>
+  <li>한 문단: "전체 스모크 테스트를 운영 스택에 돌리면 안 되는 이유와, 그래도 배포 직후에 확인할 수 있는 것"</li>
+</ul>
+
+{{pager:index.html|개요|solution.html|해설 · 실행 결과}}

@@ -1,0 +1,64 @@
+<h2 id="screens">화면으로 확인하기 — 실제 조작 캡처</h2>
+<p>아래 화면은 캡처 전용 스택 <code>pb-u10-shots</code>(프록시 18098 · DB 25458)를 띄우고 운영 콘솔(<code>localhost:8673</code>)의 버튼을 순서대로 눌러 찍었습니다(<code>tools/shoot_unit10.py</code>). 버튼은 <code>solution/scripts/*.sh</code>와 <code>docker compose</code> 명령을 그대로 실행합니다. 스택의 api 컨테이너는 실제 OpenAI 모델에 연결돼 있습니다. 스레드 번호 끝 8자리, 사용량 숫자(토큰·응답 대기)는 실행마다 달라집니다. 사용량 계측은 컨테이너 안에 있어서 API를 다시 켤 때마다 0부터 다시 셉니다.</p>
+
+<h3>승인 전 → 사고 → 복구</h3>
+{{shot:u10-01-stack-healthy.png|localhost:8673 · 처음 화면|세 컨테이너가 running, API와 DB는 healthy. API는 바깥으로 여는 포트가 없고 프록시와 DB만 127.0.0.1에 묶여 있습니다.}}
+{{shot:u10-02-pending-approval-before.png|localhost:8673 · 승인 대기 만들기|<strong>승인 전</strong> — 편성 담당이 CR-0408-02를 심사했고 에이전트가 반영 직전에 멈췄습니다. 요청은 <code>pending</code>, BS-0409-01은 10:00입니다. 아래 실행 기록에 서버가 보낸 SSE 프레임이 보이고, 마지막 <code>done</code> 프레임의 <code>usage</code>가 이 심사에 실제로 쓴 토큰 수입니다. 상태 칸 아래 줄은 컨테이너가 켜진 뒤 누적 사용량(<code>/api/usage</code>)입니다.}}
+{{shot:u10-03-backup-ok.png|localhost:8673 · 백업 만들기|<code>bash scripts/backup.sh drill</code> → <code>BACKUP_OK … tables=10</code>. 승인 대기가 걸려 있는 상태를 백업했습니다.}}
+{{shot:u10-04-incident-empty-schedule.png|localhost:8673 · 사고 내기|<strong>오류 상태</strong> — 편성 0 · 요청 0. 스레드를 조회해도 요청 정보가 없습니다. 컨테이너는 모두 running이라, 상태 표만 봐서는 사고를 알 수 없습니다.}}
+{{shot:u10-05-restored-pending-kept.png|localhost:8673 · 복구|<code>RESTORE_OK</code>. 편성 24 · 요청 8이 돌아왔고 승인 대기도 함께 돌아왔습니다. API는 방금 다시 켜져 <code>starting</code>입니다.}}
+
+<h3>재시작을 넘어 남는 승인 대기 → 승인 후</h3>
+{{shot:u10-06-after-api-restart-still-pending.png|localhost:8673 · API만 재시작|<code>docker compose restart api</code> 뒤에도 스레드는 승인 대기입니다.}}
+{{shot:u10-07-after-down-up-still-pending.png|localhost:8673 · 전부 내렸다 올리기|컨테이너를 모두 지웠다 다시 만들었습니다(<code>down</code> → <code>up</code>). 볼륨을 지우지 않았으므로 데이터와 승인 대기가 그대로입니다.}}
+{{shot:u10-08-approved-after-restart.png|localhost:8673 · 편성 책임자로 승인|<strong>승인 후</strong> — 새로 만든 API 컨테이너에서 같은 스레드를 이어 승인했습니다. 요청 <code>approved</code>, BS-0409-01이 09:00, 변경 기록 1건. 실행 기록의 응답에 이어서 진행한 부분의 실제 사용량이 들어 있습니다.}}
+
+<h3>배포 게이트와 오류</h3>
+{{shot:u10-09-gate-deploy-ok.png|localhost:8673 · 게이트 실행|읽기 전용 테스트 4개 통과 + 방금 만든 백업 → <code>DEPLOY_OK</code>. 위쪽의 승인 결과(approved · 09:00)가 그대로인 것을 볼 수 있습니다. 게이트가 데이터를 건드리지 않았다는 뜻입니다.}}
+{{shot:u10-10-gate-deploy-block-fault.png|localhost:8673 · 결함을 켠 뒤 게이트|<strong>오류 상태</strong> — <code>PB_FAULT=no_auth</code>로 API를 다시 띄웠습니다. 컨테이너는 healthy, 화면도 멀쩡하지만 헤더 없는 요청이 200으로 통과합니다. 게이트가 <code>DEPLOY_BLOCK — SMOKE_FAILED(1 failed, …)</code>로 막았습니다.}}
+{{shot:u10-11-api-down-error.png|localhost:8673 · API 컨테이너 정지|<strong>오류 상태</strong> — <code>docker compose stop api</code> 직후. 상태 표에 <code>exited</code>가 보이고 <code>/health</code>는 응답이 없습니다. 프록시와 DB는 살아 있습니다.}}
+
+<h2>자주 틀리는 곳</h2>
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th>증상</th><th>원인</th><th>고치는 곳</th></tr></thead>
+  <tbody>
+    <tr><td>코드 한 줄 고칠 때마다 빌드가 1분씩 걸림</td><td>소스 복사가 <code>pip install</code>보다 앞에 있음</td><td>S2 — <code>requirements.txt</code>만 먼저 복사</td></tr>
+    <tr><td>API 컨테이너가 계속 재시작됨</td><td>DB가 준비되기 전에 접속 시도</td><td>S3 — <code>depends_on</code>의 <code>condition: service_healthy</code></td></tr>
+    <tr><td>브라우저 콘솔에서 진행 로그가 끝에 한꺼번에 나옴</td><td>프록시가 응답을 모았다 보냄</td><td>S3 — <code>proxy_buffering off</code></td></tr>
+    <tr><td>복구했는데 승인 대기가 사라짐</td><td>백업을 표 몇 개만 골라 뜸(체크포인트 테이블 누락)</td><td>S4 — DB 전체를 <code>pg_dump</code></td></tr>
+    <tr><td><code>pg_restore</code>가 "already exists"로 실패</td><td><code>--clean --if-exists</code> 없음</td><td>S4 <code>restore.sh</code></td></tr>
+    <tr><td>재시작하니 데이터가 처음으로 돌아감</td><td><code>down -v</code>를 썼거나 볼륨을 연결하지 않음</td><td>S3 볼륨 · S4 훈련 순서</td></tr>
+    <tr><td>게이트를 돌렸더니 승인 대기가 없어짐</td><td>운영 스택에 전체 스모크 테스트를 돌림</td><td>S6 <code>fresh</code> 픽스처 · S7 <code>readonly=True</code></td></tr>
+    <tr><td>테스트 0개인데 게이트가 통과</td><td>pytest의 '실패 없음'만 확인</td><td>S7 — 통과 개수 하한(<code>min_tests</code>)</td></tr>
+    <tr><td>워크플로가 실패한 뒤 러너에 컨테이너가 남음</td><td>정리 단계에 <code>if: always()</code> 없음</td><td>S8</td></tr>
+    <tr><td>api가 unhealthy, 로그에 <code>OPENAI_API_KEY가 없습니다</code></td><td>키가 컨테이너까지 오지 않음(셸에 export 안 함 · <code>environment</code>에 줄이 없음)</td><td>S1 <code>preflight</code> · S3 <code>environment</code></td></tr>
+    <tr><td>셸에 키가 있는데도 스크립트를 돌리면 api가 죽음</td><td><code>.env</code>에 <code>OPENAI_API_KEY=</code>가 빈 값으로 있어, 스크립트가 <code>.env</code>를 읽으며 셸의 키를 덮어씀</td><td><code>.env</code> — 줄을 지우거나 주석으로</td></tr>
+    <tr><td><code>docker history</code>에 키가 보임</td><td>키를 <code>ARG</code>/<code>ENV</code>로 이미지에 넣음</td><td>S2 — 키는 실행할 때 환경변수로만. 이미 새 나간 키는 폐기하고 새로 발급</td></tr>
+    <tr><td>스모크 테스트가 가끔 30초 제한에 걸림</td><td>실제 모델 응답을 기다리는 시간을 고려하지 않음</td><td>S6 — 클라이언트 <code>timeout=120</code>, 프록시 <code>proxy_read_timeout 120s</code></td></tr>
+    <tr><td>모델 문장을 <code>==</code>로 비교한 테스트가 들쭉날쭉</td><td>실제 모델의 문장은 실행마다 다름</td><td>S6 — 편성표 시각·요청 상태·<code>usage</code>를 확인</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>실제 배포로 갈 때</h2>
+<div class="pb-split">
+  <b>로컬 재현 (이 페이지의 모든 결과)</b>
+  내 컴퓨터의 Docker에서 컨테이너 세 개 · 127.0.0.1 포트 · 실제 OpenAI 모델(키는 환경변수로만 전달) · 환경변수 스위치로 만든 결함. 인프라 비용은 없고, 모델 호출은 실제로 토큰을 씁니다(전체 검사 한 번에 입력 약 4만 토큰 — 금액은 그날 단가로 직접 계산하세요). 같은 <code>compose.yaml</code>과 스크립트를 서버에서도 쓰도록 만들었습니다.
+</div>
+<div class="pb-split real">
+  <b>실제 배포 (이 별책에서는 실행하지 않았습니다)</b>
+  ① <strong>비용부터</strong>: 예산 알람(<code>aws/billing-alarm.json</code>)을 먼저 만들고, 끝나면 인스턴스·볼륨·IP를 지웁니다. ② <strong>권한</strong>: 루트 계정 키 대신 배포 전용 IAM 역할. ③ <strong>네트워크</strong>: <code>aws/security-group.json</code>대로 80·443만 공개, SSH는 운영자 IP 하나, 5432·8000은 닫음. 서버에서는 <code>db</code>의 포트 공개도 뺍니다. ④ <strong>HTTPS</strong>: 프록시에 인증서를 붙이고 80은 443으로 넘깁니다. ⑤ <strong>백업 보관</strong>: 덤프를 서버 디스크에만 두지 않고 다른 곳(객체 저장소)에 올리며, 정기적으로 복구 훈련을 합니다. ⑥ <strong>관리용 엔드포인트</strong>: <code>/api/admin/reset</code>은 훈련용입니다. 실제 서비스에서는 없애거나 별도 권한으로 막습니다. ⑦ <strong>CI/CD</strong>: <code>.github/workflows/ci.yml</code>을 실제로 돌리려면 저장소 Secrets 네 개(<code>CI_POSTGRES_PASSWORD</code> · <code>OPENAI_API_KEY</code> · <code>DEPLOY_HOST</code> · <code>DEPLOY_SSH_KEY</code>)와 <code>production</code> 환경의 승인 규칙이 필요합니다. ⑧ <strong>모델 키</strong>: 개발용·CI용·운영용 키를 따로 발급해 새면 그 키만 폐기할 수 있게 하고, 서버의 <code>.env</code>는 권한 600으로 두거나 비밀 관리 서비스에서 주입합니다. 사용 한도(usage limit)도 키마다 걸어 둡니다. ⑨ <strong>모델 호출 비용과 변동</strong>: 전체 스모크 테스트는 돌릴 때마다 토큰을 쓰고 응답이 조금씩 다릅니다. 어떤 변경을 어떤 평가로 막을지는 Unit 11에서 다룹니다.
+</div>
+
+<h2>완성본 파일</h2>
+<ul>
+  <li><a href="solution/Dockerfile" download>solution/Dockerfile</a> · <a href="solution/compose.yaml" download>compose.yaml</a> · <a href="solution/nginx/default.conf" download>nginx/default.conf</a> · <a href="solution/.env.example" download>.env.example</a></li>
+  <li><a href="solution/scripts/backup.sh" download>scripts/backup.sh</a> · <a href="solution/scripts/restore.sh" download>restore.sh</a> · <a href="solution/scripts/incident.sh" download>incident.sh</a> · <a href="solution/scripts/deploy.sh" download>deploy.sh</a></li>
+  <li><a href="solution/ops_tools.py" download>solution/ops_tools.py</a> · <a href="solution/tests/test_smoke.py" download>tests/test_smoke.py</a> · <a href="solution/app_ops_console.py" download>app_ops_console.py</a> · <a href="solution/check_acceptance.py" download>check_acceptance.py</a></li>
+  <li><a href="solution/.github/workflows/ci.yml" download>.github/workflows/ci.yml</a> · <a href="solution/aws/security-group.json" download>aws/security-group.json</a> · <a href="solution/aws/billing-alarm.json" download>billing-alarm.json</a> · <a href="solution/aws/user-data.sh" download>user-data.sh</a> · <a href="solution/RUNBOOK.md" download>RUNBOOK.md</a></li>
+  <li><a href="solution/app/schedule_model.py" download>app/schedule_model.py</a> (실제 모델 연결·사용량 계측 — 제공 파일)</li>
+  <li><a href="evidence/check_solution.txt">evidence/check_solution.txt</a> · <a href="evidence/check_starter.txt">check_starter.txt</a> · <a href="evidence/check_no_key.txt">check_no_key.txt</a></li>
+</ul>
+
+{{pager:mission.html|미션 단계별 안내|../unit-10b/index.html|Unit 10B · 자막 검수 Deep Agent}}

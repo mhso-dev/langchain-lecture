@@ -1,0 +1,2 @@
+-- 운영 인수인계와 복구 훈련
+WITH money AS (SELECT reservation_id,SUM(CASE WHEN kind='charge' THEN amount_won ELSE -amount_won END) AS net FROM payments GROUP BY reservation_id) SELECT COUNT(*) FILTER(WHERE r.status='cancelled' AND COALESCE(m.net,0)<>0) AS cancelled_nonzero,COUNT(*) FILTER(WHERE r.status='waitlisted' AND m.reservation_id IS NOT NULL) AS waitlist_paid FROM reservations r LEFT JOIN money m USING(reservation_id);
