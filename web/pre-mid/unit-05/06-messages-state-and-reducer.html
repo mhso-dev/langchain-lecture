@@ -449,10 +449,54 @@ for m in out1["messages"]:
         <strong>🔍 출력 결과 읽기:</strong> <code>MessagesState</code>를 상속받은 덕분에 <code>messages</code>에 <code>[human]</code>과 <code>[ai]</code> 2개가 자동 누적되었고, <code>dietary_pref</code>가 동적 <code>SystemMessage</code>로 주입되어 우유·생크림 대신 <code>두유·오트밀크</code> 대체 재료가 추천되었습니다. <code>SystemMessage</code>는 상태에 영구 저장되지 않아 메시지 개수가 2개로 깔끔히 유지됩니다.
       </div>
 
+      <h3><code>RemoveMessage</code>(ID 부분 삭제) vs <code>Overwrite</code>(리듀서 무시 통째 교체)</h3>
+      <p>
+        셀 9의 <code>RemoveMessage(id=...)</code>는 <code>add_messages</code> 리듀서 <strong>안에서 특정 ID만 핀셋 제거</strong>하고 나머지 메시지를 보존합니다.
+        반면 긴 대화를 요약문 1개 + 최근 메시지로 한꺼번에 압축할 때처럼 <strong>기존 리스트 전체를 새 목록으로 단번에 갈아끼우고 싶다면</strong> <mark class="hl-yellow"><code>from langgraph.types import Overwrite</code></mark>를 씁니다.
+        노드가 <code>{"messages": Overwrite([summary, last_msg])}</code>를 반환하면 LangGraph가 <code>add_messages</code>나 <code>operator.add</code> 리듀서를 <strong>완전히 우회하고 리스트 전체를 통째로 교체</strong>합니다(후반부 <strong>Unit 07-06</strong>과 <strong>Unit 10B-03</strong>의 <code>SummarizationMiddleware</code>가 대화를 자동 압축할 때도 <code>stream_mode="updates"</code>에 바로 이 <code>Overwrite</code> 객체가 찍힙니다!).
+      </p>
+      <div class="code-block-header"><span>Python · Overwrite([...])로 add_messages 리듀서를 우회해 대화 목록 통째 교체 (셀 12)</span></div>
+<pre data-cell="c6d0e601"><code>from langgraph.types import Overwrite
+
+class CompactChatState(TypedDict):
+    messages: Annotated[list[AnyMessage], add_messages]
+
+def compact_with_overwrite(state: CompactChatState) -&gt; dict:
+    # Overwrite(...)는 add_messages 리듀서를 통째로 우회해 리스트 전체를 새 목록으로 교체합니다!
+    summary = AIMessage(content="[요약] 바질 파스타 2인분 장보기(면 180g·바질·토마토) 논의 완료", id="sum-01")
+    <span class="code-hl" data-tip="`Overwrite(새_리스트)`로 감싸 반환하면 필드에 `add_messages`나 `operator.add` 리듀서가 붙어 있어도 **리듀서를 건너뛰고 상태 값 전체를 단번에 교체**합니다. 오래된 메시지 ID마다 `RemoveMessage`를 일일이 만들지 않아도 한 줄로 대화를 압축할 수 있습니다.">return {"messages": Overwrite([summary, state["messages"][-1]])}</span>
+
+g_ov = StateGraph(CompactChatState)
+g_ov.add_node("compact", compact_with_overwrite)
+g_ov.add_edge(START, "compact"); g_ov.add_edge("compact", END)
+ov_app = g_ov.compile()
+
+long_history = [
+    HumanMessage(content="파스타 재료 알려 줘", id="h1"),
+    AIMessage(content="면 180g, 바질, 방울토마토입니다.", id="a1"),
+    HumanMessage(content="올리브유도 필요해?", id="h2"),
+    AIMessage(content="네, 엑스트라버진 2큰술이 좋습니다.", id="a2"),
+]
+ov_res = ov_app.invoke({"messages": long_history})
+print(f"Overwrite 전: {len(long_history)}개 -&gt; 후: {len(ov_res['messages'])}개 (리듀서 우회 통째 교체)")
+for m in ov_res["messages"]:
+    print(f"  - ({m.type:5s}, id={m.id}) {m.content}")
+assert [m.id for m in ov_res["messages"]] == ["sum-01", "a2"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="c6d0e601"><code>Overwrite 전: 4개 -&gt; 후: 2개 (리듀서 우회 통째 교체)
+  - (ai   , id=sum-01) [요약] 바질 파스타 2인분 장보기(면 180g·바질·토마토) 논의 완료
+  - (ai   , id=a2) 네, 엑스트라버진 2큰술이 좋습니다.
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>add_messages</code> 리듀서가 붙은 상태인데도 <code>Overwrite([summary, last_msg])</code>를 반환하자 기존 4개 메시지 뒤에 2개가 덧붙어 6개가 되지 않고, 리듀서를 우회해 <strong>정확히 2개(<code>sum-01</code>, <code>a2</code>)로 통째 교체</strong>되었습니다(<code>assert</code> 통과).
+      </div>
+
       <p>
         마지막으로 <code>REUSE_SAME_ID</code> 플래그를 <code>True</code>(같은 <code>id="msg-a1"</code> 재사용 → 2개 유지 교체)와 <code>False</code>(새 <code>id="msg-a2"</code> 발급 → 3개 누적)로 번갈아 실행하며 <code>add_messages</code>의 동작 차이를 직접 확인합니다.
       </p>
-      <div class="code-block-header"><span>Python · [직접 실험] REUSE_SAME_ID(True 교체 vs False 누적) 비교 (셀 12)</span></div>
+      <div class="code-block-header"><span>Python · [직접 실험] REUSE_SAME_ID(True 교체 vs False 누적) 비교 (셀 13)</span></div>
 <pre data-cell="679ffc6f"><code># [직접 실험] REUSE_SAME_ID를 True(동일 id 제자리 교체 -&gt; 2개) vs False(새 id 누적 -&gt; 3개)로 바꿔 비교해 보세요!
 REUSE_SAME_ID = True
 
@@ -471,7 +515,7 @@ print(f"REUSE_SAME_ID={REUSE_SAME_ID} -&gt; 최종 메시지 개수: {len(merged
 for m in merged:
     print(f"  - ({m.type:5s}, id={m.id}) {m.content}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="679ffc6f"><code>REUSE_SAME_ID=True -&gt; 최종 메시지 개수: 2개
   - (human, id=msg-u1) 2인 가구 주말 브런치용 달걀은 몇 구짜리로 사면 적당할까요?
   - (ai   , id=msg-a1) (정정) 2인 주말 브런치용으로는 신선하게 소비할 수 있는 10구 팩이 적당합니다.
@@ -481,15 +525,15 @@ for m in merged:
         <strong>🔍 출력 결과 읽기:</strong> <code>REUSE_SAME_ID=True</code>일 때는 기존 <code>msg-a1</code>("(초안) 대용량 30구...")이 "(정정) 10구 팩..."으로 제자리 교체되어 최종 개수가 <strong>2개</strong>로 유지됩니다. <code>False</code>로 바꾸면 <code>msg-a2</code>가 뒤에 추가되어 3개가 되는 것도 바로 확인해 보세요.
       </div>
 
-      <h2>4. 리스트 상태 관리 3가지 방식 한눈에 비교하기</h2>
+      <h2>4. 리스트 상태 관리 4가지 방식 한눈에 비교하기</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>선언 방식</th>
+              <th>선언 / 반환 방식</th>
               <th>누적 여부</th>
               <th>동일 <code>id</code> 교체</th>
-              <th>튜플/<code>dict</code> 자동 변환</th>
+              <th>튜플/<code>dict</code> 자동 변환 · 삭제</th>
               <th>권장 용도</th>
             </tr>
           </thead>
@@ -512,8 +556,15 @@ for m in merged:
               <td><code>Annotated[list[AnyMessage], add_messages]</code><br />또는 <code>MessagesState</code> 상속</td>
               <td><span class="hl-green">✅ 누적</span></td>
               <td><span class="hl-green">✅ 제자리 교체</span></td>
-              <td><span class="hl-green">✅ 자동 정규화 + <code>RemoveMessage</code> 삭제</span></td>
+              <td><span class="hl-green">✅ 자동 정규화 + <code>RemoveMessage</code> 부분 삭제</span></td>
               <td><strong>모든 챗봇·멀티턴 대화 메시지 상태 표준</strong></td>
+            </tr>
+            <tr>
+              <td><code>return {"messages": Overwrite([...])}</code><br />(<code>from langgraph.types import Overwrite</code>)</td>
+              <td><span class="hl-blue">🔄 리듀서 우회 통째 교체</span></td>
+              <td>해당 없음 (전체 대체)</td>
+              <td>리스트 전체를 새 목록으로 1회 교체</td>
+              <td><strong>대화 요약 압축·리셋</strong> (Unit 07-06 · Unit 10B-03 <code>SummarizationMiddleware</code>가 <code>updates</code> 스트림에 방출)</td>
             </tr>
           </tbody>
         </table>
@@ -531,7 +582,7 @@ for m in merged:
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-05/06_messages_state_and_reducer.ipynb</code>의 마지막 실험 셀(셀 12, 주말 브런치용 달걀 구매 수량 정정)에서 <code>REUSE_SAME_ID</code>를 <code>True</code>와 <code>False</code>로 바꿔 최종 메시지 개수가 <code>2개</code>(교체) vs <code>3개</code>(누적)로 달라지는 것을 직접 확인해 보세요!
+          <code>notebooks/unit-05/06_messages_state_and_reducer.ipynb</code>의 마지막 실험 셀(셀 13, 주말 브런치용 달걀 구매 수량 정정)에서 <code>REUSE_SAME_ID</code>를 <code>True</code>와 <code>False</code>로 바꿔 최종 메시지 개수가 <code>2개</code>(교체) vs <code>3개</code>(누적)로 달라지는 것을 직접 확인해 보세요!
         </p>
       </div>
 

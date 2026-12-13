@@ -408,11 +408,86 @@ assert safe_graph.invoke({"clauses": [], "reviews": [], "report": ""})["report"]
         <strong>🔍 출력 결과 읽기:</strong> 셀 9의 <code>''</code>와 달리 조항 0개 입력에서도 <code>총 0건 검토 · 위험 0건</code>이 정상 생성되어 <code>assert</code>를 통과했고, 조항 2개 입력에서는 기존처럼 워커 2개가 정상 동작했습니다.
       </div>
 
+      <p>
+        여기서 <code>Send</code> 시각화에서 자주 만나는 두 가지 실전 패턴을 함께 짚어 둡니다. 첫째, <code>add_conditional_edges(START, fan_out)</code>에서 <strong>3번째 <code>targets</code> 인자를 생략</strong>하면 <code>Send</code>가 런타임 객체라 <code>draw_mermaid()</code>가 <code>__start__ -.-&gt; __end__</code>만 그리고 워커·보고서 노드를 공중에 띄워 버립니다. 둘째, 부모 상태에 <code>batch_note</code> 같은 메타 정보를 기록하면서 동시에 <code>Send</code> 워커들을 발송하려면 <mark class="hl-yellow"><code>Command(update={...}, goto=[Send(...)])</code> + <code>-&gt; Command[Literal[...]]</code></mark> 조합을 쓰면 상태 갱신·동적 팬아웃·빈 입력 우회·Mermaid 시각화까지 한 번에 해결됩니다.
+      </p>
+      <div class="code-block-header"><span>Python · Send targets 생략 함정 vs Command(update, goto=[Send(...)]) 정석 대조 (셀 11)</span></div>
+<pre data-cell="c5b0e501"><code>from typing import Literal
+from langgraph.types import Command
+
+# ① ❌ targets 생략 함정: Send는 런타임 객체라 draw_mermaid()가 __start__ -.-&gt; __end__만 그림
+b_omit = StateGraph(ReviewState)
+b_omit.add_node("review_clause", review_clause)
+b_omit.add_node("summarize_report", summarize_report)
+<span class="code-hl" data-tip="3번째 `targets` 인자를 생략하면 `fan_out`이 런타임에 반환하는 `Send` 목적지를 정적 분석이 알 수 없어 `draw_mermaid()`에 `__start__ -.-&gt; __end__`만 그려지고 `review_clause`와 `summarize_report`가 고립됩니다.">b_omit.add_conditional_edges(START, fan_out)        # 3번째 targets 인자 생략!</span>
+b_omit.add_edge("review_clause", "summarize_report"); b_omit.add_edge("summarize_report", END)
+omit_edges = [ln.strip() for ln in b_omit.compile().get_graph().draw_mermaid().splitlines() if "-&gt;" in ln]
+print("❌ targets 생략 시 Mermaid 간선:", omit_edges, "← 워커·보고서 모두 고립!")
+
+# ② ✅ 정석: Command(update=..., goto=[Send(...)]) + Command[Literal[...]]
+class BatchReviewState(ReviewState):
+    batch_note: str                                  # 부모 상태에 발송 메모도 동시에 기록!
+
+<span class="code-hl" data-tip="노드 하나에서 부모 상태(`batch_note`)를 기록함과 동시에 `goto=[Send(...)]`로 동적 병렬 워커를 발송하고, 빈 입력일 때는 `goto=&quot;summarize_report&quot;`로 우회합니다. 반환 타입 `Command[Literal[...]]` 덕분에 Mermaid 점선 간선까지 정확히 그려집니다.">def dispatch_batch(state: BatchReviewState) -&gt; Command[Literal["review_clause", "summarize_report"]]:</span>
+    n = len(state["clauses"])
+    if n == 0:
+        return Command(update={"batch_note": "0건(빈 입력 우회)"}, goto="summarize_report")
+    sends = [Send("review_clause", {"idx": i, "clause": c}) for i, c in enumerate(state["clauses"])]
+    return Command(update={"batch_note": f"{n}건 발송"}, goto=sends)
+
+b_cmd = StateGraph(BatchReviewState)
+b_cmd.add_node("dispatch", dispatch_batch)
+b_cmd.add_node("review_clause", review_clause)
+b_cmd.add_node("summarize_report", summarize_report)
+b_cmd.add_edge(START, "dispatch"); b_cmd.add_edge("review_clause", "summarize_report"); b_cmd.add_edge("summarize_report", END)
+cmd_send_graph = b_cmd.compile()
+print("\n=== ✅ Command(goto=[Send(...)]) Mermaid ===")
+print(cmd_send_graph.get_graph().draw_mermaid().strip())
+for cs in ([], FRESH_CLAUSES[:3]):
+    r = cmd_send_graph.invoke({"clauses": cs, "reviews": [], "report": "", "batch_note": ""})
+    print(f"batch_note={r['batch_note']} | {r['report']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="c5b0e501"><code>❌ targets 생략 시 Mermaid 간선: ['__start__ -.-&gt; __end__;'] ← 워커·보고서 모두 고립!
+
+=== ✅ Command(goto=[Send(...)]) Mermaid ===
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	dispatch(dispatch)
+	review_clause(review_clause)
+	summarize_report(summarize_report)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; dispatch;
+	dispatch -.-&gt; review_clause;
+	dispatch -.-&gt; summarize_report;
+	review_clause --&gt; summarize_report;
+	summarize_report --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+batch_note=0건(빈 입력 우회) | 총 0건 검토 · 위험 0건
+batch_note=3건 발송 | 총 3건 검토 · 위험 2건
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>targets</code>를 생략한 첫 번째 그래프는 Mermaid 간선이 <code>['__start__ -.-&gt; __end__;']</code> 단 하나뿐이지만, <code>dispatch_batch</code>에 <code>Command[Literal["review_clause", "summarize_report"]]</code>를 쓰면 <code>batch_note</code> 상태 기록과 <code>Send</code> 팬아웃·빈 입력 우회가 동시에 실행되고 Mermaid 점선 간선까지 깔끔하게 출력됩니다.
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/mermaid-u05-05b-send-command-targets-pitfall.svg" alt="add_conditional_edges(START, fan_out)에서 targets 인자를 생략해 review_clause와 summarize_report가 고립되는 함정(좌)과 Command(update, goto=[Send(...)]) + Command[Literal[...]]로 부모 상태 갱신과 병렬 팬아웃·빈 리스트 우회 점선 간선이 완성된 정석 구조(우) 대조 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">🧭 <code>Send</code> 시각화 함정 vs <code>Command(goto=[Send(...)])</code> 대조 — <code>targets</code>를 생략하면 워커·보고서가 공중에 뜨지만(좌), <code>targets</code> 명시 또는 <code>Command(update, goto=[Send(...)])</code> + <code>Command[Literal[...]]</code>로 점선 간선과 부모 상태 갱신을 함께 얻습니다(우).</figcaption>
+      </figure>
+
       <h2>4. 경계 사례 ②: 워커가 끝나는 순서 ≠ 입력 순서 → <code>idx</code> 정렬 패턴</h2>
       <p>
         병렬 워커는 일이 빨리 끝난 순서대로 돌아옵니다. 먼저 조항 0·1·2번에 서로 다른 지연 시간(<code>0.30초</code>, <code>0.05초</code>, <code>0.15초</code>)을 부여하고 완료 시점을 기록하는 <code>slow_review_clause</code> 워커를 정의합니다.
       </p>
-      <div class="code-block-header"><span>Python · 조항별 지연 시간이 다른 실험용 워커(slow_review_clause) 정의 (셀 11)</span></div>
+      <div class="code-block-header"><span>Python · 조항별 지연 시간이 다른 실험용 워커(slow_review_clause) 정의 (셀 12)</span></div>
 <pre data-cell="f6ed4860"><code>import time
 
 finish_log: list[int] = []                           # 워커가 '끝난' 순서를 적는 관찰용 메모장
@@ -427,7 +502,7 @@ def slow_review_clause(task: dict) -&gt; dict:
         지연 워커를 등록했다면, 바로 다음 셀에서 <code>slow_graph</code>를 실행해 실제 워커 완료 순서(<code>finish_log</code>), 리듀서 수집 순서(<code>reviews</code>), 그리고 <code>idx</code> 정렬 결과를 나란히 확인합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · 워커 완료 순서 관찰 및 idx 정렬로 입력 순서 보장 검증 (셀 12)</span></div>
+      <div class="code-block-header"><span>Python · 워커 완료 순서 관찰 및 idx 정렬로 입력 순서 보장 검증 (셀 13)</span></div>
 <pre data-cell="f6ed4861"><code>slow_graph = build_review_graph(slow_review_clause)
 slow_out = slow_graph.invoke({"clauses": FRESH_CLAUSES[:3], "reviews": [], "report": ""})
 
@@ -439,7 +514,7 @@ print("reviews 순서  :", [r["idx"] for r in slow_out["reviews"]])
 print("idx 정렬 후   :", [f"#{r['idx']}:{r['risk']}" for r in ordered])
 assert [r["idx"] for r in ordered] == [0, 1, 2]</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="f6ed4861"><code>워커 완료 순서 : [1, 2, 0] ← 빨리 끝난 워커부터
 reviews 순서  : [0, 1, 2]
 idx 정렬 후   : ['#0:낮음', '#1:높음', '#2:높음']
@@ -453,7 +528,7 @@ idx 정렬 후   : ['#0:낮음', '#1:높음', '#2:높음']
       <p>
         "공백 정리 → 위험어 표시"처럼 자주 쓰는 묶음은 <strong>작은 그래프로 따로 만들어 재사용</strong>할 수 있습니다. 먼저 부모·자식이 공유할 <code>ClauseDoc</code> 스키마와 2-노드 자식 그래프 <code>clause_checker</code>를 컴파일합니다.
       </p>
-      <div class="code-block-header"><span>Python · 공유 스키마 ClauseDoc 및 자식 서브그래프(clause_checker) 컴파일 (셀 13)</span></div>
+      <div class="code-block-header"><span>Python · 공유 스키마 ClauseDoc 및 자식 서브그래프(clause_checker) 컴파일 (셀 14)</span></div>
 <pre data-cell="f36e2c22"><code>class ClauseDoc(TypedDict):                          # 부모·자식이 같이 쓰는 스키마
     text: str
     flags: Annotated[list[str], operator.add]
@@ -470,7 +545,7 @@ child.add_edge(START, "normalize"); child.add_edge("normalize", "flag"); child.a
         자식 그래프를 컴파일했다면, 바로 다음 셀에서 부모 그래프의 <code>add_node("clause_checker", clause_checker)</code>에 노드 하나처럼 꽂아 넣고 두 약관 문장을 실행해 결과를 확인합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · 부모 그래프에 서브그래프 노드 연결 및 2개 문장 실행 확인 (셀 14)</span></div>
+      <div class="code-block-header"><span>Python · 부모 그래프에 서브그래프 노드 연결 및 2개 문장 실행 확인 (셀 15)</span></div>
 <pre data-cell="f36e2c23"><code># ② 부모 그래프: 컴파일된 자식 그래프를 add_node에 '노드 하나'처럼 꽂는다
 parent = StateGraph(ClauseDoc)
 <span class="code-hl" data-tip="함수 자리에 **컴파일된 자식 그래프**를 넣었습니다. 부모와 자식이 같은 `ClauseDoc` 스키마를 쓰므로 자식이 채운 `text`·`flags`를 부모의 `decide`가 바로 읽습니다.">parent.add_node("clause_checker", clause_checker)</span>
@@ -482,13 +557,73 @@ for t in ["  제9조  변질은  원인과   관계없이  공급사 부담 ", F
     r = doc_graph.invoke({"text": t, "flags": [], "status": ""})
     print(f"{r['status']} | flags={r['flags']} | {r['text'][:30]}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="f36e2c23"><code>법무 검토 | flags=['원인과 관계없이'] | 제9조 변질은 원인과 관계없이 공급사 부담
 자동 승인 | flags=[] | 제12조(대금 지급) 프레시마켓은 매월 말일 마감 후&#32;
 </code></pre>
       </div>
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> 첫 문장은 <code>원인과   관계없이</code> 사이에 여분의 공백이 있었지만, 자식 그래프의 <code>normalize</code>가 공백을 정리한 뒤 <code>flag</code>가 위험어를 잡아냈고 부모의 <code>decide</code>가 이를 읽어 <code>법무 검토</code>로 판정했습니다. 두 번째 정상 조항은 <code>flags=[]</code> → <code>자동 승인</code>으로 통과했습니다.
+      </div>
+
+      <p>
+        서브그래프를 시각화할 때 기본 <code>doc_graph.get_graph().draw_mermaid()</code>는 자식 그래프를 닫힌 박스 1개(<code>clause_checker</code>)로만 보여 줍니다. 내부의 <code>normalize --&gt; flag</code> 배선까지 펼쳐 보려면 <mark class="hl-yellow"><code>get_graph(xray=True).draw_mermaid()</code></mark>를 호출합니다.
+      </p>
+      <div class="code-block-header"><span>Python · get_graph() 기본(xray=False) vs get_graph(xray=True) 서브그래프 전개 비교 (셀 16)</span></div>
+<pre data-cell="c5b0e502"><code># Subgraph 시각화 비교: 기본(xray=False)은 닫힌 1개 박스, xray=True는 자식 내부 노드까지 전개!
+mermaid_collapsed = doc_graph.get_graph().draw_mermaid()
+<span class="code-hl" data-tip="`xray=True`를 넘기면 부모 그래프에 노드로 꽂힌 서브그래프(`clause_checker`)의 내부 `normalize --&gt; flag` 흐름까지 `subgraph clause_checker ... end` 블록으로 펼쳐서 시각화합니다.">mermaid_xray = doc_graph.get_graph(xray=True).draw_mermaid()</span>
+
+print("=== ① 기본 get_graph() (xray=False · 서브그래프가 1개 박스로 접힘) ===")
+print(mermaid_collapsed.strip())
+print("\n=== ② get_graph(xray=True) (subgraph clause_checker 내부 전개!) ===")
+print(mermaid_xray.strip())
+assert "subgraph clause_checker" in mermaid_xray and "subgraph clause_checker" not in mermaid_collapsed</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="c5b0e502"><code>=== ① 기본 get_graph() (xray=False · 서브그래프가 1개 박스로 접힘) ===
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	clause_checker(clause_checker)
+	decide(decide)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; clause_checker;
+	clause_checker --&gt; decide;
+	decide --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+
+=== ② get_graph(xray=True) (subgraph clause_checker 내부 전개!) ===
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	decide(decide)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; clause_checker\3anormalize;
+	clause_checker\3aflag --&gt; decide;
+	decide --&gt; __end__;
+	subgraph clause_checker
+	clause_checker\3anormalize(normalize)
+	clause_checker\3aflag(flag)
+	clause_checker\3anormalize --&gt; clause_checker\3aflag;
+	end
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> ① 기본 호출에서는 <code>clause_checker</code>가 단일 노드 1개로 접혀 나오지만, ② <code>get_graph(xray=True)</code>에서는 <code>subgraph clause_checker</code> 블록이 열리며 내부의 <code>clause_checker\3anormalize(normalize) --&gt; clause_checker\3aflag(flag)</code> 연결까지 그대로 노출됩니다. 아래 SVG 그림이 바로 이 <code>xray=True</code> 전개 구조입니다.
       </div>
 
       <figure class="diagram-card">
@@ -507,7 +642,7 @@ for t in ["  제9조  변질은  원인과   관계없이  공급사 부담 ", F
       <p>
         먼저 동시에 일하는 워커 수를 안전하게 측정하는 스레드 락 계기판(<code>gauge</code>, <code>lock</code>)과 0.2초 지연을 흉내 내는 <code>metered_review_clause</code> 워커·그래프를 정의합니다.
       </p>
-      <div class="code-block-header"><span>Python · 동시 실행 계기판(gauge)과 측정 워커 그래프(metered_graph) 정의 (셀 15)</span></div>
+      <div class="code-block-header"><span>Python · 동시 실행 계기판(gauge)과 측정 워커 그래프(metered_graph) 정의 (셀 17)</span></div>
 <pre data-cell="2ff4644d"><code>import threading
 from langchain_core.runnables import RunnableConfig
 
@@ -530,7 +665,7 @@ metered_graph = build_review_graph(metered_review_clause)</code></pre>
         측정 그래프가 준비되었습니다. 이제 <code>max_concurrency=None</code>(명시 상한 생략)과 <code>MY_MAX_CONCURRENCY=2</code>를 나란히 실행해 최대 동시 실행 워커 수(<code>peak</code>)와 소요 시간 차이를 비교합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · [직접 실험] max_concurrency 상한 유무에 따른 동시 실행 수·시간 비교 (셀 16)</span></div>
+      <div class="code-block-header"><span>Python · [직접 실험] max_concurrency 상한 유무에 따른 동시 실행 수·시간 비교 (셀 18)</span></div>
 <pre data-cell="2ff4644e"><code>inputs = {"clauses": FRESH_CLAUSES, "reviews": [], "report": ""}
 
 # 🧪 [직접 실험] MY_MAX_CONCURRENCY를 1 · 2 · 5로 바꿔 peak와 소요 시간을 비교해 보세요!
@@ -544,7 +679,7 @@ for limit in (None, MY_MAX_CONCURRENCY):
     print(f"max_concurrency={str(limit):4s} → 동시 실행 최대 {gauge['peak']}개 · "
           f"{time.perf_counter() - t0:.1f}초 · {res['report']}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="2ff4644e"><code>max_concurrency=None → 동시 실행 최대 5개 · 0.2초 · 총 5건 검토 · 위험 3건
 max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 · 위험 3건
 </code></pre>
@@ -577,7 +712,7 @@ max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-05/05b_send_dynamic_map_reduce.ipynb</code>의 마지막 셀(셀 16)에서 <code>MY_MAX_CONCURRENCY</code>를 <code>1</code>과 <code>5</code>로 바꿔 동시 실행 최대 수와 소요 시간이 어떻게 달라지는지 비교해 보세요.
+          <code>notebooks/unit-05/05b_send_dynamic_map_reduce.ipynb</code>의 마지막 셀(셀 18)에서 <code>MY_MAX_CONCURRENCY</code>를 <code>1</code>과 <code>5</code>로 바꿔 동시 실행 최대 수와 소요 시간이 어떻게 달라지는지 비교해 보세요.
           여유가 있다면 셀 2의 <code>FRESH_CLAUSES</code>에 "제18조(손해배상) 공급사는 프레시마켓의 모든 간접 손해까지 무제한 배상한다." 같은 조항을 추가하고 2절 LLM 그래프(셀 6~8)를 다시 실행해, 그래프 코드 수정 없이 워커가 6개로 늘어나는지 확인해 보세요!
         </p>
       </div>

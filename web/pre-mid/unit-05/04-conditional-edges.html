@@ -684,10 +684,87 @@ except KeyError as e:
         <strong>🔍 출력 결과 읽기:</strong> 매핑 표에 없는 <code>'unexpected_branch'</code>가 반환되자 그래프가 엉뚱한 노드로 흐르지 않고 즉시 <code>KeyError: 'unexpected_branch'</code>를 일으켜 안전하게 멈췄습니다. 바로 이 때문에 LLM 분류기에는 셀 6처럼 <code>Literal[...]</code> 구조화 출력을 반드시 결합해야 합니다.
       </div>
 
+      <h2>5. [현대적 단축 패턴] 상태 갱신과 분기를 한 번에: <code>Command(update, goto)</code>와 <code>Command[Literal[...]]</code></h2>
+      <p>
+        앞선 <code>add_conditional_edges</code>에서는 <strong>출발 노드(상태 수정)</strong>와 <strong>라우터 함수(읽기 전용 분기)</strong>를 둘로 나누었습니다.
+        LangGraph 1.x의 <mark class="hl-yellow"><code>from langgraph.types import Command</code></mark>를 쓰면 <code>add_conditional_edges</code>를 한 줄도 쓰지 않고 노드 하나에서 <span class="hl-blue"><code>update={...}</code>(상태 갱신)</span>와 <span class="hl-green"><code>goto="compress" | END</code>(다음 노드 지정)</span>를 원자적으로 동시에 처리할 수 있습니다.
+        단, <code>Command</code>는 런타임에 실행되므로 <span class="hl-red">함수 반환 타입 힌트 <code>-&gt; Command[Literal["compress", "__end__"]]</code>를 반드시 명시</span>해야 <code>draw_mermaid()</code>가 점선 분기 간선을 올바르게 그려 줍니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Command(update, goto)와 Command[Literal[...]] 반환 타입 힌트 유무 대조 (셀 12)</span></div>
+<pre data-cell="c4d0e501"><code>from langgraph.types import Command
+
+# ❌ 반환 타입 힌트 생략: 실행은 되지만 draw_mermaid()에서 compress가 고립됨
+def route_untyped(state: LengthRouteState):
+    n = len(state["draft"])
+    return Command(
+        update={"char_count": n, "final_text": state["draft"], "visited_nodes": ["measure_and_route"]},
+        goto=END if n &lt;= state["max_chars"] else "compress",
+    )
+
+# ✅ 정석: Command[Literal["compress", "__end__"]] 반환 타입 힌트 명시!
+<span class="code-hl" data-tip="노드 하나가 상태 갱신(`update`)과 다음 이동(`goto`)을 동시에 반환할 때 **`-&gt; Command[Literal[&quot;compress&quot;, &quot;__end__&quot;]]` 반환 타입 힌트를 명시해야 LangGraph 정적 분석기가 가능한 목적지를 읽어 `draw_mermaid()`에 점선 분기를 그려 줍니다.**">def measure_and_route(state: LengthRouteState) -&gt; Command[Literal["compress", "__end__"]]:</span>
+    return route_untyped(state)
+
+def build_cmd_graph(node_fn):
+    b = StateGraph(LengthRouteState)
+    b.add_node("measure_and_route", node_fn)
+    b.add_node("compress", compress_node)
+    b.add_edge(START, "measure_and_route"); b.add_edge("compress", END)   # add_conditional_edges 0줄!
+    return b.compile()
+
+bad_m = build_cmd_graph(route_untyped).get_graph().draw_mermaid()
+cmd_graph = build_cmd_graph(measure_and_route)
+bad_edges = [ln.strip() for ln in bad_m.splitlines() if "--&gt;" in ln or "-.-&gt;" in ln]
+print("❌ 타입 힌트 생략 Mermaid 간선:", bad_edges, "← compress 고립!")
+print("\n=== ✅ Command[Literal[...]] Mermaid ===")
+print(cmd_graph.get_graph().draw_mermaid().strip())
+for label, text, exp in [
+    ("짧은 글", "습관은 환경 설계다.", ["measure_and_route"]),
+    ("긴 글  ", "아침 45분 몰입 독서는 하루 전체의 집중 밀도를 높여 준다.", ["measure_and_route", "compress"]),
+]:
+    out = cmd_graph.invoke({"draft": text, "char_count": 0, "max_chars": 20, "final_text": "", "visited_nodes": []})
+    print(f"[{label}] 경로={' -&gt; '.join(out['visited_nodes'])} | 결과={out['final_text']}")
+    assert out["visited_nodes"] == exp</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="c4d0e501"><code>❌ 타입 힌트 생략 Mermaid 간선: ['__start__ --&gt; measure_and_route;', 'measure_and_route --&gt; __end__;'] ← compress 고립!
+
+=== ✅ Command[Literal[...]] Mermaid ===
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([&lt;p&gt;__start__&lt;/p&gt;]):::first
+	measure_and_route(measure_and_route)
+	compress(compress)
+	__end__([&lt;p&gt;__end__&lt;/p&gt;]):::last
+	__start__ --&gt; measure_and_route;
+	measure_and_route -.-&gt; __end__;
+	measure_and_route -.-&gt; compress;
+	compress --&gt; __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+[짧은 글] 경로=measure_and_route | 결과=습관은 환경 설계다.
+[긴 글  ] 경로=measure_and_route -&gt; compress | 결과=아침 45분 몰입 독서는 하루...
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 반환 타입 힌트를 생략한 <code>route_untyped</code>에서는 <code>draw_mermaid()</code>가 <code>__start__ --&gt; measure_and_route --&gt; __end__</code>만 출력하고 <code>compress</code>가 고립되었지만, <code>-&gt; Command[Literal["compress", "__end__"]]</code>를 명시하자 <code>add_conditional_edges</code> 없이도 <code>measure_and_route -.-&gt; __end__</code>와 <code>measure_and_route -.-&gt; compress</code> 점선 간선이 자동 생성되고 두 경로 <code>assert</code>도 모두 통과했습니다.
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/mermaid-u05-04-command-literal-routing.svg" alt="Command 반환 타입 힌트를 생략해 compress 노드가 고립되는 Mermaid 차트(좌)와 Command[Literal[compress, __end__]]를 명시해 상태 갱신과 조건부 점선 분기가 완성된 Mermaid 차트(우) 대조 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">🧭 <code>Command(update, goto)</code> &amp; <code>Command[Literal[...]]</code> Mermaid 실물 비교 — 타입 힌트를 빼먹으면 <code>compress</code>가 고립 노드로 남지만(좌), <code>Command[Literal[...]]</code>를 명시하면 <code>add_conditional_edges</code> 0줄로 상태 갱신+점선 분기가 완성됩니다(우).</figcaption>
+      </figure>
+
       <p>
         마지막으로 <code>MY_COACH_QUERY</code>에 직접 질문을 넣어 <code>coach_router</code>의 판정 결과(<code>intent</code>), 근거(<code>route_reason</code>), 방문 노드(<code>visited_nodes</code>)를 실험해 봅니다.
       </p>
-      <div class="code-block-header"><span>Python · [직접 실험] 질문을 바꿔 intent 판정 근거와 방문 노드 확인 (셀 12)</span></div>
+      <div class="code-block-header"><span>Python · [직접 실험] 질문을 바꿔 intent 판정 근거와 방문 노드 확인 (셀 13)</span></div>
 <pre data-cell="229e66ed"><code># [직접 실험] 일상 식단·운동 질문을 자유롭게 바꿔 보며 intent 판정 근거와 방문 노드를 확인해 보세요!
 MY_COACH_QUERY = "저녁 러닝 5km 뛰고 온 직후에 부담 없이 먹을 수 있는 단백질 간식 메뉴 알려 주세요."
 
@@ -704,7 +781,7 @@ print("판단 근거 :", my_res["route_reason"])
 print("방문 노드 :", " -&gt; ".join(my_res["visited_nodes"]))
 print("코칭 답변 :", my_res["reply"])</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="229e66ed"><code>질문      : 저녁 러닝 5km 뛰고 온 직후에 부담 없이 먹을 수 있는 단백질 간식 메뉴 알려 주세요.
 선택 경로 : meal_plan
 판단 근거 : 사용자가 운동 후에 먹을 수 있는 단백질 간식 메뉴를 요청함.
@@ -716,7 +793,7 @@ print("코칭 답변 :", my_res["reply"])</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> 문장 속에 <code>러닝 5km</code>라는 운동 키워드가 섞여 있지만, 핵심 요청이 "단백질 간식 메뉴 추천"임을 파악해 <code>meal_plan</code> → <code>meal_handler</code>로 정확히 분기했습니다. 단순 키워드 <code>if</code>문 대신 구조화 LLM 분류기를 앞단에 두었을 때의 강점이 잘 드러납니다.
       </div>
 
-      <h2>5. 고정 간선(<code>add_edge</code>) vs 조건부 간선(<code>add_conditional_edges</code>) 비교</h2>
+      <h2>6. 고정 간선(<code>add_edge</code>) vs 조건부 간선(<code>add_conditional_edges</code>) vs <code>Command(update, goto)</code> 비교</h2>
       <div class="table-wrap">
         <table>
           <thead>
@@ -724,28 +801,33 @@ print("코칭 답변 :", my_res["reply"])</code></pre>
               <th>항목</th>
               <th>고정 간선 (<code>add_edge</code>)</th>
               <th>조건부 간선 (<code>add_conditional_edges</code>)</th>
+              <th>노드 직접 명령 (<code>Command(update, goto)</code>)</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><strong>이동 결정 시점</strong></td>
               <td>그래프를 조립할 때 이미 1개로 확정</td>
-              <td><span class="hl-blue">실행 중 현재 <code>State</code>를 보고 동적으로 선택</span></td>
+              <td><span class="hl-blue">실행 중 라우터가 <code>State</code>를 보고 선택</span></td>
+              <td><span class="hl-green">노드 본문이 작업 직후 직접 <code>goto</code> 지정</span></td>
             </tr>
             <tr>
               <td><strong>Mermaid 표현</strong></td>
               <td>실선 화살표 (<code>A --&gt; B</code>)</td>
               <td>점선 화살표 + 조건 라벨 (<code>A -. meal_plan .-&gt; B</code>)</td>
+              <td>점선 화살표 (<code>A -.-&gt; B</code>) — <strong><code>-&gt; Command[Literal[...]]</code> 필수!</strong></td>
             </tr>
             <tr>
               <td><strong>상태 수정 가능 여부</strong></td>
               <td>해당 없음</td>
-              <td><span class="hl-red">라우터 함수 안에서는 상태 수정 불가 (반환값은 분기 키 문자열만!)</span></td>
+              <td><span class="hl-red">라우터 안에서는 상태 수정 불가 (분기 키 문자열만 반환)</span></td>
+              <td><span class="hl-green"><code>update={...}</code>와 <code>goto=...</code>를 한 번에 원자 처리!</span></td>
             </tr>
             <tr>
-              <td><strong>대표 활용 사례</strong></td>
+              <td><strong>언제 고를까?</strong></td>
               <td>전처리 → 분석, 전담 핸들러 → <code>END</code></td>
-              <td><span class="hl-green">식단/운동 라우팅, 독서 요약 길이 통과/재작성 분기</span></td>
+              <td><strong>재사용 가능한 노드와 그래프 배선(Path Map)을 분리</strong>하고 싶을 때</td>
+              <td><strong>상태 기록과 다음 노드 전환이 강하게 묶일 때</strong> (Unit 07 멀티에이전트 핸드오프 · HITL <code>Command(resume=...)</code> 핵심!)</td>
             </tr>
           </tbody>
         </table>
@@ -771,7 +853,7 @@ print("코칭 답변 :", my_res["reply"])</code></pre>
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-05/04_conditional_edges.ipynb</code>의 마지막 실험 셀(셀 12)에서 <code>MY_COACH_QUERY</code>를 <code>"아침 공복 유산소 30분 루틴 짜 주세요"</code>, <code>"그냥 뭔가 건강해지고 싶어요"</code> 등으로 바꿔 보며 라우팅 근거와 방문 노드를 확인해 보세요!
+          <code>notebooks/unit-05/04_conditional_edges.ipynb</code>의 마지막 실험 셀(셀 13)에서 <code>MY_COACH_QUERY</code>를 <code>"아침 공복 유산소 30분 루틴 짜 주세요"</code>, <code>"그냥 뭔가 건강해지고 싶어요"</code> 등으로 바꿔 보며 라우팅 근거와 방문 노드를 확인해 보세요!
         </p>
       </div>
 
