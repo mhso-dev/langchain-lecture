@@ -570,14 +570,14 @@ class CRAGChains:
 def _default_llm():
     from langchain_openai import ChatOpenAI
 
-    return ChatOpenAI(model="gpt-4o-mini", temperature=0)
+    return ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
 
 
 def make_chains(llm: Any = None, *, variant: str = "u05_12") -> CRAGChains:
     """구조화 출력(``with_structured_output``) 체인 5종을 만들어 ``CRAGChains``로 돌려줍니다.
 
     Args:
-        llm: LangChain 채팅 모델(생략 시 ``ChatOpenAI(model="gpt-4o-mini", temperature=0)``)
+        llm: LangChain 채팅 모델(생략 시 ``ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)``)
         variant: ``"eval_v2"``면 06-07 평가용 프롬프트, 그 외(u05_10/11/12)는 05-12 완성형 프롬프트
 
     Example:
@@ -637,7 +637,7 @@ def build_crag_graph(
     Args:
         vectorstore: ``similarity_search(query, k, filter=None)``와 ``get(where=..., include=[])``를 지원하는 벡터 DB
             (예: ``get_manual_vectorstore(persist_name="chroma_u05_12")``)
-        llm: 채팅 모델(생략 시 gpt-4o-mini). ``chains``를 직접 주면 무시됩니다.
+        llm: 채팅 모델(생략 시 gpt-6-luna). ``chains``를 직접 주면 무시됩니다.
         variant: ``"u05_10"`` · ``"u05_11"`` · ``"u05_12"``(기본) · ``"eval_v2"``
         chains: 미리 만든 ``CRAGChains``(가짜 체인으로 오프라인 테스트할 때)
         checkpointer: 선택. ``InMemorySaver()`` 등을 넘기면 thread_id별로 상태가 저장됩니다.

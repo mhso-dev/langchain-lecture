@@ -2,7 +2,7 @@
 
 실행: uv run streamlit run apps/unit-07/04_handoff_desk_chatbot.py
 - 사이드바 프리셋 버튼: 규칙형 가짜 모델(RuleChatModel)로 API 비용 $0, 항상 같은 결과
-- 채팅 입력창: OPENAI_API_KEY가 있으면 실제 gpt-4o-mini, 없으면 같은 가짜 모델로 대체
+- 채팅 입력창: OPENAI_API_KEY가 있으면 실제 gpt-6-luna, 없으면 같은 가짜 모델로 대체
 두 모델이 같은 체크포인터·thread_id를 쓰므로 "지금 담당 데스크(active_agent)"가 모드를 바꿔도 이어집니다.
 """
 
@@ -119,7 +119,7 @@ def build_agents():
     live = None
     if os.getenv("OPENAI_API_KEY"):
         from langchain_openai import ChatOpenAI
-        live = build(ChatOpenAI(model="gpt-4o-mini", temperature=0))
+        live = build(ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False))
     return build(RuleChatModel(rules=[(lambda msgs: True, offline_reply)])), live
 
 
@@ -146,7 +146,7 @@ st.caption("담당 데스크가 바뀌면 다음 턴에도 바뀐 상담원이 �
 for i, preset in enumerate(PRESETS):
     if st.sidebar.button(f"턴 {i + 1} 프리셋 ($0)", key=f"preset_{i}", help=preset):
         run_turn(preset, offline=True)
-if prompt := st.chat_input("문의를 입력하세요 (API 키가 있으면 실제 gpt-4o-mini)"):
+if prompt := st.chat_input("문의를 입력하세요 (API 키가 있으면 실제 gpt-6-luna)"):
     run_turn(prompt, offline=False)
 
 offline_agent, _ = build_agents()

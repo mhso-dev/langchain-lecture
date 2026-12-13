@@ -14,7 +14,7 @@
 - **[REQ-03 | When]** WHEN 사용자가 `POST /api/time-blocks`로 신규 `TimeBlock`을 등록하면, 시스템은 `end_at > start_at` 불변식을 검증한 뒤 블록을 저장(`201 Created`)하고 동일 사용자의 기존 블록과 실제 시간이 겹치는(`cand_start < existing_end` 이고 `cand_end > existing_start`) `has_conflict: bool` 및 `conflicts: list[ConflictItem]` 경고 목록을 `TimeBlockCheckResponse`로 함께 반환해야 한다.
 - **[REQ-04 | While]** WHILE 사용자의 미완료(`TODO` 또는 `IN_PROGRESS`) `Task`가 **3건 이상** 존재하는 상태에서 `include_unfinished=true`로 `POST /api/tasks/bulk-clear`가 호출되는 동안, 시스템은 즉시 삭제를 보류(`deleted_count=0`)하고 `PENDING` 상태의 `Confirmation` 레코드를 생성해 파괴적 일괄 정리 2단계 확인(Bulk Confirmation)을 요구해야 한다.
 - **[REQ-05 | If/Unwanted]** IF 인증 헤더가 없거나(`401`), 타 사용자의 `Goal`/`Task`/`Confirmation`에 접근·참조하거나(`403`), 이미 확정 완료된 동일 `Confirmation`(`POST /api/confirmations/{id}/resolve`)에 중복·동시 요청이 유입되면(`409 Conflict`), 시스템은 데이터 변조 없이 즉시 해당 HTTP 오류 코드를 반환해야 한다.
-- **[REQ-06 | Where]** WHERE `DAYPILOT_AGENT_MODE=deterministic`(기본값)이 설정되면 외부 유료 API 호출 없이 결정론적 LangChain v1 `create_agent` 모델로 목표 분해와 SSE 브리핑(`event: token`, `event: summary`, `event: done`)을 수행하고, `DAYPILOT_AGENT_MODE=llm` 및 `OPENAI_API_KEY`가 설정되면 `ChatOpenAI(model="gpt-5-mini")`로 구동해야 한다.
+- **[REQ-06 | Where]** WHERE `DAYPILOT_AGENT_MODE=deterministic`(기본값)이 설정되면 외부 유료 API 호출 없이 결정론적 LangChain v1 `create_agent` 모델로 목표 분해와 SSE 브리핑(`event: token`, `event: summary`, `event: done`)을 수행하고, `DAYPILOT_AGENT_MODE=llm` 및 `OPENAI_API_KEY`가 설정되면 `ChatOpenAI(model="gpt-6-luna")`로 구동해야 한다.
 - **[REQ-07 | When]** WHEN 사용자가 `POST /api/agent/briefing/stream`을 요청하면, 시스템은 해당 사용자의 오늘 일정 블록·할일 현황·시간 충돌 건수를 집계하여 `text/event-stream` 형식의 실시간 브리핑 청크를 스트리밍해야 한다.
 
 ## 3. 해소 완료된 명확화 이력 (Resolved Clarifications)

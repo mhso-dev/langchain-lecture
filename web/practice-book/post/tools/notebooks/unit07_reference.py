@@ -1,9 +1,11 @@
 # %% [markdown]
 # # Unit 07 별책 미션 해설 · 장비 대여 데스크 에이전트
 #
+# **실행 기록 안내** — 배포된 참조 노트북의 저장 출력은 모델 전환 전 기록입니다. 다시 실행하면 모델 이름과 응답, 사용량이 달라질 수 있습니다.
+#
 # 이 노트북은 완성본 `rental_desk.py`를 단계 순서대로 실행하며, 각 단계에서 **무엇을 확인해야 하는지**를 보여 줍니다.
 #
-# 에이전트 셀은 모두 **실제 OpenAI 모델**(`desk_model.py`, 기본 `gpt-4o-mini`)을 부릅니다. `OPENAI_API_KEY`가 없으면 첫 코드 셀에서 멈춥니다.
+# 에이전트 셀은 모두 **실제 OpenAI 모델**(`desk_model.py`, 기본 `gpt-6-luna`)을 부릅니다. `OPENAI_API_KEY`가 없으면 첫 코드 셀에서 멈춥니다.
 # 아래 출력은 실제로 API를 불러 받은 응답입니다. 다시 실행하면 문장과 토큰 수, 걸린 시간이 조금씩 달라집니다.
 # 그래서 문장이 아니라 **도구 호출 순서 · 원장 행 수 · 도구 결과의 숫자**를 봅니다.
 #
@@ -54,7 +56,7 @@ mark = METER.mark()
 run = rd.run_tool_loop(make_desk_model(METER), list(read_tools.values()), "장비 EQ-CAM-01의 보증금은 얼마인가요? 도구로 조회해서 답해 주세요.")
 for m in run["messages"]:
     calls = [f"{c['name']}({c['args']})" for c in getattr(m, "tool_calls", [])]
-    print(f"{m.type:5s} | {('도구 호출 ' + ', '.join(calls)) if calls else ' '.join(str(m.content).split())[:90]}")
+    print(f"{m.type:5s} | {('도구 호출 ' + ', '.join(calls)) if calls else ' '.join(m.text.split())[:90]}")
 print("끝난 이유:", run["stopped"])
 print("실제 사용량:", METER.line(mark))
 
@@ -138,7 +140,7 @@ out = basic_agent.invoke({"messages": [HumanMessage(content="청춘뉴스팀이 
 for m in out["messages"]:
     for c in getattr(m, "tool_calls", []):
         print("모델이 부른 도구:", c["name"], c["args"])
-print("최종 답  :", " ".join(str(out["messages"][-1].content).split()))
+print("최종 답  :", " ".join(out["messages"][-1].text.split()))
 print("원장 마지막 행:", {k: ledger.rentals[-1][k] for k in ("rental_id", "equipment_id", "status", "requested_by", "approved_by")})
 print("실제 사용량:", METER.line(mark))
 
@@ -230,7 +232,8 @@ print("Store에 실제로 들어 있는 것:", [(i.namespace, i.value["text"]) f
 # 편성표는 다른 담당(편성)의 시스템입니다. MCP 서버(`schedule_mcp_server.py`)가 도구 3개를 내놓지만,
 # 대여 데스크에는 조회 2개만 보여 줍니다. 변경 도구(`cancel_slot`)를 아예 건네지 않으면 모델이 부를 방법이 없습니다.
 
-# %%
+# %% [async]
+r'''
 mcp_tools, mcp_report = await rd.load_schedule_tools()
 print("서버 상태:", mcp_report["status"])
 print("서버가 내놓은 도구:", mcp_report["discovered"])
@@ -243,15 +246,18 @@ res = await mcp_agent.ainvoke({"messages": [HumanMessage(content="4월 8일 LIVE
 for m in res["messages"]:
     for c in getattr(m, "tool_calls", []):
         print("모델이 부른 MCP 도구:", c["name"], c["args"])
-print("답:", flat(res["messages"][-1].content, 300))
+print("답:", flat(res["messages"][-1].text, 300))
 print("실제 사용량:", METER.line(mark))
+'''
 
-# %%
+# %% [async]
+r'''
 original = rd.MCP_SERVER_PATH
 rd.MCP_SERVER_PATH = original.with_name("no_such_server.py")  # 서버 파일이 없는 상황을 일부러 만듭니다
 tools_down, report_down = await rd.load_schedule_tools(timeout_sec=8.0)
 rd.MCP_SERVER_PATH = original
 print("서버가 없을 때:", report_down["status"], "· 오류", report_down["error"], "· 도구", tools_down)
+'''
 
 # %% [markdown]
 # **읽는 법** — 서버가 죽어도 예외로 데스크 전체가 멈추지 않고, 편성 도구만 빠진 채(`FALLBACK`) 대여 업무는 계속할 수 있습니다.

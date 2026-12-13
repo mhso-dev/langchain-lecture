@@ -111,7 +111,7 @@ def run(payload, context: rd.DeskContext) -> None:
         st.session_state.rows_when_paused = len(ledger.rentals)
     else:
         st.session_state.pending = None
-        st.session_state.chat.append(("assistant", str(result["messages"][-1].content)))
+        st.session_state.chat.append(("assistant", result["messages"][-1].text))
 
 
 def inject_fooled_calls(context: rd.DeskContext) -> None:

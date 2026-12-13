@@ -56,3 +56,9 @@ portable-source-manifest.json은 실제 재실행한 ZIP 해시와 실행 소스
 36개 응답의 주장·사유를 추가 검토해 M01 과잉 보장, M02 정렬 표현, M03 경계 검증 범위, M06 no_show 누락, M07 JOIN 근거 부족, M08 함수명, M10 분모, M11 rollback 사유, M18 순액 0 해석을 교사 검토 노트에 정정했습니다. M06·M10·M18은 추가 실제 DB 조회로 각각 no_show 122, 전체 예약 1976 대 출석 1313, 취소 charge/refund 각 411행을 확인했습니다. 모델 출력 자체는 실제 증거로 보존합니다.
 
 최종 ZIP 이식 실행 완료: 새 전용 DB, 노트북 6개, 242셀, 실제 API 36회, 인용 계약 불일치 5개 미션을 기록했습니다. 작성 실행과 합쳐 API 72회이며 각 실행은 고유 응답 ID를 갖습니다. 이식 실행의 원본 결과는 evidence/portable-outputs에 보존했습니다.
+
+## 2026-12-14 기본 모델 전환 (`gpt-6-luna`)
+
+구형 모델 API 종료(2027-01-14)에 대비해 `model_review.py`의 모델을 `gpt-4.1-mini`에서 `gpt-6-luna`로 바꾸고 Responses API 호출에 `reasoning={"effort": "none"}`을 추가했습니다. 전환 후 `review_result`를 실제 API로 한 번 호출해 `gpt-6-luna` 응답, strict JSON 스키마 통과, 추론 토큰 0을 확인했습니다. 이 스모크 결과는 outputs에 넣지 않았습니다.
+
+위 검증 기록과 outputs/·evidence/의 mNN-model.json, model-audit.json, verification.json, portable-verification.json, model-review-notes, 노트북 저장 출력, HTML은 모두 전환 전 `gpt-4.1-mini` 실행 기록이며 새 모델로 다시 실행하지 않았습니다. source-sha256.json과 portable-source-manifest.json의 `model_review.py`·`README.md`·`REPORT.md` 해시와 ZIP 해시도 전환 전 값입니다. `gpt-6-luna`로 72회 전체 재실행(verify.py, check_portable.py)과 교사 검토 노트 갱신은 검증 대기입니다. ZIP은 바뀐 소스로 다시 만들었습니다.

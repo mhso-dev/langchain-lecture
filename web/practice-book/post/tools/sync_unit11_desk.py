@@ -50,8 +50,11 @@ def main() -> None:
     model = patch((SRC / "desk_model.py").read_text(encoding="utf-8"), [
         ('"""Unit 07 별책 미션 · 실제 모델 연결과 사용량 계측 (제공 파일 — 고치지 않아도 됩니다)',
          '"""Unit 11 별책 미션 · 평가 대상의 실제 모델 연결과 사용량 계측 (제공 파일 — 고치지 않습니다. Unit 07과 같은 파일에 model_name 인자만 더함)'),
-        ("def _make(meter: UsageMeter | None) -> ChatOpenAI:\n    require_api_key()\n    return _OneToolAtATime(model=MODEL_NAME,",
-         "def _make(meter: UsageMeter | None, model_name: str | None = None) -> ChatOpenAI:\n    require_api_key()\n    return _OneToolAtATime(model=model_name or MODEL_NAME,"),
+        ("def _make(meter: UsageMeter | None) -> ChatOpenAI:\n    require_api_key()",
+         "def _make(meter: UsageMeter | None, model_name: str | None = None) -> ChatOpenAI:\n    require_api_key()\n    name = model_name or MODEL_NAME"),
+        ("if MODEL_NAME.startswith(", "if name.startswith("),
+        ('model=MODEL_NAME, reasoning_effort="low"', 'model=name, reasoning_effort="low"'),
+        ('model=MODEL_NAME, reasoning_effort="none"', 'model=name, reasoning_effort="none"'),
         ("def make_desk_model(meter: UsageMeter | None = None) -> ChatOpenAI:", "def make_desk_model(meter: UsageMeter | None = None, model_name: str | None = None) -> ChatOpenAI:"),
         ("def make_log_analyst_model(meter: UsageMeter | None = None) -> ChatOpenAI:", "def make_log_analyst_model(meter: UsageMeter | None = None, model_name: str | None = None) -> ChatOpenAI:"),
     ], "desk_model.py")

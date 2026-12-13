@@ -153,7 +153,7 @@ def summarize(result: dict) -> dict:
                 results.append({"tool": m.name, **json.loads(str(m.content))})
             except (json.JSONDecodeError, TypeError):
                 results.append({"tool": m.name, "text": str(m.content)})
-    return {"paused": bool(result.get("__interrupt__")), "answer": str(messages[-1].content), "tools": tools, "results": results}
+    return {"paused": bool(result.get("__interrupt__")), "answer": messages[-1].text, "tools": tools, "results": results}
 
 
 def run_review(agent: Any, thread_id: str, message: str, context: ReviewContext) -> dict:

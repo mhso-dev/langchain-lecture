@@ -1,10 +1,12 @@
 # %% [markdown]
 # # Unit 09 별책 미션 해설 · 편성 변경 승인 API
 #
+# **실행 기록 안내** — 배포된 참조 노트북의 저장 출력은 모델 전환 전 기록입니다. 다시 실행하면 모델 이름과 응답, 사용량이 달라질 수 있습니다.
+#
 # 완성본(`schedule_core.py` → `schedule_agent.py` → `schedule_api.py`)을 단계 순서대로 실행한 기록입니다.
 # PostgreSQL은 본 교재의 실습 컨테이너(127.0.0.1:15432)를 쓰고, 이 노트북 전용 스키마 `pb_u09_nb`를 새로 만들어 씁니다.
 #
-# 이 노트북은 **실제 OpenAI API**를 부릅니다. 채팅 모델(`gpt-4o-mini`)이 도구 호출과 답을 정하고, 임베딩 모델(`text-embedding-3-small`)이
+# 이 노트북은 **실제 OpenAI API**를 부릅니다. 채팅 모델(`gpt-6-luna`)이 도구 호출과 답을 정하고, 임베딩 모델(`text-embedding-3-small`)이
 # 규정 검색용 벡터를 만듭니다. `OPENAI_API_KEY`가 없으면 첫 셀에서 멈춥니다. 모델의 문장은 다시 실행하면 조금씩 달라질 수 있습니다.
 # 그래서 각 셀은 문장보다 **도구 호출 순서와 DB에 남은 결과**를 함께 보여 줍니다. 토큰 수와 응답 대기 시간은 실제로 쓴 값입니다(금액은 계산하지 않습니다).
 
@@ -278,7 +280,8 @@ with sa.open_checkpointer(SCHEMA) as saver2:
 # (`httpx.ASGITransport`)으로 같은 코드를 실행합니다. `lifespan`이 켜질 때 한 번 모델을 준비하고(API 키 확인) 체크포인터를 열어 에이전트를 조립합니다.
 # 키가 없으면 여기서 `RuntimeError`가 나고 서버는 켜지지 않습니다. `/health`의 `model`은 서버가 실제로 부르는 모델 이름입니다.
 
-# %%
+# %% [async]
+r'''
 import httpx
 
 import schedule_api as api
@@ -306,6 +309,7 @@ print("없는 사용자            →", brief(await client.get("/api/me", heade
 print("편성 책임자            →", (await client.get("/api/me", headers=H_MANAGER)).json())
 print("요청 번호 형식 오류    →", brief(await client.post("/api/reviews", json={"cr_id": "CR-408-2"}, headers=H_SCHED)))
 print("허용하지 않는 결정     →", brief(await client.post("/api/reviews/rv-x/resume", json={"type": "edit"}, headers=H_MANAGER)))
+'''
 
 # %% [markdown]
 # **읽는 법** — 422 두 건은 우리 코드가 실행되기 전에 Pydantic 모델(`ReviewCreate`, `Decision`)이 막은 것입니다.
@@ -319,7 +323,8 @@ print("허용하지 않는 결정     →", brief(await client.post("/api/review
 # `token` 프레임은 흉내가 아닙니다. `agent.astream(..., stream_mode=["updates", "messages"])`의 `messages` 쪽에서 모델이 내보내는 조각을
 # 받는 대로 한 프레임씩 보냅니다. 마지막 `done` 프레임에는 이 요청이 실제로 쓴 토큰 수와 모델 응답 대기 시간이 실립니다.
 
-# %%
+# %% [async]
+r'''
 res = await client.post("/api/reviews", json={"cr_id": "CR-0408-01"}, headers=H_SCHED)
 t1 = res.json()["thread_id"]
 print("POST /api/reviews →", res.status_code, {**res.json(), "thread_id": t1[:14] + "…"})
@@ -335,8 +340,10 @@ print(f"token 프레임 {len(tokens)}개 · 앞 6개: {tokens[:6]}")
 print("token을 이으면:", "".join(tokens).strip())
 API_USED.append(frames[-1]["usage"])
 print("done 프레임의 usage:", frames[-1]["usage"])
+'''
 
-# %%
+# %% [async]
+r'''
 res = await client.post("/api/reviews", json={"cr_id": "CR-0408-02"}, headers=H_SCHED)
 t2 = res.json()["thread_id"]
 stream = await client.post(f"/api/reviews/{t2}/stream", headers=H_SCHED)
@@ -351,6 +358,7 @@ print("편성(BS-0409-01):", start_of("BS-0409-01"), "← 스트림은 끝났지
 print("같은 요청을 또 심사    →", brief(await client.post("/api/reviews", json={"cr_id": "CR-0408-02"}, headers=H_SCHED)).replace(t2, "rv-CR-0408-02-…"))
 print("멈춘 스레드에 또 스트림 →", brief(await client.post(f"/api/reviews/{t2}/stream", headers=H_SCHED)))
 print("이미 결정된 요청       →", brief(await client.post("/api/reviews", json={"cr_id": "CR-0407-01"}, headers=H_SCHED)))
+'''
 
 # %% [markdown]
 # **읽는 법** — 승인 대상의 스트림은 `interrupt` 프레임 뒤 `done(status=interrupted)`로 **정상 종료**합니다. 연결을 붙잡고 사람을 기다리지 않습니다.
@@ -361,7 +369,8 @@ print("이미 결정된 요청       →", brief(await client.post("/api/reviews
 #
 # 같은 스레드를 세 사람이 건드려 봅니다. 주인(편성 담당), 다른 팀장, 편성 책임자.
 
-# %%
+# %% [async]
+r'''
 state = (await client.get(f"/api/reviews/{t2}", headers=H_SCHED)).json()
 print("주인이 상태 조회          → HTTP 200", state["status"], "· 대기 도구", state["pending"]["action"])
 print("다른 팀장이 상태 조회     →", brief(await client.get(f"/api/reviews/{t2}", headers=H_LEAD)))
@@ -370,8 +379,10 @@ print("주인(권한 없음)이 승인    →", brief(await client.post(f"/api/r
 print("   그 뒤에도 대기가 남아 있는가:", (await client.get(f"/api/reviews/{t2}", headers=H_MANAGER)).json()["status"])
 inbox = (await client.get("/api/inbox", headers=H_MANAGER)).json()
 print("편성 책임자의 대기함      →", [(i["cr_id"], i["reasons"]) for i in inbox])
+'''
 
-# %%
+# %% [async]
+r'''
 res = await client.post(f"/api/reviews/{t2}/resume", json={"type": "approve"}, headers=H_MANAGER)
 body = res.json()
 print("편성 책임자가 승인 → HTTP", res.status_code, "| 요청", body["change_request"]["status"], "| 결정자", body["change_request"]["decided_by"])
@@ -379,11 +390,13 @@ print("   모델의 답:", " ".join(body["answer"].split()))
 print("   이 결정에 쓴 실제 사용량:", body["usage"])
 API_USED.append(body["usage"])
 print("같은 승인을 한 번 더 →", brief(await client.post(f"/api/reviews/{t2}/resume", json={"type": "approve"}, headers=H_MANAGER)))
+'''
 
 # %% [markdown]
 # 버튼을 두 번 빠르게 누른 상황도 만들어 봅니다. 두 요청을 **동시에** 보냅니다.
 
-# %%
+# %% [async]
+r'''
 async def pause_at_approval(cr_id: str) -> str:
     """심사 스레드를 만들고 승인 대기까지 진행합니다(실제 모델 호출 2번: 심사 → 반영 시도)."""
     thread_id = (await client.post("/api/reviews", json={"cr_id": cr_id}, headers=H_SCHED)).json()["thread_id"]
@@ -401,11 +414,13 @@ with core.connect(SCHEMA) as conn:
     print("CR-0408-05 변경 기록:", conn.execute("SELECT count(*) AS n FROM audit_log WHERE cr_id = 'CR-0408-05'").fetchone()["n"], "건")
     print("맞바꿈 결과: BS-0411-02 →", core.slot_row(conn, "BS-0411-02")["start_at"], "/ BS-0410-02 →", core.slot_row(conn, "BS-0410-02")["start_at"],
           "(BS-0410-02는 앞에서 CR-0408-01로 16:00이 된 상태였습니다)")
+'''
 
 # %% [markdown]
 # 반려도 확인합니다. 내용을 처음으로 되돌린 뒤(`/api/admin/reset`) 같은 요청을 반려합니다.
 
-# %%
+# %% [async]
+r'''
 print("초기화:", (await client.post("/api/admin/reset", headers=H_MANAGER)).json())
 t5 = await pause_at_approval("CR-0408-05")
 res = await client.post(f"/api/reviews/{t5}/resume", json={"type": "reject", "message": "토요일 생방송 인력 부족"}, headers=H_MANAGER)
@@ -419,6 +434,7 @@ with core.connect(SCHEMA) as conn:
 print("서버 누적 사용량(GET /api/usage):", (await client.get("/api/usage", headers=H_MANAGER)).json())
 await client.aclose()
 _ = await lifespan.__aexit__(None, None, None)  # 서버가 꺼질 때 일어나는 일
+'''
 
 # %% [markdown]
 # **읽는 법** — 사람이 반려하면 미들웨어가 반영 도구를 실행하지 않고, 대신 "편성 책임자가 반영을 반려했습니다. 사유: …"라는 도구 메시지를 모델에게 돌려줍니다.

@@ -5,7 +5,9 @@ from datetime import datetime, timezone
 from openai import OpenAI, AsyncOpenAI
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = os.environ.get('OPENAI_MODEL', 'gpt-4.1-mini')
+MODEL = os.environ.get('OPENAI_MODEL', 'gpt-6-luna')
+# gpt-6-luna의 기본 추론 강도는 medium이다. 빠른 기본 호출은 none으로 고정한다.
+REASONING = {'effort': os.environ.get('OPENAI_REASONING_EFFORT', 'none')}
 
 def require_key():
     if not os.environ.get('OPENAI_API_KEY', '').strip():
@@ -24,12 +26,12 @@ def generate(unit, prompt, schema=None):
     require_key()
     client = OpenAI(timeout=60, max_retries=0)
     if schema is not None:
-        response = client.responses.parse(model=MODEL,input=prompt,text_format=schema,max_output_tokens=1800)
+        response = client.responses.parse(model=MODEL,input=prompt,text_format=schema,reasoning=REASONING,max_output_tokens=1800)
         record(unit,response)
         if response.output_parsed is None:
             raise RuntimeError('구조화 응답 없음: 거절 또는 미완료 상태를 확인하세요.')
         return response.output_parsed
-    response = client.responses.create(model=MODEL,input=prompt,max_output_tokens=650)
+    response = client.responses.create(model=MODEL,input=prompt,reasoning=REASONING,max_output_tokens=650)
     record(unit,response)
     if not response.output_text or response.status != 'completed':
         raise RuntimeError('텍스트 응답 미완료: 결과를 사용하지 않습니다.')
@@ -38,7 +40,7 @@ def generate(unit, prompt, schema=None):
 async def generate_async(unit, prompt):
     require_key()
     async with AsyncOpenAI(timeout=60,max_retries=0) as client:
-        response=await client.responses.create(model=MODEL,input=prompt,max_output_tokens=500)
+        response=await client.responses.create(model=MODEL,input=prompt,reasoning=REASONING,max_output_tokens=500)
     record(unit,response)
     if not response.output_text or response.status != 'completed':
         raise RuntimeError('텍스트 응답 미완료')

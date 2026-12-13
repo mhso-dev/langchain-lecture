@@ -6,7 +6,7 @@
 
 S1~S5는 규칙·작업 공간·하네스 조립을 보는 검사라 모델을 부르지 않습니다(API 키 없이 돕니다).
 S6~S8은 **실제 OpenAI 모델**로 검수를 처음부터 끝까지 돌립니다. OPENAI_API_KEY가 꼭 필요하고, 없으면 시작하지 않고 멈춥니다.
-전체 검사 한 번에 실제 검수를 네 번 돌립니다(승인 · 인자 고쳐 승인 · 거절 · 세션 API). 1~2분, 입력 약 18만 토큰(gpt-4o-mini 기준).
+전체 검사 한 번에 실제 검수를 네 번 돌립니다(승인 · 인자 고쳐 승인 · 거절 · 세션 API). 이전 실측은 1~2분, 입력 약 18만 토큰이었습니다. 현재 모델과 도구 호출 횟수에 따라 달라집니다.
 
 모델이 쓰는 보고서 문장과 도구 호출 순서는 실행마다 조금씩 다를 수 있습니다. 그래서 검사는 문장이 아니라
 파일이 생겼는가 · 승인 대기에서 멈췄는가 · 권한이 막았는가 · 연락처 원문이 어디에도 없는가를 봅니다.
@@ -94,7 +94,7 @@ def first_call(messages: list, name: str, **match: str) -> int:
 
 def answer_of(messages: list) -> str:
     last = next((m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
-    return " ".join(str(last.content).split()) if last is not None else ""
+    return " ".join(last.text.split()) if last is not None else ""
 
 
 def waiting(agent, thread_id: str) -> dict | None:

@@ -6,7 +6,7 @@
 - `board/domain.py` — 인수인계 글에서 미결 항목 뽑기, 업무 번호 연결, 연락처 가리기, 기한 상태와 보드 정렬, 완료 가능 여부
 - `board/store.py` — SQLite 저장소. 글 가져오기(되풀이 항목은 이어 붙임), 직접 등록, 기한, 완료(담당자만 · 한 번만), 인수 확인, 이력
 - `board/briefing.py` — 인수 브리핑(SPEC-002). 미결 항목의 가린 글을 실제 OpenAI 모델에 보내고, 돌아온 글을 검증해 통과한 것만 사용량과 함께 저장
-- `board/brief_model.py` — 모델 연결, API 키 확인, 토큰·지연 계측(제공 파일)
+- `board/brief_model.py` — 모델 연결(현재 기본값 `gpt-6-luna`), API 키 확인, 토큰·지연 계측(제공 파일)
 - `scripts/agent_guards/` — PreToolUse 가드와 Stop 품질 게이트. `.claude/settings.json` · `.codex/hooks.json`에 등록
 - `scripts/spec_tools.py` — 명세 검사와 요구사항 ↔ 테스트 추적표
 
@@ -17,7 +17,7 @@
 | `uv run python scripts/spec_tools.py lint` | 요구사항 13개 · 문제 0건 |
 | `uv run python scripts/spec_tools.py trace` | 13개 모두 테스트 있음 |
 | `uv run python check_acceptance.py` | 모든 단계 통과 (S9 포함 — 아래 줄) |
-| `uv run python check_acceptance.py --stage S9` | SPEC-002 · 실제 모델 gpt-4o-mini를 불러 미결 6건의 브리핑이 검증을 통과해 저장되는 것, 키가 없으면 멈추는 것을 확인 (2026-12-10 실행: 실행할 때마다 실제 호출 1회 · 입력 1,321 토큰 · 출력 287~303 토큰 · 응답 대기 3.9~4.9초(실측 · 아홉 번 실행한 범위)) |
+| `uv run python check_acceptance.py --stage S9` | SPEC-002 · 전환 전 모델을 불러 미결 6건의 브리핑이 검증을 통과해 저장되는 것, 키가 없으면 멈추는 것을 확인 (2026-12-10 실행: 실행할 때마다 실제 호출 1회 · 입력 1,321 토큰 · 출력 287~303 토큰 · 응답 대기 3.9~4.9초(실측 · 아홉 번 실행한 범위)) |
 | 테스트 잠금 | `tests.lock` 지문 `99b6b17732f9` 과 일치 |
 | 화면 | 글 5건 가져오기 → 미결 6건, 담당자 아닌 사용자의 완료 거절, 앱을 다시 띄워도 유지되는 것, 인수 브리핑을 만들고 보드가 바뀌면 '다시 만드세요'가 뜨는 것을 눌러서 확인 |
 

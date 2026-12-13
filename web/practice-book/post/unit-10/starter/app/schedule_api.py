@@ -243,8 +243,8 @@ async def stream_review(thread_id: str, request: Request, user: dict = Depends(r
             async for mode, chunk in agent.astream({"messages": [question]}, config, context=context, stream_mode=["updates", "messages"]):
                 if mode == "messages":
                     piece, _meta = chunk
-                    if piece.type == "AIMessageChunk" and isinstance(piece.content, str) and piece.content:
-                        yield sse({"type": "token", "text": piece.content})  # 모델이 보낸 조각 그대로
+                    if piece.type == "AIMessageChunk" and piece.text:
+                        yield sse({"type": "token", "text": piece.text})  # 모델이 보낸 조각 그대로
                     continue
                 for node, value in chunk.items():
                     if node == "__interrupt__":
@@ -297,7 +297,7 @@ async def resume_review(thread_id: str, body: Decision, request: Request, user: 
         except Exception as exc:
             raise fail(502, "MODEL_CALL_FAILED", f"모델 호출에 실패했습니다 — {type(exc).__name__}: {redact(str(exc))[:200]}") from exc
     return {"thread_id": thread_id, "status": "idle", "decision": body.type,
-            "change_request": cr_row(request.app.state.schema, thread["cr_id"]), "answer": str(result["messages"][-1].content),
+            "change_request": cr_row(request.app.state.schema, thread["cr_id"]), "answer": result["messages"][-1].text,
             "usage": meter.since(0)}
 
 

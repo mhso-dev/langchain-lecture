@@ -181,8 +181,8 @@ def _build_chat_model(mode: str) -> BaseChatModel:
     if mode == "llm":
         from langchain_openai import ChatOpenAI
 
-        model_name = os.environ.get("DAYPILOT_OPENAI_MODEL", "gpt-5-mini")
-        return ChatOpenAI(model=model_name, temperature=0.2)
+        model_name = os.environ.get("DAYPILOT_OPENAI_MODEL", "gpt-6-luna")
+        return ChatOpenAI(model=model_name, reasoning_effort="none", temperature=0.2, use_responses_api=False)
     return DeterministicDayPilotChatModel()
 
 

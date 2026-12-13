@@ -23,6 +23,7 @@ from langchain_lecture.nb_helpers import extract_usage
 
 __all__ = [
     "MODEL",
+    "REASONING_NONE",
     "MAX_WORKERS",
     "get_client",
     "NoticeRequirements",
@@ -47,8 +48,11 @@ __all__ = [
     "validate_constraints",
 ]
 
-MODEL = "gpt-4o-mini"
+MODEL = "gpt-6-luna"
 """Unit 04 전 강의 공통 실습 모델."""
+
+REASONING_NONE = {"effort": "none"}
+"""``gpt-6-luna``는 기본 추론 강도가 ``medium``이라 ``temperature``만 넘기면 400 오류가 납니다. 추론을 끄고(``none``) ``temperature``와 함께 씁니다."""
 
 MAX_WORKERS = 4
 """오케스트레이터 워커 폭주를 막는 하드 상한(04-07 · 04-08)."""
@@ -251,7 +255,7 @@ def step1_extract(raw_request: str, *, client: Any = None, model: str = MODEL) -
     cli = client or get_client()
     t0 = time.perf_counter()
     parsed = _record(
-        cli.responses.parse(model=model, instructions=STEP1_INSTRUCTIONS, input=raw_request, text_format=NoticeRequirements, temperature=0.0)
+        cli.responses.parse(model=model, instructions=STEP1_INSTRUCTIONS, input=raw_request, text_format=NoticeRequirements, reasoning=REASONING_NONE, temperature=0.0)
     )
     ms = round((time.perf_counter() - t0) * 1000, 1)
     return parsed.output_parsed, ms, extract_usage(parsed)
@@ -356,6 +360,7 @@ def evaluate_draft(
             instructions=EVALUATOR_INSTRUCTIONS,
             input=f"[초안 (길이 {len(draft)}자)]\n{draft}\n\n[Python 사전 검사 위반 목록]\n{hard_failures if hard_failures else '없음'}",
             text_format=EvaluationResult,
+            reasoning=REASONING_NONE,
             temperature=0.0,
         )
     )
@@ -406,7 +411,7 @@ def generate_draft(
     cli = client or get_client()
     if force_weak_first and not feedback_history:
         resp = _record(
-            cli.responses.create(model=model, instructions="요청 내용을 보고 불릿(-) 없이 짧은 줄글로만 대충 작성해 줘.", input=brief, temperature=0.4)
+            cli.responses.create(model=model, instructions="요청 내용을 보고 불릿(-) 없이 짧은 줄글로만 대충 작성해 줘.", input=brief, reasoning=REASONING_NONE, temperature=0.4)
         )
         return resp.output_text.strip()
 
@@ -422,6 +427,7 @@ def generate_draft(
                 "이전 평가 피드백이 있으면 모든 지적 사항을 최우선으로 반영해."
             ),
             input=brief + history_block,
+            reasoning=REASONING_NONE,
             temperature=0.2,
         )
     )

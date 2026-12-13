@@ -84,7 +84,8 @@ def live_openai_token_stream(question: str, md_context: str) -> Iterator[str]:
 
     client = OpenAI()
     stream = client.responses.create(
-        model="gpt-4o-mini",
+        model="gpt-6-luna",
+        reasoning={"effort": "none"},
         instructions="제공된 마크다운 오피스 문서 근거만 사용해 한국어로 간결하고 정확하게 답하세요.",
         input=f"[오피스 문서]\n{md_context}\n\n[질문]\n{question}",
         stream=True,
@@ -159,7 +160,7 @@ with tab_voice:
                 model="gpt-4o-mini-transcribe",
                 file=("customer.wav", io.BytesIO(wav_bytes), "audio/wav"),
             )
-            agent_resp = client.responses.create(model="gpt-4o-mini", instructions=VOICE_POLICY_GUIDE, input=transcript.text)
+            agent_resp = client.responses.create(model="gpt-6-luna", reasoning={"effort": "none"}, instructions=VOICE_POLICY_GUIDE, input=transcript.text)
             safe_script = scrub_voice_script(agent_resp.output_text)
             tts_out = client.audio.speech.create(model="gpt-4o-mini-tts", voice="nova", input=safe_script, response_format="mp3")
             st.success(f"STT 전사 결과: {transcript.text}")

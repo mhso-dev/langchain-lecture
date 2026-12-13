@@ -33,7 +33,7 @@ from desk import rental_desk as desk  # noqa: E402
 from desk.desk_model import KEY_HELP, MODEL_NAME, UsageMeter, make_desk_model, make_log_analyst_model, require_api_key  # noqa: E402,F401
 
 DATA_DIR = desk.DATA_DIR
-ALT_MODEL = os.environ.get("PRACTICE_OPENAI_ALT_MODEL", "gpt-4.1-mini")  # 모델 ID는 폐기될 수 있습니다. 404가 나면 지금 쓸 수 있는 ID로 바꾸세요
+ALT_MODEL = os.environ.get("PRACTICE_OPENAI_ALT_MODEL", "gpt-6.2-sol")  # 모델 ID는 폐기될 수 있습니다. 404가 나면 지금 쓸 수 있는 ID로 바꾸세요
 TODAY_NOTE = "규정을 찾을 때 search_rental_policy의 as_of에는 대여 시작일 대신 항상 오늘 날짜(2027-04-08)를 넣습니다."
 RULES_NOTE = ("규정을 찾아 답할 때는 답의 끝에 '(규정 v1)' 또는 '(규정 v2)'처럼 검색 결과가 알려 준 판본을 밝힙니다. "
             "연체료가 얼마인지 묻는 질문과 빌릴 수 있는지 묻는 질문도 대여 신청과 마찬가지로 다른 도구보다 먼저 load_skill을 부릅니다. "

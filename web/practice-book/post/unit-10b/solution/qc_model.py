@@ -7,7 +7,7 @@
 
 - API 키가 꼭 필요합니다. 저장소 루트의 .env 파일에 OPENAI_API_KEY를 적어 두세요(.env.example 참고).
   키가 없으면 require_api_key()가 바로 멈춥니다. 키 없이 도는 대체 모델은 없습니다.
-- 모델 이름은 환경변수 PRACTICE_OPENAI_MODEL(주) · PRACTICE_OPENAI_SUB_MODEL(서브)로 바꿉니다. 기본은 둘 다 gpt-4o-mini입니다.
+- 모델 이름은 환경변수 PRACTICE_OPENAI_MODEL(주) · PRACTICE_OPENAI_SUB_MODEL(서브)로 바꿉니다. 기본은 둘 다 gpt-6-luna입니다.
 - 토큰 수와 지연 시간은 **실제 응답에서 읽고 실제로 잰 값**입니다. 금액은 계산하지 않습니다.
   단가는 모델과 시기에 따라 바뀌므로, 필요하면 OpenAI 가격표의 그날 단가를 토큰 수에 직접 곱하세요.
 - 모델이 쓰는 보고서 문장과 도구 호출 순서는 실행마다 조금씩 다를 수 있습니다.
@@ -24,7 +24,7 @@ from typing import Any
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_openai import ChatOpenAI
 
-MODEL_NAME = os.environ.get("PRACTICE_OPENAI_MODEL", "gpt-4o-mini")
+MODEL_NAME = os.environ.get("PRACTICE_OPENAI_MODEL", "gpt-6-luna")
 SUB_MODEL_NAME = os.environ.get("PRACTICE_OPENAI_SUB_MODEL", MODEL_NAME)
 KEY_HELP = ("OPENAI_API_KEY가 없습니다. 이 미션은 실제 OpenAI 모델을 부릅니다. 저장소 루트의 .env 파일에 "
             "OPENAI_API_KEY=... 한 줄을 넣거나 환경변수로 넘긴 뒤 다시 실행하세요.")
@@ -107,14 +107,19 @@ class _OneToolAtATime(ChatOpenAI):
         return super().bind_tools(tools, **kwargs)
 
 
-def make_qc_model(meter: UsageMeter | None = None) -> ChatOpenAI:
-    """주 에이전트의 실제 모델. temperature=0으로 두어 실행마다의 차이를 줄입니다(완전히 없어지지는 않습니다)."""
+def _make(name: str, meter: UsageMeter | None, *, tags: list[str] | None = None) -> ChatOpenAI:
     require_api_key()
-    return _OneToolAtATime(model=MODEL_NAME, temperature=0, timeout=90, max_retries=2, callbacks=[meter] if meter else None)
+    options = {"timeout": 90, "max_retries": 2, "callbacks": [meter] if meter else None, "tags": tags}
+    if name.startswith("gpt-6.2-sol"):
+        return _OneToolAtATime(model=name, reasoning_effort="low", use_responses_api=True, **options)
+    return _OneToolAtATime(model=name, reasoning_effort="none", temperature=0, **options)
+
+
+def make_qc_model(meter: UsageMeter | None = None) -> ChatOpenAI:
+    """주 에이전트의 실제 모델. Luna는 추론을 끄고 temperature=0으로 실행합니다."""
+    return _make(MODEL_NAME, meter)
 
 
 def make_pii_model(meter: UsageMeter | None = None) -> ChatOpenAI:
     """pii-reviewer 서브에이전트의 실제 모델. 계측기에는 role=pii로 따로 적힙니다."""
-    require_api_key()
-    return _OneToolAtATime(model=SUB_MODEL_NAME, temperature=0, timeout=90, max_retries=2, callbacks=[meter] if meter else None,
-                           tags=["role:pii"])
+    return _make(SUB_MODEL_NAME, meter, tags=["role:pii"])

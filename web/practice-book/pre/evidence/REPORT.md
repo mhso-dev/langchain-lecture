@@ -42,3 +42,9 @@ Windows, 새 가상환경의 전체 의존성 설치, 실제 API 장애 시 재�
 ## 전체 호출 집계
 
 연결 확인, 해설 실행, 최종 Unit 03 재검증, 브라우저 자동 조작 보정을 포함해 실제 성공 응답 52건을 기록했습니다. 합계 사용량은 27,376 토큰이며 원시 usage는 api-calls.jsonl에 있습니다. 기본 해설 전체 실행은 19회 요청입니다. 추가 호출은 UI 검증과 변경한 코드의 검증에 사용했습니다.
+
+## 2026-12-14 기본 모델 전환 (`gpt-6-luna`)
+
+구형 모델 API 종료(2027-01-14)에 대비해 `labs/live.py`의 기본 생성 모델을 `gpt-4.1-mini`에서 `gpt-6-luna`로 바꾸고, Responses API 호출 3곳에 `reasoning={"effort": "none"}`을 추가했습니다(`OPENAI_REASONING_EFFORT`로 변경 가능). 임베딩 모델은 그대로입니다. 전환 후 `generate`(텍스트·구조화), `generate_async`, `embed`를 실제 API로 한 번씩 호출해 `gpt-6-luna` 응답과 추론 토큰 0을 확인했습니다. 이 스모크 호출은 api-calls.jsonl에 넣지 않았습니다.
+
+위 단원별 관측, verification.json, api-calls.jsonl, 노트북 저장 출력, 화면 캡처는 모두 전환 전 `gpt-4.1-mini` 실행 기록이며 새 모델로 다시 실행하지 않았습니다. `gpt-6-luna`로 해설 6권 전체를 재실행(verify.py)하고 HTML·브라우저 증거를 갱신하는 일은 검증 대기입니다. ZIP은 바뀐 소스로 다시 만들었습니다.

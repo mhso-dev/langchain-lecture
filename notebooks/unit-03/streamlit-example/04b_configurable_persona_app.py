@@ -22,7 +22,7 @@ os.environ.setdefault("LANGSMITH_TRACING", "false")
 @st.cache_resource
 def get_persona_chain():
     """프롬프트 페르소나(audience)와 온도(llm_temperature) 스위치가 열린 체인을 1번만 조립합니다."""
-    configurable_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0, max_tokens=200).configurable_fields(
+    configurable_llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0.0, max_tokens=200).configurable_fields(
         temperature=ConfigurableField(id="llm_temperature", name="창의성 온도")
     )
     general_prompt = ChatPromptTemplate.from_messages([

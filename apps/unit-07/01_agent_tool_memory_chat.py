@@ -55,7 +55,7 @@ def lookup_loan_policy(collection_type: Literal["general", "new_arrival", "refer
 # ── 2) 에이전트와 대화 기록은 session_state에 한 번만 만듭니다 (rerun 돼도 유지) ──
 if "agent" not in st.session_state:
     st.session_state.agent = create_agent(
-        model=init_chat_model("openai:gpt-4o-mini", temperature=0),
+        model=init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False),
         tools=[get_book_loan_status, lookup_loan_policy],
         system_prompt="동네 도서관 안내 에이전트입니다. 도서번호가 나오면 상태를 조회하고, 자료 구분으로 대출 규정을 확인해 짧게 답하세요.",
         checkpointer=InMemorySaver(),  # 같은 thread_id의 대화를 기억하는 메모리

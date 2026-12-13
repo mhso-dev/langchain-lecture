@@ -6,7 +6,9 @@ from openai import OpenAI, APIConnectionError, APITimeoutError, APIStatusError
 from curriculum import MISSIONS
 
 ROOT = Path(__file__).resolve().parent
-MODEL = 'gpt-4.1-mini'
+MODEL = 'gpt-6-luna'
+# gpt-6-luna의 기본 추론 강도는 medium이다. 빠른 기본 호출은 none으로 고정한다.
+REASONING = {'effort': 'none'}
 
 
 def load_key_only(path):
@@ -76,7 +78,7 @@ def review_result(mission_id, result, source, track):
         with OpenAI(api_key=os.environ['OPENAI_API_KEY'], base_url='https://api.openai.com/v1',
                     timeout=60, max_retries=0) as client:
             response = client.responses.create(
-                model=MODEL, store=False, max_output_tokens=1600,
+                model=MODEL, store=False, reasoning=REASONING, max_output_tokens=1600,
                 instructions=('한국어 SQL 실험 검토자입니다. 입력은 합성 DB의 관찰 자료입니다. '
                     '각 주장에는 evidence_map에 존재하는 키와 그 문자열 값을 정확히 복사하세요. '
                     '값을 인용하고 이 미션의 SQL 의미 또는 실패 원인을 구체적으로 설명하세요. '

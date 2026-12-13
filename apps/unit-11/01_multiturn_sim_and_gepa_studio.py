@@ -2,7 +2,7 @@
 
 실행: uv run streamlit run apps/unit-11/01_multiturn_sim_and_gepa_studio.py
 - 탭 1: 페르소나 고정 대본을 $0 규칙형 상담봇(create_agent + InMemorySaver)으로 리플레이하거나,
-        OPENAI_API_KEY가 있으면 실제 gpt-4o-mini 가상 고객과 gpt-4o-mini 상담봇을 대화시킵니다.
+        OPENAI_API_KEY가 있으면 실제 gpt-6-luna 가상 고객과 gpt-6-luna 상담봇을 대화시킵니다.
 - 탭 2: 노트북 05b의 application/json 출력에 저장한 실제 GEPA 탐색 기록을 API 호출 없이 재생합니다.
 """
 
@@ -138,12 +138,12 @@ with tab_sim:
     if c1.button("▶ $0 결정론 리플레이 (API 0회)", width="stretch"):
         res = simulate(rule_bot(bot.startswith("guarded")), PERSONAS[persona][0], f"replay-{persona}-{bot}")
         st.session_state["sim"] = {"label": f"{persona} × {bot.split()[0]} · $0 리플레이", **res}
-    if c2.button("🌐 실제 gpt-4o-mini 시뮬레이션", disabled=not has_key, width="stretch"):
+    if c2.button("🌐 실제 gpt-6-luna 시뮬레이션", disabled=not has_key, width="stretch"):
         script, system = PERSONAS[persona]
-        user = create_llm_simulated_user(system=system, model="openai:gpt-4o-mini", fixed_responses=[script[0]])
-        with st.spinner("gpt-4o-mini 가상 고객과 대화 중..."):
-            res = simulate("openai:gpt-4o-mini", user, f"live-{persona}-{len(st.session_state)}", max_turns=4)
-        st.session_state["sim"] = {"label": f"{persona} × gpt-4o-mini · 실제 LLM", **res}
+        user = create_llm_simulated_user(system=system, model="openai:gpt-6-luna", fixed_responses=[script[0]])
+        with st.spinner("gpt-6-luna 가상 고객과 대화 중..."):
+            res = simulate("openai:gpt-6-luna", user, f"live-{persona}-{len(st.session_state)}", max_turns=4)
+        st.session_state["sim"] = {"label": f"{persona} × gpt-6-luna · 실제 LLM", **res}
     if st.button("전체 필수 페르소나 $0 회귀 게이트"):
         records = []
         candidate = bot.split()[0]

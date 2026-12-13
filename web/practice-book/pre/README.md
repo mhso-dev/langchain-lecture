@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -m ipykernel install --user --name pre-practice --display-name "Python (pre-practice)"
 ```
 
-`OPENAI_API_KEY`를 터미널 환경에 먼저 설정한 뒤 같은 터미널에서 `python -m jupyter lab notebooks`를 실행하세요. 값을 코드·노트북·로그에 넣거나 출력하지 마세요. 기본 생성 모델은 `gpt-4.1-mini`, 임베딩은 `text-embedding-3-small`입니다. 필요하면 `OPENAI_MODEL`로 생성 모델을 바꿀 수 있지만 출력과 평가 결과도 달라질 수 있습니다.
+`OPENAI_API_KEY`를 터미널 환경에 먼저 설정한 뒤 같은 터미널에서 `python -m jupyter lab notebooks`를 실행하세요. 값을 코드·노트북·로그에 넣거나 출력하지 마세요. 기본 생성 모델은 `gpt-6-luna`(추론 강도 `none`), 임베딩은 `text-embedding-3-small`입니다. 필요하면 `OPENAI_MODEL`로 생성 모델을, `OPENAI_REASONING_EFFORT`로 추론 강도를 바꿀 수 있지만 출력과 평가 결과도 달라질 수 있습니다.
 
 키를 명령 기록에 남기지 않는 입력 예시입니다.
 

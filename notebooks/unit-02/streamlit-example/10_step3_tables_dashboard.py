@@ -27,7 +27,7 @@ st.divider()
 st.header("2. 데이터 표 비교")
 model_df = pd.DataFrame(
     {
-        "모델명": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
+        "모델명": ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"],
         "추천 용도": ["실습·빠른 프로토타입", "지시 준수·구조화 출력", "고난도 추론·복합 분석"],
         "상대 속도": ["매우 빠름", "빠름", "보통"],
     }

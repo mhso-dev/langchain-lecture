@@ -10,7 +10,7 @@ st.set_page_config(page_title="11강 Step 1 · 사이드바 입력 위젯", page
 
 with st.sidebar:
     st.title("⚙️ 프롬프트 실험실 설정")
-    model_name = st.selectbox("모델 선택 (→ str)", ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"])
+    model_name = st.selectbox("모델 선택 (→ str)", ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"])
     tone = st.radio("답변 말투 (→ str)", ["친절한 튜터", "간결한 실무 보고", "핵심 요약 불릿"])
     temperature = st.slider("Temperature (→ float)", 0.0, 1.0, 0.3, 0.1)
     length_range = st.slider("답변 글자 수 범위 (→ tuple)", 50, 500, (100, 250), 50)

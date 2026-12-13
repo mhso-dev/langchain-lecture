@@ -59,7 +59,7 @@ def run_rag_turn(vectorstore, question: str, top_k: int = 3) -> dict:
     scored = vectorstore.similarity_search_with_score(question, k=top_k)
     docs = [doc for doc, _ in scored]
     prompt = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", "{question}")])
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0)
+    llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0.0)
     message = (prompt | llm).invoke({"context": format_docs_with_citations(docs), "question": question})
     candidates = [
         {

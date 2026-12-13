@@ -2,7 +2,7 @@
 
 실행: uv run streamlit run apps/unit-10b/01_deep_agent_streamlit_studio.py
 - 기본은 API 비용 $0 데모 모드: RuleChatModel(규칙형 가짜 모델)이 계획 → 읽기 → 수정 → 보고 순서로 도구를 부릅니다.
-- 사이드바의 [실제 LLM]을 켜면 gpt-4o-mini가 같은 하네스를 구동합니다(.env의 OPENAI_API_KEY 필요).
+- 사이드바의 [실제 LLM]을 켜면 gpt-6-luna가 같은 하네스를 구동합니다(.env의 OPENAI_API_KEY 필요).
 10B-03 노트북의 create_deep_agent(interrupt_on=...) · TodoListMiddleware를 화면으로 옮긴 것입니다.
 """
 import tempfile
@@ -47,7 +47,7 @@ def build_agent(use_llm: bool):
     (ws / "club_budget_policy.json").write_text(POLICY, encoding="utf-8")
     if use_llm:
         from langchain_openai import ChatOpenAI
-        model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        model = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
     else:
         model = RuleChatModel(rules=DEMO_RULES, default="자동이체 한도를 80,000원으로 바꾸고 3단계 계획을 모두 마쳤습니다.")
     agent = create_deep_agent(
@@ -62,7 +62,7 @@ def build_agent(use_llm: bool):
 
 with st.sidebar:
     st.header("🧭 할 일 체크리스트")
-    use_llm = st.toggle("실제 LLM (gpt-4o-mini)", value=False, help="끄면 API 비용 $0 데모 모드")
+    use_llm = st.toggle("실제 LLM (gpt-6-luna)", value=False, help="끄면 API 비용 $0 데모 모드")
     todo_box = st.empty()  # 에이전트가 write_todos를 부를 때마다 이 칸만 다시 그립니다
     if st.button("🔄 새 세션"):
         st.session_state.clear()

@@ -42,7 +42,7 @@ SPECS["unit-07"] = {
                 '_dump({"count": 건수, "rentals": 행 목록})을 돌려줍니다.']},
             {"func": "run_tool_loop", "stage": "S1", "hint": [
                 "model.bind_tools(tools)로 묶은 모델을 messages로 호출하고, 응답(AIMessage)을 messages에 붙입니다.",
-                "tool_calls가 없으면 stopped='final'로 끝냅니다. 있으면 이름으로 도구를 찾아 invoke하고",
+                "tool_calls가 없으면 응답.text를 answer에 담고 stopped='final'로 끝냅니다. 있으면 이름으로 도구를 찾아 invoke하고",
                 "ToolMessage(content=..., tool_call_id=call['id'], name=call['name'])를 붙인 뒤 다시 모델을 부릅니다.",
                 "max_turns번 돌아도 끝나지 않으면 stopped='max_turns'. 반환 dict 키: answer, tool_calls, messages, stopped"]},
             {"func": "pick_policy_version", "stage": "S2", "hint": [
@@ -283,7 +283,7 @@ SELECT NULL
                 "   config = {**thread_config(thread_id), 'callbacks': [meter]}",
                 "   async for mode, chunk in agent.astream({'messages': [HumanMessage(f'{cr_id} 심사해 줘')]}, config,",
                 "                                          context=ReviewContext(...), stream_mode=['updates', 'messages']):",
-                "   mode == 'messages': chunk는 (조각, 메타). 조각이 AIMessageChunk이고 content가 빈 문자열이 아니면 token 프레임(text=조각.content)",
+                "   mode == 'messages': chunk는 (조각, 메타). AIMessageChunk의 조각.text가 비어 있지 않으면 token 프레임(text=조각.text)",
                 "   mode == 'updates' : '__interrupt__' → interrupt 프레임(pending=describe_interrupt(value[0])),",
                 "                       ai 메시지의 tool_calls → tool_call 프레임, tool 메시지 → tool_result 프레임(result=tool_payload(msg.content))",
                 "   모델 호출이 실패하면(예외) error 프레임(code='MODEL_CALL_FAILED')을 보내고 status='failed'",
@@ -479,7 +479,7 @@ services:
   #   - build: 이 폴더의 Dockerfile, args로 APP_VERSION: ${APP_VERSION:-local} / image: dalbit-schedule-api:${APP_VERSION:-local}
   #   - environment: DATABASE_URL(postgresql://사용자:비밀번호@db:5432/DB이름 — 값은 모두 ${…}로), APP_SCHEMA: sched, PB_FAULT: ${PB_FAULT:-}
   #                  OPENAI_API_KEY: ${OPENAI_API_KEY:-}   ← 실제 모델 키. 값을 여기에 적지 말고 ${…}로만 받습니다. api에만 넘깁니다(db·proxy에는 주지 않음).
-  #                  PRACTICE_OPENAI_MODEL: ${PRACTICE_OPENAI_MODEL:-gpt-4o-mini}
+  #                  PRACTICE_OPENAI_MODEL: ${PRACTICE_OPENAI_MODEL:-gpt-6-luna}
   #   - depends_on: db가 service_healthy일 때 시작 / restart: unless-stopped
   #   - ports는 열지 않습니다(바깥에서는 proxy를 거쳐서만).
 

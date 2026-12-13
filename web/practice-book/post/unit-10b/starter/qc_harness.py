@@ -168,7 +168,7 @@ def snapshot(agent: Any, thread_id: str) -> dict:
     pending = pending_approval(agent, thread_id)
     last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
     return {"status": "interrupted" if pending else ("done" if messages else "empty"), "pending": pending,
-            "answer": str(last_ai.content) if last_ai is not None else "", "trajectory": trajectory(messages),
+            "answer": last_ai.text if last_ai is not None else "", "trajectory": trajectory(messages),
             "state_files": sorted(state.values.get("files", {}) or {}),
             "tool_errors": [f"{m.name}: {str(m.content)[:120]}" for m in messages if isinstance(m, ToolMessage) and m.status == "error"]}
 

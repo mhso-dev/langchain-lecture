@@ -60,7 +60,7 @@ def place_group_order(item_name: str, amount_krw: int) -> str:
 # ── 3) 도구별 차등 HITL 정책 에이전트 (최초 1회 생성) ──
 if "agent" not in st.session_state:
     st.session_state.agent = create_agent(
-        model=init_chat_model("openai:gpt-4o-mini", temperature=0),
+        model=init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False),
         tools=[get_club_budget_and_rules, write_club_notice, place_group_order],
         system_prompt=(
             "당신은 동아리 총무 비서입니다. 발주 요청에는 place_group_order를, 공지 요청에는 write_club_notice를 바로 호출하세요"

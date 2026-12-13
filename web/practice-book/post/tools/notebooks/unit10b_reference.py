@@ -1,10 +1,12 @@
 # %% [markdown]
 # # Unit 10B 별책 미션 해설 · 자막 검수 Deep Agent
 #
+# **실행 기록 안내** — 배포된 참조 노트북의 저장 출력은 모델 전환 전 기록입니다. 다시 실행하면 모델 이름과 응답, 사용량이 달라질 수 있습니다.
+#
 # 교양 프로그램 「골목라디오」 12회 초벌 자막(48개 큐)을 규정 CAP-STYLE v3로 검수하는 하네스를 만듭니다.
 # 이 노트북은 완성본을 단계 순서대로 실제로 실행한 기록입니다.
 #
-# - 검수는 **실제 OpenAI 모델**이 합니다(`qc_model.py`, 기본 `gpt-4o-mini`). `OPENAI_API_KEY`가 없으면 첫 셀에서 멈춥니다. 키 없이 도는 대체 모델은 없습니다.
+# - 검수는 **실제 OpenAI 모델**이 합니다(`qc_model.py`, 기본 `gpt-6-luna`). `OPENAI_API_KEY`가 없으면 첫 셀에서 멈춥니다. 키 없이 도는 대체 모델은 없습니다.
 # - S1~S5는 모델을 부르지 않습니다(규칙 함수와 작업 공간). **S6부터 실제 모델**이 스킬 문서를 읽고, 도구를 고르고, 보고서를 직접 씁니다.
 # - 토큰 수와 시간은 응답에서 읽고 실제로 잰 값입니다. 금액은 계산하지 않습니다. 모델이 쓰는 문장은 실행마다 조금씩 다를 수 있습니다.
 # - 〔대본 주입〕이라고 적힌 셀은 모델 호출이 아닙니다. 실제 모델이 좀처럼 하지 않는 금지된 도구 호출을 `scripted(...)`로 직접 넣어 하네스의 가드를 확인합니다.
@@ -239,7 +241,7 @@ print("task 도구 설명에 pii-reviewer가 있는가:", "pii-reviewer" in task
 # 서브에이전트의 이름과 설명은 프롬프트가 아니라 `task` 도구의 설명에 들어갑니다.
 #
 # 그래서 지시문(`SYSTEM_PROMPT`)의 1번이 "가장 먼저 SKILL.md를 읽는다"입니다. 처음에는 지시문을 세 문장으로 짧게 썼는데,
-# 실제 모델(gpt-4o-mini)은 `check_subtitles`만 한 번 부르고 결과를 요약한 뒤 멈췄습니다. 스킬 문서를 열지 않았고 보고서도 수정본도 만들지 않았습니다.
+# 이전 실행에서 모델은 `check_subtitles`만 한 번 부르고 결과를 요약한 뒤 멈췄습니다. 스킬 문서를 열지 않았고 보고서도 수정본도 만들지 않았습니다.
 # 지시문에 "스킬을 먼저 읽고 단계를 빠짐없이 실행한다"를 적고, SKILL.md의 단계마다 쓸 도구와 경로를 적은 뒤에야 아래 순서로 움직였습니다.
 
 # %% [markdown]
@@ -285,7 +287,7 @@ print("연락처 원문이 있는가:", any(x in report for x in RAW))
 mark = METER.mark()
 done = agent_ok.invoke(Command(resume={"decisions": [{"type": "approve"}]}), cfg("t1"))
 print("이어진 도구 호출:", " → ".join(h.trajectory(done["messages"])[len(h.trajectory(first_ok["messages"])) - 1:]))
-print("모델의 답:", masked(str(done["messages"][-1].content)))
+print("모델의 답:", masked(done["messages"][-1].text))
 left = r.check_cues(r.load_cues(root_ok / "fixed" / "ep12_fixed.csv"))
 print()
 print("수정본을 규칙 함수로 다시 검사:", {k: v for k, v in left.items() if v}, "· 판정:", r.verdict(left))
@@ -309,7 +311,7 @@ for line in str(tool_msg.content).splitlines():
     print("  " + (line if len(line) < 150 else line[:150] + " …"))
 left = r.check_cues(r.load_cues(root / "fixed" / "ep12_fixed.csv"))
 print()
-print("모델의 답:", masked(str(done["messages"][-1].content)))
+print("모델의 답:", masked(done["messages"][-1].text))
 print()
 print("수정본을 규칙 함수로 다시 검사: 남은 위반", sum(len(v) for v in left.values()), "건 · 판정:", r.verdict(left), "· write_fixed_subtitles 호출 횟수:", h.trajectory(done["messages"]).count("write_fixed_subtitles"))
 print("사용량(시작 + 이어서):", METER.line(mark))
@@ -323,7 +325,7 @@ root, agent, _ = run("s6_reject")
 done = agent.invoke(Command(resume={"decisions": [{"type": "reject", "message": "화자 확인 전에는 쓰지 않음"}]}), cfg("t1"))
 tool_msg = [m for m in done["messages"] if isinstance(m, ToolMessage) and m.name == "write_fixed_subtitles"][-1]
 print("거절하면 도구 자리에 들어가는 메시지:", f"[{tool_msg.status}]", tool_msg.content)
-print("모델의 답:", masked(str(done["messages"][-1].content)))
+print("모델의 답:", masked(done["messages"][-1].text))
 print()
 print("수정본이 있는가:", (root / "fixed" / "ep12_fixed.csv").exists(), "· write_fixed_subtitles 호출 횟수:", h.trajectory(done["messages"]).count("write_fixed_subtitles"),
       "· 남은 승인 대기:", h.pending_approval(agent, "t1"))
@@ -361,7 +363,7 @@ for m in messages:
     elif isinstance(m, ToolMessage):
         print(f"  Tool  ← {m.name:<22} {str(m.content).splitlines()[0][:70]}")
     else:
-        print(f"  {'AI' if isinstance(m, AIMessage) else 'Human':<5} · {' '.join(str(m.content).split())[:90]}")
+        print(f"  {'AI' if isinstance(m, AIMessage) else 'Human':<5} · {' '.join(m.text.split())[:90]}")
 
 # %%
 blob = " ".join(str(m.content) + json.dumps([tc["args"] for tc in getattr(m, "tool_calls", [])], ensure_ascii=False) for m in messages)

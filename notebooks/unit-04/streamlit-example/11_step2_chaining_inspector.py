@@ -32,7 +32,7 @@ DEFAULT_KEYWORDS = "SPRING, 25,000원, SPRING10, 볼링장"
 
 def _ask(instructions: str, text: str) -> tuple[str, float, tuple[int, int]]:
     t0 = time.perf_counter()
-    resp = get_client().responses.create(model=MODEL, instructions=instructions, input=text, temperature=0.2)
+    resp = get_client().responses.create(model=MODEL, instructions=instructions, input=text, reasoning={"effort": "none"}, temperature=0.2)
     return resp.output_text.strip(), round((time.perf_counter() - t0) * 1000, 1), usage_tuple(resp)
 
 

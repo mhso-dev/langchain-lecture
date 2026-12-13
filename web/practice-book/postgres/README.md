@@ -21,7 +21,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 
 준비 셀에서 환경변수 `OPENAI_API_KEY`를 확인하고 없으면 `getpass`로 숨김 입력합니다. 키를 코드 셀에 쓰거나 출력하지 마세요. 저자 재검증은 `verify.py --key-file <공식 프로젝트의 .env 경로>`로 **OPENAI_API_KEY의 단일 값만** 해당 프로세스에 읽습니다. .env 전체를 source/load하지 않으며 다른 설정·DB 주소는 읽지 않습니다. 키와 .env를 복사·기록·ZIP에 넣지 않습니다.
 
-`model_review.py`는 `gpt-4.1-mini`로 실제 Responses API 요청을 보내고 SQL 출력과 실험 소스의 의미, 제약 실패 원인, 관찰 한계를 분석합니다. 호출마다 비용이 발생하며 새 응답을 받습니다. 키 미설정이나 API 실패를 저장된 응답으로 대체하지 않습니다. `verify.py`와 `check_portable.py`를 함께 돌리면 총 72회 호출합니다.
+`model_review.py`는 `gpt-6-luna`(`reasoning={"effort": "none"}`)로 실제 Responses API 요청을 보내고 SQL 출력과 실험 소스의 의미, 제약 실패 원인, 관찰 한계를 분석합니다. 호출마다 비용이 발생하며 새 응답을 받습니다. 키 미설정이나 API 실패를 저장된 응답으로 대체하지 않습니다. `verify.py`와 `check_portable.py`를 함께 돌리면 총 72회 호출합니다.
 
 - SQL 실행 → 결과 출력 → 실제 API 분석 → 분석 출력 → 원본/인용 대조 → 학생의 동의·반박 기록 순서입니다.
 - `outputs/{starter,answers}/mNN-model.json`: 실제 response_id, 모델명, 토큰 사용량, 입력·결과 해시, 분석, 인용값 대조. `students.html`과 `solutions.html`은 각 노트북 출력과 일치합니다.

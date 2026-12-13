@@ -171,8 +171,8 @@ def s3() -> list[Check]:
     res = agent.invoke({"messages": [HumanMessage(content=TRIPOD_REQUEST)]})
     names = tool_names(res["messages"])
     out.append(("create_agent: 모델이 심사 → 기록 순서로 도구를 부름", "check_rental_request" in names and names[-1:] == ["create_rental_request"], " → ".join(names)))
-    out.append(("create_agent: 삼각대 신청이 원장에 기록되고 답에 새 번호", len(ledger2.rentals) == before + 1 and "RN-2704-015" in str(res["messages"][-1].content),
-                short(res["messages"][-1].content)))
+    out.append(("create_agent: 삼각대 신청이 원장에 기록되고 답에 새 번호", len(ledger2.rentals) == before + 1 and "RN-2704-015" in res["messages"][-1].text,
+                short(res["messages"][-1].text)))
     return out
 
 
@@ -231,7 +231,7 @@ def s6() -> list[Check]:
         agent = rd.build_desk_agent(ledger, make_desk_model(METER), make_log_analyst_model(METER), extra_tools=tools)
         res = await agent.ainvoke({"messages": [HumanMessage(content="4월 8일 LIVE-B 편성 알려 줘")]},
                                   config=rd.thread_config("s6"), context=DESK)
-        answer = str(res["messages"][-1].content)
+        answer = res["messages"][-1].text
         out.append(("에이전트가 MCP 도구로 편성 조회", "list_slots" in tool_names(res["messages"]) and "방음문 점검" in answer and "소리 채집 현장" in answer, short(answer)))
         original = rd.MCP_SERVER_PATH
         rd.MCP_SERVER_PATH = original.with_name("no_such_server.py")

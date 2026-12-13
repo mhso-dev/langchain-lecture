@@ -23,7 +23,7 @@ from typing import Any
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_openai import ChatOpenAI
 
-MODEL_NAME = os.environ.get("PRACTICE_OPENAI_MODEL", "gpt-4o-mini")
+MODEL_NAME = os.environ.get("PRACTICE_OPENAI_MODEL", "gpt-6-luna")
 EMBED_MODEL = os.environ.get("PRACTICE_OPENAI_EMBED_MODEL", "text-embedding-3-small")
 EMBED_DIM = 256  # text-embedding-3-small은 dimensions 인자로 벡터 길이를 줄여 받을 수 있습니다
 KEY_HELP = ("OPENAI_API_KEY가 없습니다. 이 미션은 실제 OpenAI 모델을 부릅니다. 저장소 루트의 .env 파일에 "
@@ -105,8 +105,10 @@ def make_schedule_model(meter: UsageMeter | None = None) -> ChatOpenAI:
     stream_usage=True: 토큰을 흘려보내는 중(SSE)에도 마지막 조각에 실제 사용량이 실려 옵니다.
     """
     require_api_key()
-    return _OneToolAtATime(model=MODEL_NAME, temperature=0, timeout=60, max_retries=2, stream_usage=True,
-                           callbacks=[meter] if meter else None)
+    options = {"timeout": 60, "max_retries": 2, "stream_usage": True, "callbacks": [meter] if meter else None}
+    if MODEL_NAME.startswith("gpt-6.2-sol"):
+        return _OneToolAtATime(model=MODEL_NAME, reasoning_effort="low", use_responses_api=True, **options)
+    return _OneToolAtATime(model=MODEL_NAME, reasoning_effort="none", temperature=0, **options)
 
 
 # ---------------------------------------------------------------------------

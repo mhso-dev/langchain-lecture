@@ -134,7 +134,7 @@ def run_tool_loop(model: Any, tools: list, question: str, max_turns: int = 6) ->
         ai: AIMessage = bound.invoke(messages)
         messages.append(ai)
         if not ai.tool_calls:
-            return {"answer": ai.content, "tool_calls": called, "messages": messages, "stopped": "final"}
+            return {"answer": ai.text, "tool_calls": called, "messages": messages, "stopped": "final"}
         for call in ai.tool_calls:
             called.append(call["name"])
             if call["name"] not in by_name:
@@ -577,7 +577,7 @@ def delegate_log_analysis(sub_agent: Any, question: str) -> dict:
     return {"summary": json.loads(counted.content),
             "subagent_absorbed_tokens": count_message_tokens(sub["messages"]),
             "subagent_input_tokens": sum((getattr(m, "usage_metadata", None) or {}).get("input_tokens", 0) for m in sub["messages"]),
-            "subagent_report": sub["messages"][-1].content}
+            "subagent_report": sub["messages"][-1].text}
 
 
 # ===========================================================================
@@ -725,7 +725,7 @@ def _summarize_run(result: dict) -> dict:
     pending = interrupts[0].value if interrupts else None
     last = result["messages"][-1]
     return {"paused": pending is not None, "pending": pending,
-            "answer": "" if pending else str(last.content), "messages": result["messages"]}
+            "answer": "" if pending else last.text, "messages": result["messages"]}
 
 
 def pending_request(agent: Any, thread_id: str) -> dict | None:

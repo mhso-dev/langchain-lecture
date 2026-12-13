@@ -145,7 +145,9 @@ def build_home(numbers: dict) -> None:
 
 <h2>API 키가 꼭 필요합니다</h2>
 <div class="callout callout-pitfall">
-  <p><strong>키 없이 도는 대체 모델은 없습니다.</strong> 여섯 미션의 에이전트 · 앱 · 검사기는 <code>gpt-4o-mini</code>(기본값 · <code>PRACTICE_OPENAI_MODEL</code>로 바꿀 수 있음)를 실제로 부릅니다. 키가 없으면 앱은 안내만 띄우고 멈추고, 검사기는 시작하지 않고 종료 코드 2로 끝납니다. 각 단원의 <code>evidence/check_no_key.txt</code>에 그 결과를 남겼습니다. 키는 프로세스 환경으로만 읽고, 노트북 · 로그 · 화면 · 묶음(zip) · Docker 이미지 어디에도 적지 않습니다.</p>
+  <p><strong>키 없이 도는 대체 모델은 없습니다.</strong> 여섯 미션의 에이전트 · 앱 · 검사기는 <code>gpt-6-luna</code>(기본값 · <code>PRACTICE_OPENAI_MODEL</code>로 바꿀 수 있음)를 실제로 부릅니다. 키가 없으면 앱은 안내만 띄우고 멈추고, 검사기는 시작하지 않고 종료 코드 2로 끝납니다. 각 단원의 <code>evidence/check_no_key.txt</code>에 그 결과를 남겼습니다. 키는 프로세스 환경으로만 읽고, 노트북 · 로그 · 화면 · 묶음(zip) · Docker 이미지 어디에도 적지 않습니다.</p>
+  <p>기본 모델은 <code>reasoning_effort="none"</code>과 <code>temperature=0</code>을 함께 씁니다. Unit 11의 비교 후보 <code>rc-alt-model</code>은 <code>gpt-6.2-sol</code>을 Responses API로 호출합니다. 이때 <code>reasoning_effort="low"</code>로 두고 <code>temperature</code>는 전달하지 않습니다.</p>
+  <p>해설의 저장 출력과 화면, 검사 기록, Unit 11의 보고서는 모델 전환 전 실측 자료입니다. 지금 실행한 결과와 비교할 때는 모델 이름도 함께 확인하세요.</p>
   <p><strong>금액은 어디에도 적지 않았습니다.</strong> 단가는 모델과 시기에 따라 바뀌므로, 화면과 보고서에는 <strong>실제 응답의 토큰 수와 실제로 잰 응답 대기 시간</strong>만 남깁니다. 필요하면 그날의 단가를 토큰 수에 곱해 보세요. 이 해설을 만들 때 잰 값으로, 단원의 전체 검사 한 번은 Unit 12가 가장 가볍고(모델 호출 1회 · 입력 약 1천 토큰) Unit 07(45회 · 약 18만 토큰)과 Unit 10B(39회 · 약 18만 토큰)가 가장 무겁습니다. Unit 11은 검사 자체는 24회 · 약 5만 토큰이지만, 후보 다섯 개를 처음부터 다시 재면 후보마다 호출 43~56회 · 입력 18만~23만 토큰이 듭니다. 단원별 실제 값은 각 해설과 <code>evidence/check_solution.txt</code>의 마지막 줄에 있습니다.</p>
 </div>
 

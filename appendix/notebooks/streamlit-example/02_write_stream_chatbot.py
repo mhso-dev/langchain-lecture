@@ -6,7 +6,7 @@
 실행 (저장소 루트에서):
     uv run streamlit run appendix/notebooks/streamlit-example/02_write_stream_chatbot.py
 
-사이드바에서 무키/오프라인 모드(📚 샘플 스트림 재생 ($0))와 실시간 OpenAI 모드(⚡ 실시간 gpt-4o-mini 스트리밍)를 전환하며,
+사이드바에서 무키/오프라인 모드(📚 샘플 스트림 재생 ($0))와 실시간 OpenAI 모드(⚡ 실시간 gpt-6-luna 스트리밍)를 전환하며,
 full_answer = st.write_stream(token_generator)의 반환 문자열을 st.session_state["messages"]에 저장해
 다음 Rerun(슬라이더 조작 등)에서도 직전 답변이 증발하지 않음을 직접 확인합니다.
 """
@@ -55,7 +55,7 @@ def live_openai_generator(question: str) -> Iterator[str]:
             ("system", "당신은 프레시마켓 새벽배송 고객센터 AI입니다. 한국어 2문장 이내로 간결하게 답하세요."),
             ("human", "{q}"),
         ])
-        | ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        | ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
         | StrOutputParser()
     )
     for token in chain.stream({"q": question}):
@@ -75,7 +75,7 @@ with st.sidebar:
     st.title("⚡ 스트리밍 설정")
     mode = st.radio(
         "스트리밍 실행 모드",
-        options=["📚 샘플 스트림 재생 ($0)", "⚡ 실시간 gpt-4o-mini 스트리밍"],
+        options=["📚 샘플 스트림 재생 ($0)", "⚡ 실시간 gpt-6-luna 스트리밍"],
         index=0,
         key="stream_mode",
     )

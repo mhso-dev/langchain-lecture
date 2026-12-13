@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -54,12 +55,17 @@ def py_to_cells(text: str) -> list:
             body = "\n".join(re.sub(r"^# ?", "", line) for line in body.splitlines())
             cells.append(nbformat.v4.new_markdown_cell(body))
         else:
+            # 최상위 await는 노트북에서만 허용되므로 .py 원본에는 해당 셀을 원시 문자열로 보관합니다.
+            if kind == "async":
+                body = ast.literal_eval(body).strip("\n")
+                compile(body, "<notebook cell>", "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
             cells.append(nbformat.v4.new_code_cell(body))
 
     for line in text.splitlines():
         if line.startswith("# %%"):
             flush()
-            kind, buf = ("markdown" if "[markdown]" in line else "code"), []
+            kind = "markdown" if "[markdown]" in line else "async" if "[async]" in line else "code"
+            buf = []
         else:
             buf.append(line)
     flush()

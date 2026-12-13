@@ -2,7 +2,7 @@
 
 실행 (저장소 루트에서): uv run streamlit run apps/unit-03/02_langextract_span_highlighter.py
 - 첫 화면은 data/eval/unit03_langextract_fixture.json(저장된 함정 결과)으로 바로 뜹니다 ($0, 키 불필요).
-- OPENAI_API_KEY가 있으면 [🔍 실시간 LLM 추출 실행] 버튼을 눌렀을 때만 gpt-4o-mini를 부릅니다.
+- OPENAI_API_KEY가 있으면 [🔍 실시간 LLM 추출 실행] 버튼을 눌렀을 때만 gpt-6-luna를 부릅니다.
 """
 
 import html
@@ -60,7 +60,7 @@ def highlight_html(text: str, extractions: list[dict]) -> str:
 
 
 def run_live(text: str, fixture: dict) -> list[dict]:
-    """④ 버튼을 눌렀을 때만 gpt-4o-mini로 추출합니다 (langextract도 이때 불러옵니다)."""
+    """④ 버튼을 눌렀을 때만 gpt-6-luna로 추출합니다 (langextract도 이때 불러옵니다)."""
     import langextract as lx
     from langextract import data_lib
 
@@ -68,7 +68,8 @@ def run_live(text: str, fixture: dict) -> list[dict]:
         lx.data.Extraction(e["extraction_class"], e["extraction_text"], attributes=e["attributes"])
         for e in ex["extractions"]]) for ex in fixture["examples"]]
     doc = lx.extract(text, prompt_description=fixture["prompt_description"], examples=examples,
-                     model_id="gpt-4o-mini", api_key=os.environ["OPENAI_API_KEY"],
+                     model_id="gpt-6-luna", api_key=os.environ["OPENAI_API_KEY"],
+                     language_model_params={"reasoning_effort": "none"},
                      fence_output=True, use_schema_constraints=False, show_progress=False)
     return data_lib.annotated_document_to_dict(doc)["extractions"]
 
@@ -99,7 +100,7 @@ with left:
     has_key = bool(os.environ.get("OPENAI_API_KEY"))
     live_key = f"live::{text}"
     if st.button("🔍 실시간 LLM 추출 실행", type="primary", disabled=not has_key):
-        with st.spinner("gpt-4o-mini로 추출하고 원문 구간에 정렬하는 중..."):
+        with st.spinner("gpt-6-luna로 추출하고 원문 구간에 정렬하는 중..."):
             st.session_state[live_key] = run_live(text, fixture)
     extractions = st.session_state.get(live_key, saved)
     st.markdown(highlight_html(text, extractions), unsafe_allow_html=True)

@@ -32,7 +32,7 @@ def make_step(no: int, name: str, output: str, ms: float, usage=(0, 0), keywords
 def ask(instructions: str, text: str, temperature: float = 0.2):
     """지시문 + 입력으로 1회 호출하고 (답변, ms, (입력 토큰, 출력 토큰))을 돌려줍니다."""
     t0 = time.perf_counter()
-    resp = client.responses.create(model=MODEL, instructions=instructions, input=text, temperature=temperature)
+    resp = client.responses.create(model=MODEL, instructions=instructions, input=text, reasoning={"effort": "none"}, temperature=temperature)
     return resp.output_text.strip(), round((time.perf_counter() - t0) * 1000, 1), usage_tuple(resp)
 
 
@@ -71,7 +71,7 @@ REQUIRED_SLOTS = {  # 유형별 필수 슬롯 (필드명, 화면 표시 이름)
 
 def run_routing(text: str) -> Dict:
     t0 = time.perf_counter()
-    parsed = client.responses.parse(model=MODEL, input=text, text_format=RouteExtraction, temperature=0.0,
+    parsed = client.responses.parse(model=MODEL, input=text, text_format=RouteExtraction, reasoning={"effort": "none"}, temperature=0.0,
                                     instructions="이탈리안 식당 '올리브 키친' 문의를 분류하고, 본문에 실제로 적힌 슬롯만 추출해. 없는 값은 반드시 null.")
     ext: RouteExtraction = parsed.output_parsed
     missing = [label for field, label in REQUIRED_SLOTS[ext.category] if not getattr(ext, field)]
@@ -101,7 +101,7 @@ async def _review(aclient: AsyncOpenAI, reviewer: str, draft: str, fail: bool) -
     if fail:  # 장애 시뮬레이션
         await asyncio.sleep(0.1)
         raise RuntimeError(f"{reviewer} 일시 장애 (429)")
-    resp = await aclient.responses.create(model=MODEL, instructions=REVIEWERS[reviewer] + " 문제를 2줄 이내로 적어.", input=draft, temperature=0.0)
+    resp = await aclient.responses.create(model=MODEL, instructions=REVIEWERS[reviewer] + " 문제를 2줄 이내로 적어.", input=draft, reasoning={"effort": "none"}, temperature=0.0)
     return resp.output_text.strip(), round((time.perf_counter() - t0) * 1000, 1), usage_tuple(resp)
 
 

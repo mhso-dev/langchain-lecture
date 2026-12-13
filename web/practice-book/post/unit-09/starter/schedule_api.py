@@ -211,7 +211,7 @@ async def stream_review(thread_id: str, request: Request, user: dict = Depends(r
     #      config = {**thread_config(thread_id), 'callbacks': [meter]}
     #      async for mode, chunk in agent.astream({'messages': [HumanMessage(f'{cr_id} 심사해 줘')]}, config,
     #                                             context=ReviewContext(...), stream_mode=['updates', 'messages']):
-    #      mode == 'messages': chunk는 (조각, 메타). 조각이 AIMessageChunk이고 content가 빈 문자열이 아니면 token 프레임(text=조각.content)
+    #      mode == 'messages': chunk는 (조각, 메타). AIMessageChunk의 조각.text가 비어 있지 않으면 token 프레임(text=조각.text)
     #      mode == 'updates' : '__interrupt__' → interrupt 프레임(pending=describe_interrupt(value[0])),
     #                          ai 메시지의 tool_calls → tool_call 프레임, tool 메시지 → tool_result 프레임(result=tool_payload(msg.content))
     #      모델 호출이 실패하면(예외) error 프레임(code='MODEL_CALL_FAILED')을 보내고 status='failed'

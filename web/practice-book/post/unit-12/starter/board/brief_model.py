@@ -5,7 +5,7 @@
 
 - API 키가 꼭 필요합니다. 저장소 루트의 .env 파일에 OPENAI_API_KEY를 적어 두세요(.env.example 참고).
   키가 없으면 require_api_key()가 바로 멈춥니다. 키 없이 도는 대체 모델도, 미리 써 둔 브리핑도 없습니다.
-- 모델 이름은 MODEL_NAME 한 곳에서 정합니다(기본 gpt-4o-mini). 바꾸려면 환경변수 PRACTICE_OPENAI_MODEL을 쓰세요.
+- 모델 이름은 MODEL_NAME 한 곳에서 정합니다(기본 gpt-6-luna). 바꾸려면 환경변수 PRACTICE_OPENAI_MODEL을 쓰세요.
 - 토큰 수와 지연 시간은 UsageMeter가 **실제 응답에서 읽고 실제로 잰 값**입니다. 금액은 계산하지 않습니다.
   단가는 모델과 시기에 따라 바뀌므로, 필요하면 OpenAI 가격표의 그날 단가를 토큰 수에 직접 곱하세요.
 - 모델에게는 **도구를 주지 않습니다.** 모델이 할 수 있는 일은 정해진 틀(Brief)의 글을 돌려주는 것뿐이고, 보드를 바꾸지 못합니다.
@@ -23,7 +23,7 @@ from typing import Any, Literal
 from langchain_core.callbacks import BaseCallbackHandler
 from pydantic import BaseModel, Field
 
-MODEL_NAME = os.environ.get("PRACTICE_OPENAI_MODEL", "gpt-4o-mini")
+MODEL_NAME = os.environ.get("PRACTICE_OPENAI_MODEL", "gpt-6-luna")
 KEY_HELP = ("OPENAI_API_KEY가 없습니다. 인수 브리핑은 실제 OpenAI 모델을 부릅니다. 저장소 루트의 .env 파일에 "
             "OPENAI_API_KEY=... 한 줄을 넣거나 환경변수로 넘긴 뒤 다시 실행하세요.")
 PRIORITIES = ("지금", "오늘", "나중")
@@ -133,7 +133,11 @@ def ask_model(payload: dict, meter: UsageMeter, problems: list[str] | None = Non
     require_api_key()
     from langchain_openai import ChatOpenAI
 
-    model = ChatOpenAI(model=MODEL_NAME, temperature=0, timeout=60, max_retries=2, callbacks=[meter])
+    options = {"timeout": 60, "max_retries": 2, "callbacks": [meter]}
+    if MODEL_NAME.startswith("gpt-6.2-sol"):
+        model = ChatOpenAI(model=MODEL_NAME, reasoning_effort="low", use_responses_api=True, **options)
+    else:
+        model = ChatOpenAI(model=MODEL_NAME, reasoning_effort="none", temperature=0, **options)
     messages: list[tuple[str, str]] = [("system", SYSTEM), ("human", json.dumps(payload, ensure_ascii=False))]
     if problems:
         messages.append(("human", "방금 낸 브리핑은 검증에서 거절됐습니다. 거절 사유: " + ", ".join(problems) + "\n규칙을 지켜 처음부터 다시 쓰세요."))

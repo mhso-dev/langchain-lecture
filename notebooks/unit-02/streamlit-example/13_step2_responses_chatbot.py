@@ -43,11 +43,18 @@ st.session_state["rerun_count"] += 1  # 파일이 1행부터 다시 실행될 �
 # ② 사이드바: 모델 설정과 실행 현황 지표 3종
 with st.sidebar:
     st.title("⚙️ 챗봇 설정")
-    model_name = st.selectbox("모델", ["gpt-4o-mini", "gpt-4.1-mini"], key="model_select")
+    model_name = st.selectbox("모델", ["gpt-6-luna", "gpt-6.2-sol"], key="model_select")
     temperature = st.slider("Temperature", 0.0, 1.0, 0.3, 0.1, key="temp_slider")
     max_output_tokens = st.slider("최대 출력 토큰", 50, 1000, 400, 50, key="max_tokens_slider")
     preset = st.selectbox("시스템 지시 프리셋", list(SYSTEM_PRESETS), key="preset_select")
     instructions = st.text_area("시스템 지시문 (instructions)", SYSTEM_PRESETS[preset], height=120)
+    # gpt-6-luna만 추론을 끄고(effort="none") temperature를 받습니다.
+    # 상위 모델은 추론이 항상 켜져 있어 temperature를 함께 보내면 400 오류가 납니다.
+    if model_name == "gpt-6-luna":
+        sampling = {"reasoning": {"effort": "none"}, "temperature": temperature}
+    else:
+        sampling = {"reasoning": {"effort": "low"}}
+        st.caption("이 모델은 추론 모드로 동작해 Temperature 값을 보내지 않습니다.")
 
     st.divider()
     st.metric("스크립트 Rerun 횟수", f"{st.session_state['rerun_count']}회")
@@ -82,7 +89,7 @@ if prompt := st.chat_input("메시지를 입력하세요..."):
                     model=model_name,
                     instructions=instructions,
                     input=build_api_input(st.session_state["messages"] + [user_msg]),
-                    temperature=temperature,
+                    **sampling,
                     max_output_tokens=max_output_tokens,
                 )
         except OpenAIError as error:

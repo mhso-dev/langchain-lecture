@@ -1501,9 +1501,17 @@ class GroundednessVerdict(BaseModel):
     reason: str = Field(description="판정 사유 1문장")
 
 
-def make_llm_groundedness_evaluator(model: str = "gpt-4o-mini"):
-    """LLM-as-a-Judge ④: 질문·참고문서·답변을 대조해 의미적 근거성을 채점하는 평가자를 생성합니다."""
-    judge_llm = ChatOpenAI(model=model, temperature=0).with_structured_output(GroundednessVerdict)
+def make_llm_groundedness_evaluator(model: str = "gpt-6-luna", reasoning_effort: str = "none"):
+    """LLM-as-a-Judge ④: 질문·참고문서·답변을 대조해 의미적 근거성을 채점하는 평가자를 생성합니다.
+
+    기본값 ``reasoning_effort="none"``은 ``temperature=0``과 함께 재현성 위주로 채점합니다.
+    ``"low"`` 이상으로 올리면 추론 모델 규칙에 따라 ``temperature``를 넘기지 않습니다.
+    """
+    if reasoning_effort == "none":
+        judge_model = ChatOpenAI(model=model, reasoning_effort="none", temperature=0)
+    else:
+        judge_model = ChatOpenAI(model=model, reasoning_effort=reasoning_effort)
+    judge_llm = judge_model.with_structured_output(GroundednessVerdict)
 
     def llm_groundedness(run, example) -> dict[str, Any]:
         out = run.outputs or {}

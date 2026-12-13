@@ -964,7 +964,7 @@ def _build_care_agent(
         )
 
     model: BaseChatModel = (
-        ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
         if agent_mode == "llm"
         else DeterministicCareChatModel()
     )

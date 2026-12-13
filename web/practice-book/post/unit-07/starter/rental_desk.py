@@ -119,7 +119,7 @@ def run_tool_loop(model: Any, tools: list, question: str, max_turns: int = 6) ->
     tool_calls가 없어질 때까지 되풀이합니다. max_turns를 넘으면 멈춥니다.
     """
     # TODO(S1): model.bind_tools(tools)로 묶은 모델을 messages로 호출하고, 응답(AIMessage)을 messages에 붙입니다.
-    #   tool_calls가 없으면 stopped='final'로 끝냅니다. 있으면 이름으로 도구를 찾아 invoke하고
+    #   tool_calls가 없으면 응답.text를 answer에 담고 stopped='final'로 끝냅니다. 있으면 이름으로 도구를 찾아 invoke하고
     #   ToolMessage(content=..., tool_call_id=call['id'], name=call['name'])를 붙인 뒤 다시 모델을 부릅니다.
     #   max_turns번 돌아도 끝나지 않으면 stopped='max_turns'. 반환 dict 키: answer, tool_calls, messages, stopped
     raise NotImplementedError("S1 · run_tool_loop 을(를) 구현하세요")
@@ -625,7 +625,7 @@ def _summarize_run(result: dict) -> dict:
     pending = interrupts[0].value if interrupts else None
     last = result["messages"][-1]
     return {"paused": pending is not None, "pending": pending,
-            "answer": "" if pending else str(last.content), "messages": result["messages"]}
+            "answer": "" if pending else last.text, "messages": result["messages"]}
 
 
 def pending_request(agent: Any, thread_id: str) -> dict | None:
