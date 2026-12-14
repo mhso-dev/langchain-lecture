@@ -82,6 +82,7 @@ async def lifespan(app_instance: FastAPI):
     app_instance.state.thread_owners = {}
     app_instance.state.thread_locks = {}
     app_instance.state.thread_status = {}
+    app_instance.state.in_flight_threads = set()
     yield
     if db_path.exists():
         db_path.unlink(missing_ok=True)
@@ -174,11 +175,12 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
 
     구현 골격:
       cfg = verify_thread_ownership(payload.thread_id, user_id)
-      # 1) 스트림을 열기 전에 pending interrupt 존재 시 HTTPException(409) 발생
-      # 2) thread_lock = get_thread_lock(payload.thread_id)
-      # 3) async def event_generator(): async with thread_lock: ... yield sse_frame(...)
-      #    pending interrupt가 생기면 app.state.thread_status[payload.thread_id] = "pending" 기록
-      # 4) return StreamingResponse(event_generator(), media_type="text/event-stream",
+      thread_lock = get_thread_lock(payload.thread_id)
+      # 1) 스트림을 열기 전에 async with thread_lock 안에서 in_flight/pending/interrupt 충돌 시 HTTPException(409) 발생,
+      #    통과 시 in_flight_threads.add(tid) 및 thread_status[tid] = "in_flight" 예약
+      # 2) async def event_generator(): try 블록에서 astream 토큰 마스킹 전송 후
+      #    pending interrupt가 생기면 thread_status[tid] = "pending"(없으면 "idle") 기록, finally에서 in_flight 해제
+      # 3) return StreamingResponse(event_generator(), media_type="text/event-stream",
       #        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
     """
     _ = (payload, user_id, StreamingResponse, sse_frame)

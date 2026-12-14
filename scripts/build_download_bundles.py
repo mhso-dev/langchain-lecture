@@ -50,6 +50,12 @@ def should_skip(rel_path: Path) -> bool:
     if parts[:3] == ("web", "practice-book", "post"):
         # These folders contain the workflow and hook templates students edit.
         excluded = excluded - {".github", ".claude"}
+    elif parts[:2] == (".github", "workflows"):
+        # Unit 10-08 and Unit 11-06 inspect the live GitHub Actions workflow.
+        excluded = excluded - {".github"}
+    elif parts[:2] == ("apps", "daypilot"):
+        # Unit 12 DayPilot hands-on labs and tests read .agents/ and .claude/ harness configs.
+        excluded = excluded - {".agents", ".claude"}
     if any(part in excluded for part in parts):
         return True
     if any(part.startswith("chroma_") for part in parts):
@@ -143,6 +149,7 @@ def main() -> None:
             "langchain-lecture",
             [
                 *common_root_files,
+                ".github/workflows/care-agent-ci.yml",
                 "src",
                 "notebooks",
                 "notebooks-student",
@@ -179,6 +186,7 @@ def main() -> None:
             "langchain-lecture-post-mid",
             [
                 *common_root_files,
+                ".github/workflows/care-agent-ci.yml",
                 "src",
                 "data",
                 "deploy",

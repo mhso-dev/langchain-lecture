@@ -192,7 +192,7 @@ def audit_cells(notebooks: list[Path]) -> dict[str, Any]:
 _PRE_RE = re.compile(r"<pre(?P<attrs>[^>]*)>(?P<body>.*?)</pre>", re.S | re.I)
 _HEADER_RE = re.compile(r'<div class="code-block-header"><span>(?P<h>.*?)</span>', re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
-_BADGE_NB_RE = re.compile(r'class="badge badge-nb">\s*([^<]*?\.ipynb)\s*<')
+_BADGE_NB_RE = re.compile(r'class="badge badge-nb"[^>]*>[^<]*?((?:appendix/)?notebooks/[^<\s]+?\.ipynb)\s*<')
 
 
 def html_to_code_text(fragment: str) -> str:
