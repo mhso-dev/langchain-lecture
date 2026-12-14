@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 06b. 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/pre-mid/unit-04/06b-partial-retry-and-fail-closed.html" data-textbook-page="/pre-mid/unit-04/06b-partial-retry-and-fail-closed.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 04 · 27일차 · 06b. 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../pre-mid/unit-04/06b-partial-retry-and-fail-closed.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 04 · 27일차</span><span class="sl-badge">스터디 2시간 · 선택 심화</span><span class="sl-badge sl-badge-amber">선택 심화 · 스터디 2시간</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">06b. 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed</h1>
+          <p class="cover-subtitle">return_exceptions=True · 지수 백오프+지터 · CancelledError 재전파 · all([]) 함정 차단</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">return_exceptions=True로 성공한 2개 워커 결과를 보존하고 실패한 1개만 지수 백오프+지터로 재시도한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">Semaphore와 asyncio.wait_for() 타임아웃 격리 시 CancelledError를 정리 후 반드시 raise 재전파한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">Python all([]) == True 함정을 차단하는 3중 Fail-Closed 승인 게이트(aggregate_reviews)를 구현한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../pre-mid/unit-04/06b-partial-retry-and-fail-closed.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-04/06b_partial_retry_and_fail_closed.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>이 강좌는 정규 64시간 외 스터디 2시간용 [선택 심화] 상용 복원력 확장편입니다. 3개 LLM 호출 중 딱 1개만 429나 타임아웃으로 실패했을 때 비용과 안전을 동시에 지키는 4대 패턴을 배웁니다.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">PRODUCTION RESILIENCE</div>
+            <h2 class="slide-title">상용 병렬 파이프라인에서 터지는 3대 장애 vs 4대 복원력 패턴</h2>
+          </div>
+          <span class="slide-step-pill">02 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">1개 실패 때문에 성공한 2개 토큰을 버리지 말고, 0건 성공을 승인으로 착각하지 마라!</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">PROBLEM · 무방비 병렬 호출의 사고</div><h3 class="sl-card-title">연쇄 유실 · 취소 삼킴 · 빈 결과 오승인</h3><ul class="sl-bullets"><li>**기본 <code>gather()</code> 폭파**: 1개만 429 예외를 던져도 성공한 2개 결과를 못 돌려받고 백그라운드 토큰만 낭비합니다.</li><li>**<code>CancelledError</code> 삼킴**: <code>except</code>에서 <code>raise</code>를 빼먹으면 <code>wait_for()</code> 타임아웃 취소가 무력화됩니다.</li><li>**<code>all([]) == True</code> 함정**: 3개 워커가 전원 실패해 <code>reviews == {}</code>인데 <code>all(rv.passed ...)</code>만 보면 승인(<code>True</code>)됩니다!</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">SOLUTION · 4대 복원력 안전장치</div><h3 class="sl-card-title">예외 격리 · 부분 재시도 · 취소 전파 · Fail-Closed</h3><ul class="sl-bullets"><li>**<code>return_exceptions=True</code>**: 성공 객체와 예외 객체를 리스트로 함께 수거해 성공분을 즉시 보존합니다.</li><li><strong>지수 백오프 + 지터</strong>: <code>base * 2**attempt + jitter</code> 대기 후 실패 항목만 새 코루틴으로 재호출합니다.</li><li><strong>3중 Fail-Closed 게이트</strong>: <code>expected_ids == received_ids</code> AND <code>unresolved == 0</code> AND <code>all(passed)</code> 충족 시만 승인.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>특히 <code>all([]) == True</code>와 <code>CancelledError</code>가 Python 3.8+에서 <code>Exception</code>이 아니라 <code>BaseException</code> 하위 클래스라는 사실은 상용 백엔드 면접 단골 주제입니다. 두 함정을 강하게 각인시켜 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG DIAGRAM</div>
+            <h2 class="slide-title">상용 병렬 파이프라인 4대 복원력 패턴 전체 흐름</h2>
+          </div>
+          <span class="slide-step-pill">03 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u04-06b-partial-retry-backoff.svg" alt="상용 병렬 파이프라인 4대 복원력 패턴 전체 흐름" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 예외 격리 &amp; 성공분 보존</strong><code>return_exceptions=True</code>로 성공 워커 2개는 <code>saved</code>에 저장하고 실패 1개(<code>budget</code>)만 <code>failed</code>로 분리합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 지수 백오프 + ③ 타임아웃 취소</strong>실패 항목만 <code>base * 2**attempt + jitter</code> 대기 후 재시도하며, 멈춘 워커는 <code>wait_for</code> + <code>CancelledError</code> 재전파로 끊습니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>④ Fail-Closed 3중 승인 게이트</strong>필수 3종 ID 완전 일치·미해결 오류 0건·전체 통과를 모두 만족할 때만 최종 승인(<code>True</code>)합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Z키로 4단계 애니메이션을 크게 열어 두고, 각 단계가 앞 장표의 어떤 장애 시나리오를 막아 주는지 화살표를 따라가며 1:1로 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">GATHER MODES COMPARISON</div>
+            <h2 class="slide-title">기본 gather(*coros) vs gather(..., return_exceptions=True)</h2>
+          </div>
+          <span class="slide-step-pill">04 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>비교 항목</th><th>기본 <code>gather(*coros)</code> (<code>False</code>)</th><th><code>gather(..., return_exceptions=True)</code></th></tr></thead>
+              <tbody><tr><td><strong>1개 실패 시 반환값</strong></td><td>리스트 미반환 — 첫 예외가 즉시 <code>raise</code></td><td>리스트 정상 반환 (성공 객체 + 예외 객체 공존)</td></tr><tr><td><strong>형제 워커 처리</strong></td><td>결과 회수 불가 (백그라운드에서 토큰만 소모)</td><td>모두 끝까지 수거해 성공본 즉시 보존</td></tr><tr><td><strong>부분 재시도 난이도</strong></td><td>전체 3개 재호출 필요 (비용 낭비)</td><td><code>isinstance(res, Exception)</code>으로 실패 1건만 재호출</td></tr><tr><td><strong>주의: 취소 예외</strong></td><td>자동 전파</td><td><code>CancelledError</code>가 값으로 들어올 수 있어 <strong>최우선 재전파</strong> 필수!</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>마지막 행을 꼭 강조하세요! <code>return_exceptions=True</code>를 켜면 <code>CancelledError</code>조차 예외 객체로 리스트에 담겨 돌아오므로, <code>isinstance(res, asyncio.CancelledError)</code>를 가장 먼저 검사해 <code>raise res</code> 해야 합니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 1 · PARTIAL RETRY</div>
+            <h2 class="slide-title">지수 백오프 + 지터 &amp; 실패 1건만 부분 재시도</h2>
+          </div>
+          <span class="slide-step-pill">05 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · compute_backoff_delay() &amp; first_round()</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>def compute_backoff_delay(attempt: int, base: float = 0.15, max_jitter: float = 0.05) -&gt; float:
+    return round(<span class="code-hl" data-tip="대기 시간을 2배씩 늘리고 무작위 지터를 더해 동시 재요청 몰림(Thundering Herd)을 분산합니다.">base * (2 ** attempt) + random.uniform(0.0, max_jitter)</span>, 3)
+
+async def first_round(workers: dict, fail_flags: dict) -&gt; tuple[dict, list]:
+    names = list(workers)
+    raw = await asyncio.gather(
+        *(workers[n](fail_flags[n]) for n in names), return_exceptions=True
+    )
+    saved, failed = {}, []
+    for name, res in zip(names, raw):
+        <span class="code-hl" data-tip="CancelledError는 BaseException이므로 일반 Exception 검사보다 먼저 확인해 raise 해야 합니다.">if isinstance(res, asyncio.CancelledError):</span>
+            raise res  # 최우선 재전파! 성공 객체로 착각 금지
+        if isinstance(res, Exception):
+            failed.append((name, res))
+        else:
+            saved[name] = res
+    return saved, failed</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>새 코루틴 생성</strong>: 한 번 <code>await</code>한 코루틴은 재사용 불가(<code>RuntimeError</code>)이므로 팩토리 함수로 새로 호출합니다.</li><li><strong>토큰 절감 실측</strong>: 1차 실패한 <code>budget</code>만 재시도해 호출 횟수가 <code>{route: 1, budget: 2, companion: 1}</code>로 최소화됩니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 부분 재시도 복구 &amp; 호출 횟수 실측 (stdout)</div><pre>attempt=0 -&gt; 0.172s | attempt=1 -&gt; 0.345s | attempt=2 -&gt; 0.629s
+✅ [단위 검증] first_round CancelledError 재전파 확인: CancelledError ()
+  ✅ route_time_check: 성공 -&gt; 보존 | ❌ budget_discount_check: 실패(429)
+--- [2차 부분 재시도: [&#x27;budget_discount_check&#x27;]만 지수 백오프(0.19s) 후 재호출] ---
+최종 호출 횟수: {&#x27;route_time_check&#x27;: 1, &#x27;budget_discount_check&#x27;: 2, &#x27;companion_readability_check&#x27;: 1}</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 성공한 2건은 토큰을 다시 쓰지 않고, 실패한 1건(budget)만 백오프 후 복구해 총 4회(전원 재시도 6회 대비 절감)로 끝났습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>단위 검증에서 <code>CancelledError</code> 재전파가 통과한 뒤 실제 API 호출 횟수가 <code>1, 2, 1</code>로 찍히는 줄을 짚어 주세요. 이것이 상용 부분 재시도의 정석 증거입니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 2 · TIMEOUT &amp; CANCEL</div>
+            <h2 class="slide-title">Semaphore + wait_for() 타임아웃 격리와 CancelledError 재전파</h2>
+          </div>
+          <span class="slide-step-pill">06 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · guarded_worker() &amp; run_with_timeout()</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>sem = asyncio.Semaphore(3)
+cleanup_log: list[str] = []
+
+async def guarded_worker(name: str, delay: float) -&gt; str:
+    async with sem:
+        try:
+            await asyncio.sleep(delay)
+            return f&quot;{name}:ok&quot;
+        <span class="code-hl" data-tip="타임아웃으로 취소될 때 임시 파일·로그 등 리소스 정리를 수행하는 훅입니다.">except asyncio.CancelledError:</span>
+            cleanup_log.append(f&quot;{name}:cancelled&quot;)
+            <span class="code-hl" data-tip="여기서 raise를 생략하면 wait_for()가 취소를 감지하지 못해 워커가 좀비처럼 남습니다.">raise  # ⚠️ BaseException!</span> 삼키지 말고 반드시 재전파!
+
+async def run_with_timeout(name: str, delay: float, limit: float = 0.10) -&gt; str:
+    return await <span class="code-hl" data-tip="무한정 멈춘(Hang) 워커만 limit초 시점에 TimeoutError로 끊어 형제 워커를 보호합니다.">asyncio.wait_for(</span>guarded_worker(name, delay), timeout=limit)
+
+jobs = [(&quot;route&quot;, 0.02), (&quot;hung_budget&quot;, 1.0), (&quot;companion&quot;, 0.03), (&quot;weather&quot;, 0.02)]
+outcomes = await asyncio.gather(*(run_with_timeout(n, d) for n, d in jobs), return_exceptions=True)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>무한 대기(Hang) 방어</strong>: 에러도 안 주고 응답이 멈춘 <code>hung_budget(1.0s)</code>만 <code>0.10초</code>에 정확히 절단합니다.</li><li><strong>형제 워커 보호</strong>: 나머지 정상 워커 3개는 블로킹 없이 모두 <code>ok</code> 결과를 반환합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 타임아웃 격리 &amp; 취소 정리 로그 (stdout)</div><pre>  route        -&gt; ✅ route:ok
+  hung_budget  -&gt; ⏱️ TimeoutError
+  companion    -&gt; ✅ companion:ok
+  weather      -&gt; ✅ weather:ok
+타임아웃 취소 정리 로그: [&#x27;hung_budget:cancelled&#x27;]</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 멈춘 hung_budget만 취소 정리 로그를 남기고 TimeoutError로 끊겼으며, 정상 3개 워커는 모두 보존되었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>왜 <code>except Exception:</code>으로는 <code>CancelledError</code>가 잡히지 않고, 반대로 <code>except asyncio.CancelledError:</code>에서 <code>raise</code>를 빼면 안 되는지 Python 예외 계층(<code>BaseException</code> 직계)을 간단히 설명해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 3 · FAIL-CLOSED GATE</div>
+            <h2 class="slide-title">Fail-Closed 승인 게이트: all([]) == True 함정 완전 차단</h2>
+          </div>
+          <span class="slide-step-pill">07 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · aggregate_reviews() 3중 승인 게이트</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>def aggregate_reviews(
+    reviews: dict[str, ReviewResult],
+    required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,
+    unresolved_failures: dict[str, str] | None = None,
+) -&gt; dict:
+    expected_ids = set(required_ids)
+    received_ids = set(reviews.keys())
+    unresolved_list = [f&quot;{k}: {v}&quot; for k, v in (unresolved_failures or {}).items()]
+
+    # ✅ Fail-Closed 3중 게이트: all([]) == True 함정 차단!
+    publish_approved = (
+        len(expected_ids) &gt; 0
+        and <span class="code-hl" data-tip="3개 중 1개라도 빠지거나 빈 딕셔너리({})이면 즉시 False(보류)로 차단합니다.">received_ids == expected_ids</span>
+        and <span class="code-hl" data-tip="재시도 끝에도 미해결 장애가 1건이라도 남아 있으면 절대 자동 승인하지 않습니다.">len(unresolved_list) == 0</span>
+        and all(rv.passed for rv in reviews.values())
+    )
+    return {&quot;approved&quot;: publish_approved, &quot;missing&quot;: sorted(expected_ids - received_ids)}</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>공허한 참(Vacuous Truth)</strong>: Python에서 <code>all([])</code>은 <code>True</code>입니다! 빈 결과 승인은 금융·서비스 치명 사고입니다.</li><li><strong>Fail-Closed 원칙</strong>: 확신할 근거(3종 완비 + 오류 0건 + 전원 통과)가 하나라도 부족하면 기본값은 <code>False(보류)</code>!</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ Fail-Closed 경계 검증 결과 (stdout)</div><pre>⚠️ 파이썬 기본 all([]) 함정 확인: True
+✅ Fail-Closed 3대 경계 검증 통과 (빈 결과 보류 / 부분 누락 보류 / 3종 통과 승인)
+영구 실패 호출 횟수: {&#x27;route&#x27;: 2, &#x27;budget&#x27;: 2, &#x27;companion&#x27;: 2} | 승인 여부: False
+보완 초안 1차 route 복구 후 최종 판정 -&gt; 일정 공유 승인 여부: ✅ 승인</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 빈 결과·부분 누락·영구 실패는 모두 False(보류)로 안전 차단되고, 3종이 모두 확보·통과될 때만 승인됩니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>이 Fail-Closed 사고방식은 Unit 06의 09강·MP-09(<code>NaN</code> 및 누락 시 무조건 <code>HOLD</code>)로 그대로 이어집니다. &#x27;모르거나 비어 있으면 닫는다(False/HOLD)&#x27;는 공학 원칙을 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">4 PITFALLS RECAP</div>
+            <h2 class="slide-title">복원력 패턴 구현 시 반드시 피해야 할 4대 실수</h2>
+          </div>
+          <span class="slide-step-pill">08 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">PITFALL 1 · 2</div><h3 class="sl-card-title">Fail-Open 집계 &amp; 취소 삼킴</h3><ul class="sl-bullets"><li>**<code>all([]) == True</code> 방치**: <code>reviews.values()</code>만 <code>all()</code>에 넣으면 전원 실패 시 승인이 떨어집니다.</li><li>**<code>CancelledError</code> <code>raise</code> 누락**: 정리 후 반드시 <code>raise</code>해야 <code>wait_for()</code> 타임아웃이 정상 종료됩니다.</li></ul></div><div class="sl-card tone-amber"><div class="sl-card-tag">PITFALL 3 · 4</div><h3 class="sl-card-title">코루틴 재사용 &amp; 무지터 폭주</h3><ul class="sl-bullets"><li>**이미 <code>await</code>한 코루틴 재전달**: 재시도 시 <code>RuntimeError</code> 발생 → 팩토리 함수로 새 코루틴을 만드세요.</li><li><strong>지터 없는 고정 대기</strong>: 100개 워커가 정확히 1초 뒤 동시에 재요청하면 429가 연쇄 재발합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>실습 직전 4가지 체크포인트를 한 화면에 정리했습니다. 특히 &#x27;한 번 await한 코루틴 객체는 일회용 티켓이라 재시도할 때 함수를 다시 불러 새 코루틴을 만들어야 한다&#x27;는 점을 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB 1</div>
+            <h2 class="slide-title">실습 ①: 지수 백오프 · 예외 격리 · 타임아웃 취소 (#TODO)</h2>
+          </div>
+          <span class="slide-step-pill">09 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 3 (<code># TODO 1~2</code>)**: <code>compute_backoff_delay()</code>(지수 백오프+지터) 및 <code>first_round()</code>(<code>return_exceptions=True</code> + <code>CancelledError</code> 재전파)</li><li>**Cell 5 (<code># TODO</code>)**: <code>guarded_worker()</code>에서 <code>except asyncio.CancelledError:</code> 정리 후 <code>raise</code>, <code>run_with_timeout()</code>에 <code>asyncio.wait_for()</code> 적용</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                **<code>CancelledError</code>는 <code>BaseException</code>!** <code>first_round()</code>에서는 <code>isinstance(res, asyncio.CancelledError)</code>를 <code>Exception</code>보다 먼저 체크하고, <code>guarded_worker()</code>에서는 정리 후 반드시 <code>raise</code>를 적으세요.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>스터디 실습 1단계(15분)입니다. Cell 3 단위 검증에서 <code>CancelledError</code> 재전파 확인이 뜨고, Cell 5에서 <code>cleanup_log</code>에 <code>[&#x27;hung_budget:cancelled&#x27;]</code>가 남는지 확인하세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB 2</div>
+            <h2 class="slide-title">실습 ②: Fail-Closed 3중 게이트 &amp; 경계 검증 (#TODO)</h2>
+          </div>
+          <span class="slide-step-pill">10 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 7 (<code># TODO</code>)**: <code>aggregate_reviews()</code>의 <code>publish_approved</code>에 Fail-Closed 3중 조건(<code>expected_ids</code>, <code>received_ids == expected_ids</code>, <code>unresolved == 0</code>, <code>all(passed)</code>) 구현</li><li><strong>3대 경계 검증</strong>: 빈 결과(<code>{}</code>) → 보류, 부분 누락(2/3건) → 보류, 3종 통과 → 승인 <code>assert</code> 확인</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="600">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">10:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                <strong>빈 딕셔너리 함정!</strong> <code>len(expected_ids) &gt; 0 and received_ids == expected_ids</code> 조건을 빠뜨리면 <code>reviews={}</code>일 때 <code>all([]) == True</code>로 오승인 사고가 발생합니다.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>10분간 Cell 7을 완성하고 영구 실패 시나리오에서 승인 여부가 <code>False</code>로 나오는지, 보완 초안에서 1차 장애 복구 후 <code>True</code>로 바뀌는지 확인시키세요.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">06b 선택 심화 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">11 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>부분 재시도</strong>: <code>return_exceptions=True</code>로 성공 워커를 보존하고 실패 항목만 지수 백오프+지터로 새 코루틴 재호출한다.</li><li><strong>취소 안전 전파</strong>: <code>wait_for()</code> 타임아웃 격리 시 <code>CancelledError</code>(<code>BaseException</code>)는 정리 후 반드시 <code>raise</code>한다.</li><li><strong>Fail-Closed 원칙</strong>: <code>all([]) == True</code> 함정을 차단하기 위해 필수 ID 일치·미해결 0건·전원 통과를 동시에 검증한다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 06b의 기본 <code>gather</code> vs <code>return_exceptions=True</code> 비교표와 Fail-Closed 검증 코드를 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 9 &#x27;사내 공지문 3중 안전 검수 + 부분 재시도·Fail-Closed 래퍼&#x27; 백지 훈련을 완성하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 07강: 오케스트레이터–워커 ① 동적 과제 계획과 MAX_WORKERS 상한 통제</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="mp06-intent-router-and-parallel-product-briefing.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>상용 수준의 비동기 복원력 4대 패턴을 모두 익혔습니다. 이 패턴은 MP-06 도전 Step과 Unit 06 Fail-Closed 배포 게이트에서도 그대로 빛을 발합니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="06-parallelization-and-partial-retry.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="mp06-intent-router-and-parallel-product-briefing.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 11</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (11장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

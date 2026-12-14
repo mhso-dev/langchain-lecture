@@ -1,0 +1,255 @@
+{
+  "rel_path": "pre-mid/unit-06/01-langsmith-setup-and-first-trace.html",
+  "title": "01. LangSmith 추적 기초 (@traceable · Trace vs Run(Span))",
+  "subtitle": "print() 디버깅을 넘어 계층적 Run Tree 자동 수집과 await ls_client.runs.query() 해부",
+  "unit_badge": "Unit 06 · 40일차",
+  "time_badge": "2시간 · 정규 01강",
+  "goals": [
+    "Trace(전체 질문 1건)와 Run=Span(개별 실행 단계)의 계층 관계 및 @traceable CCTV 원리를 설명한다.",
+    "run_type(chain · retriever)과 langsmith_extra(batch_tag)로 중첩 Run Tree를 전용 프로젝트에 기록한다.",
+    "await ls_client.runs.query(..., include_subtree_usage=True)로 Root와 하위 Span의 지연·토큰을 조회한다."
+  ],
+  "notebook_student": "notebooks-student/unit-06/01_langsmith_setup_and_first_trace.ipynb",
+  "notebook_complete": "notebooks/unit-06/01_langsmith_setup_and_first_trace.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "01~04강은 코드 밀도가 높은 구간(108 LOC/h)이므로 강사 시연과 출력 읽기 중심으로 진행하세요. LangSmith API 키가 없는 학생 화면에 '💻 Local Fallback'이 뜨는 것은 지극히 정상이며 모든 조회 코드가 동일하게 동작함을 꼭 안내하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "OBSERVABILITY BASICS",
+      "title": "print() 임시 디버깅의 한계 vs @traceable 자동 CCTV 트리",
+      "banner": "Trace = 전체 주문서 1건(trace_id) | Run(=Span) = 개별 조리 단계(전처리 · 검색 · 조립 · LLM)",
+      "columns": [
+        {
+          "tag": "PROBLEM · print() 디버깅 & 조회 실수",
+          "title": "단계별 병목 은폐 & 토큰 0 착시",
+          "tone": "problem",
+          "bullets": [
+            "**`print()` 한계**: 운영 코드에 출력문을 넣었다 빼기 어렵고, 중첩 호출의 시간·토큰 합산을 매번 직접 짜야 합니다.",
+            "**`include_subtree_usage` 누락**: Root `chain` 자체는 LLM을 직접 호출하지 않아 기본 조회 시 `total_tokens=0`으로 보입니다.",
+            "**동기 `time.sleep` 혼용**: 비동기 주피터 셀에서 `time.sleep()`을 부르면 이벤트 루프가 멈춰 폴링이 지연됩니다."
+          ]
+        },
+        {
+          "tag": "SOLUTION · @traceable + 비동기 runs.query",
+          "title": "자동 부모-자식 연결 & 하위 토큰 합산",
+          "tone": "solution",
+          "bullets": [
+            "**데코레이터 1줄**: `@traceable(name=..., run_type=...)`로 함수 시그니처를 안 건드리고 입출력·지연을 자동 수집합니다.",
+            "**전용 프로젝트 + `batch_tag`**: `hk-toss-unit06-rag-llmops`와 고유 `batch_tag`로 이번 실습 실행만 깔끔히 격리합니다.",
+            "**`wait_for_roots` & `include_subtree_usage=True`**: 비동기 대기로 수집 완료 후 하위 LLM 토큰까지 정확히 합산합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "강사 시연으로 `include_subtree_usage=True`를 뺐을 때 Root 토큰이 0으로 찍히는 함정을 설명해 주세요. 또한 `min_start_time`을 생략하면 기본 24시간만 조회된다는 점도 함께 짚어 줍니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG DIAGRAM 1 · TREE STRUCTURE",
+      "title": "Root Run과 자식 Span(retrieve · format · ChatOpenAI) 계층 트리",
+      "svg": "assets/images/unit06-trace-tree-and-evaluators.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "Root Run (`mini_rag_pipeline`)",
+          "text": "사용자 질문 1건을 감싸는 최상위 `chain` Span이며 모든 자식 호출의 공통 `trace_id`를 부여합니다."
+        },
+        {
+          "title": "비용 $0 자식 Span (`retriever`/`chain`)",
+          "text": "`normalize_question`, `retrieve_guide_snippets`, `format_rag_context`는 `0 tokens`로 입력·출력·지연만 기록합니다."
+        },
+        {
+          "title": "토큰 집중 자식 Span (`ChatOpenAI`)",
+          "text": "실제 입출력 토큰(`in=277 / out=57 / total=334`)이 발생하는 LLM 호출이 자동으로 자식으로 매달립니다."
+        }
+      ],
+      "speaker_notes": "트리 왼쪽 구조를 보여 주며, 검색과 문맥 조립은 토큰이 0이고 실제 토큰과 지연 대부분이 `ChatOpenAI` 자식 Span에 집중된다는 사실을 눈으로 확인시켜 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG DIAGRAM 2 · WATERFALL",
+      "title": "@traceable 계층형 Waterfall Span 타임라인 & 태그 필터링",
+      "svg": "assets/images/anim-u06-trace-span-waterfall.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "폭포수(Waterfall) 시간축",
+          "text": "어느 자식 단계가 전체 응답 시간의 몇 %를 잡아먹는지 막대 길이로 한눈에 진단합니다."
+        },
+        {
+          "title": "동적 `langsmith_extra` 주입",
+          "text": "함수 호출 시 `langsmith_extra={'project_name': ..., 'tags': [batch_tag]}`로 실행마다 태그를 다르게 붙입니다."
+        },
+        {
+          "title": "다음 02강 연결",
+          "text": "부착된 `tags`와 `metadata`를 서버 측 Prefix 필터로 정밀 조회하는 기법으로 이어집니다."
+        }
+      ],
+      "speaker_notes": "애니메이션에서 폭포수 막대가 차례로 채워지는 흐름을 Z키로 확대해 보여 주세요. '어디서 느려졌는지 감으로 찍지 않고 Waterfall로 증거를 잡는다'가 핵심입니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG DIAGRAM 3 · SPOTLIGHT",
+      "title": "지금 구축하는 위치: @traceable 실행 컨텍스트 자동 연결 원리",
+      "svg": "assets/images/focus-u06-traceable-tree-hook.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "호출 가로채기(Hook)",
+          "text": "`@traceable`이 함수 진입·종료 시점의 인자·반환값·예외·경과 시간을 자동 캡처합니다."
+        },
+        {
+          "title": "부모 Run 자동 탐색",
+          "text": "Python `contextvars`에서 현재 활성 부모 Run을 찾아 자식 Span으로 자동 매달아 줍니다."
+        },
+        {
+          "title": "Cloud / Local Fallback 투명 전환",
+          "text": "API 키 유무나 무료 한도 초과에 따라 Cloud 또는 Local 수집기로 자동 전환되며 조회 API는 동일합니다."
+        }
+      ],
+      "speaker_notes": "학생들이 가장 안심해야 할 포인트: LangSmith 계정이 없거나 무료 한도가 초과되어 Local Fallback 모드로 뜨더라도 `configure_langsmith_session`이 동일한 조회 인터페이스를 제공합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · SESSION & FALLBACK",
+      "title": "전용 프로젝트 세션 초기화 & Cloud / Local Fallback 확인",
+      "code_label": "Python · configure_langsmith_session() & 추적 모드 출력",
+      "code": "PROJECT_NAME = \"hk-toss-unit06-rag-llmops\"\nls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)\nMIN_START = recent_trace_start_time()\nllm = ChatOpenAI(model=\"gpt-6-luna\", reasoning_effort=\"none\", temperature=0)\n\nprint(f\"LANGSMITH_PROJECT : {PROJECT_NAME} (id={PROJECT_ID[:8]}...)\")\nprint(\"추적 모드         :\",\n      \"☁️ Cloud (LangSmith 실시간 수집)\" if is_langsmith_ingest_active()\n      else \"💻 Local Fallback (로컬 수집기로 동일 조회 API 사용)\")",
+      "highlights": [
+        {
+          "match": "configure_langsmith_session(PROJECT_NAME)",
+          "tip": "default 프로젝트 오염을 막고 Unit 06 전용 프로젝트와 비동기 클라이언트를 안전하게 초기화합니다."
+        },
+        {
+          "match": "is_langsmith_ingest_active()",
+          "tip": "API 키 부재·무료 한도 초과 시 자동으로 Local Fallback 수집기로 전환되는 정상 동작을 확인합니다."
+        }
+      ],
+      "bullets": [
+        "**출력 읽기 포인트**: `☁️ Cloud`든 `💻 Local Fallback`이든 이어지는 `await ls_client.runs.query(...)`가 똑같이 작동합니다.",
+        "**`MIN_START` 지정**: 조회 시작 시각을 지정해 이전 실습 기록과 섞이지 않고 최근 구간만 정확히 조회합니다."
+      ],
+      "output_label": "▶ 세션 초기화 결과 (셀 2 · stdout)",
+      "output": "LANGSMITH_PROJECT  : hk-toss-unit06-rag-llmops (id=407eb7e3...)\nLangSmith API URL  : https://api.smith.langchain.com\n추적 모드          : 💻 Local Fallback (무료 수집 한도 초과 → 로컬 수집기로 같은 조회 API 사용)",
+      "output_note": "Local Fallback 메시지는 오류가 아니라 정상 안전 폴백입니다! 이후 모든 조회·평가 셀이 그대로 동작합니다.",
+      "speaker_notes": "학생 노트북을 실행했을 때 Local Fallback이 뜨면 에러로 착각하고 손을 드는 경우가 많습니다. 이 슬라이드 출력을 먼저 보여 주며 'Local Fallback도 100% 정상'이라고 못 박아 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · NESTED RUN TREE",
+      "title": "중첩 @traceable Run Tree & langsmith_extra 동적 배치 태그",
+      "code_label": "Python · normalize_question + mini_rag_pipeline 실행",
+      "code": "@traceable(name=\"normalize_question\", run_type=\"chain\")\ndef normalize_question(raw_question: str) -> dict:\n    cleaned = \" \".join(raw_question.strip().split())\n    model_hint = \"P100\" if \"P100\" in cleaned.upper() or \"프레시패스\" in cleaned else \"B200\"\n    return {\"cleaned_question\": cleaned, \"model_hint\": model_hint, \"length\": len(cleaned)}\n\n# Root 함수(mini_rag_pipeline) 호출 시 langsmith_extra로 고유 batch_tag 주입\nbatch_tag = f\"u06_01_{uuid.uuid4().hex[:8]}\"\nres1 = mini_rag_pipeline(\n    \"프레시패스 P100 개정약관의 단순 변심 반품 기한은 며칠인가요?\",\n    langsmith_extra={\"project_name\": PROJECT_NAME, \"tags\": [\"unit-06\", \"lesson-01\", batch_tag]},\n)\nprint(f\"[배치 태그: {batch_tag}] 토큰: in={res1['input_tokens']}/out={res1['output_tokens']}/total={res1['total_tokens']}\")",
+      "highlights": [
+        {
+          "match": "run_type=\"chain\"",
+          "tip": "검색 함수에는 run_type='retriever', 조립·파이프라인 함수에는 run_type='chain'을 지정합니다."
+        },
+        {
+          "match": "langsmith_extra={\"project_name\"",
+          "tip": "함수 인자를 오염시키지 않고 실행 시점에만 프로젝트명·배치 태그·실행 이름을 동적으로 주입합니다."
+        }
+      ],
+      "bullets": [
+        "**자동 트리 결합**: 상위 함수 1회 호출로 자식 함수 3개 + `ChatOpenAI` 1개가 단일 `trace_id` 아래로 묶입니다.",
+        "**3가지 계측 방식**: `@traceable` 기본 호출, `langsmith_extra` 이름 재지정, `with ls.trace(...)` 컨텍스트 블록 비교."
+      ],
+      "output_label": "▶ Root 호출 & 토큰 계측 결과 (셀 7 · stdout)",
+      "output": "[배치 태그: u06_01_8ac1eee2]\n답변: 프레시패스 P100 개정약관의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]\n토큰: in=277 / out=57 / total=334",
+      "output_note": "반환값은 평소 파이썬 dict와 100% 동일하지만, 뒤에서는 4개 Span이 하나의 trace_id와 batch_tag로 자동 연결되었습니다.",
+      "speaker_notes": "학생들에게 타이핑 부담을 줄이기 위해 `normalize_question`과 `mini_rag_pipeline` 호출 흐름을 강사가 시연하고, 출력의 4요소 출처와 토큰 합계 읽기에 집중시켜 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 3 · ASYNC QUERY",
+      "title": "await ls_client.runs.query(): Root 목록 & 자식 Span 체인 해부",
+      "code_label": "Python · 비동기 wait_for_roots() + include_subtree_usage=True",
+      "code": "# 1) 수집기에 Root Run 3건이 도착할 때까지 비동기 폴링 대기 (time.sleep 금지!)\nroots = await wait_for_roots(\n    ls_client, project_id=PROJECT_ID, batch_tag=batch_tag,\n    min_start_time=MIN_START, expected_count=3,\n)\n# 2) trace_id 기준 하위 Span 전체를 시간순 조회해 실행 체인 복원\nresp = await ls_client.runs.query(\n    project_ids=[PROJECT_ID],\n    trace_id=str(root.trace_id),\n    min_start_time=MIN_START,\n    include_subtree_usage=True,\n    select=RUN_SELECT_FIELDS,\n)\n# 결과: normalize_question(chain) -> retrieve_guide_snippets(retriever) -> format_rag_context(chain) -> ChatOpenAI(llm)",
+      "highlights": [
+        {
+          "match": "await wait_for_roots(",
+          "tip": "내부에서 await asyncio.sleep()을 써서 주피터 이벤트 루프를 멈추지 않고 수집 완료를 기다립니다."
+        },
+        {
+          "match": "include_subtree_usage=True",
+          "tip": "이 옵션을 켜야 Root Run 행에서 하위 ChatOpenAI 호출의 누적 total_tokens(334)를 바로 읽을 수 있습니다."
+        }
+      ],
+      "bullets": [
+        "**비동기 표준 API**: 구버전 동기 `list_runs` 대신 최신 비동기 `await ls_client.runs.query()`를 사용합니다.",
+        "**자식 체인 복원**: `trace_id`로 하위 Span을 조회하면 `정규화 → 검색 → 조립 → LLM` 실행 순서가 그대로 보입니다."
+      ],
+      "output_label": "▶ Root 3건 & 자식 Span 체인 복원 예시 (stdout)",
+      "output": "mini_rag_pipeline   | total_tokens=334 | children: normalize_question(chain) -> retrieve_guide_snippets(retriever) -> format_rag_context(chain) -> ChatOpenAI(llm)\nmini_rag_b200_check | total_tokens=328 | children: normalize_question(chain) -> retrieve_guide_snippets(retriever) -> format_rag_context(chain) -> ChatOpenAI(llm)",
+      "output_note": "include_subtree_usage=True 덕분에 Root 행에서 하위 LLM 토큰(334/328)과 전체 자식 실행 체인이 한눈에 보입니다.",
+      "speaker_notes": "이 조회 코드는 다소 길기 때문에 강사가 먼저 실행해 표 출력을 읽어 주고, 학생들은 Cell 25의 핵심 인자(`include_subtree_usage=True`, `min_start_time`) 채우기에 집중하게 하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "3 MUST-KNOW PITFALLS",
+      "title": "LangSmith 첫 추적에서 자주 막히는 3가지 포인트",
+      "columns": [
+        {
+          "tag": "CHECK 1",
+          "title": "`include_subtree_usage=True`",
+          "tone": "problem",
+          "bullets": [
+            "생략하면 Root `chain` 자체의 토큰이 `0`으로 표시되어 비용 집계가 틀어집니다.",
+            "Root 기준 비용 집계 시 반드시 켜 두세요."
+          ]
+        },
+        {
+          "tag": "CHECK 2",
+          "title": "`min_start_time` & `wait_for_roots`",
+          "tone": "amber",
+          "bullets": [
+            "`min_start_time` 생략 시 기본 최근 24시간만 조회됩니다.",
+            "비동기 셀에서는 `time.sleep` 대신 `await wait_for_roots`로 대기하세요."
+          ]
+        },
+        {
+          "tag": "CHECK 3",
+          "title": "자식 함수에도 `@traceable`",
+          "tone": "brand",
+          "bullets": [
+            "Root 함수에만 붙이면 안쪽 일반 Python 검색 함수는 트리에 숨겨집니다.",
+            "`retrieve_*`에는 `run_type='retriever'`를 꼭 붙여 검색 시간을 분리 계측하세요."
+          ]
+        }
+      ],
+      "speaker_notes": "실습 중 '토큰이 0으로 나와요!' 또는 '검색 단계가 트리에 안 보여요!'라는 질문의 90%가 이 세 가지에서 나옵니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "실습: @traceable 중첩 트리 & runs.query() 핵심 인자 (#TODO 1~5)",
+      "student_file": "notebooks-student/unit-06/01_langsmith_setup_and_first_trace.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 5 · 9 (`# TODO 1~2`)**: `normalize_question(chain)`, `retrieve_guide_snippets(retriever)`, `format_rag_context(chain)`에 `@traceable` 부착",
+        "**Cell 11 · 13 (`# TODO 3~4`)**: Root `mini_rag_pipeline` 완성 및 `langsmith_extra={'project_name': PROJECT_NAME, 'tags': [..., batch_tag]}` 주입",
+        "**Cell 25 (`# TODO 5`)**: `await ls_client.runs.query()`에 `project_ids`, `min_start_time`, `include_subtree_usage=True` 채우기"
+      ],
+      "pitfall": "**`Local Fallback`은 정상 & `time.sleep` 금지!** API 키가 없어 로컬 수집기로 실행되어도 그대로 진행하세요. 또 `include_subtree_usage=True`를 빠뜨리면 Root 토큰이 0으로 출력됩니다.",
+      "speaker_notes": "01강은 타이핑 부담을 줄이기 위해 Cell 5·9·11·13·25의 핵심 데코레이터와 쿼리 인자 5곳만 집중 구현하고, 결과 표에서 4개 자식 Span 체인이 찍히는지 확인하며 마무리합니다."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "01강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**Trace vs Run(Span)**: Trace는 질문 1건의 전체 흐름(`trace_id`), Run(Span)은 전처리·검색·조립·LLM 개별 단계 기록이다.",
+        "**중첩 계측 & 동적 태그**: 자식 함수에도 `@traceable(run_type=...)`을 붙이고 호출 시 `langsmith_extra`로 `batch_tag`를 주입한다.",
+        "**비동기 조회 표준**: `wait_for_roots` + `await ls_client.runs.query(..., include_subtree_usage=True)`로 지연·누적 토큰을 해부한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 01강의 Root/Child Span 타임라인 출력과 Local Fallback 안내를 정독하세요.",
+        "blank_drill": "Cell 33 '사내 헬프데스크 3계층 @traceable Run Tree & 동적 langsmith_extra 기록' 백지 훈련을 완성하세요.",
+        "next_preview": "02강: 메타데이터 · 태그 기록과 실행 조건 필터링 (`index_fingerprint` · `get_current_run_tree` · Prefix 필터)"
+      },
+      "speaker_notes": "01강을 마쳤습니다. 이제 기록된 수백 건의 Trace 중에서 색인 버전·등급·에러 조건만으로 1초 만에 원하는 실행을 건져 올리는 02강으로 이어갑니다."
+    }
+  ]
+}

@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 11. RAG 그래프 ④ 조건 보존 질의 재작성과 1회 재검색 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/pre-mid/unit-05/11-query-rewrite-and-retry.html" data-textbook-page="/pre-mid/unit-05/11-query-rewrite-and-retry.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 05 · Part 2 · 38일차 · 11강 · 11. RAG 그래프 ④ 조건 보존 질의 재작성과 1회 재검색</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../pre-mid/unit-05/11-query-rewrite-and-retry.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 05 · Part 2 · 38일차 · 11강</span><span class="sl-badge">5시간 · CRAG 4/5단계</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">11. RAG 그래프 ④ 조건 보존 질의 재작성과 1회 재검색</h1>
+          <p class="cover-subtitle">원래 질문의 등급(P100)·판본(v2.0) 조건을 유지한 채 missing_aspects만 약관 공식 용어로 재작성해 1회 재검색하고, merge_unique_docs 리듀서로 1·2차 근거를 중복 없이 누적합니다.</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">조건 유실(Constraint Drift)과 1차 근거 덮어쓰기 2대 함정을 RewrittenQuery와 merge_unique_docs 리듀서로 해결한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">grade_docs → rewrite_query → retrieve 순환 간선과 retry_count &lt; max_retries 종료 조건으로 1회 재검색 루프를 조립한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">구어체 해동 질문(3쪽 구출)과 복합 질문(1+3쪽 병합)을 실측하고, 교란 변수 분리 실험으로 재작성 vs 필터·k 효과를 구분한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../pre-mid/unit-05/11-query-rewrite-and-retry.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-05/11_query_rewrite_and_retry.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-05/11_query_rewrite_and_retry.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>38일차 CRAG 4/5단계 11강입니다. 연속 구간인 만큼 오늘도 전체 CRAG 파이프라인에서 <code>rewrite_query</code> 순환 노드의 위치를 먼저 짚어 주고, 10강에서 남긴 <code>missing_aspects</code>를 어떻게 2차 재검색으로 살려 내는지 안내합니다.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WHY &amp; MENTAL MODEL</div>
+            <h2 class="slide-title">질의 재작성과 재검색에서 가장 자주 터지는 2가지 함정</h2>
+          </div>
+          <span class="slide-step-pill">02 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">원본 question과 1차 채택 문단은 절대 버리지 않고, search_query만 조건 보존 재작성해 2차 문단을 누적합니다!</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">순진한 재검색의 2대 사고</div><h3 class="sl-card-title">조건 유실(Constraint Drift) &amp; 1차 근거 증발</h3><ul class="sl-bullets"><li><strong>조건 유실</strong>: LLM에 &quot;검색어를 고쳐 줘&quot;만 시키면 <code>P100</code>·<code>v2.0</code>이 빠져 2차에 <code>B200</code>·구약관이 섞입니다.</li><li><strong>1차 근거 덮어쓰기</strong>: 2차 검색 시 <code>filtered = []</code>로 초기화하면 1차에 찾은 1쪽(반품)이 날아가 반쪽 오답이 됩니다.</li><li><strong>무한 루프 위험</strong>: <code>rewrite_query</code>에서 <code>retry_count + 1</code>을 빼먹거나 <code>analyze_target</code>으로 되돌리면 비용이 폭주합니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">조건 보존 재작성 + 커스텀 리듀서</div><h3 class="sl-card-title">RewrittenQuery + merge_unique_docs + 1회 순환</h3><ul class="sl-bullets"><li><strong>조건 보존 강제</strong>: 프롬프트에 <code>target_model</code>·<code>target_version</code> 원문 포함을 요구하고 2차 <code>retrieve</code>에 <code>$and</code> 필터+<code>k=5</code>를 켭니다.</li><li><strong>자동 누적 리듀서</strong>: <code>Annotated[List[Document], merge_unique_docs]</code>로 1차(1쪽) + 2차(3쪽)를 중복 없이 합칩니다.</li><li><strong>적응형 비용 절약</strong>: 1차에 이미 충분하면 <code>rewrite_query</code>를 건너뛰어 쉬운 질문에는 추가 비용이 0원입니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>03강에서 배운 커스텀 리듀서(<code>append_unique</code>)와 05강 순환 루프(<code>attempts + 1</code>)가 드디어 Part 2 CRAG의 심장부에서 하나로 결합되는 순간입니다. Part 1과의 연결고리를 강조해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SVG ANIMATION · CRAG POSITION (4/5)</div>
+            <h2 class="slide-title">조건 보존 재작성(rewrite_query) &amp; 라운드 간 근거 병합 흐름</h2>
+          </div>
+          <span class="slide-step-pill">03 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u05-crag-grade-rewrite.svg" alt="조건 보존 재작성(rewrite_query) &amp; 라운드 간 근거 병합 흐름" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 원본 question vs search_query 분리</strong>사용자 원 질문(<code>question</code>)은 영구 보존하고 검색용 <code>search_query</code> 채널만 2라운드에 갱신합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② missing_aspects 정밀 조준</strong>이미 확보된 항목은 덜어내고 부족한 항목만 약관 공식 용어로 바꿔 2차 검색 적중률을 끌어올립니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ merge_unique_docs 누적</strong><code>_doc_key(doc)</code>로 중복 청크만 거르며 1차와 2차 유효 문단을 하나의 합집합으로 병합합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>애니메이션에서 <code>question</code> 칸은 바뀌지 않고 <code>search_query</code> 칸만 교체되는 점, 그리고 <code>filtered_docs</code>가 덮어써지지 않고 누적되는 흐름을 Z키로 확대해 보여 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">NODE SPOTLIGHT · 4/5</div>
+            <h2 class="slide-title">rewrite_query_node &amp; merge_unique_docs 순환 구간 클로즈업</h2>
+          </div>
+          <span class="slide-step-pill">04 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/focus-u05-11-query-rewrite-spotlight.svg" alt="rewrite_query_node &amp; merge_unique_docs 순환 구간 클로즈업" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 복귀 지점은 retrieve!</strong><code>analyze_target</code>을 다시 돌릴 필요가 없으므로 반드시 <code>rewrite_query --&gt; retrieve</code>로 직결합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② retry_count + 1 필수</strong>재작성 노드가 <code>retry_count</code>를 1 올려야 2차 판정 후 <code>retry_count &lt; max_retries</code>가 거짓이 되어 루프가 멈춥니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 2차 검색 조건 확장</strong>1차(<code>k=2</code>)와 달리 재검색(<code>retry_count &gt;= 1</code>)에서는 <code>$and</code> 메타데이터 필터 + <code>k=5</code>로 넓게 탐색합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>만약 실수로 <code>rewrite_query --&gt; analyze_target</code>으로 연결하면 이미 확정한 등급·판본을 불필요하게 LLM으로 다시 추출하게 되므로 반드시 <code>retrieve</code>로 복귀해야 함을 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 1</div>
+            <h2 class="slide-title">커스텀 리듀서 merge_unique_docs &amp; RetryRAGState 설계</h2>
+          </div>
+          <span class="slide-step-pill">05 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · _doc_key 중복 제거 누적 리듀서 장착</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>def merge_unique_docs(existing: Optional[List[Document]],
+                      new: Optional[List[Document]]) -&gt; List[Document]:
+    merged = list(existing or [])
+    seen = {<span class="code-hl" data-tip="(chunk_id, source_file, page_num, 본문) 조합 키로 같은 쪽의 서로 다른 문단(p2a, p2b)은 보존하고 중복만 제거합니다.">_doc_key(d)</span> for d in merged}
+    for doc in new or []:
+        key = _doc_key(doc)
+        if key not in seen:
+            merged.append(doc); seen.add(key)
+    return merged
+
+class RetryRAGState(CRAGBaseState):
+    search_query: str
+    retry_count: int; max_retries: int
+    filtered_docs: <span class="code-hl" data-tip="노드가 이번 라운드에 새로 통과한 문단만 반환해도 LangGraph가 1차+2차 문단을 중복 없이 자동 병합합니다.">Annotated[List[Document], merge_unique_docs]</span>  # 05-03 커스텀 리듀서!
+    grade_logs: Annotated[List[dict], operator.add]
+    round_pages: Annotated[List[dict], operator.add]</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>정밀 중복 제거</strong>: 1차 <code>[p1, p2a]</code> + 2차 <code>[p2a, p2b, p3]</code> 입력 5건에서 중복 <code>p2a</code>만 제거하고 4건 모두 보존합니다.</li><li><strong>같은 쪽 다중 청크 보호</strong>: <code>page_num</code>만으로 중복 제거하면 같은 2쪽의 보냉백(<code>p2a</code>)과 품질보증(<code>p2b</code>) 중 하나가 사라집니다.</li><li><strong>03강 완벽 복습</strong>: <code>(existing, new) -&gt; merged</code> 2인자 순수 함수 시그니처라 <code>Annotated</code> 리듀서로 바로 꽂힙니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>1차 + 2차 입력 건수: 2 + 3
+병합한 문단 키: [(..., 1, &#x27;반품 접수&#x27;), (..., 2, &#x27;보냉백 회수&#x27;), (..., 2, &#x27;품질보증&#x27;), (..., 3, &#x27;해동 예외&#x27;)]
+filtered_docs 리듀서: merge_unique_docs</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 중복 청크 1건만 제거되고 같은 2쪽의 다른 본문과 3쪽 신규 근거까지 4건이 모두 보존되어 assert를 통과했습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p><code>page_num</code>만 키로 쓰면 왜 위험한지(2쪽 안에 보냉백과 품질보증 두 청크가 공존) 짚어 주면 <code>_doc_key</code> 설계의 세심함을 학생들이 확실히 이해합니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 2</div>
+            <h2 class="slide-title">조건 보존 RewrittenQuery &amp; 3갈래 라우터 + 순환 간선 조립</h2>
+          </div>
+          <span class="slide-step-pill">06 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · rewrite_query_node · route_after_grade · retry_graph</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>class RewrittenQuery(BaseModel):
+    rewritten_query: str  # 대상 등급(P100/B200)과 판본(v1.0/v2.0) 반드시 보존!
+    strategy: str
+
+def rewrite_query_node(state: RetryRAGState) -&gt; dict:
+    missing = state.get(&quot;missing_aspects&quot;) or state[&quot;required_aspects&quot;]
+    rw = rewriter_chain.invoke({&quot;question&quot;: state[&quot;question&quot;], &quot;target_model&quot;: state[&quot;target_model&quot;],
+                                &quot;target_version&quot;: state[&quot;target_version&quot;],
+                                &quot;missing_aspects&quot;: &quot;, &quot;.join(missing), &quot;search_query&quot;: state[&quot;search_query&quot;]})
+    return {&quot;search_query&quot;: rw.rewritten_query, &quot;rewrite_strategy&quot;: rw.strategy,
+            <span class="code-hl" data-tip="카운터 증가를 빠뜨리면 retry_count &lt; max_retries가 영원히 참이 되어 GraphRecursionError로 폭발합니다!">&quot;retry_count&quot;: state[&quot;retry_count&quot;] + 1</span>, &quot;visited_nodes&quot;: [&quot;rewrite_query&quot;]}
+
+def route_after_grade(state: RetryRAGState) -&gt; Literal[&quot;generate&quot;, &quot;rewrite_query&quot;, &quot;end_no_evidence&quot;]:
+    if state[&quot;grade&quot;] == &quot;sufficient&quot;: return &quot;generate&quot;
+    return &quot;rewrite_query&quot; if state[&quot;retry_count&quot;] &lt; state[&quot;max_retries&quot;] else &quot;end_no_evidence&quot;
+
+builder.add_conditional_edges(&quot;grade_docs&quot;, route_after_grade, ...)
+<span class="code-hl" data-tip="재작성된 search_query를 들고 analyze_target이 아닌 retrieve 노드로 곧장 되돌아갑니다.">builder.add_edge(&quot;rewrite_query&quot;, &quot;retrieve&quot;)</span>  # 핵심 순환 복귀 간선!</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>구어체 → 공식 용어</strong>: &#x27;현관 반나절 녹음 공짜 반품&#x27; → <code>&#x27;상온 방치 해동 시 무상 반품 가능 여부 P100 v2.0&#x27;</code>.</li><li><strong>복합 부족 항목 집중</strong>: 이미 찾은 무료배송 부분은 빼고 부족한 <code>&#x27;일반 생활용품 무상 품질보증 기간&#x27;</code>만 조준합니다.</li><li><strong>12강 예고</strong>: <code>end_no_evidence</code> 자리가 바로 다음 12강에서 <code>abstain_response</code> 안전 보류 노드로 교체됩니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>[구어체 해동 재작성]: 상온 방치 해동 시 무상 반품 가능 여부 P100 v2.0 (등급·판본 보존 통과)
+[복합 부족 보강]    : 프레시패스 P100의 일반 생활용품 무상 품질보증 기간은 얼마인가요? (판본 v2.0)</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 두 재작성 검색어 모두 P100·v2.0 조건을 보존하면서 부족한 하위 항목의 공식 용어에만 정밀하게 초점을 맞췄습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>프롬프트에 &#x27;해동·반품 질문에만 해당 공식 용어를 적용하고 없는 주제를 추가하지 말라&#x27;고 적은 이유를 설명하세요. 안 그러면 iOS 앱 질문에도 엉뚱하게 해동 단어가 끼어듭니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">MERMAID DIAGRAM · CRAG 4/5</div>
+            <h2 class="slide-title">11강 retry_graph 2대 궤적: ① 1차 즉시 단축 vs ② 순환 재검색 복구</h2>
+          </div>
+          <span class="slide-step-pill">07 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/mermaid-u05-11-crag-step4-rewrite-loop.svg" alt="11강 retry_graph 2대 궤적: ① 1차 즉시 단축 vs ② 순환 재검색 복구" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 좌측(초록): 1차 즉시 통과</strong>공식 용어로 명확한 질문은 <code>rewrite_query</code>를 거치지 않고 4스텝 만에 <code>generate</code>로 종료합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 우측(주황): 순환 재검색 구출</strong>1차 부족 시 <code>rewrite_query --&gt; retrieve --&gt; grade_docs</code> 한 바퀴를 돌아 3쪽 근거를 구출해 <code>generate</code>로 갑니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 우측 하단: end_no_evidence</strong>상한 도달 시 현재는 빈 답변으로 끝나지만, 12강에서 <code>abstain_response</code> 보류 노드가 장착됩니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>쉬운 질문(4스텝)과 어려운 구어체 질문(7스텝)이 같은 그래프에서 비용을 적응적으로 쓰는 모습을 Mermaid 좌우 대조로 보여 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 3</div>
+            <h2 class="slide-title">구어체 3쪽 구출 · 복합 1+3쪽 병합 · 교란 변수 분리 실험</h2>
+          </div>
+          <span class="slide-step-pill">08 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · 7스텝 해동 구출 &amp; 재작성 vs (필터+k=5) 통제 비교</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code># 1) 구어체 해동 질문 실행: Round 1(0건) -&gt; rewrite -&gt; Round 2([2, 3]쪽) -&gt; generate!
+thaw_res = run_retry_rag(thaw_q, max_retries=1)  # <span class="code-hl" data-tip="순환 재검색 그래프도 05강 원칙대로 max_retries 위에 recursion_limit 안전핀을 이중으로 겁니다.">config={&#x27;recursion_limit&#x27;: 12}</span>
+
+# 2) 교란 변수 분리 실험: 3쪽 구출이 &#x27;재작성&#x27; 덕분인가, &#x27;필터 + k=5&#x27; 덕분인가?
+conditions = [
+    (&quot;(a) 원 질문 + 필터 + k=5&quot;,   compound_q, flt,  5),
+    (<span class="code-hl" data-tip="두 변수를 동시에 바꾸면 진짜 개선 원인을 모르므로 한 번에 하나씩 통제 실험(Unit 06-08 예고)합니다!">&quot;(b) 재작성 + 필터 없음 + k=2&quot;</span>, rewritten,  None, 2),
+    (&quot;(c) 재작성 + 필터 + k=5&quot;,     rewritten,  flt,  5),
+]
+for label, q, f, k in conditions:
+    docs = vectorstore.similarity_search(q, k=k, filter=f) if f else vectorstore.similarity_search(q, k=k)
+    has_p3 = any((d.metadata[&quot;product_model&quot;], d.metadata[&quot;version&quot;], d.metadata[&quot;page_num&quot;]) == (&quot;P100&quot;, &quot;v2.0&quot;, 3) for d in docs)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>구어체 해동 구출</strong>: 08강에서 실패했던 질문이 2라운드 <code>[2, 3]쪽</code> 구출로 &#x27;6시간 이상 상온 방치 무상 반품 제외(3쪽)&#x27;를 정확히 답합니다.</li><li><strong>복합 1+3쪽 누적</strong>: Round 1(<code>[1]</code>) + Round 2(<code>[1, 3]</code>) → <code>merge_unique_docs</code>로 <code>[1, 3]</code> 총 3건이 손실 없이 합쳐집니다.</li><li><strong>교란 변수 통찰</strong>: <code>(b)</code>는 <code>X</code>(B200 오염), <code>(a)·(c)</code>는 <code>O</code> → 이 색인에서는 필터+<code>k=5</code> 확장이 핵심 공신임을 과학적으로 확인합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>[구어체 해동] analyze_target-&gt;retrieve-&gt;grade_docs-&gt;rewrite_query-&gt;retrieve-&gt;grade_docs-&gt;generate
+  라운드별 쪽수: R1=[] (0건) -&gt; R2=[2, 3] (2건) | ✅ 3쪽 근거 구출 (6시간 이상 상온 방치 제외)
+[교란 변수 분리]
+  (a) 원 질문 + 필터 + k=5    -&gt; 3쪽 회수=O
+  (b) 재작성 + 필터 없음 + k=2 -&gt; 3쪽 회수=X (B200 혼입)
+  (c) 재작성 + 필터 + k=5      -&gt; 3쪽 회수=O</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 재검색 루프가 3쪽 예외 조항을 구출했고, 교란 변수 분리 실험으로 단일 변수 통제(Unit 06-08)의 중요성을 확인했습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>교란 변수 분리 실험은 Unit 06-08 &#x27;단일 변수 통제 실험&#x27;으로 자연스럽게 연결되는 다리입니다. &#x27;좋아졌다고 추측하지 말고 변수를 하나씩 떼어 실측한다&#x27;는 과학적 태도를 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">REWRITE PITFALLS &amp; SOLUTIONS</div>
+            <h2 class="slide-title">질의 재작성 · 재검색 2대 함정과 우리 그래프의 해결책</h2>
+          </div>
+          <span class="slide-step-pill">09 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>함정 유형</th><th>잘못된 구현 패턴</th><th>발생하는 장애</th><th>우리 그래프의 해결책</th></tr></thead>
+              <tbody><tr><td>① 조건 유실 (<code>Constraint Drift</code>)</td><td>LLM에 &quot;검색어를 더 좋게 고쳐 줘&quot;만 지시</td><td><code>P100</code>·<code>v2.0</code>이 증발해 <code>B200</code>·구약관 검색</td><td>프롬프트에 <code>target_model</code>·<code>version</code> 보존 강제 + 2차 <code>$and</code> 필터</td></tr><tr><td>② 1차 유효 근거 덮어쓰기</td><td><code>grade_docs</code>에서 매번 <code>filtered = []</code> 초기화</td><td>1차 확보 1쪽이 날아가 3쪽만 남아 반쪽 오답</td><td><code>_doc_key</code> 기반 <code>merge_unique_docs</code> 커스텀 리듀서로 자동 누적</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>이 2가지 함정과 해결책이 11강의 전부입니다. 특히 두 번째 함정을 03강에서 배운 커스텀 리듀서 한 줄로 우아하게 해결한 점이 LangGraph의 진가임을 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB</div>
+            <h2 class="slide-title">학생용 노트북 실습: RewrittenQuery · merge_unique_docs · 순환 조립</h2>
+          </div>
+          <span class="slide-step-pill">10 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-05/11_query_rewrite_and_retry.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 10 (<code># TODO 1</code>)**: 등급·판본 보존 <code>RewrittenQuery</code> 스키마와 <code>rewriter_chain</code> 완성 후 샘플 2회 호출</li><li>**Cell 13 (<code># TODO 2</code>)**: <code>RetryRAGState</code>의 <code>filtered_docs</code>에 <code>merge_unique_docs</code>, <code>grade_logs</code>·<code>round_pages</code>에 <code>operator.add</code> 연결</li><li>**Cell 16·17 (<code># TODO 3~5</code>)**: <code>rewrite_query_node</code>(<code>retry_count + 1</code>), <code>generate_node</code>, 3갈래 <code>route_after_grade</code> 구현</li><li>**Cell 19 (<code># TODO 6</code>)**: 5개 노드 + 조건부 간선 + <code>rewrite_query → retrieve</code> 순환 간선으로 <code>retry_graph</code> 컴파일</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                ① <code>rewrite_query_node</code>에서 <code>retry_count + 1</code> 누락 시 무한 재검색 → <code>GraphRecursionError</code> ② 순환 간선은 <code>analyze_target</code>이 아닌 반드시 <code>retrieve</code>로 연결 ③ 1차 근거 덮어쓰지 않도록 <code>merge_unique_docs</code> 리듀서 확인!
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>15분 실습입니다. Cell 19 컴파일 후 구어체 해동 질문이 7스텝 끝에 3쪽 출처를 구출하는지, 그리고 공식 용어 질문은 4스텝 만에 즉시 끝나는지 양쪽을 모두 확인하게 하세요.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">11강 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">11 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>조건 보존 재작성</strong>: <code>question</code>은 보존하고 <code>search_query</code>만 <code>target_model</code>·<code>target_version</code>을 유지한 공식 용어로 바꿉니다.</li><li><strong>근거 자동 누적</strong>: <code>Annotated[List[Document], merge_unique_docs]</code> 리듀서로 1차(1쪽)와 2차(3쪽) 유효 문단을 중복 없이 합칩니다.</li><li><strong>적응형 1회 루프</strong>: <code>rewrite_query --&gt; retrieve</code> 순환과 <code>retry_count &lt; max_retries</code> + <code>recursion_limit</code>으로 쉬운 질문은 4스텝, 어려운 질문은 7스텝에 해결합니다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 11강에서 구어체 해동 구출 로그와 교란 변수 분리 실험(a·b·c) 해석을 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 34 백지 훈련: 대상 연도·직군을 유지하는 <code>BenefitRewrite</code> 체인과 3갈래 <code>route_retry()</code> 라우터를 직접 구현하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 12강에서는 <code>end_no_evidence</code> 자리에 $0 결정적 <code>abstain_response</code> 보류 노드를 장착해 완성형 6노드 CRAG와 골든 문항 6종을 완주합니다.</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="12-abstain-node-and-full-crag.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>이제 CRAG 5단계 중 마지막 1조각(<code>abstain_response</code>)만 남았습니다. 바로 이어지는 12강에서 보류 노드를 꽂고 프레시마켓 골든셋 6종을 전수 검증하며 CRAG를 완주합니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="10-evidence-grading-node.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="12-abstain-node-and-full-crag.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 11</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (11장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

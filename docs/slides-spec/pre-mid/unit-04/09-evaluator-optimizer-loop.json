@@ -1,0 +1,233 @@
+{
+  "rel_path": "pre-mid/unit-04/09-evaluator-optimizer-loop.html",
+  "title": "09. 평가자–최적화 ① 생성·평가·피드백 루프",
+  "subtitle": "Python 하드 규칙 검사 + LLM 루브릭 평가자(EvaluationResult) & 피드백 누적 재작성",
+  "unit_badge": "Unit 04 · 30일차",
+  "time_badge": "6시간 · 정규 09강",
+  "goals": [
+    "단방향 체이닝과 순환형 평가자–최적화(Evaluator–Optimizer) 루프의 차이와 적용 기준을 설명한다.",
+    "Python 하드 검사(토큰·글자 수·불릿)와 LLM 구조화 평가자(EvaluationResult)를 결합해 채점 신뢰도를 확보한다.",
+    "이전 초안과 구체적 피드백을 쌍으로 feedback_history에 누적해 1회차 불합격 초안을 2회차 합격본으로 개선한다."
+  ],
+  "notebook_student": "notebooks-student/unit-04/09_evaluator_optimizer_loop.ipynb",
+  "notebook_complete": "notebooks/unit-04/09_evaluator_optimizer_loop.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "다섯 번째 워크플로 패턴 '평가자–최적화(Evaluator–Optimizer)' 1부입니다. 친숙한 당근마켓 중고거래 판매글과 모임 초대장 첨삭 시나리오로 생성자와 평가자를 분리하고 피드백 루프를 돌려 봅니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "HYBRID EVALUATOR LOOP",
+      "title": "LLM 혼자 채점할 때의 허점 vs Python 하드 검사 + LLM 루브릭",
+      "banner": "글자 수·토큰·불릿은 Python이 100% 정확하게, 말투·구체적 첨삭 조언은 LLM이 맡는다!",
+      "columns": [
+        {
+          "tag": "PROBLEM · 루프가 제자리걸음하는 3원인",
+          "title": "글자 수 오판 · 이전 초안 누락 · 모호한 루브릭",
+          "tone": "problem",
+          "bullets": [
+            "**LLM 글자 수 오판**: 토큰 단위로 읽는 LLM은 한국어 80~200자 제약을 자주 틀립니다.",
+            "**이전 초안 없는 피드백**: 직전 초안 없이 피드백만 주면 새 항목을 넣다가 멀쩡하던 가격·장소를 지워 버립니다.",
+            "**추상적 루브릭**: '좋은 글이면 통과'라고만 하면 채점이 흔들려 루프가 수렴하지 않습니다."
+          ]
+        },
+        {
+          "tag": "SOLUTION · 하이브리드 채점 + 이력 쌍 전달",
+          "title": "`hard_checks` 강제 상한(65점) + `feedback_history`",
+          "tone": "solution",
+          "bullets": [
+            "**Python 1차 관문**: `hard_checks()`가 필수 토큰·글자 수·불릿 위반을 API 0원으로 먼저 잡아냅니다.",
+            "**하드 위반 시 65점 상한**: `enforce_hard_rules()`가 LLM 고득점을 덮어쓰고 `passed=False`로 잠급니다.",
+            "**초안+피드백 쌍 누적**: `[이전 초안 + 평가 피드백]`을 쌍으로 전달해 기존 장점은 유지하고 결함만 고칩니다."
+          ]
+        }
+      ],
+      "speaker_notes": "왜 LLM에게 글자 수 세기를 맡기면 안 되는지(서브워드 토크나이저 특성) 간단히 짚어 주세요. Python이 객관 규칙을, LLM이 주관적 말투·첨삭을 맡는 분업이 실무 표준입니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG DIAGRAM",
+      "title": "생성자(Generator) ↔ 평가자(Evaluator) 피드백 순환 루프",
+      "svg": "assets/images/anim-u04-evaluator-optimizer.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "1) 초안 생성 (`generate_draft`)",
+          "text": "1회차는 브리프만으로 작성하고, 2회차부터는 누적된 `feedback_history`를 최우선 반영해 고칩니다."
+        },
+        {
+          "title": "2) 하이브리드 채점 (`evaluate_draft`)",
+          "text": "`hard_checks()`(Python) + `responses.parse(EvaluationResult)`(LLM) 결과를 `enforce_hard_rules()`로 합칩니다."
+        },
+        {
+          "title": "3) 합격 종료 또는 상한 반복",
+          "text": "`verdict.passed == True`이면 즉시 종료하고, 실패 시 `max_iters`까지 피드백을 누적 재실행합니다(정체 가드는 10강)."
+        }
+      ],
+      "speaker_notes": "Z키로 순환 화살표를 보여 주며, '평가자–최적화는 되돌아가는 화살표가 처음 등장하는 패턴'임을 강조하세요. 그래서 다음 10강의 종료 가드레일이 절대적으로 필요하다고 복선을 깔아 둡니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1",
+      "title": "EvaluationResult 스키마 & Python 하드 규칙(hard_checks)",
+      "code_label": "Python · EvaluationResult & hard_checks()",
+      "code": "class EvaluationResult(BaseModel):\n    passed: bool = Field(description=\"모든 필수 규칙 충족 & 85점 이상이면 True\")\n    score: int = Field(ge=0, le=100, description=\"루브릭 종합 점수 (0~100)\")\n    missing_items: List[str] = Field(default_factory=list, description=\"누락·위반 목록\")\n    specific_feedback: str = Field(description=\"다음 수정에서 바로 반영할 구체적 지시\")\n\ndef hard_checks(draft: str, required_tokens: List[str],\n                min_chars: int = 80, max_chars: int = 200, must_have_bullets: bool = True) -> List[str]:\n    failures: List[str] = []\n    for tok in required_tokens:\n        if not _contains_token(draft, tok):\n            failures.append(f\"필수 항목 누락: '{tok}'\")\n    if len(draft) < min_chars:\n        failures.append(f\"글자 수 부족: 현재 {len(draft)}자 (최소 {min_chars}자)\")\n    if len(draft) > max_chars:\n        failures.append(f\"글자 수 초과: 현재 {len(draft)}자 (최대 {max_chars}자)\")\n    if must_have_bullets and not any(ln.strip().startswith(\"-\") for ln in draft.splitlines()):\n        failures.append(\"불릿(-) 형식 누락\")\n    return failures",
+      "highlights": [
+        {
+          "match": "passed: bool",
+          "tip": "루프 종료 여부를 결정하는 불리언 판정값이며 하드 규칙 위반 시 강제 False 처리됩니다."
+        },
+        {
+          "match": "_contains_token(draft, tok)",
+          "tip": "02강에서 배운 단어 경계 정규식을 재사용해 부분 일치 오탐을 막습니다."
+        }
+      ],
+      "bullets": [
+        "**판정 + 재료 분리**: `passed`/`score`는 종료 판단에, `missing_items`/`specific_feedback`은 다음 생성 입력에 씁니다.",
+        "**강제 상한 결합**: `enforce_hard_rules()`가 `hard_failures` 존재 시 점수를 최대 65점으로 눌러 `passed=False`를 보장합니다."
+      ],
+      "output_label": "▶ 부실 판매글 하이브리드 채점 결과 (셀 8 · stdout)",
+      "output": "{\n  \"passed\": false,\n  \"score\": 65,\n  \"missing_items\": [\"필수 항목 누락: '45,000원'\", \"필수 항목 누락: '합정역'\",\n                    \"필수 항목 누락: '스크래치'\", \"불릿(-) 형식 누락\"],\n  \"specific_feedback\": \"가격·직거래 장소·스크래치 사용감과 불릿(-) 형식을 모두 추가하세요.\"\n}",
+      "output_note": "가격·장소·스크래치·불릿이 빠진 부실 초안이 65점(passed=false)과 구체적 수정 지시로 정확히 걸러졌습니다.",
+      "speaker_notes": "하드 규칙이 1개라도 깨졌는데 LLM이 '글이 친근해서 90점!'을 주는 사고를 `enforce_hard_rules()`의 65점 상한으로 원천 차단하는 구조를 학생들에게 강조해 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2",
+      "title": "피드백 누적 생성자(generate_draft) & 1회차→2회차 개선 실측",
+      "code_label": "Python · generate_draft() & feedback_attempts()",
+      "code": "def generate_draft(brief: str, feedback_history: List[str], force_weak_first: bool = False) -> str:\n    if force_weak_first and not feedback_history:\n        return generate_weak_draft(brief)  # 1회차 결함 개선 관찰용 부실 초안\n    history_block = \"\"\n    if feedback_history:\n        history_block = (\n            \"\\n\\n[이전 시도와 평가자 피드백 — 지적 항목을 빠짐없이 고쳐 새 버전을 작성하세요]\\n\"\n            + \"\\n\".join(feedback_history)\n        )\n    resp = client.responses.create(\n        model=MODEL,\n        instructions=\"친근하고 정직한 판매글·초대장 작성자야. 이전 피드백을 최우선 반영해 본문만 출력해.\",\n        input=f\"{brief}{history_block}\",\n        reasoning={\"effort\": \"none\"}, temperature=0.3,\n    )\n    return resp.output_text.strip()",
+      "highlights": [
+        {
+          "match": "force_weak_first and not feedback_history",
+          "tip": "수업에서 1회차 실패 → 2회차 합격 개선 과정을 확실히 관찰하기 위한 시뮬레이션 옵션입니다."
+        },
+        {
+          "match": "\"\\n\".join(feedback_history)",
+          "tip": "이전 시도 초안과 구체적 피드백을 쌍으로 누적 전달해 기존 정보를 잃지 않게 합니다."
+        }
+      ],
+      "bullets": [
+        "**1회차 → 2회차 도약**: 1회차 줄글 부실 판매글(65점 FAIL)이 피드백 반영 직후 2회차 90점+ PASS로 수렴합니다.",
+        "**도메인 재사용성**: 루프 코드를 한 줄도 안 고치고 `MY_BRIEF`(보드게임 모임 초대장)만 바꿔 바로 동작합니다."
+      ],
+      "output_label": "▶ 당근마켓 판매글 피드백 루프 실행 결과 (stdout)",
+      "output": "[시도 1] ❌ FAIL (65점) | 줄글 평문, 가격·장소·스크래치·수납가방 누락\n  -> 피드백 누적: 필수 4개 키워드, 불릿(-), 80~200자 형식 반영 지시\n[시도 2] ✅ PASS (92점) | 불릿 4줄 · 148자 · 45,000원/합정역/스크래치/수납가방 완비!\n[재사용 테스트: 망원역 보드게임 초대장] 2회차 PASS 완료",
+      "output_note": "이전 초안과 구체적 피드백이 쌍으로 들어가자 단 1회의 재작성만으로 모든 누락 항목이 빠짐없이 복구되었습니다.",
+      "speaker_notes": "마지막 셀에서 당근마켓 판매글 대신 망원역 보드게임 모임 초대장 요청만 갈아 끼워 실행해 보며, 루프 엔진 자체가 도메인 독립적임을 체감시켜 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "CHAINING VS EVALUATOR-OPTIMIZER",
+      "title": "프롬프트 체이닝(01~02강) vs 평가자–최적화 루프(09~10강)",
+      "headers": [
+        "비교 기준",
+        "프롬프트 체이닝 (01~02강)",
+        "평가자–최적화 루프 (09~10강)"
+      ],
+      "rows": [
+        [
+          "**실행 흐름**",
+          "단방향 파이프라인 (`Step 1 → Step 2`, 되돌아가지 않음)",
+          "순환 개선 루프 (`Generate ↔ Evaluate`, 통과까지 수정)"
+        ],
+        [
+          "**품질 향상 원리**",
+          "작업을 작은 하위 단계로 분해해 인지 부담 감소",
+          "명확한 채점 루브릭 + 구체적 피드백으로 결함 반복 교정"
+        ],
+        [
+          "**호출 횟수·비용**",
+          "항상 고정 (예: 정확히 2회)",
+          "가변 (1회 통과 시 2호출, 3회 반복 시 6호출)"
+        ],
+        [
+          "**적합한 업무**",
+          "추출→작성→요약처럼 고정된 순차 변환",
+          "채점 기준이 명확하고 1회 실패를 자동 첨삭·복구해야 하는 작업"
+        ]
+      ],
+      "speaker_notes": "모든 작업에 평가자 루프를 붙이면 비용이 2~6배 늘어납니다. '1회 실패를 감수할 수 없고, 명확한 루브릭으로 자동 복구할 수 있는 고가치 글쓰기·코드 생성'에 선택하도록 안내하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "RUBRIC DESIGN TIPS",
+      "title": "잘 수렴하는 채점 루브릭(EvaluationResult) 작성 3원칙",
+      "columns": [
+        {
+          "tag": "PRINCIPLE 1",
+          "title": "객관 규칙은 Python으로 분리",
+          "tone": "brand",
+          "bullets": [
+            "길이·필수 키워드·금지어·형식(불릿/JSON)은 `hard_checks()`가 0원으로 확정 판정합니다.",
+            "LLM은 자연스러움·설득력·정직한 톤 같은 의미 평가에만 집중합니다."
+          ]
+        },
+        {
+          "tag": "PRINCIPLE 2",
+          "title": "실행 가능한 수정 지시 요구",
+          "tone": "solution",
+          "bullets": [
+            "'좀 더 잘 쓰세요' 대신 `'합정역 3번 출구'와 '스크래치'를 불릿으로 추가하세요`를 요구합니다.",
+            "구체적 피드백일수록 2회차 합격 확률이 급격히 올라갑니다."
+          ]
+        },
+        {
+          "tag": "PRINCIPLE 3",
+          "title": "평가자 온도 `0.0` 고정",
+          "tone": "amber",
+          "bullets": [
+            "생성자는 `temperature=0.3`으로 표현력을 살리되 평가자는 `temperature=0.0`으로 고정합니다.",
+            "평가 기준이 흔들리면 똑같은 초안도 70점·90점이 오락가락합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "생성자(`0.3`)와 평가자(`0.0`)의 온도 분리 원칙은 Unit 06 LLM-as-Judge에서도 그대로 이어지는 핵심 관례입니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB 1",
+      "title": "실습 ①: 하이브리드 평가자 3개 함수 구현 (#TODO 1~3)",
+      "student_file": "notebooks-student/unit-04/09_evaluator_optimizer_loop.ipynb",
+      "timer_minutes": 10,
+      "todos": [
+        "**Cell 5 (`# TODO 1`)**: `hard_checks()`에서 필수 토큰(`_contains_token`), 글자 수 범위, 불릿(`-`) 누락 리스트 반환",
+        "**Cell 11 (`# TODO 2`)**: `enforce_hard_rules()`에서 `hard_failures` 존재 시 점수 최대 65점 제한·`passed=False` 강제",
+        "**Cell 13 (`# TODO 3`)**: `evaluate_draft()`에서 `hard_checks()` → `responses.parse(EvaluationResult, temp=0.0)` → `enforce_hard_rules()` 연결"
+      ],
+      "pitfall": "**LLM 고득점 덮어쓰기 누락 주의!** `enforce_hard_rules()`에서 `min(verdict.score, 65)`와 `passed=False`를 적용하지 않으면 필수 정보가 빠진 글이 합격으로 빠져나갑니다.",
+      "speaker_notes": "10분 동안 평가자 3개 함수를 먼저 완성하고 Cell 8의 부실 판매글 테스트에서 `score <= 70`과 `passed == False`가 뜨는지 확인시키세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB 2",
+      "title": "실습 ②: 생성자 & 피드백 누적 루프 구현 (#TODO 4~5)",
+      "student_file": "notebooks-student/unit-04/09_evaluator_optimizer_loop.ipynb",
+      "timer_minutes": 10,
+      "todos": [
+        "**Cell 19 (`# TODO 4`)**: `generate_draft()`에서 `force_weak_first` 처리 및 `feedback_history`를 입력 프롬프트에 합쳐 호출",
+        "**Cell 25 (`# TODO 5`)**: `feedback_attempts()`에서 `1..max_iters` 생성→평가→`yield`→`passed` 시 `break`→실패 시 이력 누적 구현",
+        "**도메인 재사용 실험**: 당근마켓 판매글 개선 확인 후 보드게임 초대장(`MY_BRIEF`) 실행 확인"
+      ],
+      "pitfall": "**이전 초안 누락 금지!** Cell 25에서 `feedback_history.append(...)`를 작성할 때 피드백 문구만 넣지 말고 직전 `draft` 본문을 반드시 함께 넣어 주세요.",
+      "speaker_notes": "Cell 19·25를 완성하면 1회차 65점 부실 초안이 2회차 90점 이상으로 극적으로 고쳐지는 장면을 학생들이 직접 보게 됩니다."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "09강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**하이브리드 평가자**: 객관 제약(토큰·길이·불릿)은 Python `hard_checks()`가, 주관 품질·첨삭은 LLM `EvaluationResult(temp=0.0)`가 분담한다.",
+        "**강제 불합격 관문**: 하드 규칙 위반 시 `enforce_hard_rules()`로 65점 상한과 `passed=False`를 강제해 오합격을 막는다.",
+        "**초안+피드백 쌍 누적**: `feedback_history`에 직전 초안과 구체적 지적을 함께 넘겨야 기존 필수 정보를 잃지 않고 수렴한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 09강의 체이닝 vs 평가자–최적화 비교표와 1회차→2회차 대조 출력을 복습하세요.",
+        "blank_drill": "Cell 48 '기술 뉴스레터 요약문 평가자–최적화(Evaluator–Optimizer) 피드백 루프' 백지 훈련을 완성하세요.",
+        "next_preview": "10강: 평가자–최적화 ② 3대 종료 조건(PASS·MAX_ITERS·NO_IMPROVEMENT)과 토큰 예산·Fail-Fast 가드레일"
+      },
+      "speaker_notes": "이제 순환 루프가 돌아갑니다. 하지만 모순된 조건이나 점수 정체에 걸리면 요금이 무한정 새어 나갈 수 있으므로, 10강에서 완벽한 브레이크(종료 가드레일)를 달아 주겠다고 예고하세요."
+    }
+  ]
+}

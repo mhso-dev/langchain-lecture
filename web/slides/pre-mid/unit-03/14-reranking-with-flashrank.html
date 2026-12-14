@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 14. Reranking(FlashRank) 재정렬 원리와 2단 결합 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/pre-mid/unit-03/14-reranking-with-flashrank.html" data-textbook-page="/pre-mid/unit-03/14-reranking-with-flashrank.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 03 · 22~23일차 · 14. Reranking(FlashRank) 재정렬 원리와 2단 결합</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../pre-mid/unit-03/14-reranking-with-flashrank.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 03 · 22~23일차</span><span class="sl-badge">5시간 · 14강</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">14. Reranking(FlashRank) 재정렬 원리와 2단 결합</h1>
+          <p class="cover-subtitle">Bi-Encoder(3.25ms) vs Cross-Encoder(651ms) 속도·정밀도 트레이드오프, fetch_k 경계, Hybrid+FlashRank 2단 재융합을 실측합니다</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">1차 고속 Bi-Encoder(3.25ms)와 2차 정밀 Cross-Encoder FlashRank(651ms)의 구조·속도 차이와 2단계 검색 원리를 설명할 수 있다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text"><code>fetch_k=2</code> 후보 누락 사례와 한국어 다국어 모델(<code>ms-marco-MultiBERT-L-12</code>) 지정 이유 및 단독 덮어쓰기의 한계를 진단할 수 있다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">1차 Hybrid(RRF) 순위와 2차 FlashRank 순위를 재융합(weights <code>1.5:1.0</code>, <code>rrf_k=10</code>)해 4종 파이프라인과 ablation 표를 해석할 수 있다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../pre-mid/unit-03/14-reranking-with-flashrank.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-03/14_reranking_with_flashrank.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-03/14_reranking_with_flashrank.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>14강은 2단계 검색(Retrieve-then-Rerank)의 핵심인 CPU 경량 Cross-Encoder 리랭커 FlashRank를 다룹니다. 리랭커를 &#x27;마법의 지팡이&#x27;로 과장하지 않고, 단독 덮어쓰기가 왜 실패할 수 있는지와 2단 앙상블 해법까지 정직하게 실험합니다.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WHY &amp; MENTAL MODEL</div>
+            <h2 class="slide-title">1차 넓게 빠르게(Bi-Encoder) → 2차 좁게 정밀하게(Cross-Encoder)</h2>
+          </div>
+          <span class="slide-step-pill">02 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">Bi-Encoder는 3.25ms로 빠르지만 질문·문서를 따로 인코딩하고, Cross-Encoder는 651ms지만 질문·문서를 맞대고 읽습니다.</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">BEFORE · 1차 검색 단독 &amp; 리랭커 과신 함정</div><h3 class="sl-card-title">단독 검색과 무작정 리랭킹의 3가지 한계</h3><ul class="sl-bullets"><li><strong>1차 벡터 한계</strong>: Q01 정답이 4위로 밀려 <code>Vec@3</code>에서 <code>Hit@3=0.833</code>에 머무름</li><li>**<code>fetch_k</code> 누락 한계**: 1차 그물(<code>fetch_k=2</code>) 밖에 있는 정답은 리랭커 점수가 0.998이라도 절대 구출 불가</li><li><strong>FlashRank 단독 덮어쓰기 역전</strong>: <code>1588-0100</code>·<code>B200</code> 질문에서 Vector 1위 정답이 FlashRank 단독 후 <code>None</code>으로 밀림!</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">AFTER · 2단계 Retrieve-then-Rerank + 2단 앙상블</div><h3 class="sl-card-title">다국어 FlashRank + 1차·2차 순위 재융합</h3><ul class="sl-bullets"><li><strong>한국어 다국어 모델 필수</strong>: 기본 영문 모델 대신 <code>ms-marco-MultiBERT-L-12</code> 지정</li><li><strong>넉넉한 1차 그물</strong>: <code>fetch_k=10~12</code>로 Hybrid(RRF) 후보를 먼저 확보해 누락 원천 차단</li><li><strong>2단 재융합(Ensemble)</strong>: <code>rrf_fuse([stage1, stage2], rrf_k=10, weights=[1.5, 1.0])</code>로 두 순위의 강점 결합</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>FlashRank의 기본 모델이 영문 전용(<code>ms-marco-TinyBERT-L-2-v2</code>)이라 한국어 문서에서는 반드시 다국어 모델 <code>ms-marco-MultiBERT-L-12</code>를 명시해야 합니다. 이것이 초보자 단골 실수 1순위입니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SVG ANIMATION</div>
+            <h2 class="slide-title">2단계 검색 파이프라인: 1차 Hybrid RRF → 2차 FlashRank Cross-Encoder</h2>
+          </div>
+          <span class="slide-step-pill">03 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">오른쪽 그림을 보세요 — 1단계가 넓게 추린 후보(fetch_k=10)만 2단계 Cross-Encoder가 질문과 1:1 교차 대조합니다.</div>
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/unit03-chunking-reranking.svg" alt="2단계 검색 파이프라인: 1차 Hybrid RRF → 2차 FlashRank Cross-Encoder" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>1단계: 빠른 1차 후보 수집 (3.25ms)</strong>Bi-Encoder 벡터 검색 또는 Hybrid(RRF)로 전체 코퍼스에서 유력 후보 <code>fetch_k=10~12</code>건을 밀리초 만에 추립니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>2단계: 정밀 Cross-Encoder 채점 (651ms)</strong><code>(질문, 후보 문서)</code> 쌍을 함께 모델에 넣어 토큰 간 교차 어텐션으로 <code>relevance_score</code>를 매깁니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>왜 전체 문서에 안 돌릴까?</strong>12건에 651ms(약 200배 느림)이므로 문서 10만 건에 직접 돌리면 90분이 걸립니다 — 반드시 2단계로 씁니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>07강에서 왼쪽 청킹 그림을 봤던 바로 그 SVG의 오른쪽 절반입니다. &#x27;3.25ms vs 651ms = 약 200배 속도 차이&#x27;라는 실측 숫자가 2단계 아키텍처의 존재 이유를 완벽히 설명합니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SVG ANIMATION</div>
+            <h2 class="slide-title">FlashRank 재정렬의 경계: 1차 후보에 없는 근거는 되살릴 수 없다</h2>
+          </div>
+          <span class="slide-step-pill">04 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">리랭커는 &#x27;새로운 문서를 찾는 검색기&#x27;가 아니라 &#x27;넘겨받은 그물 안의 순서를 바꾸는 심사위원&#x27;입니다.</div>
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u03-flashrank-reranking.svg" alt="FlashRank 재정렬의 경계: 1차 후보에 없는 근거는 되살릴 수 없다" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>Case A · fetch_k=2 후보 누락 실패</strong>1차 후보 2건에 Q01 정답이 없으면 FlashRank가 0.9989점을 줘도 <code>Hit@2 = 0.0</code>으로 구출 불가능합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>절대 점수(0.999) 착시 주의</strong>오답 후보도 <code>0.9988</code>처럼 높은 점수가 찍히므로 점수 절대값이 아니라 <strong>상대 순위</strong>와 <strong>앙상블</strong>로 봐야 합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>2단 재융합 안전망</strong>FlashRank 단독 덮어쓰기가 고유번호(<code>1588-0100</code>)를 밀어내는 약점을 1차 Hybrid 순위와의 재융합(<code>1.5:1.0</code>)으로 보완합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Case A에서 오답 두 개에 <code>0.9989</code>, <code>0.9988</code>이 찍히는 출력은 학생들에게 아주 좋은 충격 요법입니다. &#x27;Cross-Encoder 점수가 0.99라고 정답이 아니다!&#x27;라는 사실을 눈으로 확인시켜 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">FLASHRANK IMPLEMENTATION &amp; SPEED</div>
+            <h2 class="slide-title">다국어 FlashRank Ranker 구현 · 3.25ms vs 651ms · fetch_k=2 한계</h2>
+          </div>
+          <span class="slide-step-pill">05 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · flashrank.Ranker + RerankRequest &amp; 속도/누락 실측</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>from flashrank import Ranker, RerankRequest
+
+ranker = Ranker(<span class="code-hl" data-tip="모델명을 생략하면 영문 전용 TinyBERT가 로드되어 한국어 검색 순위가 크게 망가짐">model_name=&quot;ms-marco-MultiBERT-L-12&quot;</span>)  # 한국어 다국어 Cross-Encoder 필수!
+
+def flashrank_rerank(query: str, candidate_docs: list[Document], top_n: int = 3) -&gt; list[Document]:
+    passages = [{&quot;id&quot;: i, &quot;text&quot;: d.page_content, &quot;meta&quot;: dict(d.metadata)} for i, d in enumerate(candidate_docs)]
+    ranked = ranker.rerank(<span class="code-hl" data-tip="LangChain 래퍼 버전에 흔들리지 않고 flashrank 네이티브 API로 직접 relevance_score를 메타에 기록">RerankRequest(query=query, passages=passages)</span>)
+    return [
+        Document(page_content=r[&quot;text&quot;], metadata={**r[&quot;meta&quot;], &quot;relevance_score&quot;: float(r[&quot;score&quot;])})
+        for r in ranked[:top_n]
+    ]
+# 속도 실측: 1차 Bi-Encoder(k=12) = 3.25 ms | 2차 FlashRank(12-&gt;3) = 651.00 ms (약 200배!)
+# Case A(fetch_k=2): small_cands에 Q01 정답 부재 -&gt; score=0.9989/0.9988이나 hit_at_k == 0.0!</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>네이티브 API 사용 이유</strong>: <code>flashrank.Ranker</code> + <code>RerankRequest</code> 직접 호출로 버전 호환성·투명성 확보</li><li><strong>200배 속도 대비</strong>: 순수 벡터 검색 3.25ms vs CPU Cross-Encoder 12건 재정렬 651.00ms</li><li><strong>Case B 정직한 관찰</strong>: Q01에서 벡터 4위 → 하이브리드 1위 → FlashRank 단독 재정렬 후 오히려 <strong>2위</strong>로 하락!</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (14_reranking_with_flashrank.ipynb)</div><pre>1차 벡터 검색(Bi-Encoder, k=12) 순수 소요:   3.25 ms
+2차 FlashRank 재정렬(Cross-Encoder, 12-&gt;3): 651.00 ms
+[Case A · fetch_k=2] #1 score=0.9989 (오답) | #2 score=0.9988 (오답) -&gt; Hit@2=0.0
+[Case B · Q01 순위] 벡터 4등 → 하이브리드 1등 → FlashRank 단독 2등</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 리랭커는 1차 후보 밖을 구출하지 못하며, 소형 CPU 리랭커 단독 덮어쓰기는 1차 하이브리드 1위를 오히려 2위로 내릴 수도 있습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>바로 이 Case B(하이브리드 1위 → FlashRank 단독 2위)와 뒤의 <code>1588-0100</code> 역전 사례 때문에 다음 슬라이드의 &#x27;2단 재융합(Ensemble)&#x27; 기법이 탄생합니다!</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">4 PIPELINES &amp; ABLATION RESULTS</div>
+            <h2 class="slide-title">4종 검색 파이프라인 성적표 &amp; 2단 앙상블 가중치 Ablation</h2>
+          </div>
+          <span class="slide-step-pill">06 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">FlashRank 단독 덮어쓰기 대신 Hybrid(1.5) + FlashRank(1.0) 2단 재융합 + 메타 필터가 Hit@3 1.000 · Recall@3 0.917을 달성합니다.</div>
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>파이프라인 / Ablation 조건</th><th>Hit@3</th><th>Chunk-Recall@3</th><th>MRR@3 / 핵심 진단</th></tr></thead>
+              <tbody><tr><td>1) <code>Vec@3</code> (벡터 단독)</td><td><code>0.833</code></td><td><code>0.750</code></td><td><code>0.750</code> (Q01 Top-3 밖 <code>None</code>)</td></tr><tr><td>2) <code>Hybrid(RRF)@3</code></td><td>**<code>1.000</code>**</td><td><code>0.750</code></td><td><code>0.833</code> (Q01 <strong>1위 구출</strong>!)</td></tr><tr><td>3) <code>Hybrid + FlashRank 앙상블@3</code></td><td>**<code>1.000</code>**</td><td><code>0.667</code></td><td><code>0.722</code> (필터 없음 한계)</td></tr><tr><td>**4) <code>Filter + Hybrid + FlashRank@3</code>**</td><td>**<code>1.000</code>**</td><td>**<code>0.917</code>**</td><td>**<code>0.833</code>** (Q01~Q04 모두 1위!)</td></tr><tr><td>Ablation <code>rrf_k=30/60 · 1.0:1.0</code></td><td><code>0.500</code></td><td>—</td><td>동일 가중치 시 리랭커 흔들림 과다</td></tr><tr><td>**Ablation <code>rrf_k=10/30/60 · 1.5:1.0</code>**</td><td>**<code>1.000</code>**</td><td>—</td><td>1차 Hybrid 가중치 우세로 안정적 1.000!</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Ablation 표에서 <code>rrf_k=30, 60</code>일 때 <code>1.0:1.0</code>은 <code>0.500</code>으로 떨어지지만 <code>1.5:1.0</code>은 모든 <code>rrf_k</code>에서 <code>1.000</code>을 지키는 안정성을 보여 주세요. 실무에서는 항상 이런 Ablation 실험으로 가중치를 결정합니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">2-STAGE ENSEMBLE RESCUE</div>
+            <h2 class="slide-title">고유번호·B200 역전 구출: FlashRank 단독(None) → 2단 재융합(2~3등 ✅)</h2>
+          </div>
+          <span class="slide-step-pill">07 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · Hybrid + FlashRank 2단 순위 재융합(Ensemble)</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code># 1) 1차 Hybrid(RRF) 순위와 2차 FlashRank 순위를 가중 RRF(<span class="code-hl" data-tip="소형 CPU Cross-Encoder가 고유 코드·숫자를 놓칠 때 1차 BM25+Vector 순위가 안전망으로 붙잡아 줌">weights=[1.5, 1.0]</span>, rrf_k=10)로 재융합!
+stage1_cands = hybrid_rrf_candidates(query, fetch_k=10)
+stage2_reranked = flashrank_rerank(query, stage1_cands, <span class="code-hl" data-tip="재융합 전에 미리 top_n=3으로 자르지 말고 후보 전체를 재정렬한 뒤 합산 후 최종 Top-3 절단!">top_n=len(stage1_cands)</span>)
+ensemble_top3 = rrf_fuse([stage1_cands, stage2_reranked], rrf_k=10, <span class="code-hl" data-tip="소형 CPU Cross-Encoder가 고유 코드·숫자를 놓칠 때 1차 BM25+Vector 순위가 안전망으로 붙잡아 줌">weights=[1.5, 1.0]</span>)[:3]
+
+# 2) 실전 반례 대조: 고유 번호(&#x27;1588-0100&#x27;)와 B200 사양 질문
+# - FlashRank 단독 덮어쓰기@3: 두 질문 모두 Top-3 밖(None)으로 정답 유실!
+# - Hybrid + FlashRank 2단 재융합@3: &#x27;1588-0100&#x27; 3등 ✅, &#x27;B200 사양&#x27; 2등 ✅ 생존!</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>단독 덮어쓰기 사고</strong>: <code>&#x27;1588-0100&#x27;</code>과 <code>&#x27;B200 사양&#x27;</code>에서 Vector 1위 정답이 FlashRank 단독 후 둘 다 <code>None</code>!</li><li><strong>2단 재융합 방어</strong>: 1차 Hybrid(1.5)와 2차 FlashRank(1.0)를 재융합하자 두 질문 모두 Top-3 안(3등·2등)으로 구출</li><li><strong>핵심 교훈</strong>: 최신 기법을 붙일 때도 &#x27;무조건 좋아진다&#x27;고 믿지 말고 반드시 13강 지표와 반례로 검증해야 함</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (단독 덮어쓰기 vs 2단 재융합 대조)</div><pre>[고유 번호 &#x27;1588-0100&#x27;] Vector 1위 → FlashRank 단독: None → 2단 재융합: 3등 ✅
+[B200 사양 질문]        Vector 1위 → FlashRank 단독: None → 2단 재융합: 2등 ✅
+[최종 설정 FETCH_K=10, TOP_N=3, Hybrid+필터+2단재융합] Hit@3=1.000 | Recall@3=0.917 | MRR@3=0.833</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 소형 CPU 리랭커의 단독 덮어쓰기 역전을 1차·2차 가중 재융합(1.5:1.0)으로 방어해 안정적인 성적을 얻었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>특히 <code>top_n=len(stage1_cands)</code>로 전체 후보에 대해 FlashRank 순위를 매긴 뒤 RRF로 합치고 마지막에 <code>[:3]</code>으로 자르는 순서를 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB · PART 1</div>
+            <h2 class="slide-title">실습 미션 ①: 다국어 Ranker · fetch_k 누락 진단 · 4종 파이프라인 비교</h2>
+          </div>
+          <span class="slide-step-pill">08 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-03/14_reranking_with_flashrank.ipynb</div>
+              <ul class="todo-steps"><li>**셀 5·7 · <code># TODO 1·2</code>**: <code>&quot;ms-marco-MultiBERT-L-12&quot;</code>로 <code>Ranker</code> 초기화 후 <code>flashrank_rerank()</code>(<code>relevance_score</code> 기록) 구현</li><li>**셀 16 · <code># TODO 3</code>**: Case A(<code>fetch_k=2</code> → <code>flashrank_rerank(top_n=2)</code>)로 1차 후보 누락 시 구출 불가 한계 확인</li><li>**셀 21 · <code># TODO 4</code>**: 선택적 필터 + BM25 + Vector 후보를 결합하는 <code>hybrid_rrf_candidates()</code> 완성</li><li>**셀 22 · <code># TODO 5</code>**: <code>top_three_pipelines()</code>에서 <code>Vec@3</code>, <code>Hybrid@3</code>, <code>Hybrid+FlashRank@3</code>, <code>Filter+Hybrid+FlashRank@3</code> 4종 산출</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                ① <code>Ranker()</code>에 모델명을 비워 두면 영문 전용 모델이 내려받아져 한국어 순위가 무너집니다(<code>ms-marco-MultiBERT-L-12</code> 필수). ② <code>fetch_k</code>를 <code>top_n</code>과 똑같이 작게 주면 리랭킹할 후보 풀이 부족해 재정렬 효과가 사라집니다.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>15분 타이머로 셀 5, 7, 16, 21, 22를 진행합니다. 첫 실행 시 <code>ms-marco-MultiBERT-L-12</code> 모델 파일 다운로드에 수십 초가 걸릴 수 있으니 미리 안내해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB · BLANK DRILL</div>
+            <h2 class="slide-title">실습 미션 ②: 백지 훈련 — 전자제품 A/S FAQ 2단 재융합 리랭커</h2>
+          </div>
+          <span class="slide-step-pill">09 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-03/14_reranking_with_flashrank.ipynb</div>
+              <ul class="todo-steps"><li>**셀 38 · <code># TODO 1</code>**: 전자제품 A/S FAQ 후보 <code>Document</code> 5건 준비</li><li>**셀 38 · <code># TODO 2</code>**: <code>Ranker</code> + <code>RerankRequest</code>로 후보 재정렬 및 <code>relevance_score</code> 메타데이터 기록</li><li>**셀 38 · <code># TODO 3</code>**: 1차 순위와 2차 FlashRank 순위를 <code>reciprocal_rank_fusion(weights=[1.5, 1.0], rrf_k=10)</code>로 재융합해 비교 출력</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="600">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">10:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                <code>reciprocal_rank_fusion</code>이 문서를 식별하는 기준은 <code>doc.metadata[&quot;chunk_id&quot;]</code>이므로, 직접 만든 전자제품 FAQ 5건에도 고유 <code>chunk_id</code>를 반드시 넣어 주세요.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>프레시마켓과 독립된 전자제품 A/S FAQ로 FlashRank 재정렬 + 2단 앙상블 재융합을 백지에서 구현하는 훈련입니다.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">14강 핵심 정리 — 2단계 리랭킹의 원리 · 한계 · 2단 앙상블 해법</h2>
+          </div>
+          <span class="slide-step-pill">10 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>속도 vs 정밀도 2단계</strong>: 1차 Bi-Encoder(3.25ms)로 <code>fetch_k=10~12</code>를 넓게 잡고 2차 다국어 FlashRank(651ms)로 정밀 채점합니다.</li><li><strong>리랭커의 명확한 경계</strong>: 1차 후보 밖에 있는 근거는 구출 불가이며, 소형 CPU 리랭커 단독 덮어쓰기는 고유번호·사양 질문에서 역전될 수 있습니다.</li><li><strong>2단 재융합(Ensemble)</strong>: <code>Hybrid(1.5) + FlashRank(1.0)</code> 재융합과 메타 필터 결합으로 <code>Hit@3=1.000 · Recall@3=0.917 · MRR@3=0.833</code>을 검증했습니다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 14강의 Ablation 표(<code>1.0:1.0</code> vs <code>1.5:1.0</code>)와 <code>fetch_k</code>·다국어 모델 단골 실수 박스를 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> 전자제품 A/S FAQ 2단 재융합(Ensemble) 리랭커(셀 38)를 백지에서 완주하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 14b강에서는 텍스트 추출만으로는 완전히 깨지는 PDF 표·차트를 GPU 없이 <strong>Responses API Vision</strong>으로 해독하는 멀티모달 RAG를 구축합니다.</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="14b-multimodal-vision-pdf-table-chart-rag.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>다음 14b강은 Unit 03에서 단일 강의 코드량이 가장 많은 멀티모달 Vision PDF RAG 실습입니다. Base64 워밍업 후 한 번 호흡을 끊어 진행할 예정임을 미리 예고해 주세요.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="13d-parent-child-and-multiquery-retrievers.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="14b-multimodal-vision-pdf-table-chart-rag.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 10</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (10장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

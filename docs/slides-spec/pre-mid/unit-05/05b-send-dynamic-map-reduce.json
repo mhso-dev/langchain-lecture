@@ -1,0 +1,251 @@
+{
+  "rel_path": "pre-mid/unit-05/05b-send-dynamic-map-reduce.html",
+  "title": "05b. Send로 구현하는 동적 병렬 분기(Map-Reduce)",
+  "subtitle": "실행해 봐야 개수를 아는 약관 조항 N개를 Send 작업 주문서로 병렬 팬아웃하고, operator.add 리듀서 팬인·빈 입력 우회·idx 정렬·max_concurrency까지 검증합니다.",
+  "unit_badge": "Unit 05 · Part 1 · 35일차 · 05b강",
+  "time_badge": "Send 동적 병렬 분기 · 2시간",
+  "goals": [
+    "라우터가 [Send('worker', payload) for ...] 리스트를 반환해 동적 병렬 팬아웃과 operator.add 팬인을 구성한다.",
+    "clauses=[] 빈 입력 침묵 버그를 safe_fan_out 또는 Command(update, goto=[Send(...)])로 안전하게 우회한다.",
+    "idx 번호표 정렬로 입력 순서를 보장하고 RunnableConfig(max_concurrency=...)로 동시 실행 수를 제어한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/05b_send_dynamic_map_reduce.ipynb",
+  "notebook_complete": "notebooks/unit-05/05b_send_dynamic_map_reduce.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "35일차 05b강입니다. 03강 리듀서와 04강 조건부 간선을 결합해 실행 시점에 항목 수가 바뀌는 작업을 동시 처리하는 `Send` Map-Reduce 패턴을 익힙니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "조항이 오늘은 2개, 내일은 5개라면 고정 간선으로 될까?",
+      "banner": "라우터가 노드 이름 대신 Send('워커', 작은_dict) 작업 주문서 N장을 반환하면 같은 슈퍼스텝에 워커 N개가 동시 실행됩니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "고정 병렬 분기의 한계",
+          "title": "컴파일 시점에 팬아웃 개수를 모를 때",
+          "bullets": [
+            "**정적 배선 불가**: `add_edge(START, 'w1')` 방식은 입력 리스트 길이가 바뀔 때마다 그래프를 다시 짜야 합니다.",
+            "**빈 입력 침묵 버그**: `Send`가 0장 발행되면 집계 노드(`summarize_report`)까지 건너뛰고 에러 없이 끝납니다.",
+            "**순서·속도 혼선**: 병렬 워커는 빨리 끝나는 순으로 완료되며, 무제한 동시 호출 시 API Rate Limit에 걸립니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "Send Map-Reduce 4줄 공식",
+          "title": "동적 팬아웃(Send) + 리듀서 팬인(operator.add)",
+          "bullets": [
+            "**Map(팬아웃)**: 라우터가 `[Send('review_clause', {'idx': i, 'clause': c}) ...]` 주문서 N장을 발행합니다.",
+            "**Reduce(팬인)**: 부모 State의 `reviews: Annotated[list[dict], operator.add]`가 모든 워커 결과를 자동 합칩니다.",
+            "**실무 경계 방어**: 빈 입력 우회 + `targets` 명시 + `sorted(..., key=idx)` + `max_concurrency` 상한을 결합합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "Unit 04의 `asyncio.gather`와 대응시켜 설명하면 이해가 빠릅니다. 특히 워커는 부모 State 전체가 아니라 `Send`의 두 번째 인자인 작은 dict(`{'idx', 'clause'}`)만 받는다는 점을 꼭 강조하세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION",
+      "title": "Send(worker, payload) 동적 병렬 팬아웃 → 리듀서 팬인 흐름",
+      "svg": "assets/images/anim-u05-send-mapreduce.svg",
+      "callouts": [
+        {
+          "title": "① 동적 팬아웃 (Fan-out)",
+          "text": "입력 `clauses` 길이에 맞춰 `Send('review_clause', {'idx': i, 'clause': c})` 주문서를 동적으로 발행합니다."
+        },
+        {
+          "title": "② 독립 워커 병렬 실행",
+          "text": "각 워커는 자기 주문서 1건만 받아 LLM 위험도 판정을 병렬 수행하고 1건짜리 리스트를 반환합니다."
+        },
+        {
+          "title": "③ 리듀서 팬인 & idx 정렬",
+          "text": "`operator.add`가 모든 결과를 모은 뒤 `summarize_report`가 딱 한 번 실행되며 `idx`로 순서를 맞춥니다."
+        }
+      ],
+      "speaker_notes": "애니메이션에서 워커들이 독립된 작은 dict만 받아 동시에 돌아간 뒤, `operator.add` 통로로 한데 모여 최종 보고서 노드가 단 1회 실행되는 구조를 짚어 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "Send 팬아웃 → LLM 위험도 워커 → 리듀서 팬인 조립",
+      "code_label": "Python · ReviewState · fan_out · llm_review_clause",
+      "code": "from langgraph.types import Send\n\nclass ReviewState(TypedDict):\n    clauses: list[str]\n    reviews: Annotated[list[dict], operator.add]  # 워커 N개 결과 팬인\n    report: str\n\ndef fan_out(state: ReviewState) -> list[Send]:\n    return [Send(\"review_clause\", {\"idx\": i, \"clause\": c})\n            for i, c in enumerate(state[\"clauses\"])]\n\ndef llm_review_clause(task: dict) -> dict:\n    res = risk_llm.invoke(f\"위험도 판정: {task['clause']}\")\n    return {\"reviews\": [{\"idx\": task[\"idx\"], \"risk\": res.risk, \"reason\": res.reason}]}\n\nb.add_conditional_edges(START, fan_out, [\"review_clause\"])\nb.add_edge(\"review_clause\", \"summarize_report\")",
+      "highlights": [
+        {
+          "match": "Annotated[list[dict], operator.add]",
+          "tip": "병렬 워커들이 동시에 reviews 키에 쓰므로 operator.add 리듀서가 없으면 InvalidUpdateError가 발생합니다."
+        },
+        {
+          "match": "Send(\"review_clause\", {\"idx\": i, \"clause\": c})",
+          "tip": "워커는 부모 State 전체가 아니라 여기 실어 보낸 idx·clause 2개 키만 받습니다."
+        }
+      ],
+      "bullets": [
+        "**무수정 확장**: 같은 컴파일 그래프에 조항 2개·5개를 넣으면 코드 수정 없이 워커 2개·5개가 자동 실행됩니다.",
+        "**워커 격리**: 부모 State 키는 3개(`clauses`, `report`, `reviews`)지만 워커는 `['clause', 'idx']` 2개만 봅니다.",
+        "**구조 검증**: `assert len(reviews) == 5`와 `idx == [0, 1, 2, 3, 4]`로 누락·중복 0건을 확인합니다."
+      ],
+      "output": "#0 [중간] 제3조(납품 기한)… — 납품 기한 미준수로 인한 지연\n#1 [높음] 제7조(지체상금)… — 지체상금 상한 미설정으로 위험\n#2 [높음] 제9조(변질 책임)… — 공급사 전량 부담으로 인한 손실\n#3 [중간] 제12조(대금 지급)… — 지급 지연 가능성 존재\n#4 [높음] 제15조(계약 해지)… — 일방적 계약 해지 가능성\n총 5건 검토 · 위험 3건 | ✅ 조항 5개 → 워커 결과 5건 (idx [0, 1, 2, 3, 4])",
+      "output_note": "5개 조항이 병렬 LLM 워커를 통과해 누락·중복 없이 모였고, 위험 조항 3건이 정확히 집계되었습니다.",
+      "speaker_notes": "처음 $0 규칙 워커로 구조를 검증한 뒤 워커 함수 본문만 `llm_review_clause`로 교체해도 그래프 골격은 한 줄도 바뀌지 않는다는 모듈성을 강조해 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · FAN-OUT & EMPTY INPUT",
+      "title": "Send 동적 팬아웃·팬인 vs 빈 입력(clauses=[]) 안전 우회 대조",
+      "svg": "assets/images/mermaid-u05-05b-send-fanout-fanin.svg",
+      "callouts": [
+        {
+          "title": "① 좌측: 조항 N개 정상 팬아웃",
+          "text": "같은 슈퍼스텝에 `review_clause` 워커 N개가 동시 실행된 뒤 `summarize_report`로 팬인합니다."
+        },
+        {
+          "title": "② 우측: 빈 입력 우회 경로",
+          "text": "`clauses=[]`일 때 `safe_fan_out`이 `'summarize_report'` 문자열을 반환해 워커를 건너뛰고 보고서를 생성합니다."
+        },
+        {
+          "title": "③ targets 2곳 명시",
+          "text": "라우터가 갈 수 있는 목적지가 2곳이므로 `targets=['review_clause', 'summarize_report']`를 모두 적습니다."
+        }
+      ],
+      "speaker_notes": "빈 리스트를 넣었을 때 에러가 안 나고 빈 문자열 `report=''`로 조용히 끝나 버리는 침묵 버그가 실무에서 가장 위험합니다. 좌우 Mermaid 비교로 우회 간선의 필요성을 각인시키세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2",
+      "title": "경계 사례 ①: 빈 입력 우회 & Command(update, goto=[Send(...)])",
+      "code_label": "Python · safe_fan_out 우회 + Command로 부모 상태 갱신·팬아웃 동시 처리",
+      "code": "from langgraph.types import Command\n\ndef safe_fan_out(state: ReviewState) -> list[Send] | str:\n    if not state[\"clauses\"]:\n        return \"summarize_report\"  # Send 0장 침묵 버그 방지!\n    return [Send(\"review_clause\", {\"idx\": i, \"clause\": c})\n            for i, c in enumerate(state[\"clauses\"])]\n\n# ✅ 현대적 패턴: 부모 상태(batch_note) 기록 + Send 팬아웃을 한 번에!\ndef dispatch_batch(\n    state: BatchReviewState,\n) -> Command[Literal[\"review_clause\", \"summarize_report\"]]:\n    n = len(state[\"clauses\"])\n    if n == 0:\n        return Command(update={\"batch_note\": \"0건(우회)\"}, goto=\"summarize_report\")\n    sends = [Send(\"review_clause\", {\"idx\": i, \"clause\": c}) for i, c in enumerate(state[\"clauses\"])]\n    return Command(update={\"batch_note\": f\"{n}건 발송\"}, goto=sends)",
+      "highlights": [
+        {
+          "match": "return \"summarize_report\"",
+          "tip": "Send 리스트가 비면 다음 팬인 노드까지 건너뛰므로 빈 입력 시 집계 노드 이름을 직접 반환합니다."
+        },
+        {
+          "match": "Command[Literal[\"review_clause\", \"summarize_report\"]]",
+          "tip": "targets 생략 시 워커·보고서가 고립되므로 Command[Literal[...]] 또는 targets 목록을 반드시 명시합니다."
+        }
+      ],
+      "bullets": [
+        "**침묵 버그 해결**: 순진한 그래프는 `report=''`로 끝났지만 `safe_fan_out`은 `'총 0건 검토 · 위험 0건'`을 반환합니다.",
+        "**`targets` 생략 함정**: `add_conditional_edges(START, fan_out)`에 `targets`를 빼먹으면 Mermaid에 `__start__ -.-> __end__`만 뜹니다.",
+        "**`Command` 강점**: 일반 라우터와 달리 `batch_note`처럼 부모 상태 기록과 `Send` 팬아웃을 동시에 처리합니다."
+      ],
+      "output": "순진한 그래프 report : '' ← summarize_report가 실행조차 안 됨!\n안전 그래프 · 조항 0개 → 총 0건 검토 · 위험 0건\n❌ targets 생략 시 Mermaid 간선: ['__start__ -.-> __end__;'] ← 워커·보고서 고립!",
+      "output_note": "빈 입력 우회와 targets/Command[Literal[...]] 명시로 침묵 버그와 다이어그램 고립을 동시에 해결합니다.",
+      "speaker_notes": "04강의 `Command[Literal[...]]`가 05b강에서 `goto=[Send(...)]`와 만나 어떻게 시너지를 내는지 연결해 설명하면 학생들의 머릿속에서 두 개념이 하나로 합쳐집니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · PITFALL VS COMMAND",
+      "title": "targets 생략 고립 함정 vs Command(goto=[Send(...)]) 정상 배선",
+      "svg": "assets/images/mermaid-u05-05b-send-command-targets-pitfall.svg",
+      "callouts": [
+        {
+          "title": "① 좌측: targets 생략 시 고립",
+          "text": "`Send`는 런타임 객체이므로 3번째 `targets` 인자를 빼먹으면 정적 그래프가 워커를 인식 못 합니다."
+        },
+        {
+          "title": "② 우측: Command[Literal[...]]",
+          "text": "반환 타입 힌트로 두 목적지를 선언하면 점선 분기 시각화와 부모 `batch_note` 기록을 함께 얻습니다."
+        },
+        {
+          "title": "③ 실무 리뷰 기준",
+          "text": "`Send`를 쓰는 모든 라우터는 `targets` 목록 또는 `Command[Literal[...]]` 중 하나를 반드시 포함합니다."
+        }
+      ],
+      "speaker_notes": "좌측 그림처럼 워커와 보고서가 공중에 뜬 Mermaid가 나오면 100% `targets`나 `Literal` 타입 힌트 누락입니다. 실행 전 `draw_mermaid()` 점검 습관을 다시 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3",
+      "title": "경계 사례 ②③: 완료 순서 ≠ 입력 순서(idx 정렬) & max_concurrency",
+      "code_label": "Python · sorted(key=idx) 보장 & 동시 실행 상한 제어",
+      "code": "from langchain_core.runnables import RunnableConfig\n\n# 1) 워커 지연 DELAYS=[0.30, 0.05, 0.15] -> 실제 완료 순서는 [1, 2, 0]\nslow_out = slow_graph.invoke({\"clauses\": FRESH_CLAUSES[:3], \"reviews\": [], \"report\": \"\"})\nordered = sorted(slow_out[\"reviews\"], key=lambda r: r[\"idx\"])\nassert [r[\"idx\"] for r in ordered] == [0, 1, 2]\n\n# 2) max_concurrency로 동시 실행 워커 수 상한 제어 (Rate Limit 방어)\nfor limit in (None, 2):\n    cfg = RunnableConfig() if limit is None else RunnableConfig(max_concurrency=limit)\n    res = metered_graph.invoke(inputs, config=cfg)\n    # None -> 최대 5개 동시(0.2초) / limit=2 -> 최대 2개씩 2+2+1(0.6초)",
+      "highlights": [
+        {
+          "match": "sorted(slow_out[\"reviews\"], key=lambda r: r[\"idx\"])",
+          "tip": "비동기 큐·재시도 환경에서도 입력 순서가 흔들리지 않도록 주문서에 idx를 실어 정렬합니다."
+        },
+        {
+          "match": "RunnableConfig(max_concurrency=limit)",
+          "tip": "조항이 50개일 때 API Rate Limit(429)을 피하려면 max_concurrency로 동시 요청 수를 제한합니다."
+        }
+      ],
+      "bullets": [
+        "**완료 순서 비결정성**: 지연 시간이 다른 워커는 `[1, 2, 0]`처럼 빨리 끝난 순으로 완료되므로 `idx` 정렬이 안전합니다.",
+        "**동시성 스로틀링**: `max_concurrency=2`를 걸면 5개 조항을 2+2+1 세 배치(0.6초)로 나누어 동일한 결과를 얻습니다.",
+        "**실무 비용·안정성**: 대량 문서 검토 시 `max_concurrency`와 07b강 `RetryPolicy`를 함께 조합합니다."
+      ],
+      "output": "워커 완료 순서 : [1, 2, 0] ← 빨리 끝난 워커부터\nidx 정렬 후   : ['#0:낮음', '#1:높음', '#2:높음']\nmax_concurrency=None → 동시 실행 최대 5개 · 0.2초 · 총 5건 검토 · 위험 3건\nmax_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 · 위험 3건",
+      "output_note": "동시 실행 상한을 2로 걸어도 결과 정합성은 완전히 같으며 API 과부하를 안전하게 제어할 수 있습니다.",
+      "speaker_notes": "`max_concurrency=2` 실험에서 소요 시간이 0.2초 → 0.6초(2+2+1 3배치)로 변하면서도 최종 검토 건수와 위험 건수가 완전히 동일함을 보여 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "KEY MAPPING & STATE BOUNDARY",
+      "title": "부모 State vs 워커 입력 경계 & 이전 강의 조각 연결",
+      "headers": [
+        "구분 / 개념",
+        "누가 보거나 담당하나",
+        "05b Map-Reduce에서의 역할"
+      ],
+      "rows": [
+        [
+          "부모 `ReviewState`",
+          "`summarize_report` 등 일반 노드",
+          "`clauses`, `reviews`(`operator.add`), `report` 공용 관리"
+        ],
+        [
+          "워커 입력 (`Send` payload)",
+          "`review_clause` 워커 인스턴스 1개",
+          "`{'idx': i, 'clause': c}` 2개 키만 독립 수신"
+        ],
+        [
+          "03강 리듀서 연결",
+          "`reviews: Annotated[list[dict], operator.add]`",
+          "병렬 워커 N개 결과를 충돌 없이 하나로 팬인(Fan-in)"
+        ],
+        [
+          "04강 조건부 간선 연결",
+          "`safe_fan_out` / `Command(goto=sends)`",
+          "`Send` N장 발행 또는 빈 입력 시 집계 노드로 직행"
+        ]
+      ],
+      "speaker_notes": "표의 1~2행 경계를 다시 짚어 주세요. 워커 안에서 `task['clauses']`처럼 부모 State 키를 읽으려 하면 `KeyError`가 나므로 필요한 컨텍스트는 반드시 `Send` payload에 실어 보내야 합니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "학생용 노트북 실습: Send 팬아웃·팬인 & 빈 입력·Command 배선",
+      "student_file": "notebooks-student/unit-05/05b_send_dynamic_map_reduce.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 7 (`# TODO`)**: `build_review_graph`에서 `b.add_conditional_edges(START, router, list(targets))`와 팬인 간선 연결",
+        "**Cell 21 (`# TODO`)**: `targets` 생략 함정 재현 그래프(`b_omit`) 배선 후 `dispatch_batch` `Command` Mermaid와 비교",
+        "**Cell 33 (`# TODO 1~2`)**: 리뷰 감성 분석 `ReviewState`와 빈 리스트 우회 `fan_out_reviews` 라우터 구현",
+        "**Cell 33 (`# TODO 3~4`)**: `score_worker`·`idx` 정렬 `summarize` 완성 후 `max_concurrency=2`로 3건·빈 리스트 검증"
+      ],
+      "pitfall": "① 결과 키에 `operator.add` 누락 시 `InvalidUpdateError` ② 워커는 부모 State 전체가 아니라 `Send`의 작은 dict만 수신 ③ `clauses=[]` 빈 입력 우회 누락 시 침묵 종료 ④ 서브그래프 공유 누적 키에 부모가 미리 값 넣으면 중복 누적 주의!",
+      "speaker_notes": "Cell 7과 Cell 21을 먼저 완료해 `Send` 배선과 `Command` 시각화를 확인한 뒤, Cell 33 리뷰 감성 분석 백지 실습을 3건과 빈 리스트(`[]`) 양쪽으로 실행해 보도록 안내하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "05b강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**동적 Map-Reduce**: `[Send('worker', payload) for ...]`로 N개 워커를 병렬 팬아웃하고 `operator.add`로 팬인합니다.",
+        "**3대 실무 경계**: 빈 리스트는 집계 노드로 우회하고, 결과는 `idx`로 정렬하며, `max_concurrency`로 API 폭주를 막습니다.",
+        "**시각화 & 상태 동시 처리**: `targets` 또는 `Command[Literal[...]]`를 명시해 Mermaid 고립을 방지합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 05b강에서 빈 입력 침묵 버그 재현, `targets` 생략 함정, `max_concurrency` 타이밍 표를 정독하세요.",
+        "blank_drill": "Cell 33 백지 훈련: `score_worker` + `idx` 정렬 `summarize` + 빈 입력 우회 + `max_concurrency=2`를 완성하세요.",
+        "next_preview": "선택 심화 05c강에서는 서브그래프 모듈화를, 정규 06강에서는 `add_messages` 대화 상태 리듀서를 다룹니다."
+      },
+      "speaker_notes": "05b강을 마치면 동적 병렬 처리를 그래프로 깔끔하게 조립할 수 있습니다. 스터디 시간에 선택 심화 05c강(서브그래프)을 이어서 진행할 수 있도록 안내하고, 정규 수업은 06강으로 연결됩니다."
+    }
+  ]
+}

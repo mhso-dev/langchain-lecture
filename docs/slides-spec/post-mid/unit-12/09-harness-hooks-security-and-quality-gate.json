@@ -1,0 +1,238 @@
+{
+  "rel_path": "post-mid/unit-12/09-harness-hooks-security-and-quality-gate.html",
+  "title": "09. 하네스 ③ Hooks 보안 차단과 자동 품질 게이트",
+  "subtitle": "PreToolUse 보안 검문(pre_tool_guard.py) · Stop 품질·해시 게이트(stop_quality_gate.py) · 3대 에이전트 설정",
+  "unit_badge": "Unit 12 · 86~87일차 (Part 2)",
+  "time_badge": "2시간 · 09강",
+  "goals": [
+    "OS·DB 기본 방어, AGENTS.md 프롬프트 지시, Hooks 결정론 보조 점검의 3계층 방어 역할을 구분한다.",
+    "트리플 어댑터 pre_tool_guard.py로 .env 접근 · 파괴 명령 · DAYPILOT_LOCK_TESTS=1 중 tests/ 변조를 차단한다.",
+    "stop_quality_gate.py의 테스트 SHA-256 해시 불변 검증·무한 루프 방어 및 3대 에이전트 Hooks 설정을 구성한다."
+  ],
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "86~87일차 Part 2 세 번째 코딩 하네스 Hooks 편입니다. 자연어 프롬프트는 모델이 컨텍스트가 길어지면 잊을 수 있지만, Hooks는 도구 실행 직전(PreToolUse)과 완료 직전(Stop)에 결정론적 파이썬 코드로 자동 제동을 건다는 점을 강조하세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "DEFENSE IN DEPTH · PROMPT VS HOOKS",
+      "title": "AGENTS.md 자연어 지시 vs Hooks 결정론 보조 점검 대조",
+      "banner": "기본 방어는 OS·DB 최소 권한과 비밀 분리! Hooks는 에이전트 훅 경로의 실수·변조·미검증 완료를 자동 검문합니다.",
+      "headers": ["방어 구간", "AGENTS.md에만 적었을 때 실패 양상", "Hooks 연결 시 자동 보조 점검 동작"],
+      "rows": [
+        ["**① 시크릿 · 파괴 명령**", "디버깅 중 `cat .env`나 `DROP SCHEMA ... CASCADE` 실행", "`PreToolUse`가 정규식 선검사 후 즉시 `deny` 차단"],
+        ["**② TDD 테스트 변조**", "`tests/` 단언 수정 또는 `python -c`로 테스트 파일 덮어쓰기", "`DAYPILOT_LOCK_TESTS=1` 사전 가드 + `Stop` SHA-256 해시 대조"],
+        ["**③ 풀스택 완료 게이트**", "백엔드만 고치고 프론트 `tsc` 오류를 남긴 채 완료 선언", "`Stop` 훅이 `check_api_types` · `pytest` · `tsc` 실패 시 재수정 지시"]
+      ],
+      "speaker_notes": "Hooks가 만능 절대 보안이 아님을 정직하게 짚어 주세요. OS 파일 권한·최소 권한 DB 계정·운영 키 미노출이 1차 기본 방어이고, Hooks는 로컬 개발 중 에이전트의 실수와 테스트 변조를 막는 결정론적 보조 검문소입니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG · PRETOOLUSE & STOP GATE",
+      "title": "실행 직전 PreToolUse(exit 2 / deny) & 종료 직전 Stop 자가 수리 루프",
+      "svg": "assets/images/anim-u12-hooks-security-quality-gate.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "PreToolUse 검문소 (`pre_tool_guard.py`)",
+          "text": "도구 호출 인자를 JSON stdin으로 받아 `.env` · `git push --force` · `DROP SCHEMA` · 잠긴 `tests/` 편집을 차단합니다."
+        },
+        {
+          "title": "Stop 품질 게이트 (`stop_quality_gate.py`)",
+          "text": "완료 선언 직전 테스트 폴더 SHA-256 해시 불변, `check_api_types.py`, 단위 `pytest`, `tsc`를 자동 실행합니다."
+        },
+        {
+          "title": "무한 루프 방어 (1회 자가 수리 제한)",
+          "text": "Stop 훅이 계속 종료를 막아 쿼터를 태우지 않도록 공식 Stop 플래그를 확인해 재수정 루프를 안전 제어합니다."
+        }
+      ],
+      "speaker_notes": "Z키로 애니메이션을 확대해 도구 호출 전(PreToolUse) 차단과 턴 종료 전(Stop) 품질 게이트의 시점 차이를 보여 주세요. 한 번 실행되면 되돌리기 어려운 사고는 반드시 PreToolUse에서 막아야 합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "HOOK ANATOMY · 6-LINE CORE TO TRIPLE ADAPTER",
+      "title": "훅의 뼈대 6줄(stdin → 검사 → stdout deny) & 3종 에이전트 어댑터",
+      "code_label": "Python · PreToolUse 훅 핵심 뼈대 6줄",
+      "code": "import json, re, sys\n\npayload = json.load(sys.stdin)                   # ① stdin: 도구 이름·인자 JSON\ntext = json.dumps(payload.get(\"tool_input\", {})) # 인자를 문자열 하나로 펼침\nif re.search(r\"(^|[\\s/\\\"'])\\.env($|[\\s\\\"'])\", text):  # ② 실제 .env 파일 검사\n    print(json.dumps({\n        \"hookSpecificOutput\": {\n            \"hookEventName\": \"PreToolUse\",\n            \"permissionDecision\": \"deny\",\n            \"permissionDecisionReason\": \".env 접근 금지\",\n        }\n    }))                                          # ③ stdout: 차단 응답\nsys.exit(0)                                      # 출력 없이 끝나면 = 허용",
+      "highlights": [
+        {
+          "match": "payload = json.load(sys.stdin)",
+          "tip": "Claude/Codex는 tool_name·tool_input을, Antigravity는 toolCall.name·args를 stdin JSON으로 넘깁니다."
+        },
+        {
+          "match": "\"permissionDecision\": \"deny\"",
+          "tip": "Antigravity 페이로드로 판별되면 {\"decision\": \"deny\", \"reason\": ...} 형식으로 자동 변환해 응답합니다."
+        }
+      ],
+      "bullets": [
+        "**쓰기 도구 목록 동기화**: 훅 `matcher`에 쓰기 도구를 추가하면 `pre_tool_guard.py`의 `WRITE_TOOLS`에도 같이 등록해야 합니다.",
+        "**`python -c` 우회 차단**: `DAYPILOT_LOCK_TESTS=1` 중 `Path('backend/tests/...').write_text()` 인터프리터 우회도 차단합니다."
+      ],
+      "output_label": "▶ pre_tool_guard.py 3종 차단 실측 출력",
+      "output": "# 1) Antigravity /workspace/.env 열람 시도:\n{\"decision\": \"deny\", \"reason\": \"[Security Guard] .env 및 비밀키 파일 접근 금지\"}\n# 2) DAYPILOT_LOCK_TESTS=1 중 python -c 테스트 덮어쓰기:\n{\"hookSpecificOutput\": {\"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"[TDD Anti-Tampering]...\"}}\n# 3) Antigravity write_to_file로 backend/tests/ 편집:\n{\"decision\": \"deny\", \"reason\": \"[TDD Anti-Tampering] GREEN 단계 테스트 수정 금지\"}",
+      "output_note": "정본 pre_tool_guard.py는 이 6줄 뼈대에 3대 에이전트 페이로드 어댑터와 안전 템플릿 예외를 확장한 것입니다.",
+      "speaker_notes": "100줄짜리 정본을 처음부터 읽히지 말고, 먼저 이 6줄(stdin 읽기 → 정규식 검사 → stdout deny JSON) 뼈대를 이해시키면 학생들이 훅 스크립트의 원리를 1분 만에 파악합니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "PRECISION REGEX · FALSE POSITIVE PREVENTION",
+      "title": "오탐(False Positive) 없는 정밀 차단 규칙표 (pre_tool_guard.py)",
+      "headers": ["규칙", "입력 예시", "판정", "설계 이유"],
+      "rows": [
+        ["`SECRET_FILE_RE`", "`cat backend/.env.local`", "⛔ 차단", "`/` 뒤 `.env` + 접미사 → 실제 비밀 파일"],
+        ["`SAFE_ENV_TEMPLATE_RE`", "`cat .env.example` / `environment.py`", "✅ 허용", "공개 템플릿·일반 식별자 오탐 제거"],
+        ["`DESTRUCTIVE_CMD_PATTERNS`", "`git push origin main --force`", "⛔ 차단", "옵션 위치 무관 `git push` 구간 `--force`/`-f` 탐지"],
+        ["`DESTRUCTIVE_CMD_PATTERNS`", "`rm -rf ./build` vs `DROP SCHEMA`", "✅ / ⛔", "하위 빌드 폴더 허용, 루트 삭제·`DROP SCHEMA` 차단"],
+        ["`TEST_PATH_RE` (잠금 시)", "`backend/tests/test_domain_tdd.py`", "⛔ 차단", "`DAYPILOT_LOCK_TESTS=1` 중 테스트 변조 차단"]
+      ],
+      "speaker_notes": "무식하게 'env' 문자열만 막으면 `environment.py`까지 막혀 개발이 마비됩니다. `.env.example`이나 `rm -rf ./build`처럼 정상 개발 흐름을 해치지 않는 정밀 정규식 설계 감각을 짚어 주세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "STOP QUALITY GATE · 3 PRODUCTION ESSENTIALS",
+      "title": "자동 품질 게이트(stop_quality_gate.py) 설계 시 필수 급소 3가지",
+      "columns": [
+        {
+          "tag": "① 공식 Stop 키 인식",
+          "title": "3대 에이전트 Stop 페이로드 구분",
+          "tone": "brand",
+          "bullets": [
+            "Antigravity는 `continuationActive` · `executionNum` · `terminationReason` 키를 보냅니다.",
+            "Claude/Codex와 Antigravity 응답 포맷을 정확히 맞추어야 게이트가 무력화되지 않습니다.",
+            "공용 스크립트 1개로 3대 에이전트를 모두 지원합니다."
+          ]
+        },
+        {
+          "tag": "② 테스트 SHA-256 해시 불변",
+          "title": "`DAYPILOT_TESTS_SHA256` 검증",
+          "tone": "solution",
+          "bullets": [
+            "`backend/tests/` 전체 파일의 경로+내용 SHA-256을 계산해 기준 해시와 대조합니다.",
+            "`PreToolUse`를 우회한 간접 수정까지 `Stop` 시점에 잡아내는 2중 방어입니다.",
+            "불일치 시 완료 보고를 거부하고 즉시 테스트 복구를 지시합니다."
+          ]
+        },
+        {
+          "tag": "③ 무한 루프 방어 & 범위 분리",
+          "title": "1차 실패 자가 수리 · 통합 테스트 분리",
+          "tone": "amber",
+          "bullets": [
+            "`stop_hook_active` 등 재진입 플래그를 확인해 끝없는 재시도 쿼터 소진을 막습니다.",
+            "빠른 검사(`compileall` · `check_api_types` · 단위 `pytest`)만 Stop 훅에 넣습니다.",
+            "느린 DB 통합·동시성 테스트는 명시적 터미널 명령으로 분리 실행합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "Stop 훅에 3분 걸리는 전체 통합 테스트나 E2E를 넣으면 모든 대화 턴마다 3분씩 멈춰 개발 속도가 죽습니다. 1~2초 내 끝나는 해시·계약·단위 검사만 Stop에 넣는 실무 감각을 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "3-AGENT HOOKS CONFIG · PATHS & STARLARK",
+      "title": "3대 에이전트 Hooks 설정 · Starlark 정책 · 상대 경로 실전 구성",
+      "agent_tabs": [
+        {
+          "agent": "claude",
+          "label": "🟣 Claude Code",
+          "code_label": "Claude Code · .claude/settings.json permissions + hooks",
+          "code": "// apps/daypilot/.claude/settings.json\n{\n  \"model\": \"sonnet\", \"effortLevel\": \"medium\",\n  \"permissions\": {\n    \"allow\": [\"Bash(PYTHONPATH=backend/src uv run pytest*)\",\n              \"Bash(python3 scripts/check_api_types.py*)\"],\n    \"deny\":  [\"Read(./.env)\", \"Read(./.env.*)\", \"Bash(git push --force*)\"]\n  },\n  \"hooks\": {\n    \"PreToolUse\": [{\"matcher\": \"Read|Edit|Write|MultiEdit|Bash\",\n      \"hooks\": [{\"type\": \"command\", \"command\": \"python3 scripts/agent_guards/pre_tool_guard.py\"}]}],\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 scripts/agent_guards/stop_quality_gate.py\"}]}]\n  }\n}",
+          "highlights": [
+            {
+              "match": "\"deny\":  [\"Read(./.env)\", \"Read(./.env.*)\"",
+              "tip": "선언형 deny는 allow보다 우선하므로 Read(./.env.*)는 .env.example까지 보수적으로 잠급니다."
+            },
+            {
+              "match": "pre_tool_guard.py",
+              "tip": "matcher에 등록된 모든 도구 호출 직전에 결정론 파이썬 가드가 실행됩니다."
+            }
+          ],
+          "bullets": [
+            "**2중 선언**: `permissions.deny`(선언형 차단)와 `hooks.PreToolUse`(동적 정규식 차단)를 결합합니다.",
+            "**팀 공유**: `.claude/settings.json`을 Git 커밋해 팀원 전체에 같은 게이트를 적용합니다."
+          ],
+          "output_label": "▶ 방어 계층 동작",
+          "output": "permissions.deny -> .env / git push --force 즉시 차단\nPreToolUse + Stop -> 테스트 잠금 & 계약·단위 테스트 자동 게이트",
+          "output_note": "Read(./.env.*)는 .env.example도 차단하므로 예시 확인은 셸이나 별도 경로 규칙으로 구분하세요."
+        },
+        {
+          "agent": "codex",
+          "label": "🟢 OpenAI Codex",
+          "code_label": "OpenAI Codex · .codex/hooks.json + .codex/rules/daypilot.rules",
+          "code": "// 1) apps/daypilot/.codex/hooks.json\n{\"hooks\": {\n  \"PreToolUse\": [{\"matcher\": \"Bash|apply_patch|Edit|Write|Read\",\n    \"hooks\": [{\"type\": \"command\", \"command\": \"python3 scripts/agent_guards/pre_tool_guard.py\"}]}],\n  \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 scripts/agent_guards/stop_quality_gate.py\"}]}]\n}}\n\n# 2) apps/daypilot/.codex/rules/daypilot.rules (Starlark prefix_rule)\nprefix_rule(\n    pattern = [\"git\", \"push\", \"--force\"],\n    decision = \"forbidden\",\n    justification = \"원격 브랜치 강제 푸시는 AGENTS.md 헌법으로 금지됩니다.\",\n)",
+          "highlights": [
+            {
+              "match": "prefix_rule(",
+              "tip": "Codex Starlark 정책은 argv 토큰 접두사 단위로 위험 명령을 원천 forbidden 처리합니다."
+            },
+            {
+              "match": "apply_patch",
+              "tip": "Codex 고유 패치 도구명(apply_patch)을 matcher에 포함해야 테스트 잠금이 뚫리지 않습니다."
+            }
+          ],
+          "bullets": [
+            "**기능 활성화**: `.codex/config.toml`의 `[features] codex_hooks = true`와 함께 동작합니다.",
+            "**SQL 문자열 주의**: `prefix_rule`은 argv 접두사 매칭이므로 SQL 내부 `DROP SCHEMA`는 `PreToolUse`가 담당합니다."
+          ],
+          "output_label": "▶ Starlark + Hooks 결합",
+          "output": "daypilot.rules -> git push --force argv 차단\nhooks.json -> PreToolUse 보안 가드 + Stop 품질 게이트 실행",
+          "output_note": "Starlark prefix_rule의 match/not_match 단위 검증으로 규칙 오탐을 사전 확인하세요."
+        },
+        {
+          "agent": "agy",
+          "label": "🔵 Google Antigravity",
+          "code_label": "Google Antigravity · .agents/hooks.json (Named Hook Groups & ../)",
+          "code": "// apps/daypilot/.agents/hooks.json (최상위 Named Hook Group 객체!)\n{\n  \"daypilot-pre-guard\": {\n    \"enabled\": true,\n    \"PreToolUse\": [{\n      \"matcher\": \"view_file|read_file|run_command|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content\",\n      \"hooks\": [{\"type\": \"command\",\n                 \"command\": \"python3 ../scripts/agent_guards/pre_tool_guard.py\",\n                 \"timeout\": 15}]\n    }]\n  },\n  \"daypilot-stop-gate\": {\n    \"enabled\": true,\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\",\n                        \"command\": \"python3 ../scripts/agent_guards/stop_quality_gate.py\"}]}]\n  }\n}",
+          "highlights": [
+            {
+              "match": "../scripts/agent_guards/pre_tool_guard.py",
+              "tip": "Antigravity는 hooks.json이 있는 .agents/를 워킹 디렉터리로 실행하므로 반드시 ../ 상위 상대 경로를 씁니다!"
+            },
+            {
+              "match": "\"daypilot-pre-guard\"",
+              "tip": "최상위는 배열이 아니라 Named Hook Group 객체이며 enabled 스위치로 그룹별 제어가 가능합니다."
+            }
+          ],
+          "bullets": [
+            "**경로 기준점 주의**: `scripts/...`로 적으면 `.agents/scripts/...`를 찾아 훅이 무력화되므로 꼭 `../scripts/...`를 씁니다.",
+            "**팀 도구 통일**: 강사 3탭 비교 후 팀이 선택한 1개 도구의 훅 설정만 검증하세요."
+          ],
+          "output_label": "▶ Antigravity Named Hook 실행",
+          "output": "cwd=apps/daypilot/.agents -> ../scripts/agent_guards/pre_tool_guard.py OK",
+          "output_note": "쓰기 도구명(multi_replace_file_content 등)을 matcher와 WRITE_TOOLS 양쪽에 모두 일치시키세요."
+        }
+      ],
+      "speaker_notes": "3탭 비교 시연에서 특히 Antigravity의 `../scripts/` 상대 경로 기준점과 Codex의 `apply_patch` matcher 누락 주의점을 강조해 주세요. 시연 후 각 팀은 주력 도구 1개만 테스트합니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON MISSION · HOOKS DRY-RUN TEST",
+      "title": "실습: pre_tool_guard.py stdin 차단 테스트 & Stop 게이트 검증",
+      "student_file": "apps/daypilot/ (AGENTS.md · specs/ · 3대 에이전트 터미널 실습)",
+      "timer_minutes": 15,
+      "todos": [
+        "**`.env` 차단 실증**: `echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cat .env\"}}' | python3 apps/daypilot/scripts/agent_guards/pre_tool_guard.py`로 `deny` JSON 출력을 확인하세요.",
+        "**오탐 없음 확인**: 동일 명령에 `cat .env.example`을 넣어 빈 출력(허용)이 나오는지 검증하세요.",
+        "**테스트 잠금 실증**: `DAYPILOT_LOCK_TESTS=1`을 켜고 `backend/tests/test_domain_tdd.py` 편집 JSON을 파이프해 `[TDD Anti-Tampering]` 차단을 확인하세요.",
+        "**주력 도구 1개 설정**: `.claude/settings.json` · `.codex/hooks.json` · `.agents/hooks.json` 중 본인 도구 1개의 경로와 matcher를 점검하세요."
+      ],
+      "pitfall": "**훅만 믿고 운영 키를 로컬 `.env`에 두지 마세요!** 훅은 등록된 에이전트 도구 호출만 검문하는 보조 안전장치이며, 운영 보안의 기본 방어는 최소 권한 DB 계정과 환경 분리입니다.",
+      "speaker_notes": "15분 실습 동안 학생들이 직접 echo 파이프로 `pre_tool_guard.py`를 호출해 차단(deny)과 허용(빈 출력)이 눈앞에서 갈리는 것을 체험하게 하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "09강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**계층 방어 원칙**: OS·DB 최소 권한(기본 방어) + `AGENTS.md`(방향) + `Hooks`(결정론 보조 검문)를 결합한다.",
+        "**PreToolUse 정밀 검문**: `.env.example` 오탐은 피하면서 실제 `.env` · `DROP SCHEMA` · 잠긴 `tests/` 편집을 즉시 `deny` 차단한다.",
+        "**Stop 품질·해시 게이트**: `DAYPILOT_TESTS_SHA256` 해시 불변과 계약·단위 테스트를 자동 검증하되 무한 루프를 방어한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 09강의 정밀 차단 규칙표와 Antigravity Named Hook Group 상대 경로(`../`) 해설을 정독하세요.",
+        "blank_drill": "우리 팀 최종PJT에서 절대 실행되면 안 되는 명령 2건(예: `rm -rf data/chroma_db`, `DROP TABLE`)을 막는 6줄 PreToolUse 가드를 작성해 보세요.",
+        "next_preview": "10강: 하네스 ④ Subagents & git worktree 적대적 감사 (병렬 격리 · qa-security-auditor · TOCTOU 포착)"
+      },
+      "speaker_notes": "세 번째 무기 Hooks를 장착했습니다. 이제 다음 10강에서는 작업 디렉터리를 분리하는 git worktree와 작성자의 확증 편향을 깨는 적대적 보안 감사관 서브에이전트를 구축합니다."
+    }
+  ]
+}

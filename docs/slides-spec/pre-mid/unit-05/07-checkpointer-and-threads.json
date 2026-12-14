@@ -1,0 +1,281 @@
+{
+  "rel_path": "pre-mid/unit-05/07-checkpointer-and-threads.html",
+  "title": "07. 체크포인터·스레드 격리와 정적 중단(interrupt_before)·타임 트래블",
+  "subtitle": "InMemorySaver와 thread_id 스레드 격리부터, 순수 HITL 워밍업 → 도구 승인·거절 분기 → 과거 checkpoint_id 타임 트래블 재실행까지 3계단으로 마스터합니다.",
+  "unit_badge": "Unit 05 · Part 1 · 35일차 · 07강",
+  "time_badge": "체크포인터 · 정적 HITL · 타임 트래블 · 4시간",
+  "goals": [
+    "InMemorySaver와 configurable.thread_id로 다중 사용자 대화를 독립 격리하고 get_state() 스냅샷 4속성을 진단한다.",
+    "도구·LLM 없는 순수 HITL 워밍업(notice_app)에서 interrupt_before·update_state·invoke(None) 재개 원리를 체화한다.",
+    "도구 호출 승인·거절(ToolMessage as_node='tools')과 get_state_history 기반 타임 트래블 재실행을 구현한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/07_checkpointer_and_threads.ipynb",
+  "notebook_complete": "notebooks/unit-05/07_checkpointer_and_threads.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "35일차 오후 07강입니다. 오늘 수업은 3계단 흐름이 핵심입니다. ① 도구도 LLM도 없는 순수 HITL 워밍업 → ② 실제 도구 호출 승인·거절 분기 → ③ 과거 체크포인트 타임 트래블 순으로 단계별 난이도를 올려 가세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "MessagesState를 썼는데 왜 2턴에서 기억 상실이 날까?",
+      "banner": "체크포인터(InMemorySaver) + thread_id가 있어야 스냅샷이 저장되고, 멈춤·교정·거절·타임 트래블이 열립니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "기본 compile() (Stateless)",
+          "title": "호출 종료 즉시 기억 증발 & 스레드 혼선 위험",
+          "bullets": [
+            "**2턴 기억 상실**: `MessagesState`를 써도 `checkpointer`가 없으면 2턴 메시지 수가 4개가 아닌 2개로 초기화됩니다.",
+            "**같은 `thread_id` 공유 사고**: 여러 사용자가 같은 `thread_id`를 쓰면 타인의 예약·개인정보가 대화에 섞입니다.",
+            "**승인만 있는 반쪽 HITL**: 결제 도구를 거절할 때 그냥 방치하면 스레드가 영원히 중단 상태에 갇힙니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "Checkpointer 3계단 제어 모델",
+          "title": "① 순수 HITL 워밍업 → ② 거절 분기 → ③ 타임 트래블",
+          "bullets": [
+            "**스레드 격리**: `thread-alice`, `thread-bob`, `thread-charlie` 슬롯별 독립 스냅샷 체인을 유지합니다.",
+            "**정적 중단·재개·거절**: `interrupt_before`로 멈춘 뒤 `invoke(None, cfg)` 재개 또는 거절 `ToolMessage`를 주입합니다.",
+            "**타임 트래블(Fork)**: 과거 `checkpoint_id`에서 `stream(None, past.config)`로 앞 단계 재실행 없이 새 분기를 엽니다."
+          ]
+        }
+      ],
+      "speaker_notes": "강사 운영 팁: 07강은 분량이 많으므로 '도구도 LLM도 없는 순수 HITL 워밍업 → 거절 분기 → 타임 트래블' 3계단 구조를 칠판이나 화면에 먼저 그려 두고 진행하면 학생들이 길을 잃지 않습니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION",
+      "title": "InMemorySaver 스레드 격리 · 정적 HITL · 타임 트래블(Fork) 타임라인",
+      "svg": "assets/images/anim-u05-checkpointer-timetravel.svg",
+      "callouts": [
+        {
+          "title": "① thread_id별 독립 타임라인",
+          "text": "싱글톤 그래프 1개와 체크포인터 1개로 여러 사용자의 스냅샷 체인을 섞임 없이 격리 보관합니다."
+        },
+        {
+          "title": "② interrupt_before 일시 정지",
+          "text": "지정 노드 실행 직전에 스냅샷을 저장하고 멈춰(`snapshot.next=('tools',)`), 사람이 검토·수정·거절합니다."
+        },
+        {
+          "title": "③ 과거 checkpoint_id 분기(Fork)",
+          "text": "원본 이력을 덮어쓰지 않고 과거 체크포인트에서 새 가지를 뻗어 비용 큰 앞 단계를 재실행하지 않습니다."
+        }
+      ],
+      "speaker_notes": "애니메이션에서 타임 트래블이 과거를 지우는 것이 아니라 Git 브랜치처럼 새 체크포인트 가지를 추가한다는 점(`5개 -> 7개`)을 미리 예고해 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "Stateless 기억 상실 재현 → InMemorySaver + thread_id 격리",
+      "code_label": "Python · thread-alice · thread-bob · thread-charlie 독립 검증",
+      "code": "from langgraph.checkpoint.memory import InMemorySaver\n\nmemory = InMemorySaver()  # 매 호출마다 새로 만들지 말고 1회 생성!\nstateful_graph = builder.compile(checkpointer=memory)\n\n# ❌ thread_id 없이 호출 시 ValueError로 즉시 차단!\ncfg_alice = {\"configurable\": {\"thread_id\": \"thread-alice\"}}\ncfg_bob   = {\"configurable\": {\"thread_id\": \"thread-bob\"}}\n\nstateful_graph.invoke({\"messages\": [HumanMessage(\"앨리스, 성수동 브런치...\")]}, cfg_alice)\nstateful_graph.invoke({\"messages\": [HumanMessage(\"밥, 여의도 한강 러닝...\")]}, cfg_bob)\n# 2턴: 새 질문 1개만 보내도 각 스레드 1턴 기억만 정확히 이어받음!\na2 = stateful_graph.invoke({\"messages\": [HumanMessage(\"정중한 1문장으로 고쳐 줘\")]}, cfg_alice)\nsnap = stateful_graph.get_state(cfg_alice)  # next=(), msgs=4",
+      "highlights": [
+        {
+          "match": "memory = InMemorySaver()",
+          "tip": "호출마다 새 InMemorySaver()를 생성하면 이전 기억과 중단 지점이 모두 날아갑니다!"
+        },
+        {
+          "match": "\"thread_id\": \"thread-alice\"",
+          "tip": "실제 웹 서비스(Unit 09-05)에서는 로그인 user_id가 본인 소유 thread_id만 접근하도록 서버 권한 검증을 결합합니다."
+        }
+      ],
+      "bullets": [
+        "**`thread_id` 필수 방어**: `config` 없이 호출하면 `ValueError`가 발생해 슬롯 누락 사고를 막습니다.",
+        "**완벽한 교차 격리**: 중간에 `bob`이 끼어들어도 `alice` 2턴에는 성수동 브런치 기억만 남고 `charlie`는 빈 기억입니다.",
+        "**비용 없는 상태 조회**: `get_state(cfg)`는 LLM 호출 없이 최신 `values`, `next`, `config`, `metadata`를 조회합니다."
+      ],
+      "output": "❌ config(thread_id) 누락 -> ValueError: Checkpointer requires ... thread_id\n[thread-alice  ] -> 앨리스님께서 물어보신 모임 장소는 성수동 브런치 키친입니다. (msgs=4, next=())\n[thread-bob    ] -> 밥님, 물어보신 모임 장소는 여의도 한강 러닝 크루였습니다.\n[thread-charlie] -> 죄송하지만, 이전 대화에서 사용자의 이름이나 장소는 기억하지 못합니다.",
+      "output_note": "세 스레드가 서로의 대화를 전혀 엿보지 않고 독립 격리되었으며, thread_id 누락 시 ValueError로 즉시 차단됩니다.",
+      "speaker_notes": "강의 현장에서 학생들이 가장 자주 하는 실수가 같은 `thread_id='test'`를 여러 실험에 재사용해 이전 대화가 섞이는 사고입니다. 새 실험에는 `uuid4()`나 고유한 `thread_id`를 쓰라고 안내하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2 (LADDER 1)",
+      "title": "1계단 워밍업: 도구·LLM 없는 순수 HITL (멈춤 → 교정 → None 재개)",
+      "code_label": "Python · notice_app(draft_notice → send_notice) 정적 중단",
+      "code": "warm_builder = StateGraph(NoticeState)\nwarm_builder.add_node(\"draft_notice\", draft_notice)\nwarm_builder.add_node(\"send_notice\", send_notice)\nwarm_builder.add_edge(START, \"draft_notice\")\nwarm_builder.add_edge(\"draft_notice\", \"send_notice\")\nwarm_builder.add_edge(\"send_notice\", END)\nnotice_app = warm_builder.compile(\n    checkpointer=InMemorySaver(),\n    interrupt_before=[\"send_notice\"],\n)\ncfg = {\"configurable\": {\"thread_id\": \"hitl-warmup\"}}\nnotice_app.invoke({\"draft\": \"\", \"sent\": False}, cfg)  # send_notice 직전 정지!\nnotice_app.update_state(cfg, {\"draft\": \"[공지] 토요일 12:00로 변경!\"})\nresult = notice_app.invoke(None, cfg)  # None = 멈춘 지점부터 이어 달리기!",
+      "highlights": [
+        {
+          "match": "interrupt_before=[\"send_notice\"]",
+          "tip": "도구도 LLM도 없는 2-노드 그래프에서 '발송 직전 브레이크'의 순수 메커니즘만 먼저 체화합니다."
+        },
+        {
+          "match": "notice_app.invoke(None, cfg)",
+          "tip": "중단 지점이나 과거 체크포인트에서 이어 달리려면 첫 인자에 반드시 None을 전달해야 합니다!"
+        }
+      ],
+      "bullets": [
+        "**발송 전 안전 정지**: 1차 `invoke` 후 `snap.next == ('send_notice',)`이고 `sent == False`로 실제 발송이 차단됩니다.",
+        "**사람의 초안 교정**: `update_state(cfg, {'draft': ...})`로 11:30 → 12:00으로 수정한 뒤 `invoke(None, cfg)`로 재개합니다.",
+        "**앞 노드 비재실행**: `draft_notice`를 다시 돌리지 않고 수정된 초안으로 `send_notice`만 실행해 `next == ()`로 종료됩니다."
+      ],
+      "output": "다음 대기 노드: ('send_notice',) | 발송 여부: False\n수정 후 초안: [공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명\n📤 발송: [공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명\n발송 완료   : True | 다음 대기 노드: ()",
+      "output_note": "API 비용 0원 워밍업에서 interrupt_before 정지 → update_state 교정 → invoke(None) 재개 3박자를 완벽히 확인했습니다.",
+      "speaker_notes": "강사 팁: 바로 ToolNode와 LLM을 섞어 HITL을 설명하면 개념이 과부하됩니다. 반드시 이 0원 순수 워밍업(`notice_app`)에서 `next=('send_notice',)`와 `invoke(None, cfg)`의 의미를 완전히 납득시킨 뒤 2계단으로 넘어가세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · WARMUP HITL",
+      "title": "notice_app 2단계 대조: 발송 직전 게이트 정지 → 교정 후 재개",
+      "svg": "assets/images/mermaid-u05-07-interrupt-before-send.svg",
+      "callouts": [
+        {
+          "title": "① 좌측: 게이트 정지 상태",
+          "text": "`draft_notice` 완료 후 `send_notice` 직전 체크포인트에 초안이 저장되고 `sent=False`로 대기합니다."
+        },
+        {
+          "title": "② 중간: update_state 교정",
+          "text": "사람이 화이트보드의 `draft` 값을 직접 수정해도 앞선 `draft_notice` 노드는 재실행되지 않습니다."
+        },
+        {
+          "title": "③ 우측: invoke(None, cfg) 재개",
+          "text": "`None` 입력이 '멈춘 곳부터 계속' 신호가 되어 고친 내용 그대로 발송하고 `__end__`에 도달합니다."
+        }
+      ],
+      "speaker_notes": "좌측 멈춤 상태와 우측 재개 완료 상태를 비교하며, 재개할 때 실수로 `None` 대신 새 dict를 넣으면 새 입력으로 처리되어 의도가 어긋난다는 점을 짚어 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3 (LADDER 2)",
+      "title": "2계단 도구 HITL: 승인(None) vs 거절(ToolMessage as_node='tools')",
+      "code_label": "Python · interrupt_before=['tools'] 승인·거절 양방향 완결",
+      "code": "# chatbot + ToolNode(hitl_tools) + tools_condition -> interrupt_before=['tools']\nhitl_graph = hitl_builder.compile(checkpointer=InMemorySaver(), interrupt_before=[\"tools\"])\n\n# [승인 경로] 대기 중인 tool_calls 확인(실행 0회) -> stream(None, cfg)로 도구 실행 재개\n# [거절 경로] 결제 도구 실행 없이 동일 tool_call_id 거절 ToolMessage 주입!\nreason = \"사용자가 예약금 결제를 거절했습니다. 결제하지 마세요.\"\nrejection = ToolMessage(content=reason, tool_call_id=pending_id)\nhitl_graph.update_state(cfg_reject, {\"messages\": [rejection]}, as_node=\"tools\")\nhitl_graph.invoke(None, cfg_reject)\n# 결과: 결제 실행 증가량=0, 최종 응답='예약금 결제가 거절되었습니다', next=()",
+      "highlights": [
+        {
+          "match": "tool_call_id=pending_id",
+          "tip": "대기 중인 AI tool_call의 고유 ID와 정확히 일치하는 ToolMessage를 넣어야 LLM이 거절을 인식합니다."
+        },
+        {
+          "match": "as_node=\"tools\"",
+          "tip": "tools 노드가 이미 거절 결과를 반환한 것처럼 상태를 갱신해 실제 결제 실행을 우회하고 chatbot으로 되돌립니다."
+        }
+      ],
+      "bullets": [
+        "**승인 흐름**: `snapshot.next == ('tools',)`·실행 횟수 0을 확인한 뒤 `stream(None, cfg)`로 도구 1회 실행 후 종료합니다.",
+        "**거절 완결성**: `as_node='tools'`로 거절 메시지를 넣으면 결제 0건으로 유지된 채 스레드가 `next=()`로 깔끔히 닫힙니다.",
+        "**정적 중단의 한계**: 안전한 날씨 조회(Read)도 `tools` 전체가 멈추므로 후반부 `Unit 07-13` `HumanInTheLoopMiddleware`로 진화합니다."
+      ],
+      "output": "[승인] 대기: ('tools',) · 실행=0 -> stream(None) -> 실행=['check_calendar_weather(토요일)'] · next=()\n[거절] 저장된 거절 ID: ['call_kvlESRHY...'] | 결제 실행 증가량: 0\n       최종 응답: 예약금 결제가 거절되었습니다. 다른 도움이 필요하시면 말씀해 주세요!",
+      "output_note": "승인은 None 재개, 거절은 동일 tool_call_id의 ToolMessage를 as_node='tools'로 주입해 결제 0건으로 안전 마감합니다.",
+      "speaker_notes": "승인만 있는 HITL은 반쪽입니다! 거절 분기에서 `as_node='tools'`가 왜 필요한지(실제 `tools` 노드를 건너뛰고 바로 `chatbot`이 거절 안내를 하게 만듦) 꼭 짚어 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 4 (LADDER 3)",
+      "title": "3계단 타임 트래블(Time Travel Replay): 과거 checkpoint_id 분기",
+      "code_label": "Python · get_state_history 조회 & 도구 중복 호출 없는 재실행",
+      "code": "# 1) 전체 체크포인트 계보 조회 (최신 -> 과거 역순)\nhistory_list = list(hitl_graph.get_state_history(config_hitl))\n\n# 2) 도구 실행 직후(msgs=3, next=('chatbot',)) 과거 체크포인트 선택\nto_replay = next(\n    s for s in history_list\n    if len(s.values.get(\"messages\", [])) == 3 and s.next == (\"chatbot\",)\n)\n\n# 3) None + 과거 snapshot.config 그대로 전달 -> 앞 도구 재호출 없이 분기 재실행!\nfor event in hitl_graph.stream(None, to_replay.config, stream_mode=\"values\"):\n    replayed = event[\"messages\"][-1]\nafter_hist = list(hitl_graph.get_state_history(config_hitl))\nprint(f\"체크포인트: {len(history_list)}개 -> {len(after_hist)}개 | 도구 로그: {TOOL_EXECUTION_LOG}\")",
+      "highlights": [
+        {
+          "match": "hitl_graph.get_state_history(config_hitl)",
+          "tip": "step=-1(출발점)부터 최신 step까지 스레드의 전체 체크포인트 계보를 역순으로 조회합니다."
+        },
+        {
+          "match": "hitl_graph.stream(None, to_replay.config",
+          "tip": "과거 스냅샷의 config(thread_id + checkpoint_id)를 그대로 넘기면 원본 보존 + 새 분기가 생성됩니다."
+        }
+      ],
+      "bullets": [
+        "**체크포인트 계보**: `step=-1`부터 `step=3`까지 총 5개 스냅샷이 쌓여 있으며 원하는 중간 시점을 고를 수 있습니다.",
+        "**도구 중복 호출 0회**: 도구 완료 직후(`msgs=3`)에서 재실행하므로 외부 조회·결제 도구를 다시 부르지 않습니다.",
+        "**비파괴 분기(Fork)**: 기존 이력을 지우지 않고 체크포인트가 `5개 -> 7개`로 늘어나며 새 실행 가지가 생깁니다."
+      ],
+      "output": "=== thread-hitl-tier1 체크포인트 이력: 총 5개 (최신 -> 과거) ===\n  [0] step=3 next=() msgs=4 | [1] step=2 next=('chatbot',) msgs=3 | [2] step=1 next=('tools',) msgs=2\n[타임 트래블 완료 검증]\n  - 체크포인트 총 개수 변화 : 5개 -> 7개 (새 실행 분기 생성!)\n  - 도구 누적 실행 기록     : ['check_calendar_weather(토요일)'] (중복 호출 없음)",
+      "output_note": "새 체크포인트 분기가 생성(5 -> 7개)되면서도 비용 큰 앞 단계 도구는 중복 실행 없이 1회로 유지되었습니다.",
+      "speaker_notes": "3계단 타임 트래블의 핵심 가치는 '부작용이 있거나 비싼 앞 단계(검색·결제·도구 호출)를 다시 돌리지 않고, 원하는 중간 체크포인트부터 프롬프트나 상태를 바꿔 재실험한다'는 점입니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · HITL & TIME TRAVEL",
+      "title": "hitl_graph 2대 제어 모드: 정적 도구 중단 vs 과거 checkpoint_id 타임 트래블",
+      "svg": "assets/images/mermaid-u05-07-hitl-tools-timetravel.svg",
+      "callouts": [
+        {
+          "title": "① 좌측: interrupt_before=['tools']",
+          "text": "`chatbot`이 `tool_calls`를 요청하면 `tools` 진입 직전에 멈춰 승인·거절 결정을 기다립니다."
+        },
+        {
+          "title": "② 우측: 과거 체크포인트 복원",
+          "text": "이미 도구 결과가 기록된 `step=2`(`to_replay`)부터 `chatbot`만 재실행해 도구 중복 호출을 원천 차단합니다."
+        },
+        {
+          "title": "③ 후반부 진화 연결",
+          "text": "정적 중단의 Read/Write 미구분 한계는 후반부 `Unit 07-13` `HumanInTheLoopMiddleware`로 발전합니다."
+        }
+      ],
+      "speaker_notes": "좌측 정적 중단과 우측 타임 트래블이 모두 체크포인터가 저장한 스냅샷(`checkpoint_id`)이라는 하나의 뿌리에서 나온다는 점을 정리해 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "SNAPSHOT & CHECKPOINTER GUIDE",
+      "title": "StateSnapshot 4대 속성 & 체크포인터 단계별 진화",
+      "headers": [
+        "항목 / 체크포인터",
+        "구조 · 유지 범위",
+        "실무 활용 & 과정 연결"
+      ],
+      "rows": [
+        [
+          "`snapshot.values` · `.next`",
+          "전체 State dict / 다음 대기 노드 튜플",
+          "`()`이면 완료, `('tools',)`이면 중단 대기 중"
+        ],
+        [
+          "`snapshot.config` · `.metadata`",
+          "`checkpoint_id` 포함 주소 / `step`·`source`",
+          "`stream(None, snap.config)`에 그대로 넣어 타임 트래블"
+        ],
+        [
+          "`InMemorySaver`",
+          "프로세스 RAM 저장 (재시작 시 초기화)",
+          "Unit 05 본 강의 실습 (격리·정적 HITL·타임 트래블)"
+        ],
+        [
+          "`SqliteSaver`",
+          "로컬 단일 파일 영속 저장 (별도 DB 불필요)",
+          "프로토타입·단일 서버 운영 영속화"
+        ],
+        [
+          "`PostgresSaver` & `Store`",
+          "PostgreSQL 영속 체크포인터 + 교차 스레드 기억",
+          "후반부 `Unit 07-07` · `Unit 09-02~08` 풀스택 연동"
+        ]
+      ],
+      "speaker_notes": "`InMemorySaver → SqliteSaver → PostgresSaver`로 넘어갈 때 그래프 코드는 한 줄도 안 바뀌고 `compile(checkpointer=...)`에 넘기는 객체만 갈아 끼우면 된다는 점을 강조하세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "학생용 노트북 실습: 스레드 격리 · 3계단 HITL · 타임 트래블",
+      "student_file": "notebooks-student/unit-05/07_checkpointer_and_threads.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 7·9 (`# TODO 1~2`)**: `InMemorySaver()`로 `stateful_graph` 컴파일 후 `thread-alice` 1턴 실행 및 격리 검증",
+        "**Cell 17 (`# TODO 3`)**: `NoticeState` 2-노드 그래프를 `interrupt_before=['send_notice']`로 컴파일해 워밍업 실행",
+        "**Cell 30 (`# TODO 4`)**: `chatbot` + `ToolNode(hitl_tools)` + `tools_condition`을 `interrupt_before=['tools']`로 조립",
+        "**Cell 41 (`# TODO 5`)**: `get_state_history(config_hitl)`에서 `msgs=3` 스냅샷을 골라 `stream(None, to_replay.config)` 실행"
+      ],
+      "pitfall": "① 재개·타임 트래블 시 `None` 대신 새 메시지 전달 금지 ② 같은 `thread_id` 공유 사고 주의(사용자·실험별 독립 키 + 서버 권한 검증 필수) ③ 매 호출마다 새 `InMemorySaver()` 생성 금지!",
+      "speaker_notes": "15분 실습 중 학생이 '거절 후 스레드가 멈춰 있다'고 하면 Cell 22의 `update_state(..., as_node='tools')` + `invoke(None, cfg)` 패턴을 확인하게 도와주세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "07강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**스레드 격리**: 싱글톤 `InMemorySaver` + `configurable.thread_id`로 다중 사용자 대화를 독립 보관합니다.",
+        "**3계단 HITL 마스터**: 순수 워밍업(`notice_app`) → 도구 승인(`None` 재개) & 거절(`ToolMessage as_node='tools'`) → 타임 트래블.",
+        "**타임 트래블(Fork)**: `get_state_history`에서 과거 `snapshot.config`를 골라 앞 단계 중복 실행 없이 새 가지를 엽니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 07강에서 `StateSnapshot` 4속성 표와 정적 HITL의 Read/Write 미구분 한계 칼럼을 정독하세요.",
+        "blank_drill": "Cell 50 백지 훈련: `mentor_app`으로 `thread-minsu`/`thread-jihye` 교차 2턴 격리 + 1턴 직후 스냅샷 타임 트래블을 구현하세요.",
+        "next_preview": "07b강에서는 그래프 배선 없이 파이썬 제어문으로 체크포인터와 내구 실행을 쓰는 Functional API(`@entrypoint`·`@task`)를 배웁니다."
+      },
+      "speaker_notes": "07강까지 마치면 LangGraph의 핵심 4기둥(State·Node·Edge·Checkpointer)을 모두 손에 넣은 것입니다. 다음 07b강에서는 같은 체크포인터 위에서 동작하는 또 하나의 API 스타일을 비교합니다."
+    }
+  ]
+}

@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] A-13. GraphRAG ③ (2단계: PostgreSQL) pgvector + WITH RECURSIVE — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/appendix/13-postgresql-pgvector-recursive-graphrag.html" data-textbook-page="/appendix/13-postgresql-pgvector-recursive-graphrag.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Appendix A-13 · GraphRAG 2단계 (PostgreSQL) · A-13. GraphRAG ③ (2단계: PostgreSQL) pgvector + WITH RECURSIVE</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../appendix/13-postgresql-pgvector-recursive-graphrag.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Appendix A-13 · GraphRAG 2단계 (PostgreSQL)</span><span class="sl-badge">선택 심화 · 2시간</span><span class="sl-badge sl-badge-amber">선택 심화 부록 (격리 appendix/ uv 환경)</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">A-13. GraphRAG ③ (2단계: PostgreSQL) pgvector + WITH RECURSIVE</h1>
+          <p class="cover-subtitle">추가 DB 0대 · graph_nodes/edges 멱등 적재 · 순환 차단 WITH RECURSIVE · pgvector 시드 + LangGraph 3노드</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">기존 Docker hk-toss-pgvector(:15432) 컨테이너를 재사용하고 mask_pg_uri로 접속 자격증명 로그 유출을 차단한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">graph_nodes(vector(1536)) · graph_edges(FK CASCADE + UNIQUE) 2테이블 설계와 ON CONFLICT DO UPDATE 멱등 적재를 구현한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">NOT (dst.id = ANY(t.visited_ids))로 RECYCLES_TO 순환 루프를 차단하는 WITH RECURSIVE와 pgvector 시드 LangGraph 파이프라인을 완성한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../appendix/13-postgresql-pgvector-recursive-graphrag.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: appendix/notebooks-student/13_postgresql_pgvector_recursive_graphrag.ipynb</span><span class="cover-file-pill">📘 완성본: appendix/notebooks/13_postgresql_pgvector_recursive_graphrag.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>3단계 실무 GraphRAG 진화 트랙의 2단계(PostgreSQL) 편입니다. 실무에서 가장 먼저 검토해야 할 &#x27;추가 그래프 DB 서버 0대, 기존 PostgreSQL(pgvector:pg16) 하나로 단일 ACID 트랜잭션 GraphRAG 구축&#x27; 패턴을 완성합니다.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">STAGE 2 ARCHITECTURE · ZERO EXTRA INFRA</div>
+            <h2 class="slide-title">왜 실무 MVP의 80%는 전용 그래프 DB 전에 PostgreSQL 2단계로 시작할까?</h2>
+          </div>
+          <span class="slide-step-pill">02 / 08</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">이미 운영 중인 PostgreSQL(hk-toss-pgvector)에 테이블 2개만 추가하면 RDB 계약·권한 ACL과 단일 ACID 트랜잭션으로 묶입니다!</div>
+          <div class="grid-2"><div class="sl-card tone-solution"><div class="sl-card-tag">테이블 2개 영속 지식 그래프</div><h3 class="sl-card-title"><code>graph_nodes</code> + <code>graph_edges</code> 멱등 적재</h3><ul class="sl-bullets"><li>**<code>graph_nodes</code>**: <code>id</code>, <code>node_type</code>, <code>name UNIQUE</code>, <code>summary</code>, <code>embedding vector(1536)</code> 한 테이블 통합.</li><li>**<code>graph_edges</code>**: <code>src_id</code>/<code>dst_id</code>(FK <code>ON DELETE CASCADE</code>), <code>rel_type</code>, <code>source_doc</code>, 중복 방지 <code>UNIQUE</code>.</li><li>**멱등 적재 (<code>ON CONFLICT DO UPDATE</code>)**: 2회 연속 실행해도 공급망 <code>(노드 9, 엣지 10)</code>이 정확히 유지됩니다.</li></ul></div><div class="sl-card tone-brand"><div class="sl-card-tag">보안 &amp; 엔진 일관성 장치</div><h3 class="sl-card-title">URI 마스킹 · 격리 스키마 · 순환 방어</h3><ul class="sl-bullets"><li>**<code>mask_pg_uri(uri)</code>**: <code>urllib.parse.urlsplit</code>으로 <code>user:pass@</code>와 쿼리 파라미터 평문 로그 노출을 차단합니다.</li><li>**<code>A13_SCHEMA</code> 격리**: 공용 DB에서도 팀원별 스키마(<code>appendix_pg_graphrag</code>)를 분리해 충돌을 막습니다.</li><li><strong>순환 엣지 실증</strong>: <code>고밀도 배터리셀 -[:RECYCLES_TO]-&gt; 양극재 분말</code> 순환 고리에서도 무한 루프 0건을 증명합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>A-13과 A-14는 의도적으로 완전히 동일한 전기차 공급망 시나리오(<code>네오소재 → 양극재 분말 → 고밀도 배터리셀 → EV-Pro 2027</code> + <code>RECYCLES_TO</code> 순환 엣지)를 사용합니다. 덕분에 다음 장에서 SQL vs Cypher를 1:1로 공정 비교할 수 있습니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG · PGVECTOR + WITH RECURSIVE GRAPHRAG</div>
+            <h2 class="slide-title">2단계 하이브리드 GraphRAG: pgvector 의미 시드 → 순환 차단 WITH RECURSIVE → LangGraph</h2>
+          </div>
+          <span class="slide-step-pill">03 / 08</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../assets/images/anim-app-13-pgvector-recursive-graphrag.svg" alt="2단계 하이브리드 GraphRAG: pgvector 의미 시드 → 순환 차단 WITH RECURSIVE → LangGraph" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>1단계: <code>pgvector</code> HNSW 의미 시드 탐색</strong>사용자가 정확한 노드명 없이 자연어로 물어도 <code>ORDER BY embedding &lt;=&gt; %(qv)s::vector</code>로 Top-2 출발 노드를 찾습니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>2단계: <code>WITH RECURSIVE</code> 순환 차단 다중 홉</strong>Anchor(0홉)와 Recursive(1~3홉) CTE로 <code>visited_ids</code> 발자국을 검사하며 연결 경로와 근거 문서를 한 쿼리로 수집합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>3단계: LangGraph 3노드 근거 답변</strong><code>seed_vector_search</code> → <code>expand_recursive_graph</code> → <code>generate_grounded_answer</code>로 <code>[DOC-SC-01~03]</code> 출처 답변을 생성합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Z키로 애니메이션을 확대해 벡터 검색(의미 시드 발견)과 재귀 SQL(구조적 다중 홉 확장)이 PostgreSQL 한 컨테이너 안에서 어떻게 손발을 맞추는지 보여 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE 1 · WITH RECURSIVE + CYCLE GUARD</div>
+            <h2 class="slide-title">WITH RECURSIVE 완전 해독: Anchor(출발) + Recursive(환승) + Cycle 차단</h2>
+          </div>
+          <span class="slide-step-pill">04 / 08</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>SQL · 순환 루프(RECYCLES_TO) 안전 차단 재귀 쿼리</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>WITH RECURSIVE traverse AS (
+    -- ① 출발점 찍기 (Anchor): 시작 노드와 발자국 명단 초기화
+    SELECT n.id AS curr_id, n.name AS curr_name, 0 AS depth,
+           ARRAY[n.id] AS visited_ids, ARRAY[n.name] AS path_names,
+           ARRAY[]::TEXT[] AS path_rels, ARRAY[]::TEXT[] AS source_docs
+    FROM &quot;appendix_pg_graphrag&quot;.graph_nodes n
+    WHERE n.name = ANY(%(seeds)s)
+    UNION ALL
+    -- ② 한 정거장씩 환승 확장 (Recursive): 깊이 상한 + 순환 차단 필수!
+    SELECT dst.id, dst.name, t.depth + 1,
+           t.visited_ids || dst.id, t.path_names || dst.name,
+           t.path_rels || e.rel_type, t.source_docs || e.source_doc
+    FROM traverse t
+    JOIN &quot;appendix_pg_graphrag&quot;.graph_edges e ON e.src_id = t.curr_id
+    JOIN &quot;appendix_pg_graphrag&quot;.graph_nodes dst ON dst.id = e.dst_id
+    <span class="code-hl" data-tip="재귀 탐색 최대 홉 상한(1~3홉)을 걸어 대형 그래프에서 쿼리 폭주를 방지합니다.">WHERE t.depth &lt; %(max_hops)s</span>
+      <span class="code-hl" data-tip="이 한 줄이 없으면 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; 양극재 분말 순환 엣지(RECYCLES_TO)에서 무한 루프가 터집니다!">AND NOT (dst.id = ANY(t.visited_ids))</span>
+)
+SELECT * FROM traverse WHERE depth &gt; 0 ORDER BY depth;</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>지하철 환승 비유</strong>: Anchor가 출발역, <code>UNION ALL</code> 아래가 한 정거장씩 환승하며 <code>visited_ids</code> 발자국을 찍는 규칙입니다.</li><li><strong>이중 엔진 교차 검증</strong>: LIVE PostgreSQL과 오프라인 SQLite3 폴백 간 재귀 경로 3건 100% 일치를 확인합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 3홉 공급망 &amp; 순환 엣지 안전 탐색 실측</div><pre>[실험 1 · 네오소재 1~3홉] 3홉 | 네오소재 -&gt; 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; EV-Pro 2027 (DOC-SC-01~03)
+[실험 2 · 순환 RECYCLES_TO 포함 max_hops=5] 2홉에서 깔끔 종료 (중복 방문 0건!)
+[✅ PASS] LIVE PostgreSQL vs SQLite3 폴백 WITH RECURSIVE 경로 3건 일치</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 순환 고리를 열어 둔 채 max_hops=5로 탐색해도 visited_ids 배열 체크가 양극재 분말 재방문을 즉시 차단합니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>SQL 초보자에게 <code>WITH RECURSIVE</code>는 낯설지만 &#x27;① 출발역(Anchor) ② 한 정거장 환승(UNION ALL 아래) ③ 발자국 체크(NOT dst.id = ANY(visited_ids))&#x27; 3덩어리로 쪼개 주면 금방 이해합니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE 2 · PGVECTOR SEED + LANGGRAPH 3-NODE PIPELINE</div>
+            <h2 class="slide-title">하이브리드 파이프라인: pgvector HNSW 시드 → WITH RECURSIVE → 근거 답변</h2>
+          </div>
+          <span class="slide-step-pill">05 / 08</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · pgvector 코사인 유사도 시드 + LangGraph 3노드</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code># 1) pgvector 코사인 유사도 시드 검색 (HNSW 인덱스 활용을 위해 ORDER BY에 &lt;=&gt; 직접 사용!)
+sql_seed = f&quot;&quot;&quot;
+    SELECT name, node_type, summary,
+           ROUND((1 - (embedding &lt;=&gt; %(qv)s::vector))::numeric, 4) AS similarity
+    FROM &quot;{SCHEMA}&quot;.graph_nodes
+    <span class="code-hl" data-tip="표시용으로는 1 - 거리를 쓰더라도, HNSW 인덱스를 타려면 ORDER BY에는 반드시 거리 연산자 &lt;=&gt; 자체를 써야 합니다!">ORDER BY embedding &lt;=&gt; %(qv)s::vector</span>
+    LIMIT %(k)s
+&quot;&quot;&quot;
+# 2) LangGraph 3노드 파이프라인 (PgGraphRAGState):
+def seed_vector_search_node(state: PgGraphRAGState) -&gt; dict:
+    q_vec = embeddings.embed_query(state[&quot;question&quot;])
+    return {&quot;seed_nodes&quot;: <span class="code-hl" data-tip="자연어 질문에서 의미상 가장 가까운 출발 노드 2개를 찾아 곧장 WITH RECURSIVE 시드로 넘깁니다.">graph_store.vector_seed_search(q_vec, top_k=2)</span>}
+# -&gt; expand_recursive_graph_node (WITH RECURSIVE) -&gt; generate_grounded_answer_node</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>질문 ① 네오소재 차질</strong>: 시드 <code>네오소재(0.6017)</code> → 5경로/3문서 → <code>EV-Pro 2027</code> 생산 차질 + <code>[DOC-SC-01~03]</code> 인용.</li><li><strong>질문 ② 한빛전자+계약조항</strong>: 시드 <code>한빛전자</code> + <code>제14조 공급중단 통지의무</code> → 6경로/6문서 동시 결합 답변!</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ LangGraph 3노드 하이브리드 실행 결과</div><pre>질문: 2차 협력사 네오소재 공급이 멈추면 어떤 완제품에 연쇄 차질이 생기나요?
+  [1단계 pgvector 시드] 네오소재(0.6017), 양극재 분말(0.4457)
+  [2단계 WITH RECURSIVE] 확장 경로 5건 | 근거 문서 3건
+  [3단계 최종 답변] 네오소재 -&gt; 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; EV-Pro 2027 [DOC-SC-01][DOC-SC-02][DOC-SC-03]</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 추가 그래프 DB 서버 0대로 의미 시드 탐색, 3홉 영향 추적, 계약 조항 결합, 순환 방어까지 완결되었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>SELECT 절에서 <code>1 - (embedding &lt;=&gt; qv)</code>로 유사도를 계산하면서도 <code>ORDER BY</code>에는 반드시 <code>embedding &lt;=&gt; qv</code> 원형을 써야 HNSW 인덱스가 작동한다는 pgvector 실무 핵심 팁을 꼭 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">STAGE 2 PROS &amp; BRIDGE TO STAGE 3 (NEO4J)</div>
+            <h2 class="slide-title">2단계 PostgreSQL GraphRAG의 강점과 3단계 Neo4j 승격 시점</h2>
+          </div>
+          <span class="slide-step-pill">06 / 08</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="grid-2"><div class="sl-card tone-solution"><div class="sl-card-tag">2단계 PostgreSQL이 최강인 영역</div><h3 class="sl-card-title">추가 인프라 0대 · RDB 단일 트랜잭션</h3><ul class="sl-bullets"><li><strong>운영 비용 최소</strong>: 기존 <code>hk-toss-pgvector</code> 백업·모니터링·보안을 그대로 씁니다.</li><li><strong>ACID 조인</strong>: 계약·주문·문서 ACL(<code>A-03</code>) 테이블과 단일 트랜잭션으로 즉시 조인됩니다.</li><li><strong>1~3홉 실무 최적</strong>: 수만~수십만 규모 공급망·사내 규정·승인선 추적에 차고 넘칩니다.</li></ul></div><div class="sl-card tone-amber"><div class="sl-card-tag">3단계 Neo4j(A-14)로 승격할 신호</div><h3 class="sl-card-title">4홉+ 깊은 경로 · 시각화 · 자유 Text2Cypher</h3><ul class="sl-bullets"><li><strong>4홉+ SQL 복잡도</strong>: 재귀 SQL이 20줄 이상 길어지고 다중 관계 패턴 표현이 번거로워집니다.</li><li><strong>Text2SQL 재귀 한계</strong>: LLM이 자유로운 <code>WITH RECURSIVE</code>를 즉석 생성하면 문법 오류율이 높습니다.</li><li><strong>시각화 &amp; 최단 경로</strong>: <code>:7474</code> 브라우저 탐색과 <code>shortestPath</code> · <code>*1..5</code>는 Neo4j가 압도합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>PostgreSQL 2단계로 먼저 안정적 MVP를 띄운 뒤, 4홉+ 깊은 사기 네트워크나 자유 질의 Text2Cypher가 필요해질 때 3단계 Neo4j로 승격하는 단계적 진화 철학을 정리해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB · A-13 STUDENT NOTEBOOK</div>
+            <h2 class="slide-title">실습: PostgreSQL 그래프 적재 · WITH RECURSIVE 순환 차단 · LangGraph 3노드</h2>
+          </div>
+          <span class="slide-step-pill">07 / 08</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 appendix/notebooks-student/13_postgresql_pgvector_recursive_graphrag.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 12 (<code># TODO</code>)**: 공급망 노드(<code>SUPPLY_CHAIN_NODES</code>)와 순환 엣지(<code>RECYCLES_TO</code>)가 포함된 <code>SUPPLY_CHAIN_EDGES</code>를 멱등 적재해 <code>(9, 10)</code> 유지를 확인하세요.</li><li>**Cell 14 (<code># TODO</code>)**: <code>graph_store.recursive_multihop(seed_names=[&#x27;네오소재&#x27;], max_hops=3, rel_types=[&#x27;SUPPLIES&#x27;, &#x27;USED_IN&#x27;])</code>와 순환 안전 탐색(<code>max_hops=5</code>)을 실행하세요.</li><li>**Cell 16 (<code># TODO</code>)**: <code>PgGraphRAGState</code>와 3노드(<code>seed_vector_search_node</code> · <code>expand_recursive_graph_node</code> · <code>generate_grounded_answer_node</code>)를 컴파일하세요.</li><li>**Cell 18 (<code># TODO</code>)**: <code>ask_pg_graphrag()</code>로 네오소재 3홉 영향 · 한빛전자 부품+계약조항 · 배터리셀 리사이클링 3가지 실전 질문을 검증하세요.</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                **Docker <code>hk-toss-pgvector</code>(15432) 확인 &amp; URI 마스킹 습관!** <code>LIVE_POSTGRES_PGVECTOR</code> 모드로 실행하려면 <code>docker start hk-toss-pgvector</code>를 먼저 켜고(Unit 12 DayPilot DB를 썼다면 중지 후 전환), 로그에 비밀번호가 찍히지 않게 <code>mask_pg_uri()</code>를 쓰세요.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>15분 실습에서 만약 15432 포트에 DayPilot 컨테이너가 떠 있다면 멈추고 <code>hk-toss-pgvector</code>를 켜도록 안내하세요. Docker가 없는 환경에서도 SQLite3 폴백으로 재귀 쿼리 원리는 그대로 실행 가능합니다.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">STAGE 2 COMPLETE · NEXT: STAGE 3 NEO4J</div>
+            <h2 class="slide-title">A-13 핵심 정리 &amp; 3단계 Neo4j(A-14) 연결</h2>
+          </div>
+          <span class="slide-step-pill">08 / 08</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>추가 서버 0대 GraphRAG</strong>: 기존 PostgreSQL <code>graph_nodes(vector)</code> + <code>graph_edges(FK+UNIQUE)</code> 2테이블과 <code>ON CONFLICT DO UPDATE</code>로 영속 그래프를 구축한다.</li><li>**순환 차단 <code>WITH RECURSIVE</code>**: <code>t.depth &lt; max_hops</code>와 <code>NOT (dst.id = ANY(t.visited_ids))</code>로 <code>RECYCLES_TO</code> 순환 고리에서도 무한 루프 0건을 보장한다.</li><li><strong>하이브리드 3노드 파이프라인</strong>: <code>pgvector</code> HNSW 시드 탐색 → 재귀 그래프 확장 → LangGraph 근거 답변으로 1~3홉 실무 문제를 완결한다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 A-13의 <code>WITH RECURSIVE</code> 형광펜 해설과 <code>approval_nodes</code>/<code>approval_edges</code> 결재선 백지 DDL 예시를 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> 사내 결재선(<code>approval_nodes</code> · <code>approval_edges</code>) DDL과 <code>depth &lt; 3</code> · <code>visited_ids</code> 순환 차단 <code>WITH RECURSIVE</code> SQL을 백지로 작성해 보세요.</li>
+                <li><strong>🔜 다음 연결:</strong> A-14: GraphRAG ④ (3단계: Neo4j 컨테이너) SQL vs Cypher 1:1 대조 · LangGraph Text2Cypher 자가 교정 · 6대 의사결정 기준표</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="14-neo4j-cypher-and-text2cypher-graphrag.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>2단계 PostgreSQL GraphRAG를 완성했습니다! 이제 대망의 마지막 장 A-14에서 로컬 Docker Neo4j를 띄워 방금 짠 18줄 재귀 SQL이 Cypher 2줄로 줄어드는 극적 대조와 Text2Cypher 자가 교정을 경험합니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="12-graphrag-community-summary-and-hybrid-routing.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="14-neo4j-cypher-and-text2cypher-graphrag.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 8</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (8장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../assets/js/slides.js"></script>
+</body>
+</html>

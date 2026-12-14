@@ -1768,6 +1768,12 @@
     const topbar = document.getElementById("course-topbar");
     if (topbar) {
       const homeHref = resolveRelativeHref(currentPath, "/index.html");
+      const isSlideMappedPage =
+        (/^\/(pre-mid|post-mid|appendix)\/.+\.html$/.test(currentPath)) &&
+        !currentPath.endsWith("/reading-guide.html");
+      const topSlideHref = isSlideMappedPage
+        ? resolveRelativeHref(currentPath, "/slides" + currentPath)
+        : resolveRelativeHref(currentPath, "/slides/index.html");
       topbar.innerHTML = `
         <div style="display:flex;align-items:center;gap:10px;">
           <button class="btn-ghost menu-toggle" id="sidebar-toggle" type="button" aria-label="목차 열기">☰ 목차</button>
@@ -1777,6 +1783,7 @@
           </a>
         </div>
         <div class="topbar-actions">
+          <a class="btn-ghost" href="${topSlideHref}" title="${isSlideMappedPage ? "현재 강의의 16:9 발표용 웹 슬라이드 열기" : "전 단원 강의 슬라이드 포털 열기"}">🎬 슬라이드</a>
           <a class="btn-ghost" href="${homeHref}#source-download" title="전체 주피터 노트북·앱·데이터셋 ZIP 다운로드">📦 실습코드</a>
           <button class="btn-ghost" id="highlight-focus-btn" type="button" title="형광펜 하이라이트 문장만 집중해서 봅니다">🖍️ 하이라이트 집중</button>
           <button class="btn-ghost" id="theme-toggle-btn" type="button">${savedTheme === "dark" ? "☀️ 라이트" : "🌙 다크"}</button>
@@ -1890,6 +1897,22 @@
     initCodeHighlightPopovers();
     initDiagramLightbox();
     initWorkflowSimulators();
+
+    // 각 강의·단원 개요 상단(.lesson-meta)에 1:1 강의 슬라이드 바로가기 배지 자동 주입
+    if (
+      /^\/(pre-mid|post-mid|appendix)\/.+\.html$/.test(currentPath) &&
+      !currentPath.endsWith("/reading-guide.html")
+    ) {
+      const metaEl = document.querySelector(".lesson-meta");
+      if (metaEl && !metaEl.querySelector(".badge-slide-link")) {
+        const slideLink = document.createElement("a");
+        slideLink.className = "badge badge-slide-link";
+        slideLink.href = resolveRelativeHref(currentPath, "/slides" + currentPath);
+        slideLink.textContent = "🎬 강의 슬라이드 열기";
+        slideLink.title = "이 강의의 16:9 SVG 애니메이션·핵심 코드·#TODO 실습 전환 웹 슬라이드 열기";
+        metaEl.appendChild(slideLink);
+      }
+    }
 
     // 완성본 노트북(.badge-nb) 옆에 학생용 #TODO 노트북(.badge-nb-student) 배지 자동 쌍 표시
     document.querySelectorAll(".lesson-meta .badge-nb").forEach((nbBadge) => {

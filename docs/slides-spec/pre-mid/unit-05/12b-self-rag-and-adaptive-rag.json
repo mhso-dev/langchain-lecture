@@ -1,0 +1,244 @@
+{
+  "rel_path": "pre-mid/unit-05/12b-self-rag-and-adaptive-rag.html",
+  "title": "12b. 그래프 RAG 아키텍처 확장: CRAG vs Self-RAG vs Adaptive-RAG",
+  "subtitle": "입력 근거를 교정하는 CRAG에, 출력 답변의 환각·유용성을 비평하는 Self-RAG와 진입 시점 선제 라우팅 Adaptive-RAG를 통합 설계합니다.",
+  "unit_badge": "Unit 05 · Part 2 · 38일차 · 12b강",
+  "time_badge": "2시간 · 12b강",
+  "elective_badge": "선택 심화 · 스터디 2시간",
+  "goals": [
+    "Naive RAG · CRAG · Self-RAG · Adaptive-RAG 4대 아키텍처의 제어 위치, 판정기, 비용·정확도 트레이드오프를 비교한다.",
+    "HallucinationGrader(근거 충실도)와 AnswerGrader(질문 유용성) 2중 자기비평 및 gen_retries 상한 루프를 구현한다.",
+    "질문 성격별 Adaptive Query Router(direct / vectorstore / external_fallback)를 결합한 통합 그래프를 조립한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/12b_self_rag_and_adaptive_rag.ipynb",
+  "notebook_complete": "notebooks/unit-05/12b_self_rag_and_adaptive_rag.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "38일차 선택 심화(스터디 2시간) 12b강입니다. 08~12강에서 완성한 CRAG를 넘어, 실무 면접과 내일 MP-08에서 바로 쓰이는 Self-RAG(출력 환각 비평)와 Adaptive-RAG(선제 라우팅) 통합 구조를 익힙니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "CRAG만으로 부족한 2가지 빈틈: 출력 환각 & 불필요한 검색",
+      "banner": "진입 직후(Adaptive) → 검색 직후(CRAG) → 생성 직후(Self-RAG) 3단계 게이트로 속도와 신뢰도를 동시에 잡습니다!",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "CRAG 단독 운영의 2가지 빈틈",
+          "title": "검색은 맞았는데 생성이 틀릴 때 & 단순 인사에도 검색",
+          "bullets": [
+            "**생성 단계 환각 미검사**: CRAG는 검색 문서 품질만 검사하므로, LLM이 근거에 없는 '90일 무료·5만원 쿠폰'을 지어내도 통과합니다.",
+            "**동문서답 위험**: 문서에 충실해도 정작 사용자의 핵심 질문 요점(유용성)을 비켜 가는 답변이 나올 수 있습니다.",
+            "**불필요한 검색 비용**: \"안녕하세요\"나 단순 산술 질문까지 매번 벡터 DB를 조회하고 채점해 지연·비용이 낭비됩니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "Adaptive + CRAG + Self-RAG 통합",
+          "title": "3개 제어 지점의 계층적 방어",
+          "bullets": [
+            "**Adaptive (진입 직후)**: `direct`(일상·계산) · `vectorstore`(사내 약관) · `external_fallback`(외부)을 선제 분기합니다.",
+            "**CRAG (검색 직후)**: 기존대로 문서 관련성을 판정하고 부족 시 `rewrite_query`로 재검색합니다.",
+            "**Self-RAG (생성 직후)**: `HallucinationGrader` + `AnswerGrader` 2중 비평 후 실패 시 상한 내 재생성·보류합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "CRAG·Self-RAG·Adaptive-RAG를 서로 다른 프레임워크로 암기하지 말고, '그래프의 어느 지점(진입·검색·생성)에 조건부 게이트를 세우는가'의 차이로 이해시키면 단번에 정리됩니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION · INTEGRATED GRAPH RAG",
+      "title": "3대 그래프 RAG 통합 아키텍처 (Adaptive → CRAG → Self-RAG)",
+      "svg": "assets/images/anim-u05-12b-self-adaptive-rag.svg",
+      "callouts": [
+        {
+          "title": "① Adaptive 선제 라우터",
+          "text": "인사·단순 계산은 `direct_answer`로, 문서 밖 실시간 주제는 `external_fallback`으로 즉시 우회해 비용을 절감합니다."
+        },
+        {
+          "title": "② CRAG 입력 근거 교정",
+          "text": "약관 질문만 `vectorstore`로 진입해 문서 적합성을 판정하고 부족 시 `rewrite_query`로 재검색합니다."
+        },
+        {
+          "title": "③ Self-RAG 2중 출력 비평",
+          "text": "생성 직후 환각(`Hallucination`)과 유용성(`Answer`)을 교차 점검해 근거 없는 숫자를 최종 차단합니다."
+        }
+      ],
+      "speaker_notes": "애니메이션의 3개 게이트를 Z키로 확대해 짚어 주세요. 바로 이 통합 아키텍처가 내일 39일차 MP-08 청년 임대차 법률 상담 그래프의 직접적인 설계도입니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "3대 구조화 판정기(Route · Hallucination · Answer) & 환각 적발 검증",
+      "code_label": "Python · Pydantic Literal 3종 체인 & 정상 vs 환각 대조",
+      "code": "class RouteDecision(BaseModel):\n    route: Literal[\"direct\", \"vectorstore\", \"external_fallback\"]\n    reason: str\n\nclass HallucinationGrade(BaseModel):\n    grounded: Literal[\"yes\", \"no\"]\n    reason: str\n\nclass AnswerGrade(BaseModel):\n    useful: Literal[\"yes\", \"no\"]\n    reason: str\n\n# 정상 답변(14일 반품) vs 환각 답변(90일 무료 반품 + 5만원 위로금 쿠폰)\ng_good = hallucination_chain.invoke({\"context\": sample_context, \"generation\": good_answer})\ng_bad  = hallucination_chain.invoke({\"context\": sample_context, \"generation\": hallucinated_answer})",
+      "highlights": [
+        {
+          "match": "grounded: Literal[\"yes\", \"no\"]",
+          "tip": "생성된 답변의 모든 수치·조건이 제공된 context에 실제로 존재하는지 이진 판정합니다."
+        },
+        {
+          "match": "useful: Literal[\"yes\", \"no\"]",
+          "tip": "환각은 없더라도 사용자 질문의 핵심 요점에 실질적으로 답했는지 2차 확인합니다."
+        }
+      ],
+      "bullets": [
+        "**정상 답변 통과**: 원문의 '수령 14일 이내 반품'만 담은 답변은 `grounded='yes'`로 통과합니다.",
+        "**환각 수치 적발**: 원문에 없는 '90일 무료'·'5만원 쿠폰'을 지어낸 초안은 `grounded='no'`와 구체 사유로 즉시 적발됩니다.",
+        "**단위 테스트 우선**: 그래프 전체를 돌리기 전에 극단적 환각 샘플로 채점기 감도를 먼저 검증합니다."
+      ],
+      "output": "정상 답변 검사 : yes | 답변의 반품 조건은 근거 문서에 명시되어 있으며 없는 내용을 추가하지 않음.\n환각 답변 검사 : no  | 문서에는 수령 14일 이내만 명시, 90일 무료 반품 및 5만원 쿠폰은 근거 없음.",
+      "output_note": "HallucinationGrader가 근거 없는 숫자(90일, 5만원 쿠폰)를 정확히 no로 적발하고 사유를 기록했습니다.",
+      "speaker_notes": "실제 서비스에서는 정상 답변만 넣으면 다 통과해서 착시하기 쉽습니다. 반드시 이렇게 일부러 조작한 환각 샘플을 넣어 채점기가 `no`를 내는지 먼저 테스트하는 습관을 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2",
+      "title": "Self-RAG 2중 자기비평 노드 & 상한 제어 4갈래 분기",
+      "code_label": "Python · self_critique_node & choose_after_critique (6종 단위 검증)",
+      "code": "def self_critique_node(state: AdaptiveSelfRAGState) -> dict:\n    ctx = format_docs_with_citations(state[\"docs\"])\n    h = hallucination_chain.invoke({\"context\": ctx, \"generation\": state[\"generation\"]})\n    a = answer_grader_chain.invoke({\"question\": state[\"question\"], \"generation\": state[\"generation\"]})\n    h_ok, a_ok = (h.grounded == \"yes\"), (a.useful == \"yes\")\n    return {\"hallucination_ok\": h_ok, \"answer_ok\": a_ok,\n            \"gen_retries\": state.get(\"gen_retries\", 0) + (0 if h_ok else 1),\n            \"path\": [f\"self_critique(근거={h.grounded},유용={a.useful})\"]}\n\ndef choose_after_critique(state: AdaptiveSelfRAGState) -> str:\n    if state.get(\"hallucination_ok\") and state.get(\"answer_ok\"): return \"done\"\n    if not state.get(\"hallucination_ok\") and state.get(\"gen_retries\", 0) <= 1: return \"regenerate\"\n    if not state.get(\"answer_ok\") and state.get(\"retries\", 0) < 1: return \"rewrite_query\"\n    return \"abstain\"  # 모든 상한 소진 시 정직한 보류!",
+      "highlights": [
+        {
+          "match": "\"gen_retries\": state.get(\"gen_retries\", 0) + (0 if h_ok else 1)",
+          "tip": "재생성 횟수 상한(gen_retries <= 1)을 안 걸면 엄격한 채점기에서 generate <-> self_critique가 무한 반복합니다!"
+        },
+        {
+          "match": "if not state.get(\"answer_ok\")",
+          "tip": "근거는 충실한데 질문에 동문서답이면 생성 문제가 아니라 검색 문서 부족이므로 rewrite_query로 되돌립니다."
+        }
+      ],
+      "bullets": [
+        "**환각 → `regenerate`**: 근거에 충실하지 않으면 같은 문서로 다시 생성(최대 1회)하고, 재발 시 `abstain`합니다.",
+        "**비유용 → `rewrite_query`**: 근거는 맞지만 질문 요점을 놓쳤다면 검색어를 바꿔 문서를 다시 찾습니다.",
+        "**6종 분기 단위 검증**: 1회 통과하는 정상 질문 외에 실패·재발·상한 초과 6개 분기를 0원 단위 테스트로 검증합니다."
+      ],
+      "output": "[PASS] 재생성·재검색·보류 분기 단위 검증 통과:\n  - 환각 감지 (1차): -> regenerate | 환각 재발 (상한 초과): -> abstain\n  - 근거 OK · 유용성 미달 (1차): -> rewrite_query | 상한 초과: -> abstain",
+      "output_note": "환각(생성 문제)은 regenerate로, 유용성 미달(검색 문제)은 rewrite_query로, 상한 초과는 abstain으로 정밀 분기합니다.",
+      "speaker_notes": "'환각이면 재생성(`regenerate`), 동문서답이면 재검색(`rewrite_query`), 상한 초과면 보류(`abstain`)' — 문제 원인에 따라 되돌아가는 노드가 다르다는 점이 Self-RAG 설계의 핵심입니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3",
+      "title": "Adaptive-RAG 진입 라우터와 Few-shot 도메인 경계 설계",
+      "code_label": "Python · route_question_node (direct · vectorstore · external_fallback)",
+      "code": "def route_question_node(state: AdaptiveSelfRAGState) -> dict:\n    dec = router_chain.invoke({\"question\": state[\"question\"]})\n    return {\"route\": dec.route, \"path\": [f\"router({dec.route})\"]}\n\ndef choose_entry_route(state: AdaptiveSelfRAGState) -> str:\n    return state[\"route\"]  # 'direct' | 'vectorstore' | 'external_fallback'\n\n# Few-shot 도메인 경계 팁:\n# - \"안녕! 6,000원 × 3건은?\" -> direct (약관 검색 불필요)\n# - \"P100 반품 기한과 해동 기준은?\" -> vectorstore (사내 약관 CRAG+Self-RAG)\n# - \"오늘 코스피 지수랑 서울 날씨는?\" -> external_fallback (외부 실시간 정보 안내)",
+      "highlights": [
+        {
+          "match": "return {\"route\": dec.route",
+          "tip": "04강 원칙 그대로 분류 노드에서 route를 기록하고, 라우터 함수는 state['route']만 읽습니다."
+        }
+      ],
+      "bullets": [
+        "**평균 비용·지연 절감**: 일상·계산 질문은 벡터 DB와 2중 채점기를 건너뛰어 즉각 응답합니다.",
+        "**경계 모호성 주의**: \"반품 회수비 6,000원 × 3건\"처럼 약관 단어가 섞인 계산은 프롬프트에 Few-shot 2~3개로 경계를 잡습니다.",
+        "**검색 `k` 확보**: Self-RAG 비평은 생성 후 검사일 뿐이므로 애초에 `retrieve`의 `k`를 너무 작게(1~2) 잡지 않습니다."
+      ],
+      "output": "[일상/계산] router(direct) -> direct_answer (검색 0회, 채점 0회)\n[사내 약관] router(vectorstore) -> retrieve -> grade -> generate -> self_critique(yes,yes)\n[실시간 외부] router(external_fallback) -> external_fallback (외부 창구 안내)",
+      "output_note": "질문 성격에 따라 검색·비평 비용을 적응적으로 분배하면서도 약관 질문은 2중 자기비평까지 통과시킵니다.",
+      "speaker_notes": "Adaptive-RAG는 비용을 크게 아껴 주지만 맨 앞 라우터가 오분류하면 경로가 통째로 이탈합니다. 그래서 라우터 프롬프트에 헷갈리는 경계 사례 Few-shot 2~3개를 꼭 넣어야 함을 강조하세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "GRAPH RAG ARCHITECTURE MATRIX",
+      "title": "4대 RAG 아키텍처 비교: Naive RAG vs CRAG vs Self-RAG vs Adaptive-RAG",
+      "headers": [
+        "아키텍처",
+        "핵심 제어 위치",
+        "주요 판정기(Grader)",
+        "장점 · 트레이드오프",
+        "추천 실무 적용처"
+      ],
+      "rows": [
+        [
+          "Naive RAG (Unit 03)",
+          "제어 분기 없음 (직선)",
+          "없음 (단순 Top-k 유사도)",
+          "가장 빠르고 단순 / 검색 오염·환각 무방비",
+          "프로토타입, 단일 소규모 문서 조회"
+        ],
+        [
+          "CRAG (08~12강)",
+          "검색 직후 (입력 근거 교정)",
+          "Retrieval Grader (문서 관련성·충분성)",
+          "구현 간결 · 엉뚱한 문서 차단 / 생성 환각 미검사",
+          "명확한 사내 매뉴얼 Q&A, 표준 고객센터 봇"
+        ],
+        [
+          "Self-RAG (12b ①)",
+          "생성 직후 (출력 답변 비평)",
+          "Hallucination + Answer Grader",
+          "최고 사실 신뢰도 / 비평 LLM 2회 추가로 지연·비용↑",
+          "금융·법무·의료·약관 등 환각 0건 고위험 도메인"
+        ],
+        [
+          "Adaptive-RAG (12b ②)",
+          "진입 직후 (질문 선제 라우팅)",
+          "Query Router (`direct`/`vectorstore`/`external`)",
+          "평균 속도·토큰 대폭 최적화 / 오분류 시 경로 이탈 주의",
+          "일상·사내검색·외부뉴스가 섞이는 종합 어시스턴트"
+        ]
+      ],
+      "speaker_notes": "이 4행 표는 실무 아키텍처 설계와 기술 면접에서 단골로 나오는 핵심 비교표입니다. '도메인 위험도와 비용 예산에 따라 어디까지 게이트를 켤지 선택한다'는 엔지니어링 관점을 정리하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "ENGINEERING PITFALLS",
+      "title": "Self-RAG · Adaptive-RAG 도입 시 단골 실수 3가지",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "주의해야 할 3가지 실패 패턴",
+          "title": "무한 재생성 · 라우터 오분류 · 빈약한 초기 검색",
+          "bullets": [
+            "**`gen_retries` 상한 누락**: 채점기가 엄격할 때 `generate → self_critique → generate`가 무한 반복합니다.",
+            "**모호한 라우터 설명**: 약관 키워드가 섞인 계산 질문이 잘못 라우팅되므로 Few-shot 예시 2~3개가 필수입니다.",
+            "**작은 `k`로 Self-RAG에 의존**: 초기 `k=1~2`로 정답 문서를 못 찾으면 비평을 아무리 돌려도 환각·보류만 늘어납니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "실무 운영 체크리스트",
+          "title": "비용·품질 균형을 지키는 방어 설계",
+          "bullets": [
+            "**이중 상한 고정**: 재검색 `retries < 1~2` + 재생성 `gen_retries <= 1` + `recursion_limit=20`을 모두 잠급니다.",
+            "**실패 분기 단위 검증**: 정상 질문만 돌리지 말고 가짜 상태로 `regenerate`/`abstain` 6개 분기를 `assert`합니다.",
+            "**MP-08 직결**: 내일 미니 프로젝트 08에서 이 통합 구조에 `InMemorySaver`와 `get_stream_writer()`까지 결합합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "Self-RAG는 생성 후 LLM을 2번 더 호출하므로 비용이 2~3배 뛸 수 있습니다. 따라서 Adaptive 라우터로 단순 질문을 먼저 걸러 내어 전체 평균 비용을 상쇄하는 조합이 실무에서 가장 인기 있습니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "스터디 노트북 실습: 환각 채점기 · Adaptive 라우터 · 통합 그래프",
+      "student_file": "notebooks-student/unit-05/12b_self_rag_and_adaptive_rag.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 5 (`# TODO 1`)**: `hallucination_chain.invoke(...)`로 정상 답변(`yes`) vs 환각 답변(`no`) 적발 단위 검증",
+        "**Cell 7 (`# TODO 2~3`)**: `route_question_node`에서 `router_chain` 호출 및 3갈래 진입 라우터 반환 완성",
+        "**Cell 13 (`# TODO 1~2`)**: 사내 HR 규정 `HRState` + `direct`/`hr_docs` 라우터 + 최대 1회 재생성 후 `abstain` 구현",
+        "**Cell 13 (`# TODO 3`)**: 일상 인사 1건(`direct`)과 연차 규정 1건(`hr_docs`) 실행 후 경로(`path`)와 최종 답변 비교"
+      ],
+      "pitfall": "① Self-RAG 재생성 루프에 `gen_retries <= 1` 상한 누락 금지 ② Adaptive 라우터 프롬프트에 Few-shot 경계 예시 누락 주의 ③ 초기 `retrieve`의 `k`를 너무 작게 잡지 말 것!",
+      "speaker_notes": "스터디 2시간 중 Cell 5·7을 완료해 6종 분기 단위 검증을 확인한 뒤, Cell 13 사내 HR Self-RAG+Adaptive-RAG 백지 훈련을 직접 구현하며 MP-08 예행연습을 마치세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "12b강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**3지점 계층 방어**: 진입(Adaptive 선제 라우팅) → 검색(CRAG 근거 교정) → 생성(Self-RAG 환각·유용성 비평)으로 결합합니다.",
+        "**원인별 분기 복구**: 환각은 `regenerate`(최대 1회), 동문서답은 `rewrite_query`, 모든 상한 소진 시 `abstain`으로 마감합니다.",
+        "**트레이드오프 판단**: 단순 Q&A는 CRAG, 고위험 금융·법무는 Self-RAG, 복합 어시스턴트는 Adaptive+Self-RAG 조합을 선택합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 12b강에서 3대 그래프 RAG 비교표와 6종 분기 단위 검증 출력을 정독하세요.",
+        "blank_drill": "Cell 13 백지 훈련: `HRState`에 `direct`/`hr_docs` 분기와 `critique_hr`(최대 1회 재생성→보류)를 완성하세요.",
+        "next_preview": "39일차 13강에서는 Streamlit 경로 시각화 앱을, 이어서 MP-08에서 오늘 통합 아키텍처로 청년 임대차 상담 그래프를 구축합니다."
+      },
+      "speaker_notes": "선택 심화 12b강을 완료했습니다. 내일 39일차는 Unit 05의 대미를 장식하는 13강 Streamlit 통합 실습과 MP-08 법률·약관 자가검증 그래프입니다."
+    }
+  ]
+}

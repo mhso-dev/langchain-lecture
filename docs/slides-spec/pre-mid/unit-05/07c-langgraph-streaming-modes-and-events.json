@@ -1,0 +1,249 @@
+{
+  "rel_path": "pre-mid/unit-05/07c-langgraph-streaming-modes-and-events.html",
+  "title": "07c. LangGraph 스트리밍 실전 (5대 모드 · stream_writer · astream_events)",
+  "subtitle": "실무 핵심 5대 stream_mode(values·updates·messages·custom·debug), get_stream_writer() 진행률, tags 토큰 필터링, 비동기 astream_events(v2)로 반응형 UI 기반을 완성합니다.",
+  "unit_badge": "Unit 05 · Part 1 · 36일차 · 07c강",
+  "time_badge": "2시간 · 07c강",
+  "elective_badge": "선택 심화 · 스터디 2시간",
+  "goals": [
+    "공식 StreamMode 8종 중 실무 핵심 5대 모드(values·updates·messages·custom·debug)의 출력 형태와 용도를 구분한다.",
+    "get_stream_writer()와 stream_mode=['updates', 'messages', 'custom'] 조합으로 진행률·배지·tags 필터링 타자기 출력을 동시 구현한다.",
+    "async def 노드의 astream() 규칙과 FastAPI SSE/WebSocket용 astream_events(version='v2') 이벤트 라우팅을 적용한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/07c_langgraph_streaming_modes_and_events.ipynb",
+  "notebook_complete": "notebooks/unit-05/07c_langgraph_streaming_modes_and_events.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "36일차 선택 심화(스터디 2시간) 07c강입니다. LangGraph 공식 `StreamMode` 타입은 `checkpoints`·`tasks`·`tools` 포함 총 8종이지만, 실무 현장에서 매일 쓰는 핵심 5종(`values`, `updates`, `messages`, `custom`, `debug`)에 집중해 반응형 UI 스트리밍을 익힙니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "invoke()만 쓰면 왜 사용자는 10초간 멈춘 화면을 볼까?",
+      "banner": "단일 스트림에서 진행률(custom) + 노드 완료 배지(updates) + 필터링된 타자기 토큰(messages)을 동시에 흘려보냅니다!",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "블로킹 호출과 무필터 스트리밍의 문제",
+          "title": "긴 대기 화면 & 내부 JSON 채팅창 유출",
+          "bullets": [
+            "**5~10초 침묵 대기**: 노드 4~5개 CRAG 그래프를 `invoke()`로만 부르면 끝날 때까지 UI가 얼어 보입니다.",
+            "**내부 LLM 토큰 노출**: `stream_mode='messages'`를 필터 없이 찍으면 내부 분류기·채점기 JSON이 채팅창에 샙니다.",
+            "**동기/비동기 혼용 오류**: `async def` 노드에 `.invoke()`를 쓰면 `TypeError`, `time.sleep()`은 서버 전체를 멈춥니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "다중 모드 스트리밍 & tags 필터링",
+          "title": "5대 핵심 모드 + get_stream_writer + v2 이벤트",
+          "bullets": [
+            "**실시간 진행률(`custom`)**: 노드 안에서 `get_stream_writer()({'stage': '1/3', ...})`로 임의 진행 상태를 발행합니다.",
+            "**`tags` 토큰 분리**: `llm.with_config(tags=['final_ui'])`만 화면에 흘리고 `internal_classifier` 토큰은 숨깁니다.",
+            "**비동기 표준(`v2`)**: FastAPI SSE·WebSocket 서버에서는 `astream_events(version='v2')`로 표준 이벤트를 수신합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "공식 `StreamMode` 8종 중 `debug`가 `checkpoints`+`tasks`를 통합해 주므로, 실무에서는 `values`, `updates`, `messages`, `custom`, `debug` 5종과 `astream_events(v2)`만 확실히 익히면 충분하다는 점을 설명하세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION",
+      "title": "LangGraph 5대 스트리밍 채널 & 다중 모드 동시 수신 흐름",
+      "svg": "assets/images/anim-u05-07c-streaming-modes.svg",
+      "callouts": [
+        {
+          "title": "① custom 채널 (실시간 진행률)",
+          "text": "노드 내부 `get_stream_writer()`가 쏜 `{'stage': '1/2', 'msg': ...}`가 즉시 UI 진행 바로 흘러갑니다."
+        },
+        {
+          "title": "② updates 채널 (단계 완료 배지)",
+          "text": "각 노드가 끝날 때마다 `{노드명: 반환_델타}`가 도착해 체크 배지를 실시간 점등합니다."
+        },
+        {
+          "title": "③ messages 채널 (tags 필터링 토큰)",
+          "text": "`(AIMessageChunk, metadata)` 중 `tags=['final_ui']` 토큰만 골라 타자기 효과로 출력합니다."
+        }
+      ],
+      "speaker_notes": "13강 Streamlit 앱과 후반부 FastAPI 채팅 서버에서 사용자 체감 속도를 극적으로 끌어올리는 핵심 구조입니다. 세 채널이 한 번의 `stream()` 루프 안에서 동시에 도착하는 모습을 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "get_stream_writer() 커스텀 진행률과 4가지 기본 모드 대조",
+      "code_label": "Python · values · updates · custom · debug 동일 그래프 비교",
+      "code": "from langgraph.config import get_stream_writer\n\ndef retrieve_step(state: SearchFlowState) -> dict:\n    writer = get_stream_writer()\n    writer({\"stage\": \"1/3\", \"msg\": f\"'{state['query']}' 약관 DB 검색 중...\"})\n    docs = [\"[P100 v2.0] 수령 14일 이내 반품 가능\", \"[P100 v2.0] 상온 방치 유상 6,000원\"]\n    writer({\"stage\": \"2/3\", \"msg\": f\"관련 근거 문서 {len(docs)}건 확보 완료!\"})\n    return {\"docs\": docs}\n\ndef compose_step(state: SearchFlowState) -> dict:\n    get_stream_writer()({\"stage\": \"3/3\", \"msg\": \"근거 기반 요약 답변 작성 중...\"})\n    return {\"answer\": f\"검색 근거 {len(state['docs'])}건 요약: {state['docs'][0]}\"}\n# 동일 2-노드 그래프: values(3건) / updates(2건) / custom(3건) / debug(4건)",
+      "highlights": [
+        {
+          "match": "writer = get_stream_writer()",
+          "tip": "노드나 도구 실행 도중 중간 진행 상태를 custom 스트림 채널로 즉시 방출합니다."
+        },
+        {
+          "match": "writer({\"stage\": \"1/3\"",
+          "tip": "JSON 직렬화 가능한 딕셔너리 형태로 쏘면 프론트엔드 프로그레스 바에 바로 바인딩하기 좋습니다."
+        }
+      ],
+      "bullets": [
+        "**`values` (3건)**: 초기 상태 포함 매 스텝 전체 화이트보드 스냅샷을 반환합니다.",
+        "**`updates` (2건)**: `retrieve`, `compose` 각 노드가 반환한 변경분(Delta)만 방출합니다.",
+        "**`custom` (3건) · `debug` (4건)**: 우리가 쏜 진행률 3건, 태스크 시작·결과 타임스탬프 상세 로그 4건이 나옵니다."
+      ],
+      "output": "=== [stream_mode='values']  === 총 3건 (#1 초기 -> #2 docs -> #3 answer)\n=== [stream_mode='updates'] === 총 2건 (#1 {'retrieve': ...} -> #2 {'compose': ...})\n=== [stream_mode='custom']  === 총 3건 (stage 1/3 -> 2/3 -> 3/3)\n=== [stream_mode='debug']   === 총 4건 (step 1~2 task 시작/결과 타임스탬프)",
+      "output_note": "같은 2-노드 그래프도 stream_mode 설정에 따라 전체 상태·델타·진행률·디버그 로그로 전혀 다른 뷰를 제공합니다.",
+      "speaker_notes": "같은 그래프를 네 가지 모드로 돌렸을 때 이벤트 수가 3건·2건·3건·4건으로 달라지는 이유를 짚어 주세요. 특히 `custom`은 노드가 끝나기 전에도 중간 진행 상황을 여러 번 쏠 수 있는 유일한 채널입니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2",
+      "title": "다중 모드 조합(['updates', 'messages', 'custom']) & tags 토큰 필터링",
+      "code_label": "Python · 내부 분류 LLM 숨김 & final_ui 토큰만 실시간 출력",
+      "code": "llm_internal = ChatOpenAI(model=\"gpt-6-luna\").with_config(tags=[\"internal_classifier\"])\nllm_final    = ChatOpenAI(model=\"gpt-6-luna\").with_config(tags=[\"final_ui\"])\n\nstreamed_tokens, hidden_tokens = [], 0\nfor mode, chunk in chat_stream_graph.stream(\n    {\"question\": \"P100 새벽배송 반품 기한이 며칠인가요?\"},\n    stream_mode=[\"updates\", \"messages\", \"custom\"],   # 리스트 -> (mode, chunk) 2-튜플!\n):\n    if mode == \"custom\":\n        print(f\"  ⏳ [진행률 {chunk['stage']}] {chunk['msg']}\")\n    elif mode == \"updates\":\n        print(f\"  ✅ [노드 완료] {next(iter(chunk.keys()))}\")\n    elif mode == \"messages\":\n        msg_chunk, meta = chunk\n        if \"final_ui\" in meta.get(\"tags\", []) and msg_chunk.content:\n            streamed_tokens.append(msg_chunk.content)\n        elif msg_chunk.content:\n            hidden_tokens += 1",
+      "highlights": [
+        {
+          "match": ".with_config(tags=[\"final_ui\"])",
+          "tip": "최종 답변용 LLM에만 final_ui 태그를 붙여 내부 분류기/채점기 토큰과 깔끔하게 분리합니다."
+        },
+        {
+          "match": "for mode, chunk in",
+          "tip": "stream_mode에 리스트를 넘기면 (mode, chunk) 2-튜플로 반환되므로 단일 모드와 언패킹 방식이 다릅니다!"
+        }
+      ],
+      "bullets": [
+        "**내부 토큰 100% 차단**: `classify` 노드의 내부 분류 토큰 2청크는 `hidden_tokens`로 걸러져 UI에 노출되지 않습니다.",
+        "**최종 토큰 실시간 조립**: `final_ui` 태그가 붙은 `answer` 노드의 55개 토큰 조각만 타자기처럼 이어집니다.",
+        "**반환 형태 주의**: 단일 모드(`'custom'`)는 `chunk` 1개, 다중 모드(`['updates', ...]`)는 `(mode, chunk)` 2-튜플입니다."
+      ],
+      "output": "⏳ [진행률 1/2] 질문 유형을 내부 분류 중입니다...\n✅ [노드 완료] classify\n⏳ [진행률 2/2] [반품] 담당 규정을 바탕으로 답변을 생성합니다...\n✅ [노드 완료] answer\n숨긴 내부 분류 토큰 청크 수: 2 | UI 전송 최종 토큰 청크 수: 55",
+      "output_note": "내부 분류기 토큰 2개는 안전하게 숨기고 최종 응답 55조각과 진행률·완료 배지를 한 스트림에서 동시 처리했습니다.",
+      "speaker_notes": "실무 챗봇에서 가장 흔한 버그가 내부 분류기/채점기 JSON(`{\"grade\": \"sufficient\"}`)이 고객 화면에 그대로 찍히는 사고입니다. `with_config(tags=['final_ui'])` 필터링을 필수 패턴으로 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3",
+      "title": "비동기 async def 노드 · astream() · astream_events(version='v2')",
+      "code_label": "Python · FastAPI SSE/WebSocket 서버용 표준 이벤트 스트리밍",
+      "code": "async def async_prepare(state: AsyncNoteState) -> dict:\n    get_stream_writer()({\"stage\": \"async-1\", \"msg\": \"비동기 데이터 준비 중...\"})\n    await asyncio.sleep(0.05)  # time.sleep() 금지!\n    return {\"topic\": state[\"topic\"].strip()}\n\nasync def async_generate(state: AsyncNoteState) -> dict:\n    resp = await llm_final.ainvoke(f\"'{state['topic']}' 한 문장 설명\")\n    return {\"draft\": resp.content.strip()}\n\n# ❌ async_graph.invoke(...) -> TypeError: No synchronous function provided\n# ✅ astream_events(version='v2'): 수명주기 표준 dict 스트림\nasync for ev in async_graph.astream_events({\"topic\": \"비동기 이벤트 스트림\"}, version=\"v2\"):\n    if ev[\"event\"] == \"on_chat_model_stream\" and \"final_ui\" in ev.get(\"tags\", []):\n        v2_tokens.append(ev[\"data\"][\"chunk\"].content)",
+      "highlights": [
+        {
+          "match": "await asyncio.sleep(0.05)",
+          "tip": "async 노드 안에서 동기 time.sleep()을 쓰면 이벤트 루프 전체가 멈춰 동시 접속 처리가 마비됩니다."
+        },
+        {
+          "match": "astream_events(",
+          "tip": "on_chain_start/end, on_chat_model_stream 등 표준 dict 스키마로 SSE·WebSocket 서버 라우팅에 최적화되어 있습니다."
+        }
+      ],
+      "bullets": [
+        "**동기 호출 차단**: `async def` 노드가 포함된 그래프에 `.invoke()`를 부르면 즉시 `TypeError`가 발생합니다.",
+        "**표준 v2 이벤트**: `on_chain_start`(3회), `on_chat_model_stream`(41회) 등 일관된 키(`event`, `tags`, `data`)를 제공합니다.",
+        "**`tags` 동일 적용**: `astream_events`에서도 `'final_ui' in ev.get('tags', [])`로 내부 LLM 토큰을 똑같이 걸러냅니다."
+      ],
+      "output": "예상된 TypeError 포착: No synchronous function provided to \"prepare\".\n=== [astream_events(version='v2') 이벤트 횟수] ===\n  on_chain_start/end: 3회 | on_chain_stream: 4회 | on_chat_model_stream: 41회\n추출된 최종 토큰 합본: 비동기 이벤트 스트림은 이벤트가 발생할 때마다 기다리지 않고...",
+      "output_note": "async 노드는 반드시 ainvoke/astream/astream_events로 실행하며, v2 표준 이벤트로 41개 최종 토큰만 정밀 추출했습니다.",
+      "speaker_notes": "후반부 Unit 09 FastAPI SSE 스트리밍 서버로 바로 이어지는 핵심 코드입니다. `async def` 노드 내부에서는 `time.sleep` 대신 `await asyncio.sleep`, `.invoke` 대신 `await .ainvoke`를 쓰는 원칙을 확실히 짚어 주세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "RUNTIME SAFETY RULES",
+      "title": "실전 스트리밍 적용 시 꼭 지켜야 할 3가지 런타임 규율",
+      "columns": [
+        {
+          "tone": "brand",
+          "tag": "규율 1 · 언패킹 형태 구분",
+          "title": "단일 모드 vs 다중 모드 반환 튜플",
+          "bullets": [
+            "**단일 모드**: `stream(..., stream_mode='custom')` → 매 스텝 `chunk` 1개만 반환.",
+            "**다중 모드**: `stream(..., stream_mode=['updates', 'custom'])` → `(mode, chunk)` 2-튜플 반환.",
+            "**서브그래프 결합**: `subgraphs=True`까지 켜면 `(ns, mode, chunk)` 3-튜플로 확장됩니다."
+          ]
+        },
+        {
+          "tone": "amber",
+          "tag": "규율 2 · 필터링 & 비동기",
+          "title": "노출 차단과 논블로킹 유지",
+          "bullets": [
+            "**`messages` 필터 필수**: `tags` 또는 `metadata['langgraph_node']`로 최종 응답 노드만 허용합니다.",
+            "**논블로킹 일관성**: 비동기 서버의 `async def` 노드는 동기 I/O와 `time.sleep()`을 일절 금지합니다.",
+            "**공식 8모드 참고**: `checkpoints`·`tasks`·`tools`까지 총 8종 중 실무 5종(`debug`가 앞 둘 통합)을 우선 활용합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "단일 모드(1개) · 다중 모드(2-튜플) · 다중+서브그래프(3-튜플)의 반환 형태 차이는 코드에서 가장 자주 언패킹 에러를 일으키는 포인트이므로 한 장으로 정리해 둡니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "STREAMING MODE REFERENCE",
+      "title": "5대 핵심 stream_mode & astream_events(v2) 실무 선택 표",
+      "banner": "참고: 공식 `StreamMode`는 `checkpoints`·`tasks`·`tools` 포함 총 8종(`debug`는 `checkpoints`+`tasks` 통합)이며 본 강의는 실무 핵심 5종에 집중합니다.",
+      "headers": [
+        "모드 / API",
+        "방출 데이터 형태",
+        "핵심 용도 · 추천 상황"
+      ],
+      "rows": [
+        [
+          "`'values'`",
+          "전체 State 딕셔너리 스냅샷",
+          "초기~최종 상태 전체 변화 확인, 마지막 스냅샷 확보"
+        ],
+        [
+          "`'updates'`",
+          "`{노드명: 반환_델타}`",
+          "단계 완료 배지 표시 · 노드별 정밀 디버깅"
+        ],
+        [
+          "`'messages'`",
+          "`(AIMessageChunk, metadata)`",
+          "실시간 타자기 토큰 출력 (`tags`/`langgraph_node` 필터 필수)"
+        ],
+        [
+          "`'custom'`",
+          "`get_stream_writer()` 임의 객체",
+          "노드·도구 내부 실시간 진행률(`'검색 1/3단계...'`) 표시"
+        ],
+        [
+          "`'debug'`",
+          "태스크·체크포인트 상세 로그",
+          "장애 원인 추적, 실행 타이밍·슈퍼스텝 정밀 감사"
+        ],
+        [
+          "`astream_events(v2)`",
+          "표준 dict (`event`, `tags`, `data`)",
+          "FastAPI SSE/WebSocket 서버 및 세밀한 콜백 계측"
+        ]
+      ],
+      "speaker_notes": "발표 시 상단 배너 각주를 함께 읽어 주며, 공식 문서에서 8가지 `StreamMode`를 보더라도 당황하지 않고 `debug`와 핵심 5종의 관계를 이해할 수 있도록 설명하세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "스터디 노트북 실습: stream_writer · 다중 모드 · astream_events",
+      "student_file": "notebooks-student/unit-05/07c_langgraph_streaming_modes_and_events.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 3 (`# TODO 1`)**: `retrieve_step`·`compose_step`에서 `get_stream_writer()`로 1/3~3/3 진행률 발행",
+        "**Cell 5 (`# TODO 2~4`)**: `stream_mode=['updates', 'messages', 'custom']` 다중 스트림 + `'final_ui'` 태그 토큰 필터링 구현",
+        "**Cell 7 (`# TODO 5`)**: `async_graph.astream(..., stream_mode=['custom', 'updates'])` 비동기 다중 스트림 소비",
+        "**Cell 9 (`# TODO 6`)**: `astream_events(..., version='v2')`에서 `on_chat_model_stream` & `'final_ui'` 필터 완성"
+      ],
+      "pitfall": "① `stream_mode='messages'` 무필터 출력 시 내부 JSON 유출 ② `async def` 노드에 `.invoke()`나 `time.sleep()` 사용 금지 ③ 단일 모드(`chunk`) vs 다중 모드(`mode, chunk`) 언패킹 혼동 주의!",
+      "speaker_notes": "스터디 2시간 중 Cell 3·5·7·9를 1시간 내에 마치고, Cell 13의 제주 여행 일정 스트리밍 백지 훈련(`TravelState` + `tags=['travel_ui']`)을 직접 실행해 보게 하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "07c강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**실무 핵심 5대 모드**: 공식 8종 중 `values`·`updates`·`messages`·`custom`·`debug` 5종으로 상태·배지·토큰·진행률·감사를 모두 커버합니다.",
+        "**다중 모드 + `tags` 필터**: `['updates', 'messages', 'custom']` 한 스트림으로 반응형 UI를 만들고 내부 LLM 토큰 노출을 차단합니다.",
+        "**비동기 표준화**: `async def` 노드는 `astream()`·`astream_events(version='v2')`로 FastAPI SSE/WebSocket에 바로 연결합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 07c강에서 5대 모드 + 공식 8모드 각주와 `astream_events(v2)` 이벤트 카운트 출력을 정독하세요.",
+        "blank_drill": "Cell 13 백지 훈련: `TravelState`에 `fetch_spots`(1/2)와 `write_plan`(`tags=['travel_ui']`, 2/2)을 결합해 `['custom', 'messages']`로 실행하세요.",
+        "next_preview": "Part 2 08강에서는 Unit 03 프레시마켓 Chroma 색인을 LangGraph `retrieve` 노드로 연결해 CRAG 여정을 시작합니다."
+      },
+      "speaker_notes": "선택 심화 07c강을 마쳤습니다. 여기서 익힌 `stream_mode='updates'`와 진행률 패턴은 39일차 13강 Streamlit 경로 시각화 챗봇에서 곧바로 실전 적용됩니다."
+    }
+  ]
+}

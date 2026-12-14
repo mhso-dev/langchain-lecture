@@ -1,0 +1,252 @@
+{
+  "rel_path": "pre-mid/unit-05/08-retriever-node-integration.html",
+  "title": "08. RAG 그래프 ① Unit 03 Retriever 노드 연결",
+  "subtitle": "Unit 03 프레시마켓 Chroma 색인을 격리 폴더(chroma_u05_08)로 재사용해 retrieve → format_evidence 그래프를 조립하고, 단순 벡터 검색의 3대 한계를 실측 진단합니다.",
+  "unit_badge": "Unit 05 · Part 2 · 36일차 · 08강",
+  "time_badge": "4시간 · CRAG 1/5단계",
+  "goals": [
+    "get_manual_vectorstore(persist_name='chroma_u05_08')로 Unit 03 규격 13개 청크를 중복 로딩 없이 재사용한다.",
+    "RAGState와 retrieve_node · format_evidence_node를 연결하고 stream_mode='updates'로 단계별 델타를 추적한다.",
+    "단순 벡터 검색의 3대 한계(판본·등급 오염, 다중 쪽 복합 질문 누락, 구어체 3쪽 미탐지)를 실측 진단한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/08_retriever_node_integration.ipynb",
+  "notebook_complete": "notebooks/unit-05/08_retriever_node_integration.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "36일차 Part 2 프레시마켓 자기교정 CRAG 구축의 첫걸음(1/5단계)입니다. 매 강의 시작마다 전체 CRAG 파이프라인에서 오늘 구현할 노드(`retrieve`)의 위치를 먼저 짚고 들어갑니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "왜 Unit 03 색인을 노드로 감싸고, 단순 검색부터 실측할까?",
+      "banner": "벡터 저장소는 그래프 바깥에서 1회 초기화하고, 노드는 검색·표 요약·인용 문맥 조립만 깔끔히 수행합니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "초보자 실수 & 단순 검색의 3대 병목",
+          "title": "노드 안 재색인 비용 & 무필터 유사도의 한계",
+          "bullets": [
+            "**노드 내 PDF 재로딩**: `retrieve_node` 안에서 `Chroma.from_documents()`를 부르면 질문마다 임베딩 비용이 나갑니다.",
+            "**단일 컬렉션 혼재**: 13개 청크에 `B200 v2.0`(3)·`P100 v1.0`(5)·`P100 v2.0`(5)이 공존해 필터 없이는 오답이 섞입니다.",
+            "**구어체·복합 누락**: '현관 반나절 녹음' 같은 구어체는 3쪽 예외 조항을 못 찾고 1쪽만 잡아 옵니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "CRAG 1/5단계 출발 설계",
+          "title": "격리 색인 재사용 + 투명한 RAGState 분리",
+          "bullets": [
+            "**격리 폴더 재사용**: `get_manual_vectorstore(persist_name='chroma_u05_08')`로 실습 간 충돌 없이 13청크를 로드합니다.",
+            "**3채널 출력 분리**: 원본 `retrieved_docs`, 검수용 `evidence_table`, LLM 주입용 `formatted_context`를 나눕니다.",
+            "**실측 기반 진화**: 오늘 확인한 3대 실패 증거가 바로 09(필터) · 10(판정) · 11(재작성) · 12(보류)강의 출발점입니다."
+          ]
+        }
+      ],
+      "speaker_notes": "Part 1의 식단·독서 도메인에서 Part 2 프레시마켓 약관 도메인으로 전환되는 순간입니다. 08강에서는 일부러 단순 벡터 검색의 실패를 눈으로 확인시켜 09~12강의 존재 이유를 설득력 있게 보여 줍니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION · CRAG POSITION (1/5)",
+      "title": "전체 CRAG 5단계 중 오늘의 위치: ① retrieve 출발점 구축",
+      "svg": "assets/images/anim-u05-crag-pipeline-detail.svg",
+      "callouts": [
+        {
+          "title": "① 오늘 구현 위치: retrieve",
+          "text": "Unit 03 규격 Chroma 색인을 감싸 검색 문서와 메타데이터 표를 화이트보드에 올립니다."
+        },
+        {
+          "title": "② 다음 단계 연결(09~10강)",
+          "text": "앞단에 `analyze_target` 필터 관문을 달고 뒷단에 `grade_docs` 2단계 판정관을 이어 붙입니다."
+        },
+        {
+          "title": "③ 최종 완성(11~12강)",
+          "text": "근거 부족 시 `rewrite_query` 재검색 루프와 `abstain_response` 보류 노드로 자기교정을 완주합니다."
+        }
+      ],
+      "speaker_notes": "전체 5단계 지도를 먼저 띄워 '오늘 우리는 2번 박스인 `retrieve` 뼈대부터 세운다'고 짚어 주세요. 매 강의 시작마다 이 지도로 현재 위치를 확인하면 연속 구간 피로도가 크게 줄어듭니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "NODE SPOTLIGHT · 1/5",
+      "title": "retrieve_node 내부 해부도: 색인 조회 → evidence_table → 인용 문맥",
+      "svg": "assets/images/focus-u05-08-retriever-node-spotlight.svg",
+      "callouts": [
+        {
+          "title": "① 외부 vectorstore 재사용",
+          "text": "그래프 외부에서 1회 열린 `vectorstore.similarity_search(query, k)`만 호출해 빠르고 비용이 적습니다."
+        },
+        {
+          "title": "② 검수용 evidence_table",
+          "text": "`rank`·`product_model`·`version`·`page_num`·`chunk_id`·`preview`를 구조화해 오염 여부를 즉시 판별합니다."
+        },
+        {
+          "title": "③ 인용 헤더 조립",
+          "text": "`format_evidence_node`가 `[근거 1] 문서=... | 모델=... | 판본=... | N쪽` 헤더를 붙여 환각을 억제합니다."
+        }
+      ],
+      "speaker_notes": "원본 `Document` 객체만 State에 넣지 않고 사람 검수용 `evidence_table`과 LLM용 `formatted_context`를 별도 필드로 둔 설계 의도를 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "격리 색인(chroma_u05_08) 13청크 분포 점검 & RAGState 선언",
+      "code_label": "Python · get_manual_vectorstore & RAGState 6개 채널",
+      "code": "from langchain_lecture.rag_baseline import get_manual_vectorstore, format_docs_with_citations\n\nvectorstore = get_manual_vectorstore(persist_name=\"chroma_u05_08\")\nraw = vectorstore.get(include=[\"metadatas\", \"documents\"])\nprint(\"전체 청크 수:\", len(raw[\"metadatas\"]))  # 13개\n\nclass RAGState(TypedDict):\n    question: str\n    top_k: int\n    retrieved_docs: List[Document]\n    evidence_table: List[Dict[str, Any]]\n    formatted_context: str\n    visited_nodes: Annotated[List[str], operator.add]",
+      "highlights": [
+        {
+          "match": "persist_name=\"chroma_u05_08\"",
+          "tip": "노트북마다 전용 격리 폴더를 사용해 다른 실습과 색인이 꼬이거나 잠기는 문제를 방지합니다."
+        },
+        {
+          "match": "vectorstore.get(include=[\"metadatas\", \"documents\"])",
+          "tip": "비공개 내부 속성 대신 공식 공개 메서드 get()으로 청크 수와 메타데이터 분포를 안전하게 점검합니다."
+        }
+      ],
+      "bullets": [
+        "**3문서 공존 확인**: `B200 v2.0`(3개), `P100 v1.0`(5개), `P100 v2.0`(5개) 총 13청크가 한 컬렉션에 들어 있습니다.",
+        "**핵심 메타데이터**: 1-기반 `page_num`, `product_model`, `version`, `chunk_id`가 09~12강 필터·중복제거의 기준 키입니다.",
+        "**`visited_nodes` 누적**: Part 1에서 배운 `operator.add` 리듀서를 그대로 가져와 실행 경로를 기록합니다."
+      ],
+      "output": "색인된 전체 청크 수: 13\n  - freshmarket_b200_guide_v2.pdf | 등급=B200 | 판본=v2.0 | 청크=3개\n  - freshmarket_p100_guide_v1.pdf | 등급=P100 | 판본=v1.0 | 청크=5개\n  - freshmarket_p100_guide_v2.pdf | 등급=P100 | 판본=v2.0 | 청크=5개",
+      "output_note": "세 문서(13청크)가 한 색인에 섞여 있으므로 무필터 유사도 검색 시 다른 등급·구약관 혼입이 구조적으로 예견됩니다.",
+      "speaker_notes": "청크 수가 13개가 나오는지 학생들 화면을 먼저 확인하세요. PDF 원문 0-기반 `page`와 달리 사람이 읽는 1-기반 `page_num` 키를 쓴다는 점도 짚어 둡니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2",
+      "title": "retrieve_node · format_evidence_node 조립 & updates 추적",
+      "code_label": "Python · START → retrieve → format_evidence → END",
+      "code": "def retrieve_node(state: RAGState) -> Dict[str, Any]:\n    docs = vectorstore.similarity_search(state[\"question\"], k=state.get(\"top_k\", 3))\n    rows = [{\"rank\": i, \"source_file\": d.metadata.get(\"source_file\"),\n             \"product_model\": d.metadata.get(\"product_model\"),\n             \"version\": d.metadata.get(\"version\"), \"page_num\": d.metadata.get(\"page_num\"),\n             \"preview\": d.page_content.strip().replace(\"\\n\", \" \")[:80]}\n            for i, d in enumerate(docs, 1)]\n    return {\"retrieved_docs\": docs, \"evidence_table\": rows, \"visited_nodes\": [\"retrieve\"]}\n\ndef format_evidence_node(state: RAGState) -> Dict[str, Any]:\n    return {\"formatted_context\": format_docs_with_citations(state[\"retrieved_docs\"]),\n            \"visited_nodes\": [\"format_evidence\"]}\n\n# StateGraph(RAGState): START -> retrieve -> format_evidence -> END 컴파일",
+      "highlights": [
+        {
+          "match": "vectorstore.similarity_search(state[\"question\"]",
+          "tip": "그래프 외부에서 초기화된 vectorstore를 읽기만 하므로 노드 실행이 빠르고 재임베딩 비용이 0원입니다."
+        },
+        {
+          "match": "format_docs_with_citations",
+          "tip": "각 문단 상단에 [근거 N] 문서·모델·판본·쪽수·ID 헤더를 일관된 포맷으로 자동 부착합니다."
+        }
+      ],
+      "bullets": [
+        "**Step 1 (`retrieve`)**: `retrieved_docs`, `evidence_table`, `visited_nodes` 3개 키만 부분 갱신합니다.",
+        "**Step 2 (`format_evidence`)**: 출처 헤더가 붙은 `formatted_context`를 조립해 `retrieve -> format_evidence`를 완료합니다.",
+        "**오염 첫 포착**: Q01(2026-10 P100) 검색 결과 2위에 구약관 `v1.0`(7일), 3위에 `B200`(택배비 6,000원)이 끼어듭니다!"
+      ],
+      "output": "[Step 1] 노드=retrieve | 갱신 키=['retrieved_docs', 'evidence_table', 'visited_nodes']\n  #1 freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽 | 단순 변심 반품 기한 14일...\n  #2 freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽 | 상품 수령일로부터 7일 이내...\n  #3 freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽 | 왕복 반품 택배비 6,000원...\n[Step 2] 노드=format_evidence | 최종 경로: retrieve -> format_evidence",
+      "output_note": "상위 3개 중 2위가 구약관(7일), 3위가 B200으로 오염되어 바로 LLM에 넘기면 치명적 오답 위험이 큽니다.",
+      "speaker_notes": "이 출력 한 장이 Part 2 전체의 동기 부여입니다. '검색 상위 3건에 정답(14일)과 오답(7일, B200)이 함께 들어가면 LLM이 어떤 숫자를 고를지 장담할 수 없다'는 현실을 눈으로 확인시켜 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · CRAG 1/5",
+      "title": "08강 직선형 검색 그래프 & 09~12강 CRAG 진화 예고",
+      "svg": "assets/images/mermaid-u05-08-crag-step1-retrieve.svg",
+      "callouts": [
+        {
+          "title": "① 현재 1/5단계 골격",
+          "text": "`__start__ --> retrieve --> format_evidence --> __end__`의 단순 직선 구조로 출발합니다."
+        },
+        {
+          "title": "② 09~10강 확장 예고",
+          "text": "앞단에 `analyze_target` 메타데이터 필터를, 뒷단에 `grade_docs` 2단계 충분성 판정을 추가합니다."
+        },
+        {
+          "title": "③ 11~12강 순환·보류 완성",
+          "text": "부족 시 `rewrite_query` 재검색 순환과 근거 부재 시 `abstain_response` 보류 분기로 완결합니다."
+        }
+      ],
+      "speaker_notes": "지금은 2개 노드 직선이지만 이 `retrieve` 뼈대를 중심으로 내일과 모레 노드를 하나씩 붙여 CRAG로 키워 간다는 로드맵을 보여 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3",
+      "title": "단순 벡터 검색의 3대 한계 실측 진단 (판본 · 복합 · 구어체)",
+      "code_label": "Python · Q01(판본) · 복합 질문(1+2쪽) · 구어체 해동(3쪽) 3종 실험",
+      "code": "# 1) Q01: 2026-10 P100 반품 기한 -> #2 v1.0(7일), #3 B200 혼입!\n# 2) 복합 질문: 무료 새벽배송(1쪽) + 생활용품 품질보증(2쪽) -> v1.0에 밀려 v2.0 2쪽 탈락!\n# 3) 구어체 질문: \"새벽배송 온 한우 밀키트 현관에 반나절 뒀다가 녹았는데 공짜 반품 되나요?\"\nout = rag_retrieve_graph.invoke({\n    \"question\": \"새벽배송 온 한우 밀키트 현관에 반나절 뒀다가 녹았는데 공짜 반품 되나요?\",\n    \"top_k\": 3, \"retrieved_docs\": [], \"evidence_table\": [],\n    \"formatted_context\": \"\", \"visited_nodes\": [],\n})\nfor r in out[\"evidence_table\"]:\n    print(f\"#{r['rank']} {r['product_model']} | {r['version']} | {r['page_num']}쪽\")",
+      "highlights": [
+        {
+          "match": "현관에 반나절 뒀다가 녹았는데 공짜 반품",
+          "tip": "약관 공식 용어('6시간 이상 상온 방치 해동', '무상 반품 제외')와 어휘가 달라 3쪽이 상위 3건에 아예 못 듭니다."
+        }
+      ],
+      "bullets": [
+        "**한계 ① 판본·등급 충돌**: Q01 상위 3건에 `v1.0`(구약관)과 `B200`(타 등급)이 섞입니다 → **09강 필터로 해결**.",
+        "**한계 ② 복합 질문 밀림**: 구약관 2건이 자리를 차지해 현행 `v2.0 2쪽`(품질보증 1년)이 탈락합니다 → **10강 판정으로 탐지**.",
+        "**한계 ③ 구어체 미탐지**: '현관 반나절 녹음'이 1쪽만 3건 잡아 정답 `3쪽`을 놓칩니다 → **11강 질의 재작성으로 해결**."
+      ],
+      "output": "[Q01 판본 충돌]     #1 P100 v2.0 1쪽 | #2 P100 v1.0 1쪽 | #3 B200 v2.0 1쪽\n[복합 무료배송+보증] #1 P100 v2.0 1쪽 | #2 P100 v1.0 2쪽 | #3 P100 v1.0 1쪽 (v2.0 2쪽 누락!)\n[구어체 한우 해동]  #1 P100 v1.0 1쪽 | #2 B200 v2.0 1쪽 | #3 P100 v2.0 1쪽 (3쪽 0건!)",
+      "output_note": "3가지 실패 실측 증거가 각각 09강(메타데이터 필터)·10강(충분성 판정)·11강(질의 재작성)의 필요성을 증명합니다.",
+      "speaker_notes": "특히 세 번째 '구어체 한우 밀키트 해동' 실험 결과를 꼭 강조하세요. 이 질문은 메타데이터 필터를 켜도 어휘 격차 때문에 3쪽이 안 잡힐 수 있어 11강 Query Rewrite가 반드시 필요합니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "METADATA SCHEMA",
+      "title": "Unit 03 Chroma 색인 5대 메타데이터 키와 CRAG 역할",
+      "headers": [
+        "메타데이터 키",
+        "실제 저장 값 예시",
+        "Unit 05 CRAG 그래프에서의 역할"
+      ],
+      "rows": [
+        [
+          "`source_file`",
+          "`freshmarket_p100_guide_v2.pdf`",
+          "최종 답변 출처 인용 표기 및 문서 식별"
+        ],
+        [
+          "`product_model`",
+          "`P100` / `B200`",
+          "09강 Chroma 필터 · 10강 등급 불일치 탈락 가드"
+        ],
+        [
+          "`version`",
+          "`v1.0` / `v2.0`",
+          "시행일(`2026-09-01`) 전·후 약관 버전 선택 필터"
+        ],
+        [
+          "`page_num`",
+          "`1`, `2`, `3` (1-기반)",
+          "쪽 경계 예외(3쪽 해동)·복합 질문(1+2쪽) 인용 검증"
+        ],
+        [
+          "`chunk_id`",
+          "`freshmarket_p100_guide_v2_v2.0_p1_c006`",
+          "11강 재검색 간 유효 문단 중복 제거 병합 키"
+        ]
+      ],
+      "speaker_notes": "이 5개 메타데이터 키 이름은 09~13강과 MP-08까지 그대로 쓰입니다. 특히 0-기반 `page`가 아니라 1-기반 `page_num`을 참조해야 인용 쪽수가 PDF와 일치합니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "학생용 노트북 실습: RAGState · retrieve_node · updates 추적",
+      "student_file": "notebooks-student/unit-05/08_retriever_node_integration.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 8 (`# TODO 1`)**: `question`, `top_k`, `retrieved_docs`, `evidence_table`, `formatted_context`, `visited_nodes`로 `RAGState` 선언",
+        "**Cell 10 (`# TODO 2`)**: `retrieve_node`에서 `vectorstore.similarity_search()` 호출 및 `evidence_table` 요약 행 조립",
+        "**Cell 12 (`# TODO 3`)**: `format_evidence_node`에서 `format_docs_with_citations()`로 인용 문맥 생성",
+        "**Cell 14·17 (`# TODO 4~5`)**: `retrieve → format_evidence` 그래프 컴파일 후 `stream(..., stream_mode='updates')` 추적"
+      ],
+      "pitfall": "① `retrieve_node()` 안에서 `load_manual_pages()`나 `Chroma.from_documents()`를 매번 실행 금지(벡터 저장소는 그래프 밖에서 1회만 초기화!) ② 색인 청크 수가 13인지 먼저 확인!",
+      "speaker_notes": "15분 실습입니다. Cell 17 실행 후 단순 벡터 검색의 3대 한계(판본 혼입·복합 누락·구어체 3쪽 누락)를 출력으로 직접 확인하고, 시간이 남으면 Cell 27 사내 보안 정책 백지 훈련으로 넘어갑니다."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "08강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**격리 색인 재사용**: `get_manual_vectorstore(persist_name='chroma_u05_08')`를 그래프 바깥에서 1회 초기화해 노드 재임베딩 비용을 없앱니다.",
+        "**3채널 RAGState**: `retrieved_docs`·`evidence_table`·`formatted_context`를 분리해 디버깅과 출처 인용을 투명하게 관리합니다.",
+        "**3대 한계 실측**: 판본·등급 오염, 복합 질문 2쪽 밀림, 구어체 3쪽 미탐지가 09~12강 CRAG 진화의 직접적 출발점입니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 08강에서 5대 메타데이터 키 표와 구어체 한우 해동 질문 3쪽 누락 출력을 다시 확인하세요.",
+        "blank_drill": "Cell 27 백지 훈련: 사내 보안 정책 Document 4건 Chroma 색인 + `SecRAGState` 2-노드 그래프를 `updates`로 실행하세요.",
+        "next_preview": "09강에서는 질문에서 등급·주문일을 추출해 시행일(`2026-09-01`) 기준 약관 버전을 고르는 `analyze_target` 노드를 구축합니다."
+      },
+      "speaker_notes": "CRAG 1/5단계를 깔끔하게 마쳤습니다. 바로 이어지는 09강에서는 오늘 본 Q01 판본·등급 오염을 `analyze_target` + Chroma `$and` 필터로 0건까지 끌어내립니다."
+    }
+  ]
+}

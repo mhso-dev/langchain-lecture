@@ -1,0 +1,252 @@
+{
+  "rel_path": "pre-mid/unit-04/06b-partial-retry-and-fail-closed.html",
+  "title": "06b. 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed",
+  "subtitle": "return_exceptions=True · 지수 백오프+지터 · CancelledError 재전파 · all([]) 함정 차단",
+  "unit_badge": "Unit 04 · 27일차",
+  "time_badge": "스터디 2시간 · 선택 심화",
+  "elective_badge": "선택 심화 · 스터디 2시간",
+  "goals": [
+    "return_exceptions=True로 성공한 2개 워커 결과를 보존하고 실패한 1개만 지수 백오프+지터로 재시도한다.",
+    "Semaphore와 asyncio.wait_for() 타임아웃 격리 시 CancelledError를 정리 후 반드시 raise 재전파한다.",
+    "Python all([]) == True 함정을 차단하는 3중 Fail-Closed 승인 게이트(aggregate_reviews)를 구현한다."
+  ],
+  "notebook_student": "notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb",
+  "notebook_complete": "notebooks/unit-04/06b_partial_retry_and_fail_closed.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "이 강좌는 정규 64시간 외 스터디 2시간용 [선택 심화] 상용 복원력 확장편입니다. 3개 LLM 호출 중 딱 1개만 429나 타임아웃으로 실패했을 때 비용과 안전을 동시에 지키는 4대 패턴을 배웁니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "PRODUCTION RESILIENCE",
+      "title": "상용 병렬 파이프라인에서 터지는 3대 장애 vs 4대 복원력 패턴",
+      "banner": "1개 실패 때문에 성공한 2개 토큰을 버리지 말고, 0건 성공을 승인으로 착각하지 마라!",
+      "columns": [
+        {
+          "tag": "PROBLEM · 무방비 병렬 호출의 사고",
+          "title": "연쇄 유실 · 취소 삼킴 · 빈 결과 오승인",
+          "tone": "problem",
+          "bullets": [
+            "**기본 `gather()` 폭파**: 1개만 429 예외를 던져도 성공한 2개 결과를 못 돌려받고 백그라운드 토큰만 낭비합니다.",
+            "**`CancelledError` 삼킴**: `except`에서 `raise`를 빼먹으면 `wait_for()` 타임아웃 취소가 무력화됩니다.",
+            "**`all([]) == True` 함정**: 3개 워커가 전원 실패해 `reviews == {}`인데 `all(rv.passed ...)`만 보면 승인(`True`)됩니다!"
+          ]
+        },
+        {
+          "tag": "SOLUTION · 4대 복원력 안전장치",
+          "title": "예외 격리 · 부분 재시도 · 취소 전파 · Fail-Closed",
+          "tone": "solution",
+          "bullets": [
+            "**`return_exceptions=True`**: 성공 객체와 예외 객체를 리스트로 함께 수거해 성공분을 즉시 보존합니다.",
+            "**지수 백오프 + 지터**: `base * 2**attempt + jitter` 대기 후 실패 항목만 새 코루틴으로 재호출합니다.",
+            "**3중 Fail-Closed 게이트**: `expected_ids == received_ids` AND `unresolved == 0` AND `all(passed)` 충족 시만 승인."
+          ]
+        }
+      ],
+      "speaker_notes": "특히 `all([]) == True`와 `CancelledError`가 Python 3.8+에서 `Exception`이 아니라 `BaseException` 하위 클래스라는 사실은 상용 백엔드 면접 단골 주제입니다. 두 함정을 강하게 각인시켜 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG DIAGRAM",
+      "title": "상용 병렬 파이프라인 4대 복원력 패턴 전체 흐름",
+      "svg": "assets/images/anim-u04-06b-partial-retry-backoff.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "① 예외 격리 & 성공분 보존",
+          "text": "`return_exceptions=True`로 성공 워커 2개는 `saved`에 저장하고 실패 1개(`budget`)만 `failed`로 분리합니다."
+        },
+        {
+          "title": "② 지수 백오프 + ③ 타임아웃 취소",
+          "text": "실패 항목만 `base * 2**attempt + jitter` 대기 후 재시도하며, 멈춘 워커는 `wait_for` + `CancelledError` 재전파로 끊습니다."
+        },
+        {
+          "title": "④ Fail-Closed 3중 승인 게이트",
+          "text": "필수 3종 ID 완전 일치·미해결 오류 0건·전체 통과를 모두 만족할 때만 최종 승인(`True`)합니다."
+        }
+      ],
+      "speaker_notes": "Z키로 4단계 애니메이션을 크게 열어 두고, 각 단계가 앞 장표의 어떤 장애 시나리오를 막아 주는지 화살표를 따라가며 1:1로 짚어 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "GATHER MODES COMPARISON",
+      "title": "기본 gather(*coros) vs gather(..., return_exceptions=True)",
+      "headers": [
+        "비교 항목",
+        "기본 `gather(*coros)` (`False`)",
+        "`gather(..., return_exceptions=True)`"
+      ],
+      "rows": [
+        [
+          "**1개 실패 시 반환값**",
+          "리스트 미반환 — 첫 예외가 즉시 `raise`",
+          "리스트 정상 반환 (성공 객체 + 예외 객체 공존)"
+        ],
+        [
+          "**형제 워커 처리**",
+          "결과 회수 불가 (백그라운드에서 토큰만 소모)",
+          "모두 끝까지 수거해 성공본 즉시 보존"
+        ],
+        [
+          "**부분 재시도 난이도**",
+          "전체 3개 재호출 필요 (비용 낭비)",
+          "`isinstance(res, Exception)`으로 실패 1건만 재호출"
+        ],
+        [
+          "**주의: 취소 예외**",
+          "자동 전파",
+          "`CancelledError`가 값으로 들어올 수 있어 **최우선 재전파** 필수!"
+        ]
+      ],
+      "speaker_notes": "마지막 행을 꼭 강조하세요! `return_exceptions=True`를 켜면 `CancelledError`조차 예외 객체로 리스트에 담겨 돌아오므로, `isinstance(res, asyncio.CancelledError)`를 가장 먼저 검사해 `raise res` 해야 합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · PARTIAL RETRY",
+      "title": "지수 백오프 + 지터 & 실패 1건만 부분 재시도",
+      "code_label": "Python · compute_backoff_delay() & first_round()",
+      "code": "def compute_backoff_delay(attempt: int, base: float = 0.15, max_jitter: float = 0.05) -> float:\n    return round(base * (2 ** attempt) + random.uniform(0.0, max_jitter), 3)\n\nasync def first_round(workers: dict, fail_flags: dict) -> tuple[dict, list]:\n    names = list(workers)\n    raw = await asyncio.gather(\n        *(workers[n](fail_flags[n]) for n in names), return_exceptions=True\n    )\n    saved, failed = {}, []\n    for name, res in zip(names, raw):\n        if isinstance(res, asyncio.CancelledError):\n            raise res  # 최우선 재전파! 성공 객체로 착각 금지\n        if isinstance(res, Exception):\n            failed.append((name, res))\n        else:\n            saved[name] = res\n    return saved, failed",
+      "highlights": [
+        {
+          "match": "base * (2 ** attempt) + random.uniform(0.0, max_jitter)",
+          "tip": "대기 시간을 2배씩 늘리고 무작위 지터를 더해 동시 재요청 몰림(Thundering Herd)을 분산합니다."
+        },
+        {
+          "match": "if isinstance(res, asyncio.CancelledError):",
+          "tip": "CancelledError는 BaseException이므로 일반 Exception 검사보다 먼저 확인해 raise 해야 합니다."
+        }
+      ],
+      "bullets": [
+        "**새 코루틴 생성**: 한 번 `await`한 코루틴은 재사용 불가(`RuntimeError`)이므로 팩토리 함수로 새로 호출합니다.",
+        "**토큰 절감 실측**: 1차 실패한 `budget`만 재시도해 호출 횟수가 `{route: 1, budget: 2, companion: 1}`로 최소화됩니다."
+      ],
+      "output_label": "▶ 부분 재시도 복구 & 호출 횟수 실측 (stdout)",
+      "output": "attempt=0 -> 0.172s | attempt=1 -> 0.345s | attempt=2 -> 0.629s\n✅ [단위 검증] first_round CancelledError 재전파 확인: CancelledError ()\n  ✅ route_time_check: 성공 -> 보존 | ❌ budget_discount_check: 실패(429)\n--- [2차 부분 재시도: ['budget_discount_check']만 지수 백오프(0.19s) 후 재호출] ---\n최종 호출 횟수: {'route_time_check': 1, 'budget_discount_check': 2, 'companion_readability_check': 1}",
+      "output_note": "성공한 2건은 토큰을 다시 쓰지 않고, 실패한 1건(budget)만 백오프 후 복구해 총 4회(전원 재시도 6회 대비 절감)로 끝났습니다.",
+      "speaker_notes": "단위 검증에서 `CancelledError` 재전파가 통과한 뒤 실제 API 호출 횟수가 `1, 2, 1`로 찍히는 줄을 짚어 주세요. 이것이 상용 부분 재시도의 정석 증거입니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · TIMEOUT & CANCEL",
+      "title": "Semaphore + wait_for() 타임아웃 격리와 CancelledError 재전파",
+      "code_label": "Python · guarded_worker() & run_with_timeout()",
+      "code": "sem = asyncio.Semaphore(3)\ncleanup_log: list[str] = []\n\nasync def guarded_worker(name: str, delay: float) -> str:\n    async with sem:\n        try:\n            await asyncio.sleep(delay)\n            return f\"{name}:ok\"\n        except asyncio.CancelledError:\n            cleanup_log.append(f\"{name}:cancelled\")\n            raise  # ⚠️ BaseException! 삼키지 말고 반드시 재전파!\n\nasync def run_with_timeout(name: str, delay: float, limit: float = 0.10) -> str:\n    return await asyncio.wait_for(guarded_worker(name, delay), timeout=limit)\n\njobs = [(\"route\", 0.02), (\"hung_budget\", 1.0), (\"companion\", 0.03), (\"weather\", 0.02)]\noutcomes = await asyncio.gather(*(run_with_timeout(n, d) for n, d in jobs), return_exceptions=True)",
+      "highlights": [
+        {
+          "match": "except asyncio.CancelledError:",
+          "tip": "타임아웃으로 취소될 때 임시 파일·로그 등 리소스 정리를 수행하는 훅입니다."
+        },
+        {
+          "match": "raise  # ⚠️ BaseException!",
+          "tip": "여기서 raise를 생략하면 wait_for()가 취소를 감지하지 못해 워커가 좀비처럼 남습니다."
+        },
+        {
+          "match": "asyncio.wait_for(",
+          "tip": "무한정 멈춘(Hang) 워커만 limit초 시점에 TimeoutError로 끊어 형제 워커를 보호합니다."
+        }
+      ],
+      "bullets": [
+        "**무한 대기(Hang) 방어**: 에러도 안 주고 응답이 멈춘 `hung_budget(1.0s)`만 `0.10초`에 정확히 절단합니다.",
+        "**형제 워커 보호**: 나머지 정상 워커 3개는 블로킹 없이 모두 `ok` 결과를 반환합니다."
+      ],
+      "output_label": "▶ 타임아웃 격리 & 취소 정리 로그 (stdout)",
+      "output": "  route        -> ✅ route:ok\n  hung_budget  -> ⏱️ TimeoutError\n  companion    -> ✅ companion:ok\n  weather      -> ✅ weather:ok\n타임아웃 취소 정리 로그: ['hung_budget:cancelled']",
+      "output_note": "멈춘 hung_budget만 취소 정리 로그를 남기고 TimeoutError로 끊겼으며, 정상 3개 워커는 모두 보존되었습니다.",
+      "speaker_notes": "왜 `except Exception:`으로는 `CancelledError`가 잡히지 않고, 반대로 `except asyncio.CancelledError:`에서 `raise`를 빼면 안 되는지 Python 예외 계층(`BaseException` 직계)을 간단히 설명해 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 3 · FAIL-CLOSED GATE",
+      "title": "Fail-Closed 승인 게이트: all([]) == True 함정 완전 차단",
+      "code_label": "Python · aggregate_reviews() 3중 승인 게이트",
+      "code": "def aggregate_reviews(\n    reviews: dict[str, ReviewResult],\n    required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,\n    unresolved_failures: dict[str, str] | None = None,\n) -> dict:\n    expected_ids = set(required_ids)\n    received_ids = set(reviews.keys())\n    unresolved_list = [f\"{k}: {v}\" for k, v in (unresolved_failures or {}).items()]\n\n    # ✅ Fail-Closed 3중 게이트: all([]) == True 함정 차단!\n    publish_approved = (\n        len(expected_ids) > 0\n        and received_ids == expected_ids\n        and len(unresolved_list) == 0\n        and all(rv.passed for rv in reviews.values())\n    )\n    return {\"approved\": publish_approved, \"missing\": sorted(expected_ids - received_ids)}",
+      "highlights": [
+        {
+          "match": "received_ids == expected_ids",
+          "tip": "3개 중 1개라도 빠지거나 빈 딕셔너리({})이면 즉시 False(보류)로 차단합니다."
+        },
+        {
+          "match": "len(unresolved_list) == 0",
+          "tip": "재시도 끝에도 미해결 장애가 1건이라도 남아 있으면 절대 자동 승인하지 않습니다."
+        }
+      ],
+      "bullets": [
+        "**공허한 참(Vacuous Truth)**: Python에서 `all([])`은 `True`입니다! 빈 결과 승인은 금융·서비스 치명 사고입니다.",
+        "**Fail-Closed 원칙**: 확신할 근거(3종 완비 + 오류 0건 + 전원 통과)가 하나라도 부족하면 기본값은 `False(보류)`!"
+      ],
+      "output_label": "▶ Fail-Closed 경계 검증 결과 (stdout)",
+      "output": "⚠️ 파이썬 기본 all([]) 함정 확인: True\n✅ Fail-Closed 3대 경계 검증 통과 (빈 결과 보류 / 부분 누락 보류 / 3종 통과 승인)\n영구 실패 호출 횟수: {'route': 2, 'budget': 2, 'companion': 2} | 승인 여부: False\n보완 초안 1차 route 복구 후 최종 판정 -> 일정 공유 승인 여부: ✅ 승인",
+      "output_note": "빈 결과·부분 누락·영구 실패는 모두 False(보류)로 안전 차단되고, 3종이 모두 확보·통과될 때만 승인됩니다.",
+      "speaker_notes": "이 Fail-Closed 사고방식은 Unit 06의 09강·MP-09(`NaN` 및 누락 시 무조건 `HOLD`)로 그대로 이어집니다. '모르거나 비어 있으면 닫는다(False/HOLD)'는 공학 원칙을 강조하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "4 PITFALLS RECAP",
+      "title": "복원력 패턴 구현 시 반드시 피해야 할 4대 실수",
+      "columns": [
+        {
+          "tag": "PITFALL 1 · 2",
+          "title": "Fail-Open 집계 & 취소 삼킴",
+          "tone": "problem",
+          "bullets": [
+            "**`all([]) == True` 방치**: `reviews.values()`만 `all()`에 넣으면 전원 실패 시 승인이 떨어집니다.",
+            "**`CancelledError` `raise` 누락**: 정리 후 반드시 `raise`해야 `wait_for()` 타임아웃이 정상 종료됩니다."
+          ]
+        },
+        {
+          "tag": "PITFALL 3 · 4",
+          "title": "코루틴 재사용 & 무지터 폭주",
+          "tone": "amber",
+          "bullets": [
+            "**이미 `await`한 코루틴 재전달**: 재시도 시 `RuntimeError` 발생 → 팩토리 함수로 새 코루틴을 만드세요.",
+            "**지터 없는 고정 대기**: 100개 워커가 정확히 1초 뒤 동시에 재요청하면 429가 연쇄 재발합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "실습 직전 4가지 체크포인트를 한 화면에 정리했습니다. 특히 '한 번 await한 코루틴 객체는 일회용 티켓이라 재시도할 때 함수를 다시 불러 새 코루틴을 만들어야 한다'는 점을 짚어 주세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB 1",
+      "title": "실습 ①: 지수 백오프 · 예외 격리 · 타임아웃 취소 (#TODO)",
+      "student_file": "notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 3 (`# TODO 1~2`)**: `compute_backoff_delay()`(지수 백오프+지터) 및 `first_round()`(`return_exceptions=True` + `CancelledError` 재전파)",
+        "**Cell 5 (`# TODO`)**: `guarded_worker()`에서 `except asyncio.CancelledError:` 정리 후 `raise`, `run_with_timeout()`에 `asyncio.wait_for()` 적용"
+      ],
+      "pitfall": "**`CancelledError`는 `BaseException`!** `first_round()`에서는 `isinstance(res, asyncio.CancelledError)`를 `Exception`보다 먼저 체크하고, `guarded_worker()`에서는 정리 후 반드시 `raise`를 적으세요.",
+      "speaker_notes": "스터디 실습 1단계(15분)입니다. Cell 3 단위 검증에서 `CancelledError` 재전파 확인이 뜨고, Cell 5에서 `cleanup_log`에 `['hung_budget:cancelled']`가 남는지 확인하세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB 2",
+      "title": "실습 ②: Fail-Closed 3중 게이트 & 경계 검증 (#TODO)",
+      "student_file": "notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb",
+      "timer_minutes": 10,
+      "todos": [
+        "**Cell 7 (`# TODO`)**: `aggregate_reviews()`의 `publish_approved`에 Fail-Closed 3중 조건(`expected_ids`, `received_ids == expected_ids`, `unresolved == 0`, `all(passed)`) 구현",
+        "**3대 경계 검증**: 빈 결과(`{}`) → 보류, 부분 누락(2/3건) → 보류, 3종 통과 → 승인 `assert` 확인"
+      ],
+      "pitfall": "**빈 딕셔너리 함정!** `len(expected_ids) > 0 and received_ids == expected_ids` 조건을 빠뜨리면 `reviews={}`일 때 `all([]) == True`로 오승인 사고가 발생합니다.",
+      "speaker_notes": "10분간 Cell 7을 완성하고 영구 실패 시나리오에서 승인 여부가 `False`로 나오는지, 보완 초안에서 1차 장애 복구 후 `True`로 바뀌는지 확인시키세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "06b 선택 심화 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**부분 재시도**: `return_exceptions=True`로 성공 워커를 보존하고 실패 항목만 지수 백오프+지터로 새 코루틴 재호출한다.",
+        "**취소 안전 전파**: `wait_for()` 타임아웃 격리 시 `CancelledError`(`BaseException`)는 정리 후 반드시 `raise`한다.",
+        "**Fail-Closed 원칙**: `all([]) == True` 함정을 차단하기 위해 필수 ID 일치·미해결 0건·전원 통과를 동시에 검증한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 06b의 기본 `gather` vs `return_exceptions=True` 비교표와 Fail-Closed 검증 코드를 정독하세요.",
+        "blank_drill": "Cell 9 '사내 공지문 3중 안전 검수 + 부분 재시도·Fail-Closed 래퍼' 백지 훈련을 완성하세요.",
+        "next_preview": "07강: 오케스트레이터–워커 ① 동적 과제 계획과 MAX_WORKERS 상한 통제"
+      },
+      "speaker_notes": "상용 수준의 비동기 복원력 4대 패턴을 모두 익혔습니다. 이 패턴은 MP-06 도전 Step과 Unit 06 Fail-Closed 배포 게이트에서도 그대로 빛을 발합니다."
+    }
+  ]
+}

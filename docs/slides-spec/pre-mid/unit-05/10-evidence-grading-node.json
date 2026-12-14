@@ -1,0 +1,251 @@
+{
+  "rel_path": "pre-mid/unit-05/10-evidence-grading-node.html",
+  "title": "10. RAG 그래프 ③ 근거 적합성 및 복합 질문 충분성 판정(Grade)",
+  "subtitle": "1단계 단일 문단 필터링(GradeDocument)과 2단계 전체 집합 충분성(EvidenceSufficiency) 역할 분리로 반쪽 환각을 차단하고, 인용·정책 대조 회귀 가드까지 검증합니다.",
+  "unit_badge": "Unit 05 · Part 2 · 37일차 · 10강",
+  "time_badge": "4시간 · CRAG 3/5단계",
+  "goals": [
+    "0원 메타데이터 하드 가드 + 관대한 1단계(GradeDocument) + 엄격한 2단계(EvidenceSufficiency) 2단계 판정 구조를 설계한다.",
+    "복합 질문(1쪽 반품 + 3쪽 해동 / Q04 1쪽 보냉백 + 2쪽 보증)에서 부분 근거 보존과 missing_aspects 탐지를 실측한다.",
+    "LLM 판정기가 보증 1년을 반품 기한으로 오인한 반례를 분석하고 verify_aspect_sufficiency 인용 회귀 가드로 차단한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/10_evidence_grading_node.ipynb",
+  "notebook_complete": "notebooks/unit-05/10_evidence_grading_node.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "37일차 CRAG 3/5단계 10강입니다. 수업 시작과 함께 전체 CRAG 파이프라인에서 오늘 구현할 핵심 분기점(`grade_docs`)의 위치를 짚어 주고, 왜 판정을 1단계+2단계로 나누는지 설명하며 들어갑니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "왜 근거 판정을 '관대한 1단계 + 엄격한 2단계'로 나눌까?",
+      "banner": "1단계는 부분 근거도 살려 두고, 2단계가 합집합 전체에서 missing_aspects 0건을 엄격히 검증합니다!",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "단일 단계 판정의 2가지 역설",
+          "title": "채택 0건 역설 & 반쪽 환각 & 판정기 오판",
+          "bullets": [
+            "**채택 0건 역설**: 1단계에서 '질문 전체를 다 답해야 PASS'라 하면 1쪽(보냉백)도 2쪽(보증)도 모두 탈락합니다.",
+            "**반쪽 환각 위험**: 반대로 1건이라도 통과했다고 바로 생성하면 빠진 절반(3쪽 해동)을 LLM이 지어냅니다.",
+            "**판정기 자체 오판**: 단순 프롬프트 판정기는 2쪽 '품질보증 1년'을 '반품 기한'으로 오인해 `SUFFICIENT`를 내기도 합니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "3겹 정밀 판정 아키텍처",
+          "title": "0원 하드 가드 → 1단계 부분 채택 → 2단계 집합·인용 검증",
+          "bullets": [
+            "**0원 하드 가드**: 등급·판본 메타데이터 불일치 문단은 LLM 호출 없이 `if`문으로 즉시 탈락시킵니다.",
+            "**1단계 관대한 채택**: `required_aspects` 중 단 1개라도 직접 근거가 있으면 부분 문단으로 보존합니다.",
+            "**2단계 + 인용 가드**: 합집합 전체 대조 후 `verify_aspect_sufficiency`로 직접 인용구와 정책 항목을 교차 검증합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "복합 질문(1쪽 보냉백 + 2쪽 품질보증)에서 왜 1단계가 관대해야 하고 2단계가 엄격해야 하는지 반드시 대비시켜 주세요. 이 역할 분리가 복합 질문 RAG의 핵심 설계입니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION · CRAG POSITION (3/5)",
+      "title": "2단계 근거 점검(GradeDocument → EvidenceSufficiency)과 missing_aspects 흐름",
+      "svg": "assets/images/anim-u05-crag-grade-rewrite.svg",
+      "callouts": [
+        {
+          "title": "① 1단계 · 문단별 필터링",
+          "text": "메타데이터 하드 가드 통과 문단 중 하위 항목 1개 이상을 덮는 문단을 `filtered_docs`에 모읍니다."
+        },
+        {
+          "title": "② 2단계 · 집합 충분성 판정",
+          "text": "채택 문단 전체와 `required_aspects`를 대조해 `covered_aspects`와 `missing_aspects`로 분류합니다."
+        },
+        {
+          "title": "③ 11강 재검색 출발 신호",
+          "text": "`missing_aspects`가 하나라도 남으면 `grade='insufficient'`와 함께 누락 항목을 다음 노드로 넘깁니다."
+        }
+      ],
+      "speaker_notes": "전체 CRAG 지도에서 오늘 구현하는 `grade_docs`가 `sufficient` vs `insufficient` 갈림길의 신호등 역할을 맡고 있음을 짚어 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "NODE SPOTLIGHT · 3/5",
+      "title": "grade_docs 노드 클로즈업: 부분 근거 보존 & 누락 항목 기록",
+      "svg": "assets/images/focus-u05-10-grade-docs-spotlight.svg",
+      "callouts": [
+        {
+          "title": "① 부분 근거 보존",
+          "text": "1쪽(반품 기한)만 확보된 복합 질문에서 1쪽을 버리지 않고 `filtered_docs`에 살려 둡니다."
+        },
+        {
+          "title": "② 채택 0건 조기 종료",
+          "text": "1단계 통과 문단이 0건이면 2단계 LLM을 호출하지 않고 즉시 `insufficient`를 반환해 비용을 절약합니다."
+        },
+        {
+          "title": "③ grade_logs 감사 기록",
+          "text": "모든 후보 문단의 `PASS`/`FAIL` 사유를 구조화 로그로 남겨 13강 UI와 디버깅에 활용합니다."
+        }
+      ],
+      "speaker_notes": "1단계 채택이 0건일 때 2단계 LLM 호출을 건너뛰는 조기 반환(short-circuit)과, 부분 근거를 살려 두어 11강 재검색 결과와 합치는 연계 설계를 강조하세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "2단계 Pydantic 스키마 & $0 메타데이터 하드 가드(grade_one_doc)",
+      "code_label": "Python · GradeDocument · EvidenceSufficiency · 0원 가드",
+      "code": "class GradeDocument(BaseModel):\n    answers_question: bool  # 하위 항목 중 1개라도 뒷받침하면 True!\n    covered_aspects: List[str] = Field(default_factory=list); reason: str\n\nclass EvidenceSufficiency(BaseModel):\n    covered_aspects: List[str]; missing_aspects: List[str]\n    is_sufficient: bool; reason: str  # missing_aspects가 비어야 True!\n\ndef grade_one_doc(doc: Document, state: dict) -> tuple[bool, dict]:\n    m = doc.metadata\n    model, ver = m.get(\"product_model\"), m.get(\"version\")\n    if state[\"target_model\"] != \"ANY\" and model != state[\"target_model\"]:\n        return False, {\"passed\": False, \"reason\": f\"등급 불일치({model})\"}\n    if state[\"target_version\"] != \"AMBIGUOUS\" and ver != state[\"target_version\"]:\n        return False, {\"passed\": False, \"reason\": f\"판본 불일치({ver})\"}\n    v = grader_chain.invoke({\"question\": state[\"question\"], \"doc_text\": doc.page_content, ...})\n    return v.answers_question, {\"passed\": v.answers_question, \"reason\": v.reason}",
+      "highlights": [
+        {
+          "match": "if state[\"target_model\"] != \"ANY\"",
+          "tip": "메타데이터가 틀린 문단은 LLM 호출 0회($0)로 즉시 탈락시켜 비용을 아끼고 일관성을 보장합니다."
+        },
+        {
+          "match": "answers_question: bool",
+          "tip": "1단계는 부분 근거 문단도 반드시 True로 채택해야 2단계에서 여러 쪽을 합쳐 충분성을 판정할 수 있습니다."
+        }
+      ],
+      "bullets": [
+        "**09강 모듈 재사용**: `from langchain_lecture.crag_lab import resolve_target_version, build_chroma_filter` 한 줄로 가져옵니다.",
+        "**순수 헬퍼 단독 테스트**: `grade_one_doc(b200_doc, P100_state)`는 그래프 없이도 LLM 0회로 즉시 `False`를 검증합니다.",
+        "**부정 근거 인정**: 2단계 프롬프트에 '미지원'·'무상 반품 제외' 같은 부정 근거도 충분한 사실 근거로 명시합니다."
+      ],
+      "output": "(False, {'product_model': 'B200', 'version': 'v2.0', 'page_num': 1, 'passed': False, 'reason': '등급 불일치 (요구=P100, 문단=B200)'})\n✅ 0원 메타데이터 하드 가드 4/4 통과!",
+      "output_note": "B200 문단이 P100 질문 상태에서 LLM 호출 없이 0원 Python 하드 가드로 즉시 탈락되었습니다.",
+      "speaker_notes": "LangGraph 노드 안의 핵심 판정 로직을 순수 헬퍼 함수 `grade_one_doc`으로 분리해 두면 그래프 전체를 돌리지 않고도 단위 테스트하기가 훨씬 쉬워집니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2",
+      "title": "대표 질문 4종 실측 & Q04 다중 쪽(1쪽+2쪽) SUFFICIENT 전환",
+      "code_label": "Python · grade_docs_node 2단계 실행 & Q04 단위 검증",
+      "code": "def grade_docs_node(state: EvidenceGradeState) -> dict:\n    required = state.get(\"required_aspects\") or [state[\"question\"]]\n    filtered, logs = [], []\n    for doc in state[\"retrieved_docs\"]:\n        passed, log = grade_one_doc(doc, {**state, \"required_aspects\": required})\n        logs.append(log)\n        if passed: filtered.append(doc)\n    if not filtered:  # 채택 0건 -> 2단계 LLM 호출 생략!\n        return {\"filtered_docs\": [], \"missing_aspects\": list(required), \"grade\": \"insufficient\", ...}\n    suff = sufficiency_chain.invoke({\n        \"question\": state[\"question\"], \"required_aspects\": \", \".join(required),\n        \"evidence_text\": format_docs_with_citations(filtered),\n    })\n    grade = \"sufficient\" if (suff.is_sufficient and not suff.missing_aspects) else \"insufficient\"\n    return {\"filtered_docs\": filtered, \"covered_aspects\": suff.covered_aspects,\n            \"missing_aspects\": suff.missing_aspects, \"grade\": grade, \"visited_nodes\": [\"grade_docs\"]}",
+      "highlights": [
+        {
+          "match": "if not filtered:",
+          "tip": "1단계 통과 문단이 0건이면 2단계 LLM 호출 없이 즉시 insufficient를 반환해 토큰을 절약합니다."
+        },
+        {
+          "match": "suff.is_sufficient and not suff.missing_aspects",
+          "tip": "불리언 플래그와 missing_aspects 빈 리스트를 이중 확인해 반쪽 답변을 차단합니다."
+        }
+      ],
+      "bullets": [
+        "**Q01 (단일 질문)**: `P100 v2.0 1쪽` 1건 채택, `v1.0` 하드 가드 탈락 → `missing=[]` · `SUFFICIENT`.",
+        "**복합 부분 근거**: 1쪽(반품)은 채택됐지만 3쪽(해동)이 빠져 `missing=['상온 방치 해동...']` → `INSUFFICIENT`.",
+        "**Q04 대조 (필터+k=4)**: 무관한 3쪽은 `FAIL`, 1쪽+2쪽 3건 채택 → `쪽수=[1, 2]` · `SUFFICIENT` 완결 답변 생성!"
+      ],
+      "output": "[Q01 판본 충돌]     SUFFICIENT (채택 1/2건) | missing=[]\n[복합 부분 근거]    INSUFFICIENT (채택 1/2건, 1쪽만) | missing=['상온 방치 해동 시 무상 반품 가능 여부']\n[구어체 해동 / Q07] INSUFFICIENT (채택 0/2건) -> 2단계 LLM 미호출\n[Q04 필터+k=4]      SUFFICIENT (채택 3/4건, 쪽수=[1, 2]) | ✅ 1쪽·2쪽 모두 채택",
+      "output_note": "부분 근거 1쪽은 보존하면서 누락 항목을 정확히 짚어내고, 1+2쪽 합집합이 모이면 SUFFICIENT로 전환됩니다.",
+      "speaker_notes": "복합 질문에서 `1쪽 채택 + INSUFFICIENT + missing=['상온 방치 해동...']`가 동시에 찍히는 장면이 오늘 강의의 백미입니다. 바로 이 `missing_aspects`가 11강 재작성 노드의 입력이 됩니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3",
+      "title": "판정기 오판 반례 포착 & verify_aspect_sufficiency 회귀 가드",
+      "code_label": "Python · '품질보증 1년' → '반품 기한' 오인 차단 회귀 검사",
+      "code": "from langchain_lecture.crag_lab import AspectQuote, verify_aspect_sufficiency\n\n# 반례: 2쪽만 있는데 LLM이 '무상 품질보증 1년'을 '단순 변심 반품 기한' 근거로 오판!\nfalse_pos = QuotedSufficiency(\n    covered_aspects=req_aspects, missing_aspects=[], is_sufficient=True,\n    reason=\"2쪽에서 두 항목 확인(오판 반례)\",\n    aspect_quotes=[\n        AspectQuote(aspect=\"다회용 보냉백 미주문 경과 일수 기준\", quote=\"미주문 상태로 30일 경과 시...\"),\n        AspectQuote(aspect=\"단순 변심 반품 기한\", quote=\"무상 품질보증 기간은 결제일로부터 1년\"),\n    ],\n)\ncov, miss, ok, _ = verify_aspect_sufficiency(req_aspects, false_pos, p2_only)\nassert not ok and miss == [\"단순 변심 반품 기한\"]  # 오판 강등 차단!\n# 1쪽(14일 반품) 원문 직접 인용이 추가될 때만 grade=sufficient 통과!",
+      "highlights": [
+        {
+          "match": "AspectQuote(",
+          "tip": "하위 질문마다 문단 내 실제 원문 직접 인용구를 강제 제출하게 만들어 근거 없는 SUFFICIENT를 막습니다."
+        },
+        {
+          "match": "verify_aspect_sufficiency(",
+          "tip": "제출된 인용구가 실제 문단에 존재하고 정책 항목 키워드와 일치하는지 Python 코드로 2차 검증합니다."
+        }
+      ],
+      "bullets": [
+        "**실측된 LLM 오판**: 2쪽만 주어진 상태에서 단순 판정기가 '보증 1년'을 '반품 기한: 1년'으로 오인해 `SUFFICIENT`를 냈습니다.",
+        "**코드 회귀 가드**: `verify_aspect_sufficiency`가 오연결된 인용구를 감지해 `insufficient`로 강등·차단합니다.",
+        "**실무 교훈**: LLM-as-Judge도 틀릴 수 있으므로 직접 인용(Quote) + 결정론적 키워드 교차 검증을 결합해야 합니다."
+      ],
+      "output": "[2쪽만 제공 · 보증 전용 차단] grade=insufficient | missing=['단순 변심 반품 기한']\n[2쪽 + 1쪽(14일 반품) 추가]  grade=sufficient   | missing=[]\n📊 soft_check 일치율: 2/2 (오연결 · 인용 누락 케이스 모두 assert 차단)",
+      "output_note": "LLM이 is_sufficient=True로 오판해도 직접 인용·정책 대조 가드가 missing=['단순 변심 반품 기한']으로 안전하게 강등시켰습니다.",
+      "speaker_notes": "수업에서 이 오판 반례를 숨기지 않고 그대로 보여 주는 이유가 중요합니다. LLM 판정기도 만능이 아니므로 '인용구 강제 + 코드 교차 검증'으로 회귀를 막는 엔지니어링 감각을 길러 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · CRAG 3/5",
+      "title": "10강 3노드 파이프라인 & 11~12강 조건부 3갈래 분기 예고",
+      "svg": "assets/images/mermaid-u05-10-crag-step3-grade.svg",
+      "callouts": [
+        {
+          "title": "① 현재 3/5단계 완성",
+          "text": "`analyze_target --> retrieve --> grade_docs --> __end__`까지 3개 핵심 노드가 연결되었습니다."
+        },
+        {
+          "title": "② grade_docs의 출력 계약",
+          "text": "`filtered_docs`, `grade`(`sufficient`/`insufficient`), `missing_aspects`를 화이트보드에 기록합니다."
+        },
+        {
+          "title": "③ 내일(11~12강) 분기 확장",
+          "text": "`grade_docs --> __end__` 실선이 3갈래 점선(`generate` / `rewrite_query` / `abstain_response`)으로 펼쳐집니다."
+        }
+      ],
+      "speaker_notes": "Mermaid에서 `grade_docs`가 방금 장착된 모습을 확인하고, 내일 11강에서 바로 이 `grade_docs` 아래에 조건부 간선과 재작성 루프를 꽂는다고 연결해 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "TWO-STAGE GRADING DESIGN",
+      "title": "1단계 단일 문단 필터링(GradeDocument) vs 2단계 집합 충분성(EvidenceSufficiency)",
+      "headers": [
+        "구분",
+        "1단계: 단일 문단 필터링 (`GradeDocument`)",
+        "2단계: 전체 집합 충분성 (`EvidenceSufficiency`)"
+      ],
+      "rows": [
+        [
+          "입력 단위",
+          "후보 문단 **1개씩** 순회 검사",
+          "1단계를 통과한 `filtered_docs` **전체 집합**"
+        ],
+        [
+          "판정 규칙",
+          "① 등급·판본 0원 가드 → ② 하위 항목 **단 1개라도** 근거 있으면 PASS",
+          "`required_aspects` 각각 대조 + `AspectQuote` 인용·정책 교차 검증"
+        ],
+        [
+          "출력 상태",
+          "`filtered_docs`, `grade_logs` (문단별 사유)",
+          "`grade`(`sufficient`/`insufficient`), `covered_aspects`, `missing_aspects`"
+        ],
+        [
+          "핵심 역할",
+          "노이즈 제거 & 다중 쪽 부분 근거 보존",
+          "반쪽 환각 차단 & 11강 재검색 표적(`missing_aspects`) 생성"
+        ]
+      ],
+      "speaker_notes": "1단계는 '관대하게 모으기', 2단계는 '엄격하게 검증하기'로 한 문장 요약해 주면 학생들이 시험이나 프로젝트에서도 헷갈리지 않습니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "학생용 노트북 실습: 2단계 근거 판정기 & 하드 가드 구현",
+      "student_file": "notebooks-student/unit-05/10_evidence_grading_node.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 5 (`# TODO 1`)**: 1단계 `GradeDocument`와 2단계 `EvidenceSufficiency` Pydantic 스키마 정의",
+        "**Cell 8·9 (`# TODO 2~3`)**: 부분 근거 채택 `grader_chain`과 집합 대조 `sufficiency_chain` 완성 후 샘플 1회 호출",
+        "**Cell 12 (`# TODO 4`)**: `grade_one_doc`에서 등급·판본 0원 하드 가드 먼저 적용 후 통과 문단만 `grader_chain` 호출",
+        "**Cell 15 (`# TODO 5`)**: `grade_docs_node`에서 1단계 필터링 → 채택 0건 조기 반환 → 2단계 충분성 판정 완성"
+      ],
+      "pitfall": "① 1단계에서 '모든 하위 항목을 다 담아야 PASS'라고 엄격히 쓰면 채택 0건 역설 발생 ② 단순 프롬프트 판정기의 정책 혼동 오판(보증 1년↔반품 기한) 주의 → `verify_aspect_sufficiency` 회귀 가드 확인!",
+      "speaker_notes": "15분 실습입니다. Cell 12를 마친 뒤 B200 문단 단독 테스트가 LLM 호출 없이 즉시 `False`를 반환하는지 확인하고, Cell 19~21의 오판 차단 회귀 검사까지 반드시 실행해 보게 하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "10강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**2단계 역할 분리**: 1단계(`GradeDocument`)는 부분 근거도 관대하게 채택하고, 2단계(`EvidenceSufficiency`)가 합집합 전체를 엄격 검증합니다.",
+        "**0원 가드 & 조기 반환**: 메타데이터 불일치는 0원 코드로, 채택 0건은 2단계 LLM 생략으로 비용과 오답을 함께 줄입니다.",
+        "**판정기 회귀 가드**: LLM 채점기 오판을 막기 위해 `AspectQuote` 직접 인용구와 `verify_aspect_sufficiency` 코드 대조를 결합합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 10강에서 Q04 다중 쪽 대조 실험과 셀 18~21 판정기 오판 차단 회귀 검사를 정독하세요.",
+        "blank_drill": "Cell 37 백지 훈련: 사내 출장 규정 문단 3건(부분 근거 2건+무관 1건)으로 1단계 채택·2단계 집합 판정을 직접 비교하세요.",
+        "next_preview": "11강에서는 `missing_aspects`를 받아 등급·판본 조건을 보존한 채 약관 공식 용어로 질문을 다듬어 1회 재검색하는 루프를 연결합니다."
+      },
+      "speaker_notes": "CRAG 3/5단계가 끝났습니다. 38일차 11~12강에서는 드디어 `grade_docs`에서 조건부 간선을 뻗어 재작성 순환과 보류 노드까지 CRAG 전체를 완성합니다."
+    }
+  ]
+}

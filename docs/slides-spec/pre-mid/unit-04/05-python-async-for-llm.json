@@ -1,0 +1,248 @@
+{
+  "rel_path": "pre-mid/unit-04/05-python-async-for-llm.html",
+  "title": "05. 병렬화 기초: 초보자를 위한 async / await 와 AsyncOpenAI",
+  "subtitle": "카페 진동벨 비유로 이해하는 코루틴 · asyncio.gather · Semaphore 동시성 제어",
+  "unit_badge": "Unit 04 · 27일차",
+  "time_badge": "3시간 · 정규 05강",
+  "goals": [
+    "카페 진동벨 비유로 동기(time.sleep) 직렬 대기와 비동기(async/await + gather) 동시 대기의 차이를 설명한다.",
+    "AsyncOpenAI와 asyncio.gather로 독립된 3개 LLM 질문을 동시 호출해 응답 시간을 절반 이하로 단축한다.",
+    "await 누락 버그를 진단하고 asyncio.Semaphore로 동시 요청 상한(429 Rate Limit 방어)을 제어한다."
+  ],
+  "notebook_student": "notebooks-student/unit-04/05_python_async_for_llm.ipynb",
+  "notebook_complete": "notebooks/unit-04/05_python_async_for_llm.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "27일차는 11b에서 예고했던 비동기 프로그래밍이 처음 본격 등장하는 핵심 변곡점입니다. 어려운 스레드 이론 대신 '카페 진동벨 비유'와 비용 0원 시뮬레이션으로 부담 없이 출발하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "CORE ANALOGY · CAFE BUZZER",
+      "title": "카페 진동벨 비유: 1잔씩 멈춰 서기(동기) vs 진동벨 나눠주기(비동기)",
+      "banner": "LLM API 호출 시간의 99%는 CPU 계산이 아니라 '네트워크 응답을 기다리는 I/O 대기'입니다",
+      "columns": [
+        {
+          "tag": "PROBLEM · 동기(Sync) 카페",
+          "title": "`time.sleep()` & `OpenAI()` 직렬 대기",
+          "tone": "problem",
+          "bullets": [
+            "**카운터 정지**: 1번 아메리카노가 완성될 때까지 점원이 멍하니 서 있어 2번 손님 주문을 못 받습니다.",
+            "**시간 직렬 누적**: 1초짜리 음료 3잔이면 `1 + 1 + 1 = 3.02초`를 그대로 기다립니다.",
+            "**루프 정지 버그**: `async def` 안에서 `time.sleep()`이나 동기 `OpenAI()`를 부르면 비동기 효과가 0이 됩니다."
+          ]
+        },
+        {
+          "tag": "SOLUTION · 비동기(Async) 진동벨 카페",
+          "title": "`async/await` & `AsyncOpenAI` 동시 대기",
+          "tone": "solution",
+          "bullets": [
+            "**진동벨 발급(`await`)**: 1번 커피가 내려지는 동안 실행 차례를 양보해 2·3번 주문을 즉시 접수합니다.",
+            "**대기 시간 겹치기**: 1초짜리 3잔을 `asyncio.gather`로 출발시키면 `max(1,1,1) ≈ 1.00초` 만에 끝납니다.",
+            "**순서 보존 원칙**: 진동벨이 어떤 순서로 울려도 `gather`는 처음 넘긴 순서 그대로 결과를 반환합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "11b에서 예고한 비동기 첫 관문입니다. '멀티스레드처럼 머리가 두 개가 되는 게 아니라, 한 명의 점원이 진동벨을 활용해 기다리는 틈에 다른 주문을 받는 것'이라고 직관적으로 설명해 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG DIAGRAM",
+      "title": "동기 직렬 대기 vs AsyncOpenAI I/O 동시 대기 타임라인",
+      "svg": "assets/images/anim-u04-async-eventloop.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "동기(Sync): 계단식 직렬 누적",
+          "text": "1번 요청이 끝난 뒤에야 2번 요청이 출발해 총 지연이 `t₁ + t₂ + t₃`로 길어집니다."
+        },
+        {
+          "title": "비동기(Async): 이벤트 루프 겹치기",
+          "text": "세 요청을 거의 동시에 API 서버로 전송하고 I/O 대기 구간을 한 덩어리로 겹쳐 `max(t₁, t₂, t₃)`로 줄입니다."
+        },
+        {
+          "title": "적용 전제: 작업 간 독립성",
+          "text": "2단계가 1단계 결과를 필요로 하면 병렬화할 수 없습니다(그럴 땐 01강 체이닝 사용)."
+        }
+      ],
+      "speaker_notes": "Z키로 타임라인 애니메이션을 확대해 세 막대가 나란히 겹치는 순간을 보여 주세요. 동시에 출발하므로 지연은 줄지만 API 호출 횟수(3회)와 토큰 비용은 그대로라는 점도 짚어 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "PYTHON ASYNC CHEATSHEET",
+      "title": "비동기 3대 핵심 키워드 × 카페 진동벨 1:1 매핑",
+      "headers": [
+        "핵심 개념",
+        "파이썬 키워드",
+        "카페 진동벨 비유로 이해하기"
+      ],
+      "rows": [
+        [
+          "**비동기 함수 선언**",
+          "`async def`",
+          "기다리는 동안 다른 손님 주문을 받을 수 있는 작업(코루틴)임을 표시"
+        ],
+        [
+          "**비동기 대기**",
+          "`await`",
+          "진동벨이 울릴 때까지 기다릴 테니 그동안 다른 주문 먼저 받으라고 차례 양보"
+        ],
+        [
+          "**동시 실행 · 순서 보장**",
+          "`asyncio.gather()`",
+          "여러 코루틴을 동시에 출발시키고 **입력 순서 그대로** 결과를 모아 반환"
+        ],
+        [
+          "**동시 입장권 상한**",
+          "`asyncio.Semaphore(N)`",
+          "동시 입장 출입증을 N장으로 제한해 429 Rate Limit 과부하를 방지"
+        ]
+      ],
+      "speaker_notes": "학생들이 `async def`, `await`, `gather`, `Semaphore` 네 단어만 확실히 구분해도 오늘 수업의 80%는 성공입니다. Jupyter에서는 top-level `await`가 되지만 일반 `.py`에서는 `asyncio.run()`이 필요함도 덧붙이세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · $0 SIMULATION",
+      "title": "비용 $0 카페 시뮬레이션: 3.02초 → 1.00초 (3.01배 단축)",
+      "code_label": "Python · 동기 time.sleep vs 비동기 asyncio.sleep",
+      "code": "async def brew_coffee_async(order_no: int, menu: str, seconds: float = 1.0) -> str:\n    print(f\"  [비동기] {order_no}번 {menu} 제조 시작 (진동벨 발급, {seconds:.1f}초)\")\n    await asyncio.sleep(seconds)\n    print(f\"  [비동기] 🔔 {order_no}번 {menu} 진동벨 울림 (완성!)\")\n    return f\"{menu} 완료\"\n\n# ❌ 단골 실수: await 누락 시 본문 미실행 + <coroutine object> 예약권만 반환\ncoro = brew_coffee_async(99, \"에스프레소\", 0.3)\nprint(\"await 누락:\", coro); coro.close()\n\n# ✅ 동시 출발 + * 언패킹 (입력 순서 1→2→3 보존)\nt0 = time.perf_counter()\nresults = await asyncio.gather(\n    brew_coffee_async(1, \"아메리카노\", 1.0),\n    brew_coffee_async(2, \"바닐라라떼\", 1.0),\n    brew_coffee_async(3, \"말차라떼\", 1.0),\n)",
+      "highlights": [
+        {
+          "match": "await asyncio.sleep(seconds)",
+          "tip": "이벤트 루프를 막지 않고 다른 코루틴에게 실행 차례를 양보합니다."
+        },
+        {
+          "match": "coro = brew_coffee_async(99",
+          "tip": "await 없이 부르면 함수 본문은 한 줄도 실행되지 않고 코루틴 객체만 돌아옵니다."
+        },
+        {
+          "match": "await asyncio.gather(",
+          "tip": "세 작업을 동시에 시작하고 완료 시점과 무관하게 입력 순서대로 결과를 돌려줍니다."
+        }
+      ],
+      "bullets": [
+        "**출력 로그 관찰**: 비동기에서는 1·2·3번 '제조 시작'이 연달아 찍힌 뒤 1초 후 일제히 울립니다.",
+        "**`*` 언패킹**: 작업 개수가 동적일 때는 `asyncio.gather(*(brew(...) for i in range(5)))`로 펼칩니다."
+      ],
+      "output_label": "▶ 카페 3잔 동기 vs 비동기 실행 결과 (stdout)",
+      "output": "→ 동기 3잔 총 소요 시간  : 3.02초 | ['아메리카노 완료', '바닐라라떼 완료', '말차라떼 완료']\n  [비동기] 1·2·3번 제조 시작 (진동벨 발급, 1.0초)\n  [비동기] 🔔 1·2·3번 진동벨 울림 (완성!)\n→ 비동기 3잔 총 소요 시간: 1.00초 | 속도 향상: 3.01배 빨라짐!\nawait 누락: <coroutine object brew_coffee_async at 0x...>",
+      "output_note": "await를 빼먹었을 때 찍히는 `<coroutine object>` 경고와 3.02초→1.00초 체감 차이를 꼭 눈으로 확인하세요.",
+      "speaker_notes": "비용 0원 시뮬레이션에서 `await`를 일부러 빼고 `<coroutine object>`가 나오는 장면을 보여 주면, 학생들이 나중에 같은 에러를 만났을 때 당황하지 않고 10초 만에 스스로 고칩니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · REAL API",
+      "title": "실제 OpenAI API 3회 실측: 5,597ms → 2,731ms (51.2% 단축)",
+      "code_label": "Python · OpenAI 순차 vs AsyncOpenAI 동시 호출",
+      "code": "from openai import OpenAI, AsyncOpenAI\n\nsync_client = OpenAI()\nasync_client = AsyncOpenAI()\n\nasync def call_llm_async(title: str, prompt: str) -> tuple[str, str]:\n    resp = await async_client.responses.create(\n        model=\"gpt-6-luna\",\n        instructions=\"간결한 한국어로 1~2문장만 답해.\",\n        input=prompt,\n        reasoning={\"effort\": \"none\"},\n        temperature=0.2,\n    )\n    return title, resp.output_text.strip()\n\n# 강릉 나들이 질문 3종(동선·예산·준비물)을 별표(*)로 펼쳐 동시 호출\npar_results = await asyncio.gather(\n    *(call_llm_async(title, p) for title, p in PROMPTS)\n)",
+      "highlights": [
+        {
+          "match": "async_client = AsyncOpenAI()",
+          "tip": "비동기 함수 안에서는 반드시 동기 OpenAI() 대신 AsyncOpenAI()를 사용해야 합니다."
+        },
+        {
+          "match": "*(call_llm_async(title, p) for title, p in PROMPTS)",
+          "tip": "제너레이터를 별표(*)로 펼쳐 가변 개수의 코루틴을 gather에 넘깁니다."
+        }
+      ],
+      "bullets": [
+        "**동일 프롬프트 대조**: 강릉 기차 나들이 질문 3종을 동기 `for`문과 비동기 `gather`로 각각 측정합니다.",
+        "**입력 순서 보장**: 서버 응답 도착 순서와 무관하게 `[동선 체크, 예산·할인 팁, 동행자 준비물]` 순서를 유지합니다."
+      ],
+      "output_label": "▶ 실제 API 3회 순차 vs 동시 실측 (stdout)",
+      "output": "동기 OpenAI 순차 3회    :  5597.4 ms\n비동기 AsyncOpenAI 동시 :  2731.1 ms\n시간 단축률             :  51.2% (2.05배 빠름)\n[동선 체크] 서울역 오전 9시 KTX -> 안목해변 -> 초당순두부...\n[예산·할인 팁] 코레일톡 주말·청년 할인 및 지역 패스 활용...\n[동행자 준비물] 편안한 신발, 겉옷, 자외선 차단제와 물...",
+      "output_note": "실제 네트워크 호출에서도 절반 이하(2.05배)로 시간이 줄어들며, 세 답변의 순서가 정확히 보존됩니다.",
+      "speaker_notes": "강릉 나들이 질문 3종이 실제로 5.6초에서 2.7초로 줄어드는 수치를 강조하세요. 동시에 '왜 정확히 3배가 아니라 2.05배인가?'를 물으면 가장 느린 1개 응답 시간(max)에 수렴하기 때문임을 자연스럽게 이해합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 3 · RATE LIMIT GUARD",
+      "title": "asyncio.Semaphore(2): 동시 요청 출입증으로 429 방어하기",
+      "code_label": "Python · Semaphore 회전문 동시성 상한 제어",
+      "code": "demo_sem = asyncio.Semaphore(2)  # 동시 입장 출입증 최대 2장\nt_start = time.perf_counter()\n\nasync def fake_job(n: int) -> int:\n    async with demo_sem:\n        print(f\"  [t={time.perf_counter() - t_start:.1f}s] 작업 {n} 입장\")\n        await asyncio.sleep(0.5)\n    return n\n\n# 6개 작업을 넣어도 한 번에 2개씩만 입장 (6 ÷ 2 × 0.5초 ≈ 1.5초)\ndone = await asyncio.gather(*(fake_job(n) for n in range(1, 7)))\nprint(\"완료 결과(입력 순서 유지):\", done)",
+      "highlights": [
+        {
+          "match": "demo_sem = asyncio.Semaphore(2)",
+          "tip": "동시에 API를 호출할 수 있는 최대 워커 수를 N개로 제한합니다."
+        },
+        {
+          "match": "async with demo_sem:",
+          "tip": "입장권을 자동 획득하고 블록 종료·예외 시에도 안전하게 반납합니다."
+        }
+      ],
+      "bullets": [
+        "**429 폭주 방어**: 수십 건을 무제한 `gather`하면 Rate Limit 오류를 맞습니다. 실무에선 `Semaphore(5~10)`를 씌웁니다.",
+        "**실행 환경 구분**: 노트북 셀은 `await` 직접 실행, 일반 `.py` 스크립트는 `asyncio.run(main())`으로 감쌉니다."
+      ],
+      "output_label": "▶ Semaphore(2) 6개 작업 입장 로그 (stdout)",
+      "output": "  [t=0.0s] 작업 1 입장  |  [t=0.0s] 작업 2 입장\n  [t=0.5s] 작업 3 입장  |  [t=0.5s] 작업 4 입장\n  [t=1.0s] 작업 5 입장  |  [t=1.0s] 작업 6 입장\n완료 결과(입력 순서 유지): [1, 2, 3, 4, 5, 6] | 총 1.5초",
+      "output_note": "0.5초 간격으로 정확히 2개씩 3묶음(1.5초)으로 통과하면서도 반환 리스트 순서는 [1..6]으로 유지됩니다.",
+      "speaker_notes": "Semaphore를 '출입증 2장짜리 회전문'으로 설명하면 바로 이해됩니다. `async with`를 쓰면 안에서 에러가 나도 출입증이 영구 잠기지 않고 자동 반납된다는 안전성도 강조하세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "DEBUGGING CHECKLIST",
+      "title": "입문자가 async/await에서 가장 자주 겪는 3가지 버그",
+      "columns": [
+        {
+          "tag": "BUG 1 · await 누락",
+          "title": "`<coroutine object>` 반환",
+          "tone": "problem",
+          "bullets": [
+            "코루틴 함수 호출 앞에 `await`를 빼먹으면 함수 본문이 아예 실행되지 않습니다.",
+            "출력에 `<coroutine object ...>`가 보이면 즉시 `await` 누락부터 의심하세요."
+          ]
+        },
+        {
+          "tag": "BUG 2 · 동기 블로킹 혼용",
+          "title": "`async def` 안의 `time.sleep`",
+          "tone": "amber",
+          "bullets": [
+            "`async def` 내부에서 `time.sleep()`이나 동기 `OpenAI()`를 부르면 이벤트 루프 전체가 멈춥니다.",
+            "반드시 `asyncio.sleep()`과 `AsyncOpenAI()`로 짝을 맞추세요."
+          ]
+        },
+        {
+          "tag": "BUG 3 · 의존 작업 병렬화",
+          "title": "앞 결과를 써야 하는 단계 묶기",
+          "tone": "brand",
+          "bullets": [
+            "2단계가 1단계 출력을 입력으로 받아야 한다면 `gather`로 묶을 수 없습니다.",
+            "서로 독립적인 작업만 병렬화하고, 순서 의존 작업은 01강 체이닝을 씁니다."
+          ]
+        }
+      ],
+      "speaker_notes": "실습 들어가기 직전에 이 3가지 버그를 한 번 더 짚어 주면 질문 빈도가 절반 이하로 줄어듭니다. 특히 동기 `OpenAI()`를 `async def` 안에서 호출하는 실수가 가장 흔합니다."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "실습: 카페 시뮬레이션 · AsyncOpenAI · Semaphore (#TODO)",
+      "student_file": "notebooks-student/unit-04/05_python_async_for_llm.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 4 (`# TODO 1~2`)**: `brew_coffee_async()`에 `await asyncio.sleep(seconds)` 작성 및 `asyncio.gather()`로 3잔 동시 출발",
+        "**Cell 6 (`# TODO 1~3`)**: `AsyncOpenAI()` 생성 → `call_llm_async()` 구현 → 강릉 질문 3종 `gather(*(...))` 실측",
+        "**Cell 8 (`# TODO 1~3`)**: `asyncio.Semaphore(2)`와 `async with demo_sem:`으로 6개 작업 2개씩 입장 로그 확인"
+      ],
+      "pitfall": "**`async def` 내부 동기 호출 금지!** Cell 6에서 실수로 `sync_client.responses.create`를 부르면 `TypeError`가 나거나 순차 실행과 시간이 같아집니다. 반드시 `await async_client.responses.create`를 확인하세요.",
+      "speaker_notes": "15분 타이머를 켜고 Cell 4(비용 0원) → Cell 6(실제 API) → Cell 8(Semaphore) 순으로 진행하세요. Cell 6에서 학생마다 시간 단축률이 45~65% 사이로 나오는 것을 함께 공유하면 흥미가 올라갑니다."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "05강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**진동벨 원리**: `async def` + `await` + `asyncio.gather`로 네트워크 I/O 대기 시간을 겹쳐 응답 속도를 2배+ 높인다.",
+        "**입력 순서 보장**: `asyncio.gather()`는 완료 순서와 무관하게 처음 넘긴 입력 순서 그대로 결과를 돌려준다.",
+        "**상한 안전장치**: 실전 대량 병렬 호출에서는 `asyncio.Semaphore(N)` 출입증으로 429 Rate Limit을 방어한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 05강의 카페 진동벨 표와 Jupyter top-level `await` vs `.py` `asyncio.run()` 차이를 복습하세요.",
+        "blank_drill": "Cell 10 '주말 홈카페 가이드 3종 동시 생성기 (Semaphore + AsyncOpenAI)' 백지 훈련을 완성하세요.",
+        "next_preview": "06강: 병렬화 실전 ① 다관점 동시 호출(asyncio.gather)과 편집장 종합(Synthesizer)"
+      },
+      "speaker_notes": "비동기 기초 고비를 무사히 넘겼습니다! 바로 이어지는 06강에서는 이 `asyncio.gather`로 3명의 전문가를 동시에 불러 기획안을 입체 검토하고, `as_completed` 순서 뒤바뀜 함정을 직접 잡아 보겠습니다."
+    }
+  ]
+}

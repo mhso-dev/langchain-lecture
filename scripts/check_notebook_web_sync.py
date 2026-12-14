@@ -502,6 +502,8 @@ def audit_page_parity(page: Path, nb_rel: str) -> dict[str, Any]:
 def iter_paired_pages(unit: str | None) -> list[tuple[Path, str]]:
     pairs = []
     for page in sorted(WEB_DIR.rglob("*.html")):
+        if "slides" in page.relative_to(WEB_DIR).parts:
+            continue
         txt = page.read_text(encoding="utf-8")
         m = _BADGE_NB_RE.search(txt)
         if not m:
@@ -516,7 +518,7 @@ def iter_paired_pages(unit: str | None) -> list[tuple[Path, str]]:
 
 
 def iter_pages(unit: str | None) -> list[Path]:
-    pages = sorted(WEB_DIR.rglob("*.html"))
+    pages = [p for p in sorted(WEB_DIR.rglob("*.html")) if "slides" not in p.relative_to(WEB_DIR).parts]
     if unit:
         pages = [p for p in pages if f"/{unit}/" in p.as_posix()]
     return pages

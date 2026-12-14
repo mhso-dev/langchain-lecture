@@ -1,0 +1,228 @@
+{
+  "rel_path": "pre-mid/unit-03/15-three-caches-and-first-trace.html",
+  "unit_badge": "Unit 03 · 23일차",
+  "time_badge": "4시간 · 15강",
+  "title": "15. 3종 캐시 구분과 첫 LangSmith 실행 기록 열기",
+  "subtitle": "모델 프롬프트 캐시(43.9% 절감) · @st.cache_data · @st.cache_resource · session_state 구분과 첫 LangSmith Trace 9개 Run을 해부합니다",
+  "goals": [
+    "모델 프롬프트 캐시(`cached_tokens`), `@st.cache_data`, `@st.cache_resource`, `st.session_state` 4계층의 저장 위치·공유 범위를 구분할 수 있다.",
+    "1,024토큰 이상 고정 접두사로 Prompt Caching 적중(98.3% · 비용 43.9% 절감)을 실측하고 정규화 캐시 키를 설계할 수 있다.",
+    "`ls.tracing_context`와 `run_id`로 첫 RAG Trace(9개 Run)를 동기 조회·검증하고 Unit 06용 기준선 매니페스트를 검산할 수 있다."
+  ],
+  "notebook_complete": "notebooks/unit-03/15_three_caches_and_first_trace.ipynb",
+  "notebook_student": "notebooks-student/unit-03/15_three_caches_and_first_trace.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "15강은 16강 Streamlit 챗봇 배포와 Unit 06 LangSmith 평가로 이어지는 운영 관측·최적화 다리 강의입니다. 3종 캐시와 사용자별 상태를 잘못 섞으면 개인정보 유출 사고가 나므로 계층 구분을 확실히 잡습니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "Streamlit Rerun마다 비용 폭탄? vs 3종 캐시 + 개인 상태 엄격 분리",
+      "banner": "Streamlit은 버튼 하나만 눌러도 스크립트 전체를 위에서 아래로 다시 실행합니다 — 공유 캐시와 개인 상태를 명확히 나눠야 합니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "BEFORE · 캐시 미적용 또는 잘못된 공유",
+          "title": "실무 RAG 앱의 3가지 운영 사고",
+          "bullets": [
+            "**매 턴 재임베딩 폭탄**: 캐시 없이 챗봇을 돌리면 질문 1번마다 PDF 로딩·임베딩·벡터 DB 생성이 반복",
+            "**대화 이력 유출 사고**: 사용자 `messages`를 `@st.cache_resource`에 넣으면 다른 접속자에게 남의 대화가 노출!",
+            "**블랙박스 디버깅**: 답변이 틀렸을 때 검색기가 놓쳤는지, 프롬프트가 깨졌는지, LLM이 환각했는지 추적 불가"
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "AFTER · 4계층 저장소 분리 + LangSmith Trace",
+          "title": "비용 43.9% 절감 & 9단계 실행 트리 투명화",
+          "bullets": [
+            "**① 모델 프롬프트 캐시**: 고정 시스템 문서(≥1,024토큰)를 앞단에 두어 2회차 적중률 98.3% · 비용 43.9% 절감",
+            "**② 앱 공용 캐시**: 청크 데이터는 `@st.cache_data`, 임베딩·벡터 DB·리랭커 객체는 `@st.cache_resource` 공유",
+            "**③ 개인 상태 격리**: 대화 기록·직전 토큰·Run ID는 오직 탭별 `st.session_state`에만 보관",
+            "**LangSmith Trace**: `run_id`로 Retriever 문단 · Prompt · LLM 토큰(1,443 tok) 9개 Run 트리를 코드로 해부"
+          ]
+        }
+      ],
+      "speaker_notes": "보안 경고로 '절대 사용자 대화 이력(`messages`)을 `@st.cache_resource`에 넣지 마세요!'를 두 번 강조하세요. 서버 메모리 전역 공유라 A 사용자의 상담 내역이 B 사용자 화면에 그대로 뜹니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION",
+      "title": "질문 1개가 지나는 3종 캐시 폭포수와 LangSmith 실행 트리(Trace)",
+      "banner": "사용자 상태(③) → 앱 공용 리소스/데이터 캐시(②-b, ②-a) → 모델 프롬프트 캐시(①) 순으로 재사용되고 실행은 Trace에 남습니다.",
+      "svg": "assets/images/anim-u03-three-caches-waterfall.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "오른쪽 → 왼쪽 캐시 계층 통과",
+          "text": "개인 세션 상태(③)에서 대화를 읽고, 공용 벡터 DB(②-b)에서 검색한 뒤, OpenAI 프롬프트 캐시(①)로 비용을 줄입니다."
+        },
+        {
+          "title": "동일 실행의 9개 Run 트리 기록",
+          "text": "`Root(chain)` 아래 `RunnableParallel` → `VectorStoreRetriever` · `format_docs` → `Prompt` → `ChatOpenAI` → `Parser`가 계층화됩니다."
+        },
+        {
+          "title": "클라우드 & 로컬 폴백 조회",
+          "text": "`fetch_trace_tree(run_id)`가 LangSmith 클라우드 또는 로컬 수집기에서 동일한 트리 구조를 동기 조회합니다."
+        }
+      ],
+      "speaker_notes": "Z키로 확대해 위쪽 3종 캐시 흐름과 아래쪽 LangSmith Trace 트리 그림을 연결해 설명하세요. 16강 Streamlit 앱에서 이 캐시 3종이 실제 데코레이터로 그대로 구현됩니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "3 CACHES + SESSION STATE MATRIX",
+      "title": "3종 캐시 + 사용자별 세션 상태 완전 비교표",
+      "banner": "무엇을 어디에 저장하고 언제 무효화되는지 이 표 4행만 정확히 지키면 Streamlit RAG 운영 사고의 90%를 막습니다.",
+      "headers": [
+        "계층",
+        "저장 위치 · 공유 범위",
+        "대표 저장 대상",
+        "갱신(무효화) 조건"
+      ],
+      "rows": [
+        [
+          "**① 모델 프롬프트 캐시** (`cached_tokens`)",
+          "OpenAI 서버 · 동일 접두사 자동 재사용 (Best-effort)",
+          "1,024토큰↑ 고정 시스템 프롬프트·공통 약관",
+          "앞부분 문자열 변경 또는 TTL(수 분~1시간) 만료"
+        ],
+        [
+          "**②-a 데이터 캐시** (`@st.cache_data`)",
+          "Streamlit 서버 · 모든 사용자 공유(복사본 반환)",
+          "PDF 추출·분할 청크 (`dict`/`list`/DataFrame)",
+          "`(selected_files, chunk_size, overlap)` 인자 변경"
+        ],
+        [
+          "**②-b 리소스 캐시** (`@st.cache_resource`)",
+          "Streamlit 서버 · 모든 사용자 공유(단일 객체 1개)",
+          "`OpenAIEmbeddings`, Chroma/FAISS, `FlashRank`",
+          "앱 재시작 또는 캐시 키 인자 변경"
+        ],
+        [
+          "**③ 사용자별 상태** (`st.session_state`)",
+          "**현재 브라우저 탭 접속자 1명만 격리**",
+          "`messages` 대화 기록, 직전 턴 토큰 · `run_id`",
+          "브라우저 새로고침 또는 초기화 버튼 클릭"
+        ]
+      ],
+      "speaker_notes": "`@st.cache_data`와 `@st.cache_resource`의 차이는 '직렬화·복사 가능한 데이터(청크 리스트) vs 복사 불가능한 연결·모델 객체(Chroma, Ranker)'로 구분해 주면 바로 외워집니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "PROMPT CACHING & NORMALIZED KEY",
+      "title": "모델 프롬프트 캐시 실측(적중률 98.3% · 43.9% 절감) & 정규화 키",
+      "code_label": "Python · Prompt Caching 비용 측정 & build_cache_key()",
+      "code": "PRICE_INPUT_PER_1M, PRICE_CACHED_INPUT_PER_1M, PRICE_OUTPUT_PER_1M = 0.15, 0.075, 0.60\n\ndef estimate_cost_usd(input_tokens: int, cached_tokens: int, output_tokens: int) -> tuple[float, float]:\n    uncached_in = max(input_tokens - cached_tokens, 0)\n    no_cache = (input_tokens * PRICE_INPUT_PER_1M + output_tokens * PRICE_OUTPUT_PER_1M) / 1_000_000\n    actual = (uncached_in * PRICE_INPUT_PER_1M + cached_tokens * PRICE_CACHED_INPUT_PER_1M + output_tokens * PRICE_OUTPUT_PER_1M) / 1_000_000\n    return no_cache, actual\n\n# 앱 공용 캐시 키 정규화: 파일 선택 순서가 달라도 정렬(sorted)해 동일 키 유지, 청크 설정 바뀌면 즉시 분리!\ndef build_cache_key(pdf_names: tuple[str, ...], chunk_size: int, chunk_overlap: int) -> str:\n    return f\"{'+'.join(sorted(pdf_names))}::sz={chunk_size}::ov={chunk_overlap}\"",
+      "highlights": [
+        {
+          "match": "PRICE_CACHED_INPUT_PER_1M",
+          "tip": "Prompt Caching 적중 입력 토큰은 단가 50% 할인! 고정 시스템 문서를 맨 앞에 배치해야 적중"
+        },
+        {
+          "match": "sorted(pdf_names)",
+          "tip": "('v2.pdf', 'v1.pdf')와 ('v1.pdf', 'v2.pdf')가 같은 캐시를 공유하도록 파일명 정렬로 키 정규화"
+        }
+      ],
+      "bullets": [
+        "**호출 1 (미적중)**: `input=2993 · cached=0 (0.0%)` → `$0.000484`",
+        "**호출 2 (적중!)**: `input=2996 · cached=2944 (적중률 98.3%)` → `$0.000503 → $0.000282` (**총 43.9% 절감**)",
+        "**캐시 키 분리 검증**: `sz=420::ov=90` vs `sz=300::ov=50` 또는 PDF 추가 시 즉시 다른 키로 갱신"
+      ],
+      "output_label": "▶ 실행 결과 (15_three_caches_and_first_trace.ipynb)",
+      "output": "[호출 1] 1.23s | input=2993 | cached=0    (적중률  0.0%) | $0.000484 -> $0.000484 (절감  0.0%)\n[호출 2] 1.57s | input=2996 | cached=2944 (적중률 98.3%) | $0.000503 -> $0.000282 (절감 43.9%)\n캐시 키 A: freshmarket_p100_guide_v2.pdf::sz=420::ov=90\n캐시 키 B: freshmarket_p100_guide_v2.pdf::sz=300::ov=50",
+      "output_note": "고정 약관(4,559자)을 시스템 메시지 앞단에 고정하자 2회차 호출에서 2,944토큰이 캐시 적중되어 비용이 43.9% 줄었습니다.",
+      "speaker_notes": "입력 토큰 적중률(98.3%)과 출력 토큰까지 합친 총 비용 절감률(43.9%)이 왜 다른 숫자인지 설명해 주세요. 출력 토큰은 캐시되지 않으며 입력 캐시 할인율이 50%이기 때문입니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "FIRST LANGSMITH TRACE · 5 STEPS",
+      "title": "첫 RAG 실행 기록(Trace) 5단계 실행 · 동기 조회 · 9개 Run 해부",
+      "code_label": "Python · ls.tracing_context + run_id + fetch_trace_tree",
+      "code": "import uuid, langsmith as ls\nfrom langchain_lecture.nb_helpers import fetch_trace_tree, print_trace_tree\n\nrun_id = uuid.uuid4()\nwith ls.tracing_context(enabled=True, project_name=TRACE_PROJECT, client=ls_client):\n    answer = rag_chain.invoke(\n        \"프레시패스 P100(v2.0) 냉동 식품 8시간 상온 방치 해동 시 무상 교환·환불이 되나요?\",\n        config={\"run_id\": run_id, \"run_name\": \"unit03_15_first_rag_trace\", \"tags\": [\"unit-03\", \"lesson-15\"]},\n    )\ntrace_runs = fetch_trace_tree(run_id, project_name=TRACE_PROJECT, retries=12, wait=1.5)\nprint_trace_tree(trace_runs)\nproblems = check_trace(trace_runs)  # Root status, retriever/llm Run 존재 여부 자동 판정",
+      "highlights": [
+        {
+          "match": "config={\"run_id\": run_id,",
+          "tip": "04b강에서 배운 RunnableConfig로 고유 run_id·run_name·tags를 넘겨 해당 실행만 정확히 역추적!"
+        },
+        {
+          "match": "fetch_trace_tree(run_id,",
+          "tip": "LangSmith 클라우드(또는 API 키 없을 시 로컬 수집기)에서 전체 자식 Run 트리를 동기 조회"
+        }
+      ],
+      "bullets": [
+        "**9개 Run 계층 트리**: `Root` → `Parallel`(Retriever·포매터·Passthrough) → `Prompt` → `ChatOpenAI(1,443 tok)` → `Parser`",
+        "**원인 분리 디버깅**: Child Retriever 문단(3쪽·2쪽·1쪽)과 Root 답변(3쪽 인용)을 코드로 나란히 대조",
+        "**Unit 06 기준선 봉인**: `unit03_baseline_manifest.json`(`sz420_ov90` · 13청크 · 12문항 dev 8+holdout 4) 무결성 검증 완료"
+      ],
+      "output_label": "▶ 실행 결과 (LangSmith 9개 Run 트리 & 기준선 매니페스트)",
+      "output": "조회 출처: 클라우드 | Run 수: 9 | ✅ [통과] 트리 구조: 문제 목록 = []\nunit03_15_first_rag_trace (chain) · success | 총 토큰=1443\n  └─ RunnableParallel → VectorStoreRetriever (p.3, p.2, p.1) + format_docs + Passthrough\n  └─ ChatPromptTemplate → ChatOpenAI (1443 tok) → StrOutputParser\n✅ 기준선 매니페스트 검증 완료: unit03_guides_v1_sz420_ov90 (13청크 · 12문항)",
+      "output_note": "run_id 하나로 검색기가 가져온 3쪽 예외 문단과 LLM 1,443토큰 호출을 투명하게 추적하고 Unit 06 기준선까지 봉인했습니다.",
+      "speaker_notes": "04b강에서 미리 배웠던 `run_name`과 `tags`가 여기서 드디어 LangSmith Trace 이름으로 찍히는 감동적인 연결 지점입니다! 후반부 Unit 06 평가에서도 오늘 검증한 `unit03_baseline_manifest.json`을 기준선으로 계속 사용합니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "5-STEP TRACE WORKFLOW",
+      "title": "첫 Trace 실행·조회 5단계 요약 & Unit 06 연결 고리",
+      "banner": "단 5단계만 거치면 어떤 LCEL RAG 체인도 블랙박스에서 벗어나 전 구간을 코드로 감사할 수 있습니다.",
+      "headers": [
+        "단계",
+        "실행 내용",
+        "확인 결과 / 산출물"
+      ],
+      "rows": [
+        ["**① 색인**", "프레시마켓 3종 PDF(420/90) → Chroma 13청크 + P100 v2.0 필터", "검색기 후보 최대 4건 준비"],
+        ["**② 체인**", "`{\"context\": retriever | format_docs, \"question\": Passthrough} | prompt | llm | parser`", "4단계 `RunnableSequence` 확인"],
+        ["**③ 추적 실행**", "`uuid.uuid4()` `run_id`로 `ls.tracing_context(enabled=True)` 1회 실행", "8시간 상온 방치 제외 + 3쪽 인용 답변"],
+        ["**④ 동기 조회**", "`fetch_trace_tree(run_id)`로 클라우드 또는 로컬 수집기 트리 조회", "9개 Run 계층 트리(`ChatOpenAI 1,443 tok`)"],
+        ["**⑤ 결과 해석**", "`check_trace(trace_runs)` & Child Retriever 문단 ↔ Root 답변 대조", "문제 목록 `[]` + Unit 06 매니페스트 봉인"]
+      ],
+      "speaker_notes": "LangSmith API 키가 없는 환경에서도 `fetch_trace_tree`가 로컬 수집기로 자동 폴백되어 5단계가 막힘없이 돌아간다는 점을 안내해 주세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · PART 1",
+      "title": "실습 미션 ①: 비용 계산 · Prompt Cache 실측 · 정규화 키 · 첫 Trace",
+      "student_file": "notebooks-student/unit-03/15_three_caches_and_first_trace.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**셀 8·9 · `# TODO 1·2`**: `estimate_cost_usd()` 할인 비용 계산 및 `measure_prompt_cache()` 1·2회차 `cached_tokens` 실측",
+        "**셀 15 · `# TODO 3`**: `build_cache_key()`에서 `sorted(pdf_names)` + `chunk_size` + `chunk_overlap` 정규화 키 조립",
+        "**셀 19 · `# TODO 4`**: `check_trace(runs)`에서 빈 목록·Root 실패·retriever/llm Run 누락을 점검해 문제 리스트 반환",
+        "**셀 22·23 · `# TODO 5·6`**: `rag_chain` 조립 후 `ls.tracing_context(enabled=True)` 안에서 `run_id` 추적 실행 및 트리 출력"
+      ],
+      "pitfall": "사용자별 대화 이력(`messages`)을 `@st.cache_resource`나 전역 리스트에 저장하면 모든 접속자가 서로의 대화 내용을 보게 되는 심각한 개인정보 유출 사고가 발생합니다. 대화 기록은 무조건 `st.session_state`에만 두세요.",
+      "speaker_notes": "15분 타이머로 셀 8, 9, 15, 19, 22, 23을 실습합니다. 셀 9에서 첫 호출부터 `cached > 0`이 뜰 수도 있는데, 직전 실행의 서버 TTL이 살아 있어 캐시가 적중된 정상 현상임을 미리 알려 주세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · BLANK DRILL",
+      "title": "실습 미션 ②: 백지 훈련 — 온보딩 핸드북 Prompt Cache + LangSmith Trace",
+      "student_file": "notebooks-student/unit-03/15_three_caches_and_first_trace.ipynb",
+      "timer_minutes": 10,
+      "todos": [
+        "**셀 38 · `# TODO 1`**: 정적 사내 온보딩 핸드북을 `system` 앞단에, 가변 질문을 `human`에 배치한 체인 설계",
+        "**셀 38 · `# TODO 2`**: `uuid.uuid4()` `run_id`와 `tags`/`run_name`을 붙여 `ls.tracing_context(enabled=True)` 안에서 실행",
+        "**셀 38 · `# TODO 3`**: `usage_metadata`의 `cache_read` 토큰과 `fetch_trace_tree(run_id)` 트리 결과 출력 확인"
+      ],
+      "pitfall": "시스템 프롬프트 앞부분에 `현재 시각: {now}` 같은 가변 값을 넣으면 매 호출마다 접두사가 달라져 OpenAI Prompt Caching 적중률이 0%로 떨어집니다. 변동 값은 항상 맨 뒤(`human`)에 두세요.",
+      "speaker_notes": "Prompt Caching이 잘 적중되게 하려면 '정적 지침·문서는 앞단, 가변 질문은 뒷단'이라는 프롬프트 배치 원칙을 셀 38 실습을 통해 확실히 체득하게 하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "15강 핵심 정리 — 3종 캐시 경계와 첫 LangSmith Trace 해부",
+      "takeaways": [
+        "**4계층 분리 원칙**: 모델 프롬프트 캐시(접두사 43.9% 절감) · `@st.cache_data`(청크) · `@st.cache_resource`(DB·모델) · `st.session_state`(개인 대화 격리).",
+        "**정규화 캐시 키**: `sorted(pdf_names) + chunk_size + chunk_overlap`으로 순서 무관 공유와 설정 변경 시 즉시 무효화를 구현합니다.",
+        "**투명한 Trace 관측**: `run_id` + `ls.tracing_context`로 9개 Run 트리를 동기 조회하고 Unit 06용 기준선 매니페스트를 검증했습니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 15강의 3종 캐시+세션 상태 비교표와 `@st.cache_resource` 대화 이력 금지 실수 박스를 정독하세요.",
+        "blank_drill": "정규화 캐시 키 · 절감률 계산기 및 온보딩 핸드북 Prompt Cache + Trace(셀 38)를 백지에서 완주하세요.",
+        "next_preview": "16강에서는 오늘 배운 3종 캐시와 12강 출처·보류 규칙을 결합해 **Step 1 → 2 → 3 `.py` Streamlit RAG 챗봇**을 완성합니다."
+      },
+      "speaker_notes": "이제 모든 부품과 캐시·관측 도구까지 다 갖췄습니다! 다음 16강에서 단계별 `.py` 파일로 완성형 Streamlit RAG 챗봇을 띄우고 `AppTest`로 자동 검증합니다."
+    }
+  ]
+}

@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 05b. Send로 구현하는 동적 병렬 분기(Map-Reduce) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/pre-mid/unit-05/05b-send-dynamic-map-reduce.html" data-textbook-page="/pre-mid/unit-05/05b-send-dynamic-map-reduce.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 05 · Part 1 · 35일차 · 05b강 · 05b. Send로 구현하는 동적 병렬 분기(Map-Reduce)</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../pre-mid/unit-05/05b-send-dynamic-map-reduce.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 05 · Part 1 · 35일차 · 05b강</span><span class="sl-badge">Send 동적 병렬 분기 · 2시간</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">05b. Send로 구현하는 동적 병렬 분기(Map-Reduce)</h1>
+          <p class="cover-subtitle">실행해 봐야 개수를 아는 약관 조항 N개를 Send 작업 주문서로 병렬 팬아웃하고, operator.add 리듀서 팬인·빈 입력 우회·idx 정렬·max_concurrency까지 검증합니다.</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">라우터가 [Send(&#x27;worker&#x27;, payload) for ...] 리스트를 반환해 동적 병렬 팬아웃과 operator.add 팬인을 구성한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">clauses=[] 빈 입력 침묵 버그를 safe_fan_out 또는 Command(update, goto=[Send(...)])로 안전하게 우회한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">idx 번호표 정렬로 입력 순서를 보장하고 RunnableConfig(max_concurrency=...)로 동시 실행 수를 제어한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../pre-mid/unit-05/05b-send-dynamic-map-reduce.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-05/05b_send_dynamic_map_reduce.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-05/05b_send_dynamic_map_reduce.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>35일차 05b강입니다. 03강 리듀서와 04강 조건부 간선을 결합해 실행 시점에 항목 수가 바뀌는 작업을 동시 처리하는 <code>Send</code> Map-Reduce 패턴을 익힙니다.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WHY &amp; MENTAL MODEL</div>
+            <h2 class="slide-title">조항이 오늘은 2개, 내일은 5개라면 고정 간선으로 될까?</h2>
+          </div>
+          <span class="slide-step-pill">02 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">라우터가 노드 이름 대신 Send(&#x27;워커&#x27;, 작은_dict) 작업 주문서 N장을 반환하면 같은 슈퍼스텝에 워커 N개가 동시 실행됩니다.</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">고정 병렬 분기의 한계</div><h3 class="sl-card-title">컴파일 시점에 팬아웃 개수를 모를 때</h3><ul class="sl-bullets"><li><strong>정적 배선 불가</strong>: <code>add_edge(START, &#x27;w1&#x27;)</code> 방식은 입력 리스트 길이가 바뀔 때마다 그래프를 다시 짜야 합니다.</li><li><strong>빈 입력 침묵 버그</strong>: <code>Send</code>가 0장 발행되면 집계 노드(<code>summarize_report</code>)까지 건너뛰고 에러 없이 끝납니다.</li><li><strong>순서·속도 혼선</strong>: 병렬 워커는 빨리 끝나는 순으로 완료되며, 무제한 동시 호출 시 API Rate Limit에 걸립니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">Send Map-Reduce 4줄 공식</div><h3 class="sl-card-title">동적 팬아웃(Send) + 리듀서 팬인(operator.add)</h3><ul class="sl-bullets"><li><strong>Map(팬아웃)</strong>: 라우터가 <code>[Send(&#x27;review_clause&#x27;, {&#x27;idx&#x27;: i, &#x27;clause&#x27;: c}) ...]</code> 주문서 N장을 발행합니다.</li><li><strong>Reduce(팬인)</strong>: 부모 State의 <code>reviews: Annotated[list[dict], operator.add]</code>가 모든 워커 결과를 자동 합칩니다.</li><li><strong>실무 경계 방어</strong>: 빈 입력 우회 + <code>targets</code> 명시 + <code>sorted(..., key=idx)</code> + <code>max_concurrency</code> 상한을 결합합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>Unit 04의 <code>asyncio.gather</code>와 대응시켜 설명하면 이해가 빠릅니다. 특히 워커는 부모 State 전체가 아니라 <code>Send</code>의 두 번째 인자인 작은 dict(<code>{&#x27;idx&#x27;, &#x27;clause&#x27;}</code>)만 받는다는 점을 꼭 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SVG ANIMATION</div>
+            <h2 class="slide-title">Send(worker, payload) 동적 병렬 팬아웃 → 리듀서 팬인 흐름</h2>
+          </div>
+          <span class="slide-step-pill">03 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u05-send-mapreduce.svg" alt="Send(worker, payload) 동적 병렬 팬아웃 → 리듀서 팬인 흐름" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 동적 팬아웃 (Fan-out)</strong>입력 <code>clauses</code> 길이에 맞춰 <code>Send(&#x27;review_clause&#x27;, {&#x27;idx&#x27;: i, &#x27;clause&#x27;: c})</code> 주문서를 동적으로 발행합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 독립 워커 병렬 실행</strong>각 워커는 자기 주문서 1건만 받아 LLM 위험도 판정을 병렬 수행하고 1건짜리 리스트를 반환합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 리듀서 팬인 &amp; idx 정렬</strong><code>operator.add</code>가 모든 결과를 모은 뒤 <code>summarize_report</code>가 딱 한 번 실행되며 <code>idx</code>로 순서를 맞춥니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>애니메이션에서 워커들이 독립된 작은 dict만 받아 동시에 돌아간 뒤, <code>operator.add</code> 통로로 한데 모여 최종 보고서 노드가 단 1회 실행되는 구조를 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 1</div>
+            <h2 class="slide-title">Send 팬아웃 → LLM 위험도 워커 → 리듀서 팬인 조립</h2>
+          </div>
+          <span class="slide-step-pill">04 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · ReviewState · fan_out · llm_review_clause</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>from langgraph.types import Send
+
+class ReviewState(TypedDict):
+    clauses: list[str]
+    reviews: <span class="code-hl" data-tip="병렬 워커들이 동시에 reviews 키에 쓰므로 operator.add 리듀서가 없으면 InvalidUpdateError가 발생합니다.">Annotated[list[dict], operator.add]</span>  # 워커 N개 결과 팬인
+    report: str
+
+def fan_out(state: ReviewState) -&gt; list[Send]:
+    return [<span class="code-hl" data-tip="워커는 부모 State 전체가 아니라 여기 실어 보낸 idx·clause 2개 키만 받습니다.">Send(&quot;review_clause&quot;, {&quot;idx&quot;: i, &quot;clause&quot;: c})</span>
+            for i, c in enumerate(state[&quot;clauses&quot;])]
+
+def llm_review_clause(task: dict) -&gt; dict:
+    res = risk_llm.invoke(f&quot;위험도 판정: {task[&#x27;clause&#x27;]}&quot;)
+    return {&quot;reviews&quot;: [{&quot;idx&quot;: task[&quot;idx&quot;], &quot;risk&quot;: res.risk, &quot;reason&quot;: res.reason}]}
+
+b.add_conditional_edges(START, fan_out, [&quot;review_clause&quot;])
+b.add_edge(&quot;review_clause&quot;, &quot;summarize_report&quot;)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>무수정 확장</strong>: 같은 컴파일 그래프에 조항 2개·5개를 넣으면 코드 수정 없이 워커 2개·5개가 자동 실행됩니다.</li><li><strong>워커 격리</strong>: 부모 State 키는 3개(<code>clauses</code>, <code>report</code>, <code>reviews</code>)지만 워커는 <code>[&#x27;clause&#x27;, &#x27;idx&#x27;]</code> 2개만 봅니다.</li><li><strong>구조 검증</strong>: <code>assert len(reviews) == 5</code>와 <code>idx == [0, 1, 2, 3, 4]</code>로 누락·중복 0건을 확인합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>#0 [중간] 제3조(납품 기한)… — 납품 기한 미준수로 인한 지연
+#1 [높음] 제7조(지체상금)… — 지체상금 상한 미설정으로 위험
+#2 [높음] 제9조(변질 책임)… — 공급사 전량 부담으로 인한 손실
+#3 [중간] 제12조(대금 지급)… — 지급 지연 가능성 존재
+#4 [높음] 제15조(계약 해지)… — 일방적 계약 해지 가능성
+총 5건 검토 · 위험 3건 | ✅ 조항 5개 → 워커 결과 5건 (idx [0, 1, 2, 3, 4])</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 5개 조항이 병렬 LLM 워커를 통과해 누락·중복 없이 모였고, 위험 조항 3건이 정확히 집계되었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>처음 $0 규칙 워커로 구조를 검증한 뒤 워커 함수 본문만 <code>llm_review_clause</code>로 교체해도 그래프 골격은 한 줄도 바뀌지 않는다는 모듈성을 강조해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">MERMAID DIAGRAM · FAN-OUT &amp; EMPTY INPUT</div>
+            <h2 class="slide-title">Send 동적 팬아웃·팬인 vs 빈 입력(clauses=[]) 안전 우회 대조</h2>
+          </div>
+          <span class="slide-step-pill">05 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/mermaid-u05-05b-send-fanout-fanin.svg" alt="Send 동적 팬아웃·팬인 vs 빈 입력(clauses=[]) 안전 우회 대조" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 좌측: 조항 N개 정상 팬아웃</strong>같은 슈퍼스텝에 <code>review_clause</code> 워커 N개가 동시 실행된 뒤 <code>summarize_report</code>로 팬인합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 우측: 빈 입력 우회 경로</strong><code>clauses=[]</code>일 때 <code>safe_fan_out</code>이 <code>&#x27;summarize_report&#x27;</code> 문자열을 반환해 워커를 건너뛰고 보고서를 생성합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ targets 2곳 명시</strong>라우터가 갈 수 있는 목적지가 2곳이므로 <code>targets=[&#x27;review_clause&#x27;, &#x27;summarize_report&#x27;]</code>를 모두 적습니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>빈 리스트를 넣었을 때 에러가 안 나고 빈 문자열 <code>report=&#x27;&#x27;</code>로 조용히 끝나 버리는 침묵 버그가 실무에서 가장 위험합니다. 좌우 Mermaid 비교로 우회 간선의 필요성을 각인시키세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 2</div>
+            <h2 class="slide-title">경계 사례 ①: 빈 입력 우회 &amp; Command(update, goto=[Send(...)])</h2>
+          </div>
+          <span class="slide-step-pill">06 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · safe_fan_out 우회 + Command로 부모 상태 갱신·팬아웃 동시 처리</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>from langgraph.types import Command
+
+def safe_fan_out(state: ReviewState) -&gt; list[Send] | str:
+    if not state[&quot;clauses&quot;]:
+        <span class="code-hl" data-tip="Send 리스트가 비면 다음 팬인 노드까지 건너뛰므로 빈 입력 시 집계 노드 이름을 직접 반환합니다.">return &quot;summarize_report&quot;</span>  # Send 0장 침묵 버그 방지!
+    return [Send(&quot;review_clause&quot;, {&quot;idx&quot;: i, &quot;clause&quot;: c})
+            for i, c in enumerate(state[&quot;clauses&quot;])]
+
+# ✅ 현대적 패턴: 부모 상태(batch_note) 기록 + Send 팬아웃을 한 번에!
+def dispatch_batch(
+    state: BatchReviewState,
+) -&gt; <span class="code-hl" data-tip="targets 생략 시 워커·보고서가 고립되므로 Command[Literal[...]] 또는 targets 목록을 반드시 명시합니다.">Command[Literal[&quot;review_clause&quot;, &quot;summarize_report&quot;]]</span>:
+    n = len(state[&quot;clauses&quot;])
+    if n == 0:
+        return Command(update={&quot;batch_note&quot;: &quot;0건(우회)&quot;}, goto=&quot;summarize_report&quot;)
+    sends = [Send(&quot;review_clause&quot;, {&quot;idx&quot;: i, &quot;clause&quot;: c}) for i, c in enumerate(state[&quot;clauses&quot;])]
+    return Command(update={&quot;batch_note&quot;: f&quot;{n}건 발송&quot;}, goto=sends)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>침묵 버그 해결</strong>: 순진한 그래프는 <code>report=&#x27;&#x27;</code>로 끝났지만 <code>safe_fan_out</code>은 <code>&#x27;총 0건 검토 · 위험 0건&#x27;</code>을 반환합니다.</li><li>**<code>targets</code> 생략 함정**: <code>add_conditional_edges(START, fan_out)</code>에 <code>targets</code>를 빼먹으면 Mermaid에 <code>__start__ -.-&gt; __end__</code>만 뜹니다.</li><li>**<code>Command</code> 강점**: 일반 라우터와 달리 <code>batch_note</code>처럼 부모 상태 기록과 <code>Send</code> 팬아웃을 동시에 처리합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>순진한 그래프 report : &#x27;&#x27; ← summarize_report가 실행조차 안 됨!
+안전 그래프 · 조항 0개 → 총 0건 검토 · 위험 0건
+❌ targets 생략 시 Mermaid 간선: [&#x27;__start__ -.-&gt; __end__;&#x27;] ← 워커·보고서 고립!</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 빈 입력 우회와 targets/Command[Literal[...]] 명시로 침묵 버그와 다이어그램 고립을 동시에 해결합니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>04강의 <code>Command[Literal[...]]</code>가 05b강에서 <code>goto=[Send(...)]</code>와 만나 어떻게 시너지를 내는지 연결해 설명하면 학생들의 머릿속에서 두 개념이 하나로 합쳐집니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">MERMAID DIAGRAM · PITFALL VS COMMAND</div>
+            <h2 class="slide-title">targets 생략 고립 함정 vs Command(goto=[Send(...)]) 정상 배선</h2>
+          </div>
+          <span class="slide-step-pill">07 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/mermaid-u05-05b-send-command-targets-pitfall.svg" alt="targets 생략 고립 함정 vs Command(goto=[Send(...)]) 정상 배선" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 좌측: targets 생략 시 고립</strong><code>Send</code>는 런타임 객체이므로 3번째 <code>targets</code> 인자를 빼먹으면 정적 그래프가 워커를 인식 못 합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 우측: Command[Literal[...]]</strong>반환 타입 힌트로 두 목적지를 선언하면 점선 분기 시각화와 부모 <code>batch_note</code> 기록을 함께 얻습니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 실무 리뷰 기준</strong><code>Send</code>를 쓰는 모든 라우터는 <code>targets</code> 목록 또는 <code>Command[Literal[...]]</code> 중 하나를 반드시 포함합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>좌측 그림처럼 워커와 보고서가 공중에 뜬 Mermaid가 나오면 100% <code>targets</code>나 <code>Literal</code> 타입 힌트 누락입니다. 실행 전 <code>draw_mermaid()</code> 점검 습관을 다시 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 3</div>
+            <h2 class="slide-title">경계 사례 ②③: 완료 순서 ≠ 입력 순서(idx 정렬) &amp; max_concurrency</h2>
+          </div>
+          <span class="slide-step-pill">08 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · sorted(key=idx) 보장 &amp; 동시 실행 상한 제어</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>from langchain_core.runnables import RunnableConfig
+
+# 1) 워커 지연 DELAYS=[0.30, 0.05, 0.15] -&gt; 실제 완료 순서는 [1, 2, 0]
+slow_out = slow_graph.invoke({&quot;clauses&quot;: FRESH_CLAUSES[:3], &quot;reviews&quot;: [], &quot;report&quot;: &quot;&quot;})
+ordered = <span class="code-hl" data-tip="비동기 큐·재시도 환경에서도 입력 순서가 흔들리지 않도록 주문서에 idx를 실어 정렬합니다.">sorted(slow_out[&quot;reviews&quot;], key=lambda r: r[&quot;idx&quot;])</span>
+assert [r[&quot;idx&quot;] for r in ordered] == [0, 1, 2]
+
+# 2) max_concurrency로 동시 실행 워커 수 상한 제어 (Rate Limit 방어)
+for limit in (None, 2):
+    cfg = RunnableConfig() if limit is None else <span class="code-hl" data-tip="조항이 50개일 때 API Rate Limit(429)을 피하려면 max_concurrency로 동시 요청 수를 제한합니다.">RunnableConfig(max_concurrency=limit)</span>
+    res = metered_graph.invoke(inputs, config=cfg)
+    # None -&gt; 최대 5개 동시(0.2초) / limit=2 -&gt; 최대 2개씩 2+2+1(0.6초)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>완료 순서 비결정성</strong>: 지연 시간이 다른 워커는 <code>[1, 2, 0]</code>처럼 빨리 끝난 순으로 완료되므로 <code>idx</code> 정렬이 안전합니다.</li><li><strong>동시성 스로틀링</strong>: <code>max_concurrency=2</code>를 걸면 5개 조항을 2+2+1 세 배치(0.6초)로 나누어 동일한 결과를 얻습니다.</li><li><strong>실무 비용·안정성</strong>: 대량 문서 검토 시 <code>max_concurrency</code>와 07b강 <code>RetryPolicy</code>를 함께 조합합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>워커 완료 순서 : [1, 2, 0] ← 빨리 끝난 워커부터
+idx 정렬 후   : [&#x27;#0:낮음&#x27;, &#x27;#1:높음&#x27;, &#x27;#2:높음&#x27;]
+max_concurrency=None → 동시 실행 최대 5개 · 0.2초 · 총 5건 검토 · 위험 3건
+max_concurrency=2    → 동시 실행 최대 2개 · 0.6초 · 총 5건 검토 · 위험 3건</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 동시 실행 상한을 2로 걸어도 결과 정합성은 완전히 같으며 API 과부하를 안전하게 제어할 수 있습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p><code>max_concurrency=2</code> 실험에서 소요 시간이 0.2초 → 0.6초(2+2+1 3배치)로 변하면서도 최종 검토 건수와 위험 건수가 완전히 동일함을 보여 주세요.</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">KEY MAPPING &amp; STATE BOUNDARY</div>
+            <h2 class="slide-title">부모 State vs 워커 입력 경계 &amp; 이전 강의 조각 연결</h2>
+          </div>
+          <span class="slide-step-pill">09 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>구분 / 개념</th><th>누가 보거나 담당하나</th><th>05b Map-Reduce에서의 역할</th></tr></thead>
+              <tbody><tr><td>부모 <code>ReviewState</code></td><td><code>summarize_report</code> 등 일반 노드</td><td><code>clauses</code>, <code>reviews</code>(<code>operator.add</code>), <code>report</code> 공용 관리</td></tr><tr><td>워커 입력 (<code>Send</code> payload)</td><td><code>review_clause</code> 워커 인스턴스 1개</td><td><code>{&#x27;idx&#x27;: i, &#x27;clause&#x27;: c}</code> 2개 키만 독립 수신</td></tr><tr><td>03강 리듀서 연결</td><td><code>reviews: Annotated[list[dict], operator.add]</code></td><td>병렬 워커 N개 결과를 충돌 없이 하나로 팬인(Fan-in)</td></tr><tr><td>04강 조건부 간선 연결</td><td><code>safe_fan_out</code> / <code>Command(goto=sends)</code></td><td><code>Send</code> N장 발행 또는 빈 입력 시 집계 노드로 직행</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>표의 1~2행 경계를 다시 짚어 주세요. 워커 안에서 <code>task[&#x27;clauses&#x27;]</code>처럼 부모 State 키를 읽으려 하면 <code>KeyError</code>가 나므로 필요한 컨텍스트는 반드시 <code>Send</code> payload에 실어 보내야 합니다.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB</div>
+            <h2 class="slide-title">학생용 노트북 실습: Send 팬아웃·팬인 &amp; 빈 입력·Command 배선</h2>
+          </div>
+          <span class="slide-step-pill">10 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-05/05b_send_dynamic_map_reduce.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 7 (<code># TODO</code>)**: <code>build_review_graph</code>에서 <code>b.add_conditional_edges(START, router, list(targets))</code>와 팬인 간선 연결</li><li>**Cell 21 (<code># TODO</code>)**: <code>targets</code> 생략 함정 재현 그래프(<code>b_omit</code>) 배선 후 <code>dispatch_batch</code> <code>Command</code> Mermaid와 비교</li><li>**Cell 33 (<code># TODO 1~2</code>)**: 리뷰 감성 분석 <code>ReviewState</code>와 빈 리스트 우회 <code>fan_out_reviews</code> 라우터 구현</li><li>**Cell 33 (<code># TODO 3~4</code>)**: <code>score_worker</code>·<code>idx</code> 정렬 <code>summarize</code> 완성 후 <code>max_concurrency=2</code>로 3건·빈 리스트 검증</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                ① 결과 키에 <code>operator.add</code> 누락 시 <code>InvalidUpdateError</code> ② 워커는 부모 State 전체가 아니라 <code>Send</code>의 작은 dict만 수신 ③ <code>clauses=[]</code> 빈 입력 우회 누락 시 침묵 종료 ④ 서브그래프 공유 누적 키에 부모가 미리 값 넣으면 중복 누적 주의!
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Cell 7과 Cell 21을 먼저 완료해 <code>Send</code> 배선과 <code>Command</code> 시각화를 확인한 뒤, Cell 33 리뷰 감성 분석 백지 실습을 3건과 빈 리스트(<code>[]</code>) 양쪽으로 실행해 보도록 안내하세요.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">05b강 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">11 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>동적 Map-Reduce</strong>: <code>[Send(&#x27;worker&#x27;, payload) for ...]</code>로 N개 워커를 병렬 팬아웃하고 <code>operator.add</code>로 팬인합니다.</li><li><strong>3대 실무 경계</strong>: 빈 리스트는 집계 노드로 우회하고, 결과는 <code>idx</code>로 정렬하며, <code>max_concurrency</code>로 API 폭주를 막습니다.</li><li><strong>시각화 &amp; 상태 동시 처리</strong>: <code>targets</code> 또는 <code>Command[Literal[...]]</code>를 명시해 Mermaid 고립을 방지합니다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 05b강에서 빈 입력 침묵 버그 재현, <code>targets</code> 생략 함정, <code>max_concurrency</code> 타이밍 표를 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 33 백지 훈련: <code>score_worker</code> + <code>idx</code> 정렬 <code>summarize</code> + 빈 입력 우회 + <code>max_concurrency=2</code>를 완성하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 선택 심화 05c강에서는 서브그래프 모듈화를, 정규 06강에서는 <code>add_messages</code> 대화 상태 리듀서를 다룹니다.</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="05c-subgraphs-modular-and-nested-schemas.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>05b강을 마치면 동적 병렬 처리를 그래프로 깔끔하게 조립할 수 있습니다. 스터디 시간에 선택 심화 05c강(서브그래프)을 이어서 진행할 수 있도록 안내하고, 정규 수업은 06강으로 연결됩니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="05-loops-and-termination.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="05c-subgraphs-modular-and-nested-schemas.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 11</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (11장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

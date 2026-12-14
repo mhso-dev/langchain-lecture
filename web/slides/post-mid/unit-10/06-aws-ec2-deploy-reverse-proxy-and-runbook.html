@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 06. AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 장애 복구 런북(Runbook) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html" data-textbook-page="/post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 10 · 77일차 · 06. AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 장애 복구 런북(Runbook)</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 10 · 77일차</span><span class="sl-badge">5시간 · 06강</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">06. AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 장애 복구 런북(Runbook)</h1>
+          <p class="cover-subtitle">Nginx SSE proxy_buffering off · /health &amp; /chat/stream 스모크 · 3대 장애 런북 · IMAGE_TAG 무손실 롤백</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">LLM 실시간 스트리밍이 한꺼번에 쏟아지는 원인을 파악하고 Nginx SSE 5대 필수 지시어(<code>proxy_buffering off</code> 등)를 감사한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">배포 직후 <code>/health</code>(v2.0.0·DB·체크포인터·스토어·HITL)와 <code>/chat/stream</code> SSE 프레임 18개 수신 스모크 점검을 수행한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">3대 운영 장애(502 크래시·SSE 지연·디스크 85% 포화) 우선순위 런북과 <code>pgdata</code> 무손실 <code>IMAGE_TAG</code> 롤백을 구현한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>77일차 06강(5시간)입니다. 선택 EC2 실습을 진행하는 수강생은 05강 AWS Billing Alarm 생성 확인을 입장권으로 다시 점검하고, 과금 경보는 알림일 뿐 자동 차단이 아니므로 실습 종료 직후 반드시 인스턴스를 정리하도록 안내하세요.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE ANALOGY · CONCIERGE &amp; NIGHT RUNBOOK</div>
+            <h2 class="slide-title">호텔 컨시어지 데스크(Nginx)와 새벽 3시 당직 매뉴얼(Runbook)</h2>
+          </div>
+          <span class="slide-step-pill">02 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">앞단 Nginx가 외부 HTTPS를 받아 내부 <code>api:8000</code>으로 넘기고, 장애 시에는 감이 아니라 검증된 런북으로 무손실 롤백합니다.</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">PITFALL · EC2 배포 3대 사고</div><h3 class="sl-card-title">SSE 버퍼링 지연 · 문법 미검사 재시작 · 데이터 삭제 롤백</h3><ul class="sl-bullets"><li>**<code>proxy_buffering on</code> 기본값**: 토큰이 생성돼도 Nginx 버퍼에 갇혀 답변 종료 시 한꺼번에 쏟아집니다.</li><li>**<code>nginx -t</code> 생략 후 <code>restart</code>**: 세미콜론 1개 오타로 정상 Nginx까지 죽어 전체 접속이 끊깁니다.</li><li>**<code>:latest</code> 덮어쓰기 &amp; <code>down -v</code>**: 되돌릴 이전 태그가 없고, 당황해 <code>down -v</code>를 치면 고객 원장이 증발합니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">RUNBOOK · 표준 배포 &amp; 복구 원칙</div><h3 class="sl-card-title">SSE 5대 지시어 · <code>/health</code> 스모크 · <code>--no-deps api</code> 롤백</h3><ul class="sl-bullets"><li><strong>SSE 무버퍼 중계</strong>: <code>HTTP/1.1</code>, <code>Connection &quot;&quot;</code>, <code>proxy_buffering off</code>, <code>proxy_cache off</code>, <code>timeout 300s</code>를 적용합니다.</li><li><strong>무중단 검증 반영</strong>: 항상 <code>sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code> 순서로 반영합니다.</li><li><strong>무손실 태그 롤백</strong>: <code>IMAGE_TAG=v1.1.0 docker compose up -d --no-deps api</code>로 DB·<code>pgdata</code>를 건드리지 않고 API만 교체합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>로컬에서 잘 흐르던 SSE 타자 효과가 EC2 Nginx 뒤에 올리자마자 10초 멈췄다 한꺼번에 나오는 현상은 LLM 배포에서 100% 한 번은 겪는 단골 장애입니다. 그 해법이 proxy_buffering off 한 줄입니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG 1 · EC2 NGINX REVERSE PROXY</div>
+            <h2 class="slide-title">외부 HTTPS(443) → Nginx → 내부 api:8000 · db:5432 및 버퍼링 ON vs OFF 비교</h2>
+          </div>
+          <span class="slide-step-pill">03 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u10-ec2-nginx-reverse-proxy.svg" alt="외부 HTTPS(443) → Nginx → 내부 api:8000 · db:5432 및 버퍼링 ON vs OFF 비교" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>단일 정문(Nginx <code>:443</code>) + 내부망 격리</strong>보안 그룹은 <code>443/80</code>만 열고, <code>api:8000</code>과 <code>db:5432</code>는 서버 안쪽 네트워크에서만 통신합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>위쪽 잘못된 경로 (<code>proxy_buffering on</code>)</strong>0.2·0.5·0.8초에 나온 토큰이 버퍼에 갇혀 스트림 종료 시각(1.1초)에야 한꺼번에 브라우저에 도착합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>아래쪽 권장 경로 (<code>proxy_buffering off</code>)</strong>토큰 청크가 생성되는 즉시 브라우저로 흘러 첫 글자 대기(TTFT)가 1.1초 → 0.2초로 단축됩니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Z키로 애니메이션을 확대해 위·아래 청크 도착 타이밍을 대조해 보여 주세요. 버퍼링은 전체 응답 시간을 늘리는 게 아니라 체감 첫 글자 응답(TTFT)을 최악으로 망가뜨립니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG 2 · SSE UNBUFFERED STREAMING</div>
+            <h2 class="slide-title">FastAPI SSE 프레임이 Nginx <code>proxy_buffering off</code>를 통과하는 중계 구조</h2>
+          </div>
+          <span class="slide-step-pill">04 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/focus-u10-06-nginx-sse-unbuffered.svg" alt="FastAPI SSE 프레임이 Nginx `proxy_buffering off`를 통과하는 중계 구조" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong><code>proxy_http_version 1.1</code> + <code>Connection &quot;&quot;</code></strong>HTTP/1.0 강등으로 스트림이 조기 종료되는 것을 막고 지속 연결(Keep-Alive)을 유지합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong><code>proxy_buffering off</code> + <code>proxy_cache off</code></strong>Nginx가 SSE 조각을 디스크·메모리에 모아 두거나 캐싱하지 않고 즉시 클라이언트로 밀어냅니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong><code>proxy_read_timeout 300s</code> (기본 60초 방어)</strong>에이전트가 복수 도구 호출·긴 추론으로 60초를 넘겨도 Nginx가 임의로 연결을 끊지 않도록 보호합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>에이전트가 도구 3~4개를 연쇄 호출하다 60초가 넘어가면 Nginx 기본 proxy_read_timeout 60s 때문에 504 Gateway Timeout이 터집니다. 버퍼링 해제와 300s 타임아웃은 반드시 세트입니다.</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">INCIDENT RUNBOOK MATRIX</div>
+            <h2 class="slide-title">EC2 운영 3대 장애 대응 런북(Runbook) &amp; 절대 금지 행동</h2>
+          </div>
+          <span class="slide-step-pill">05 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>장애 증상 (우선순위)</th><th>1차 진단 명령</th><th>안전한 표준 복구 조치</th><th>절대 금지 행동</th></tr></thead>
+              <tbody><tr><td><strong>1. 배포 직후 500/502</strong> (<code>API_CRASH</code>)</td><td><code>docker compose logs --tail=80 api</code></td><td><code>IMAGE_TAG=&lt;직전태그&gt; up -d --no-deps api</code> 롤백</td><td><code>docker compose down -v</code> (<strong>DB 볼륨 삭제!</strong>)</td></tr><tr><td><strong>2. 디스크 85% 포화</strong> (<code>DISK_PRESSURE</code>)</td><td><code>df -h &amp;&amp; docker system df</code></td><td><code>docker image prune -f &amp;&amp; docker builder prune -f</code></td><td><code>docker volume prune -f</code> (<strong>DB 볼륨 유실!</strong>)</td></tr><tr><td><strong>3. SSE 한꺼번에 출력</strong> (<code>SSE_STALL</code>)</td><td><code>sudo nginx -T \| grep proxy_buffering</code></td><td><code>proxy_buffering off;</code> 후 <code>nginx -t &amp;&amp; reload</code></td><td><code>nginx -t</code> 없이 <code>restart</code> / <code>kill -9</code> 강행</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>장애가 동시에 두 개(예: 디스크 88% + SSE 지연) 겹치면 &#x27;서비스 다운 → 디스크 85% 이상 → 스트리밍 지연&#x27; 우선순위로 대응해야 합니다. 디스크가 100% 차면 PostgreSQL WAL 기록까지 멈추기 때문입니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 1 · NGINX SSE 5-POINT AUDIT</div>
+            <h2 class="slide-title">Nginx <code>/chat/stream</code> SSE 5대 필수 지시어 감사 &amp; 도착 시각 대조</h2>
+          </div>
+          <span class="slide-step-pill">06 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · audit_nginx_sse_conf() &amp; simulate_sse_arrival_times()</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>def audit_nginx_sse_conf(conf_text: str) -&gt; dict[str, bool]:
+    return {
+        &quot;proxy_http_1_1&quot;: &quot;proxy_http_version 1.1;&quot; in conf_text,
+        &quot;clear_connection_hdr&quot;: &#x27;proxy_set_header Connection &quot;&quot;;&#x27; in conf_text,
+        &quot;proxy_buffering_off&quot;: <span class="code-hl" data-tip="SSE 경로(location /chat/stream)에서 응답 청크 버퍼링을 꺼야 실시간 토큰 스트리밍이 동작합니다.">&quot;proxy_buffering off;&quot; in conf_text</span>,
+        &quot;proxy_cache_off&quot;: &quot;proxy_cache off;&quot; in conf_text,
+        &quot;long_read_timeout&quot;: <span class="code-hl" data-tip="긴 도구 호출·추론 중 Nginx 60초 기본 타임아웃으로 스트림이 끊기는 사고를 예방합니다.">&quot;proxy_read_timeout 300s;&quot; in conf_text</span>,
+    }
+
+def simulate_sse_arrival_times(emit_times: list[float], proxy_buffering: bool) -&gt; list[float]:
+    if proxy_buffering:
+        return [emit_times[-1] for _ in emit_times]
+    return list(emit_times)
+
+emit_schedule = [0.2, 0.5, 0.8, 1.1]
+print(&quot;ON :&quot;, simulate_sse_arrival_times(emit_schedule, True))
+print(&quot;OFF:&quot;, simulate_sse_arrival_times(emit_schedule, False))</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>5대 지시어 세트</strong>: <code>NGINX_SSE_CONF</code>의 <code>/chat/stream</code> 블록에서 5개 키가 모두 <code>True</code>여야 배포를 허용합니다.</li><li><strong>체감 응답 5.5배 개선</strong>: 첫 글자 도착 시각이 <code>1.1초 → 0.2초</code>로 단축됩니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ Nginx SSE 5대 감사 &amp; 버퍼링 대조 (stdout)</div><pre>[Nginx SSE 설정 5대 항목 감사] 전체 통과=True -&gt; {&#x27;proxy_http_1_1&#x27;: True, ..., &#x27;long_read_timeout&#x27;: True}
+  버퍼링 ON  (잘못된 기본값) 브라우저 수신 시각: [1.1, 1.1, 1.1, 1.1] -&gt; 첫 글자 대기 1.1초!
+  버퍼링 OFF (권장 설정)     브라우저 수신 시각: [0.2, 0.5, 0.8, 1.1] -&gt; 첫 글자 대기 0.2초!</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 전체 완료 시간(1.1초)은 같지만 버퍼링 OFF에서만 타자 치듯 0.2초부터 즉시 수신됩니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>실제 Nginx 설정을 수정한 뒤에는 반드시 sudo nginx -t로 문법을 먼저 확인하고 sudo systemctl reload nginx로 기존 연결을 끊지 않고 무중단 반영하는 습관을 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 2 · POST-DEPLOY SMOKE</div>
+            <h2 class="slide-title">배포 직후 필수 스모크: <code>/health</code> 4대 인프라 상태 &amp; <code>/chat/stream</code> SSE 검증</h2>
+          </div>
+          <span class="slide-step-pill">07 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · lifespan + ASGITransport로 /health · /chat/stream 검증</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>os.environ[&quot;CARE_API_SCHEMA&quot;] = &quot;care_u10_ec2_smoke&quot;
+init_care_desk_schema(&quot;care_u10_ec2_smoke&quot;, reset=True)
+api_mod = load_care_api()
+
+<span class="code-hl" data-tip="lifespan을 열어야 비동기 DB 풀·AsyncPostgresSaver·AsyncPostgresStore·HITL 미들웨어가 초기화됩니다.">async with api_mod.lifespan(api_mod.app):</span>
+    transport = httpx.ASGITransport(app=api_mod.app)
+    async with httpx.AsyncClient(transport=transport, base_url=&quot;http://127.0.0.1:8000&quot;) as client:
+        health_resp = await client.get(&quot;/health&quot;)
+        sse_resp = await client.post(
+            &quot;/chat/stream&quot;,
+            headers={&quot;X-User-Id&quot;: &quot;user_alice&quot;},
+            json={&quot;thread_id&quot;: &quot;th_alice_001&quot;, &quot;message&quot;: &quot;배포 직후 스트리밍 점검합니다.&quot;},
+        )
+sse_events = [ln for ln in sse_resp.text.splitlines() if <span class="code-hl" data-tip="실제 text/event-stream 본문에서 SSE 이벤트 프레임이 4개 이상 정상 방출되는지 확인합니다.">ln.startswith(&quot;data: &quot;)</span>]
+assert health_resp.status_code == 200 and &quot;text/event-stream&quot; in sse_resp.headers[&quot;content-type&quot;]</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li>**<code>/health</code> v2.0.0 원스톱 진단**: <code>customers: 3</code>, <code>AsyncPostgresSaver</code>, <code>AsyncPostgresStore</code>, <code>HumanInTheLoopMiddleware</code>를 한 번에 확인합니다.</li><li><strong>운영 배포 시 추가 검증</strong>: <code>ASGITransport</code>는 메모리 직통이므로 실서버에서는 앞단 <code>https://.../health</code>까지 <code>curl</code>로 확인합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 배포 직후 /health &amp; SSE 스모크 결과 (stdout)</div><pre>[1] GET /health      -&gt; status=200, {&#x27;status&#x27;:&#x27;ok&#x27;, &#x27;version&#x27;:&#x27;2.0.0&#x27;, &#x27;customers&#x27;:3, &#x27;persistent_checkpointer&#x27;:&#x27;AsyncPostgresSaver&#x27;, ...}
+[2] POST /chat/stream -&gt; status=200, content-type=text/event-stream; charset=utf-8
+[3] 수신된 SSE 이벤트 수: 18개 (첫 이벤트=data: {&quot;type&quot;: &quot;step&quot;, &quot;node&quot;: &quot;session_guard&quot;, ...)</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> DB 고객 수·영속 체크포인터·스토어·HITL 연결과 SSE 프레임 18개 방출이 모두 확인됐습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>이 /health 응답 스키마와 ASGITransport 패턴이 바로 내일 07강 pytest 비동기 스모크 스위트 6종의 핵심 기초가 됩니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 3 · ZERO-LOSS ROLLBACK</div>
+            <h2 class="slide-title">장애 우선순위 런북 선택 &amp; <code>IMAGE_TAG</code> 기반 <code>pgdata</code> 무손실 롤백</h2>
+          </div>
+          <span class="slide-step-pill">08 / 10</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · select_incident_runbook() &amp; simulate_rollback_runbook_flow()</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>def select_incident_runbook(health_code: int, sse_delayed: bool, disk_used_pct: int):
+    if health_code != 200:
+        return &quot;API_CRASH_AFTER_DEPLOY&quot;, RUNBOOK_CATALOG[&quot;API_CRASH_AFTER_DEPLOY&quot;]
+    <span class="code-hl" data-tip="디스크 포화가 SSE 지연보다 치명적(PostgreSQL WAL 중단)이므로 502 다음 2순위로 우선 대응합니다.">if disk_used_pct &gt;= 85:</span>
+        return &quot;DISK_SPACE_PRESSURE&quot;, RUNBOOK_CATALOG[&quot;DISK_SPACE_PRESSURE&quot;]
+    if sse_delayed:
+        return &quot;SSE_CHUNK_STALL&quot;, RUNBOOK_CATALOG[&quot;SSE_CHUNK_STALL&quot;]
+    return &quot;HEALTHY_NO_ACTION&quot;, {&quot;recover&quot;: &quot;정상 상태 — 조치 불필요&quot;}
+
+def simulate_rollback_runbook_flow(prev_tag: str, target_tag: str, pgdata_orders: int = 5) -&gt; dict:
+    if SIMULATED_RELEASES[target_tag][&quot;health_status&quot;] == 200:
+        return {&quot;rolled_back&quot;: False, &quot;active_image&quot;: resolve_compose_for_tag(target_tag)[&quot;api_image&quot;], &quot;pgdata_orders&quot;: pgdata_orders}
+    prev_cfg = <span class="code-hl" data-tip="Compose의 IMAGE_TAG 변수만 v1.2.0 → v1.1.0으로 바꿔 api 이미지만 교체하고 db와 pgdata 5건은 보존합니다.">resolve_compose_for_tag(prev_tag)</span>
+    return {&quot;rolled_back&quot;: True, &quot;active_image&quot;: prev_cfg[&quot;api_image&quot;], &quot;pgdata_orders&quot;: pgdata_orders}</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li>**<code>--no-deps api</code> 핵심 플래그**: 롤백 시 의존 <code>db</code> 컨테이너는 건드리지 않고 <code>api</code> 컨테이너만 직전 태그로 즉시 교체합니다.</li><li><strong>인수인계 런북 6대 필수 섹션</strong>: <code>env_permission</code>, <code>db_backup</code>, <code>rollback</code>, <code>nginx_reload</code>, <code>disk_prune</code>, <code>billing_cleanup</code> 누락 0건을 검증합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ v1.2.0(500) → v1.1.0 무손실 롤백 결과 (stdout)</div><pre>[v1.2.0 헬스체크 500] 롤백=True | 전환 이미지=care-agent-api:v1.1.0 | pgdata 주문 보존=5건
+[복합 장애: 디스크 88% + SSE 지연] 우선 선택 런북=DISK_SPACE_PRESSURE
+[팀 런북 6대 섹션 검사] 누락 수: 0건 -&gt; 인수인계 준비 완료=True</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 신규 태그 500 장애 시 DB 주문 5건을 단 1건도 잃지 않고 v1.1.0 이미지로 안전 복구했습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>항상 이미지에 :latest만 덮어쓰면 롤백할 직전 안정 버전 태그가 사라집니다. 08강 GitHub Actions에서는 아예 커밋 해시(${{ github.sha }})로 이미지를 태깅해 불변 이력을 남기게 됩니다.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB · NGINX SSE &amp; ROLLBACK RUNBOOK</div>
+            <h2 class="slide-title">실습: Nginx 5대 감사 · 버퍼링 시뮬레이션 · 우선순위 런북 · 무손실 롤백 완성</h2>
+          </div>
+          <span class="slide-step-pill">09 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 6 (<code># TODO</code>)**: <code>audit_nginx_sse_conf()</code>에서 <code>HTTP/1.1</code>, <code>Connection &quot;&quot;</code>, <code>proxy_buffering off</code>, <code>proxy_cache off</code>, <code>timeout 300s</code> 5항목을 검사하세요.</li><li>**Cell 8 (<code># TODO</code>)**: <code>simulate_sse_arrival_times()</code>에서 버퍼링 ON(마지막 시각 일괄 도착) vs OFF(즉시 도착)를 구현하세요.</li><li>**Cell 18 (<code># TODO</code>)**: <code>select_incident_runbook()</code>에서 <code>502 → 디스크&gt;=85% → SSE 지연</code> 우선순위 분기를 작성하세요.</li><li>**Cell 23 (<code># TODO</code>)**: <code>simulate_rollback_runbook_flow()</code>에서 500 장애 시 <code>prev_tag</code> 롤백과 <code>pgdata_orders</code> 보존을 구현하세요.</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                **<code>nginx -t</code> 생략 금지 · <code>:latest</code> 덮어쓰기 금지 · EC2 자원 정리!** 설정 반영 전 <code>sudo nginx -t</code> 검증 후 <code>reload</code>를 실행하고, 선택 EC2 실습을 띄웠다면 AWS Budgets 경보만 믿지 말고 종료 직후 인스턴스 Terminate와 탄력적 IP 해제를 반드시 완료하세요.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>15분 타이머를 켜고 Cell 6, 8, 18, 23을 채우게 하세요. 마지막 실험 셀에서 디스크 88% + SSE 지연 복합 장애 시 DISK_SPACE_PRESSURE가 우선 선택되는지 확인시켜 주세요.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">06강 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">10 / 10</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>Nginx SSE 5대 지시어</strong>: <code>proxy_buffering off;</code>, <code>proxy_cache off;</code>, <code>HTTP/1.1</code>, <code>Connection &quot;&quot;</code>, <code>proxy_read_timeout 300s;</code>로 실시간 스트리밍을 지킨다.</li><li><strong>배포 직후 스모크</strong>: <code>/health</code>로 DB·체크포인터·스토어·HITL 연결을, <code>/chat/stream</code>으로 실제 SSE 이벤트 방출을 즉시 확인한다.</li><li><strong>무손실 롤백 런북</strong>: 불변 <code>IMAGE_TAG</code>와 <code>up -d --no-deps api</code>로 <code>pgdata</code>를 보존하며 복구하고, <code>down -v</code>·<code>volume prune</code>을 금지한다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 06강의 3대 장애 대응 런북 표와 <code>sudo nginx -t &amp;&amp; reload</code> 무중단 반영 절차를 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 31 백지 훈련: <code>/translate/stream</code>용 Nginx SSE 설정과 502 장애 무손실 롤백 런북을 직접 작성하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 07강: CI 자동화를 위한 <code>pytest</code> 비동기 API · <code>HumanInTheLoopMiddleware</code> · 동시성 스모크 스위트</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="07-pytest-api-and-agent-smoke-suite.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Part 2 AWS 가드레일·EC2·Nginx·런북을 마쳤습니다. 이제 Part 3(78~79일차)로 넘어가 이 모든 보안·HITL·동시성 계약을 pytest 자동 스모크 스위트와 GitHub Actions 배포 차단 게이트로 고정합니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="05-aws-iam-security-group-and-billing-alarm.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="07-pytest-api-and-agent-smoke-suite.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 10</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (10장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

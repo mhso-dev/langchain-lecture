@@ -1,0 +1,239 @@
+{
+  "rel_path": "pre-mid/unit-03/04-lcel-execution-interface.html",
+  "unit_badge": "Unit 03 · 14~15일차",
+  "time_badge": "3시간 · 04강",
+  "title": "04. invoke · batch · stream과 Runnable 기초",
+  "subtitle": "batch 병렬 가속, stream 실시간 TTFT 단축, AIMessageChunk 누적 병합, RunnableLambda · Parallel · Passthrough 배관을 익힙니다",
+  "goals": [
+    "동일 LCEL 체인을 `invoke` · `batch(max_concurrency)` · `stream`으로 실행하고 순차 대비 가속과 TTFT 단축을 측정할 수 있다.",
+    "`AIMessageChunk`의 `+` 누적 병합(`stream_usage=True`)과 동기↔비동기 6대 실행 메서드 대응을 설명할 수 있다.",
+    "`RunnableLambda` · `RunnableParallel` · `RunnablePassthrough`로 미니 RAG 배관을 직접 조립할 수 있다."
+  ],
+  "notebook_complete": "notebooks/unit-03/04_lcel_execution_interface.ipynb",
+  "notebook_student": "notebooks-student/unit-03/04_lcel_execution_interface.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "04강에서는 03강에서 만든 LCEL 체인에 속도와 분기 능력을 불어넣습니다. 같은 체인 코드 한 줄도 바꾸지 않고 실행 메서드만 바꿔 4배 빠르게 처리하고, 미니 RAG 배관의 골격까지 오늘 완성합니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "순차 for-loop의 대기 누적 vs batch 병렬 · stream 즉시 체감",
+      "banner": "LLM 호출 시간의 90%는 네트워크 대기입니다 — 다건은 `batch`로 겹쳐 보내고, 대화 UI는 `stream`으로 첫 글자를 앞당깁니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "BEFORE · 순차 invoke()만 사용할 때",
+          "title": "사용자 이탈과 배치 병목",
+          "bullets": [
+            "**대기 시간 선형 누적**: 1건에 1.3초면 4건 순차 호출은 5.13초, 100건은 2분 이상 소요",
+            "**화면 멈춤 체감**: 긴 답변이 완성될 때까지 빈 화면만 보며 사용자가 오류로 착각",
+            "**분기·전처리 파편화**: 공백 정제·병렬 추천·원본 질문 전달을 파이프 밖 절차 코드로 덕지덕지 연결"
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "AFTER · Runnable 실행 인터페이스 + 배관 3총사",
+          "title": "체인은 그대로, 실행과 배관만 표준화",
+          "bullets": [
+            "**`chain.batch(..., max_concurrency=4)`**: 스레드 풀로 동시 요청해 5.13초 → 1.24초(4.1배) 단축",
+            "**`chain.stream(...)`**: 회전초밥 레일처럼 토큰 조각을 즉시 흘려 TTFT 0.38초 달성",
+            "**배관 3총사**: `Lambda`(전·후처리), `Parallel`(동시 분기), `Passthrough`(원본 통과)로 RAG 골격 완성"
+          ]
+        }
+      ],
+      "speaker_notes": "batch와 stream의 목적 차이를 확실히 구분해 주세요. batch는 '전체 처리 시간(Throughput)'을 줄이고, stream은 전체 생성 시간이 아니라 '첫 글자 도착 시간(TTFT, 체감 속도)'을 줄이는 기법입니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION",
+      "title": "같은 LCEL 체인의 3가지 실행 방식: invoke · batch · stream",
+      "banner": "왼쪽의 3대 실행 방식은 오늘 04강에서, 오른쪽의 RunnableConfig 제어는 다음 04b강에서 이어서 다룹니다.",
+      "svg": "assets/images/anim-u03-runnable-exec-config.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "invoke(): 1건 입력 → 완성 1건 반환",
+          "text": "배치·테스트·단건 API 처리의 기본 메서드입니다. 응답 전체가 끝날 때까지 대기합니다."
+        },
+        {
+          "title": "batch(): 다건 동시 실행 + 입력 순서 보존",
+          "text": "`max_concurrency`로 동시 요청 상한을 걸어 Rate Limit(429)을 피하면서 입력 순서를 그대로 돌려받습니다."
+        },
+        {
+          "title": "stream(): 조각 이터레이터 → TTFT 단축",
+          "text": "생성되는 토큰을 실시간 방출합니다. 단, 파이프 중간에 스트림을 못 받는 부품이 끼면 막힐 수 있습니다."
+        }
+      ],
+      "speaker_notes": "SVG 왼쪽 반쪽에 집중해 세 가지 화살표 패턴을 비교해 주세요. 오른쪽 `RunnableConfig` 영역은 다음 04b강에서 `max_concurrency` 외 6대 설정 항목으로 깊게 들어간다고 예고합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "PARALLEL BATCH EXECUTION",
+      "title": "순차 invoke(5.13초) vs batch(max_concurrency=4, 1.24초)",
+      "code_label": "Python · chain.batch() 병렬 가속 실험",
+      "code": "import time\n\nbatch_inputs = [\n    {\"theme\": \"퇴근길 지하철에서 가볍게 읽는 짧은 단편소설\"},\n    {\"theme\": \"주말 아침 브런치와 어울리는 기분 좋은 힐링 영화\"},\n    {\"theme\": \"여행 떠나기 전날 밤 설렘을 더해 주는 여행기\"},\n    {\"theme\": \"잠들기 전 마음이 차분해지는 시집\"},\n]\n# (A) 순차 for-loop invoke\nt0 = time.perf_counter()\nseq_results = [chain.invoke(inp) for inp in batch_inputs]\nt_seq = time.perf_counter() - t0\n\n# (B) chain.batch 동시 실행 (입력 순서 그대로 list 반환)\nt0 = time.perf_counter()\nbatch_results = chain.batch(batch_inputs, config={\"max_concurrency\": 4})\nt_batch = time.perf_counter() - t0\nprint(f\"순차: {t_seq:.2f}초 | batch(4): {t_batch:.2f}초 (약 {t_seq/t_batch:.1f}배 빠름)\")",
+      "highlights": [
+        {
+          "match": "config={\"max_concurrency\": 4}",
+          "tip": "동시 실행 스레드 상한 — 너무 크게 잡으면 API Rate Limit(429) 발생, 보통 4~8 권장"
+        },
+        {
+          "match": "chain.batch(batch_inputs,",
+          "tip": "응답 도착 순서가 뒤바뀌어도 반환 리스트는 batch_inputs 입력 순서를 100% 보존"
+        }
+      ],
+      "bullets": [
+        "**4.1배 가속 확인**: 4건의 네트워크 대기 시간을 겹쳐 5.13초에서 1.24초로 단축",
+        "**입력 순서 100% 보장**: 3번 요청이 먼저 끝나도 반환 리스트 인덱스는 입력과 1:1 일치",
+        "**Rate Limit 방어**: 100건을 한 번에 던지지 말고 `max_concurrency`로 동시성 상한을 반드시 지정"
+      ],
+      "output_label": "▶ 실행 결과 (04_lcel_execution_interface.ipynb)",
+      "output": "순차 invoke 4건: 5.13초\nbatch(max_concurrency=4) 4건: 1.24초 (약 4.1배 빠름)\n- [퇴근길 지하철에서...] '여름의 끝자락'이라는 단편소설을 추천합니다.\n- [주말 아침 브런치...] '리틀 미스 선샤인'을 추천합니다.\n- [여행 떠나기 전날...] \"모모\"라는 영화는 여행의 설렘과...\n- [잠들기 전...] '고요한 밤의 시'라는 시집을 추천합니다.",
+      "output_note": "4건이 1건 소요 시간(1.24초) 수준으로 완료되었으며, 4개 테마의 출력 순서도 입력 순서 그대로 유지되었습니다.",
+      "speaker_notes": "실습 중 네트워크 상태에 따라 3~4.5배 사이로 배속이 달라질 수 있음을 미리 안내하세요. 그리고 '왜 `max_concurrency`를 1000으로 안 두나요?'라고 질문해 Rate Limit(429) 개념을 끌어내면 좋습니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "STREAMING & CHUNK MERGE",
+      "title": "stream() TTFT 0.38초 측정 & AIMessageChunk + 누적 병합",
+      "code_label": "Python · chain.stream() & AIMessageChunk 누적",
+      "code": "from langchain_core.messages import AIMessageChunk\n\n# 1) stream()으로 첫 글자 도착 시간(TTFT) 측정\nt0, ttft, chunks = time.perf_counter(), None, []\nfor chunk in chain.stream({\"theme\": \"새해 첫날 다이어리와 함께 보기 좋은 성장 영화\"}):\n    if chunk and ttft is None:\n        ttft = time.perf_counter() - t0\n    chunks.append(chunk)\n    print(chunk, end=\"\", flush=True)\n\n# 2) stream_usage=True 시 조각들을 '+'로 누적 병합해 본문+토큰 메타 합산\nstreamed = [\n    AIMessageChunk(content=\"비 오는 날엔 \"),\n    AIMessageChunk(content=\"'오직 두 사람'을 추천합니다.\"),\n    AIMessageChunk(content=\"\", usage_metadata={\"input_tokens\": 35, \"output_tokens\": 14, \"total_tokens\": 49}),\n]\nfull = None\nfor c in streamed: full = c if full is None else full + c",
+      "highlights": [
+        {
+          "match": "print(chunk, end=\"\", flush=True)",
+          "tip": "flush=True를 넣어야 버퍼에 모이지 않고 글자 조각이 즉시 화면에 찍힘"
+        },
+        {
+          "match": "full + c",
+          "tip": "AIMessageChunk는 + 연산자를 지원해 텍스트와 마지막 청크의 usage_metadata를 하나로 합침"
+        }
+      ],
+      "bullets": [
+        "**TTFT 0.38초 vs 전체 0.83초**: 사용자는 절반 이하 대기 시간 만에 첫 글자를 읽기 시작",
+        "**스트리밍 과금 회수**: `ChatOpenAI(..., stream_usage=True)`의 마지막 빈 청크에 토큰 메타가 도착",
+        "**`+` 연산자 누적**: `full = full + c`로 본문 문자열과 `usage_metadata`를 한 객체로 합산"
+      ],
+      "output_label": "▶ 실행 결과 (stream TTFT & 청크 누적 병합)",
+      "output": "수신한 스트림 조각 수: 59개\n첫 글자 도착 시간(TTFT): 0.38초 | 전체 완료 시간: 0.83초\n누적 병합 타입  : AIMessageChunk\n완성 텍스트     : 비 오는 날엔 '오직 두 사람'을 추천합니다.\n누적 토큰 메타  : {'input_tokens': 35, 'output_tokens': 14, 'total_tokens': 49}",
+      "output_note": "59개 조각이 0.38초부터 스트리밍되었고, AIMessageChunk 누적 병합으로 총 49토큰 정산까지 회수했습니다.",
+      "speaker_notes": "스트리밍은 빠르지만 '토큰 사용량을 어떻게 집계하나요?'가 실무 단골 질문입니다. `stream_usage=True`로 마지막 조각에 실려 오는 `usage_metadata`를 `+`로 누적하는 패턴을 꼭 보여 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "SYNC ↔ ASYNC 6 METHODS",
+      "title": "Runnable 동기 ↔ 비동기 6대 실행 메서드 대응표",
+      "banner": "노트북·스크립트는 동기(invoke/batch/stream), FastAPI·에이전트 서버는 비동기(a접두사)로 이름만 바꿉니다.",
+      "headers": [
+        "실행 방식",
+        "동기 메서드 (스크립트 · 노트북)",
+        "비동기 메서드 (`async def` · FastAPI)",
+        "반환 형태"
+      ],
+      "rows": [
+        ["**1건 실행**", "`chain.invoke(x)`", "`await chain.ainvoke(x)`", "단일 결과 객체"],
+        ["**다건 병렬**", "`chain.batch(xs, config=...)`", "`await chain.abatch(xs, config=...)`", "입력 순서 보존 `list`"],
+        ["**실시간 스트림**", "`for c in chain.stream(x):`", "`async for c in chain.astream(x):`", "조각 이터레이터 / 비동기 이터레이터"]
+      ],
+      "speaker_notes": "후반부 FastAPI 서버나 비동기 LangGraph로 넘어갈 때 메서드 이름 앞에 `a`만 붙이면 된다는 규칙을 지금 심어 두세요. 동일한 체인 정의를 그대로 재사용합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "RUNNABLE PLUMBING ①",
+      "title": "RunnableLambda 전·후처리와 RunnableParallel 동시 분기",
+      "code_label": "Python · RunnableLambda & RunnableParallel",
+      "code": "from langchain_core.runnables import RunnableLambda, RunnableParallel\n\n# 1) 일반 파이썬 함수를 파이프 양끝에 Runnable 부품으로 끼우기\npipe_with_lambda = (\n    RunnableLambda(normalize_theme)\n    | prompt | llm | parser\n    | RunnableLambda(add_shelf_badge)\n)\nprint(pipe_with_lambda.invoke({\"theme\": \"   혼자 몰입하기 좋은 미스터리 소설   \"}))\n\n# 2) 같은 입력으로 도서·영화 추천 2개 체인을 동시에 실행 -> dict 반환\nparallel_chain = RunnableParallel(\n    book_pick=book_prompt | llm | parser,\n    movie_pick=movie_prompt | llm | parser,\n)\nres = parallel_chain.invoke({\"theme\": \"계절이 바뀔 때 떠나고 싶어지는 여행 이야기\"})\nprint(\"book_pick :\", res[\"book_pick\"][:45], \"...\")\nprint(\"movie_pick:\", res[\"movie_pick\"][:45], \"...\")",
+      "highlights": [
+        {
+          "match": "RunnableLambda(normalize_theme)",
+          "tip": "일반 Python 함수를 .invoke()/.batch() 가능한 Runnable 부품으로 감싸 파이프에 합류"
+        },
+        {
+          "match": "RunnableParallel(",
+          "tip": "동일 입력을 여러 갈래 체인에 동시 전달해 키별 결과 dict를 한 번에 수집"
+        }
+      ],
+      "bullets": [
+        "**`RunnableLambda`**: 앞단 공백 제거(`normalize_theme`)와 뒷단 배지 부착(`[북카페 이달의 픽]`)을 파이프에 통합",
+        "**`RunnableParallel`**: 도서·영화 2개 LLM 호출을 병렬 실행해 단 1.23초 만에 `dict` 반환",
+        "**축약 문법**: 파이프 안에서 `{ \"a\": chain_a, \"b\": chain_b }` 딕셔너리를 쓰면 자동 `RunnableParallel` 변환"
+      ],
+      "output_label": "▶ 실행 결과 (Lambda 배지 & Parallel 1.23초 동시 완료)",
+      "output": "[북카페 이달의 픽] '다크 플레이스'를 추천합니다. 긴장감 넘치는 미스터리와...\n\n[RunnableParallel] 2개 체인 동시 완료: 1.23초 | 반환 타입: dict\n  - book_pick : '여행의 기술' (파울로 코엘료) - 계절의 변화 속에서...\n  - movie_pick: '여행의 목적' (The Secret Life of Walter Mitty)을 추천...",
+      "output_note": "전·후처리 함수가 파이프 안에 자연스럽게 녹아들었고, 2개 추천 체인이 병렬로 1.23초 만에 완료되었습니다.",
+      "speaker_notes": "주의할 점으로, 스트리밍(`chain.stream()`) 파이프 맨 뒤에 일반 `RunnableLambda(add_shelf_badge)`를 붙이면 전체 텍스트가 끝날 때까지 버퍼링되어 스트림이 막힐 수 있다는 단골 실수를 여기서 함께 언급해 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "RUNNABLE PLUMBING ② · MINI RAG",
+      "title": "RunnablePassthrough()로 조립하는 첫 미니 RAG 파이프",
+      "code_label": "Python · RAG 문맥+질문 동시 배관 원형",
+      "code": "from langchain_core.runnables import RunnableLambda, RunnablePassthrough\n\n# 왼쪽 갈래: 질문으로 지식 조회(context) | 오른쪽 갈래: 원본 질문 그대로 통과(question)\nmini_rag_chain = (\n    {\n        \"context\": RunnableLambda(mini_cafe_lookup),\n        \"question\": RunnablePassthrough(),\n    }\n    | rag_prompt\n    | llm\n    | parser\n)\nfor q in [\n    \"개인 텀블러를 가져가면 음료 할인이 얼마나 되나요?\",\n    \"북카페 전용 주차장 무료 주차 시간을 알려 주세요.\",\n]:\n    print(f\"Q: {q}\\nA: {mini_rag_chain.invoke(q)}\\n\")",
+      "highlights": [
+        {
+          "match": "RunnablePassthrough()",
+          "tip": "입력 문자열을 변환하지 않고 그대로 'question' 키로 흘려보내는 직통 배관"
+        },
+        {
+          "match": "RunnableLambda(mini_cafe_lookup)",
+          "tip": "11강에서는 이 자리만 vectorstore.as_retriever() | format_docs로 교체하면 본격 RAG 완성!"
+        }
+      ],
+      "bullets": [
+        "**RAG 핵심 골격 완성**: `{\"context\": 검색기, \"question\": RunnablePassthrough()} | prompt | llm | parser`",
+        "**근거 있으면 출처 인용**: 텀블러 500원 할인 + `(출처: 이용 안내)` 정확히 출력",
+        "**근거 없으면 보류(Abstain)**: 안내서에 없는 주차장 질문에는 지어내지 않고 `'확인할 수 없습니다.'`"
+      ],
+      "output_label": "▶ 실행 결과 (미니 RAG 근거 인용 vs 보류)",
+      "output": "Q: 개인 텀블러를 가져가면 음료 할인이 얼마나 되나요?\nA: 개인 텀블러를 지참하면 음료 500원 즉시 할인됩니다. (출처: 이용 안내)\n\nQ: 북카페 전용 주차장 무료 주차 시간을 알려 주세요.\nA: 확인할 수 없습니다.",
+      "output_note": "안내서에 있는 할인은 출처와 함께 답하고, 없는 주차 시간은 환각 없이 '확인할 수 없습니다.'로 보류했습니다.",
+      "speaker_notes": "이 8줄짜리 코드가 Unit 03 전체 RAG 체인의 최종 뼈대입니다. '11강에서 `mini_cafe_lookup` 자리만 벡터 검색기로 갈아 끼우면 진짜 RAG가 됩니다'라고 강조해 학습 연결성을 높여 주세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · PART 1",
+      "title": "실습 미션 ①: batch · stream · Lambda · Parallel · Passthrough",
+      "student_file": "notebooks-student/unit-03/04_lcel_execution_interface.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**셀 10 · `# TODO 1`**: `chain.batch(batch_inputs, config={\"max_concurrency\": 4})` 동시 실행 및 순차 대비 배속 측정",
+        "**셀 12 · `# TODO 2`**: `for chunk in chain.stream(...)` 루프로 첫 글자 도착 시간(TTFT)과 실시간 출력 구현",
+        "**셀 20 · `# TODO 3`**: `RunnableLambda(normalize_theme) | prompt | llm | parser | RunnableLambda(add_shelf_badge)` 파이프 완성",
+        "**셀 22 · 28 · `# TODO 4·5`**: `RunnableParallel(book_pick=..., movie_pick=...)` 및 `RunnablePassthrough()` 미니 RAG 체인 완성"
+      ],
+      "pitfall": "파이프 뒤에 일반 `RunnableLambda`를 붙이면 `stream()` 조각이 모일 때까지 화면이 멈추는 현상이 생깁니다. 또한 `max_concurrency`를 과도하게 높이면 API Rate Limit(429) 오류가 발생하니 4~8 범위로 조절하세요.",
+      "speaker_notes": "15분 타이머를 두고 TODO 1~5를 순차 실습합니다. 셀 28의 미니 RAG 체인에서 주차장 질문이 '확인할 수 없습니다.'로 잘 보류되는지 꼭 확인하게 하세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · BLANK DRILL",
+      "title": "실습 미션 ②: 백지 훈련 — 주말 운동·식단 RunnableParallel + batch",
+      "student_file": "notebooks-student/unit-03/04_lcel_execution_interface.ipynb",
+      "timer_minutes": 10,
+      "todos": [
+        "**셀 39 · `# TODO 1`**: `RunnableLambda` 공백 정제 함수와 운동·식단 `ChatPromptTemplate` 2종 작성",
+        "**셀 39 · `# TODO 2`**: `RunnableParallel(workout=..., meal=...)`로 두 추천 체인을 동시 병렬 조립",
+        "**셀 39 · `# TODO 3`**: `fit_parallel.batch(goals, config={\"max_concurrency\": 3})` 실행 및 소요 시간 출력 후 강사 풀이와 비교"
+      ],
+      "pitfall": "`RunnableParallel`은 내부 모든 분기에 동일한 입력을 전달하므로, `workout`과 `meal` 프롬프트의 `{변수}` 키 이름이 입력 딕셔너리 키와 일치해야 합니다.",
+      "speaker_notes": "Parallel 안에 batch를 결합해 다건 목표에 대한 운동·식단 추천을 동시에 뽑아내는 백지 훈련입니다. LCEL 조합의 강력함을 직접 느끼는 구간입니다."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "04강 핵심 정리 — 실행 속도 제어와 RAG 배관 3총사",
+      "takeaways": [
+        "**3대 실행 인터페이스**: `invoke`(단건), `batch(max_concurrency)`(다건 4배 가속+순서 보존), `stream`(TTFT 0.38초 단축)을 체인 수정 없이 전환합니다.",
+        "**스트리밍 정산과 비동기**: `AIMessageChunk` `+` 누적으로 토큰 메타를 합산하고, 서버에서는 `ainvoke`/`abatch`/`astream`을 씁니다.",
+        "**RAG 배관 골격**: `{\"context\": 검색기, \"question\": RunnablePassthrough()} | prompt | llm | parser` 구조를 체득했습니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 04강의 동기↔비동기 6대 메서드 표와 `stream()` 막힘·`max_concurrency` 단골 실수 박스를 정독하세요.",
+        "blank_drill": "주말 운동 루틴 LCEL 병렬 생성(`batch` · `RunnableParallel`, 셀 39)을 백지에서 완성하세요.",
+        "next_preview": "04b강에서는 `RunnableConfig` 6대 항목과 `with_config`, 그리고 코드 수정 없이 모델을 교체하는 `configurable_fields`를 시연으로 살펴봅니다."
+      },
+      "speaker_notes": "다음 04b강은 방금 `batch`에 넘겼던 `config={\"max_concurrency\": 4}`의 정체인 `RunnableConfig`를 깊이 파고드는 시간입니다. 특히 후반부 `configurable_fields`는 시연 중심으로 가볍게 익힐 예정임을 예고하세요."
+    }
+  ]
+}

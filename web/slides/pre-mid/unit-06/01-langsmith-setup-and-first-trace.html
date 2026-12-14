@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 01. LangSmith 추적 기초 (@traceable · Trace vs Run(Span)) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/pre-mid/unit-06/01-langsmith-setup-and-first-trace.html" data-textbook-page="/pre-mid/unit-06/01-langsmith-setup-and-first-trace.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 06 · 40일차 · 01. LangSmith 추적 기초 (@traceable · Trace vs Run(Span))</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../pre-mid/unit-06/01-langsmith-setup-and-first-trace.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 06 · 40일차</span><span class="sl-badge">2시간 · 정규 01강</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">01. LangSmith 추적 기초 (@traceable · Trace vs Run(Span))</h1>
+          <p class="cover-subtitle">print() 디버깅을 넘어 계층적 Run Tree 자동 수집과 await ls_client.runs.query() 해부</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">Trace(전체 질문 1건)와 Run=Span(개별 실행 단계)의 계층 관계 및 @traceable CCTV 원리를 설명한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">run_type(chain · retriever)과 langsmith_extra(batch_tag)로 중첩 Run Tree를 전용 프로젝트에 기록한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">await ls_client.runs.query(..., include_subtree_usage=True)로 Root와 하위 Span의 지연·토큰을 조회한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../pre-mid/unit-06/01-langsmith-setup-and-first-trace.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-06/01_langsmith_setup_and_first_trace.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-06/01_langsmith_setup_and_first_trace.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>01~04강은 코드 밀도가 높은 구간(108 LOC/h)이므로 강사 시연과 출력 읽기 중심으로 진행하세요. LangSmith API 키가 없는 학생 화면에 &#x27;💻 Local Fallback&#x27;이 뜨는 것은 지극히 정상이며 모든 조회 코드가 동일하게 동작함을 꼭 안내하세요.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">OBSERVABILITY BASICS</div>
+            <h2 class="slide-title">print() 임시 디버깅의 한계 vs @traceable 자동 CCTV 트리</h2>
+          </div>
+          <span class="slide-step-pill">02 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">Trace = 전체 주문서 1건(trace_id) | Run(=Span) = 개별 조리 단계(전처리 · 검색 · 조립 · LLM)</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">PROBLEM · print() 디버깅 &amp; 조회 실수</div><h3 class="sl-card-title">단계별 병목 은폐 &amp; 토큰 0 착시</h3><ul class="sl-bullets"><li>**<code>print()</code> 한계**: 운영 코드에 출력문을 넣었다 빼기 어렵고, 중첩 호출의 시간·토큰 합산을 매번 직접 짜야 합니다.</li><li>**<code>include_subtree_usage</code> 누락**: Root <code>chain</code> 자체는 LLM을 직접 호출하지 않아 기본 조회 시 <code>total_tokens=0</code>으로 보입니다.</li><li>**동기 <code>time.sleep</code> 혼용**: 비동기 주피터 셀에서 <code>time.sleep()</code>을 부르면 이벤트 루프가 멈춰 폴링이 지연됩니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">SOLUTION · @traceable + 비동기 runs.query</div><h3 class="sl-card-title">자동 부모-자식 연결 &amp; 하위 토큰 합산</h3><ul class="sl-bullets"><li><strong>데코레이터 1줄</strong>: <code>@traceable(name=..., run_type=...)</code>로 함수 시그니처를 안 건드리고 입출력·지연을 자동 수집합니다.</li><li>**전용 프로젝트 + <code>batch_tag</code>**: <code>hk-toss-unit06-rag-llmops</code>와 고유 <code>batch_tag</code>로 이번 실습 실행만 깔끔히 격리합니다.</li><li>**<code>wait_for_roots</code> &amp; <code>include_subtree_usage=True</code>**: 비동기 대기로 수집 완료 후 하위 LLM 토큰까지 정확히 합산합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>강사 시연으로 <code>include_subtree_usage=True</code>를 뺐을 때 Root 토큰이 0으로 찍히는 함정을 설명해 주세요. 또한 <code>min_start_time</code>을 생략하면 기본 24시간만 조회된다는 점도 함께 짚어 줍니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG DIAGRAM 1 · TREE STRUCTURE</div>
+            <h2 class="slide-title">Root Run과 자식 Span(retrieve · format · ChatOpenAI) 계층 트리</h2>
+          </div>
+          <span class="slide-step-pill">03 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/unit06-trace-tree-and-evaluators.svg" alt="Root Run과 자식 Span(retrieve · format · ChatOpenAI) 계층 트리" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>Root Run (<code>mini_rag_pipeline</code>)</strong>사용자 질문 1건을 감싸는 최상위 <code>chain</code> Span이며 모든 자식 호출의 공통 <code>trace_id</code>를 부여합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>비용 $0 자식 Span (<code>retriever</code>/<code>chain</code>)</strong><code>normalize_question</code>, <code>retrieve_guide_snippets</code>, <code>format_rag_context</code>는 <code>0 tokens</code>로 입력·출력·지연만 기록합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>토큰 집중 자식 Span (<code>ChatOpenAI</code>)</strong>실제 입출력 토큰(<code>in=277 / out=57 / total=334</code>)이 발생하는 LLM 호출이 자동으로 자식으로 매달립니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>트리 왼쪽 구조를 보여 주며, 검색과 문맥 조립은 토큰이 0이고 실제 토큰과 지연 대부분이 <code>ChatOpenAI</code> 자식 Span에 집중된다는 사실을 눈으로 확인시켜 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG DIAGRAM 2 · WATERFALL</div>
+            <h2 class="slide-title">@traceable 계층형 Waterfall Span 타임라인 &amp; 태그 필터링</h2>
+          </div>
+          <span class="slide-step-pill">04 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u06-trace-span-waterfall.svg" alt="@traceable 계층형 Waterfall Span 타임라인 &amp; 태그 필터링" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>폭포수(Waterfall) 시간축</strong>어느 자식 단계가 전체 응답 시간의 몇 %를 잡아먹는지 막대 길이로 한눈에 진단합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>동적 <code>langsmith_extra</code> 주입</strong>함수 호출 시 <code>langsmith_extra={&#x27;project_name&#x27;: ..., &#x27;tags&#x27;: [batch_tag]}</code>로 실행마다 태그를 다르게 붙입니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>다음 02강 연결</strong>부착된 <code>tags</code>와 <code>metadata</code>를 서버 측 Prefix 필터로 정밀 조회하는 기법으로 이어집니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>애니메이션에서 폭포수 막대가 차례로 채워지는 흐름을 Z키로 확대해 보여 주세요. &#x27;어디서 느려졌는지 감으로 찍지 않고 Waterfall로 증거를 잡는다&#x27;가 핵심입니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG DIAGRAM 3 · SPOTLIGHT</div>
+            <h2 class="slide-title">지금 구축하는 위치: @traceable 실행 컨텍스트 자동 연결 원리</h2>
+          </div>
+          <span class="slide-step-pill">05 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/focus-u06-traceable-tree-hook.svg" alt="지금 구축하는 위치: @traceable 실행 컨텍스트 자동 연결 원리" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>호출 가로채기(Hook)</strong><code>@traceable</code>이 함수 진입·종료 시점의 인자·반환값·예외·경과 시간을 자동 캡처합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>부모 Run 자동 탐색</strong>Python <code>contextvars</code>에서 현재 활성 부모 Run을 찾아 자식 Span으로 자동 매달아 줍니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>Cloud / Local Fallback 투명 전환</strong>API 키 유무나 무료 한도 초과에 따라 Cloud 또는 Local 수집기로 자동 전환되며 조회 API는 동일합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>학생들이 가장 안심해야 할 포인트: LangSmith 계정이 없거나 무료 한도가 초과되어 Local Fallback 모드로 뜨더라도 <code>configure_langsmith_session</code>이 동일한 조회 인터페이스를 제공합니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 1 · SESSION &amp; FALLBACK</div>
+            <h2 class="slide-title">전용 프로젝트 세션 초기화 &amp; Cloud / Local Fallback 확인</h2>
+          </div>
+          <span class="slide-step-pill">06 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · configure_langsmith_session() &amp; 추적 모드 출력</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>PROJECT_NAME = &quot;hk-toss-unit06-rag-llmops&quot;
+ls_client, PROJECT_ID = <span class="code-hl" data-tip="default 프로젝트 오염을 막고 Unit 06 전용 프로젝트와 비동기 클라이언트를 안전하게 초기화합니다.">configure_langsmith_session(PROJECT_NAME)</span>
+MIN_START = recent_trace_start_time()
+llm = ChatOpenAI(model=&quot;gpt-6-luna&quot;, reasoning_effort=&quot;none&quot;, temperature=0)
+
+print(f&quot;LANGSMITH_PROJECT : {PROJECT_NAME} (id={PROJECT_ID[:8]}...)&quot;)
+print(&quot;추적 모드         :&quot;,
+      &quot;☁️ Cloud (LangSmith 실시간 수집)&quot; if <span class="code-hl" data-tip="API 키 부재·무료 한도 초과 시 자동으로 Local Fallback 수집기로 전환되는 정상 동작을 확인합니다.">is_langsmith_ingest_active()</span>
+      else &quot;💻 Local Fallback (로컬 수집기로 동일 조회 API 사용)&quot;)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>출력 읽기 포인트</strong>: <code>☁️ Cloud</code>든 <code>💻 Local Fallback</code>이든 이어지는 <code>await ls_client.runs.query(...)</code>가 똑같이 작동합니다.</li><li>**<code>MIN_START</code> 지정**: 조회 시작 시각을 지정해 이전 실습 기록과 섞이지 않고 최근 구간만 정확히 조회합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 세션 초기화 결과 (셀 2 · stdout)</div><pre>LANGSMITH_PROJECT  : hk-toss-unit06-rag-llmops (id=407eb7e3...)
+LangSmith API URL  : https://api.smith.langchain.com
+추적 모드          : 💻 Local Fallback (무료 수집 한도 초과 → 로컬 수집기로 같은 조회 API 사용)</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> Local Fallback 메시지는 오류가 아니라 정상 안전 폴백입니다! 이후 모든 조회·평가 셀이 그대로 동작합니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>학생 노트북을 실행했을 때 Local Fallback이 뜨면 에러로 착각하고 손을 드는 경우가 많습니다. 이 슬라이드 출력을 먼저 보여 주며 &#x27;Local Fallback도 100% 정상&#x27;이라고 못 박아 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 2 · NESTED RUN TREE</div>
+            <h2 class="slide-title">중첩 @traceable Run Tree &amp; langsmith_extra 동적 배치 태그</h2>
+          </div>
+          <span class="slide-step-pill">07 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · normalize_question + mini_rag_pipeline 실행</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>@traceable(name=&quot;normalize_question&quot;, <span class="code-hl" data-tip="검색 함수에는 run_type=&#x27;retriever&#x27;, 조립·파이프라인 함수에는 run_type=&#x27;chain&#x27;을 지정합니다.">run_type=&quot;chain&quot;</span>)
+def normalize_question(raw_question: str) -&gt; dict:
+    cleaned = &quot; &quot;.join(raw_question.strip().split())
+    model_hint = &quot;P100&quot; if &quot;P100&quot; in cleaned.upper() or &quot;프레시패스&quot; in cleaned else &quot;B200&quot;
+    return {&quot;cleaned_question&quot;: cleaned, &quot;model_hint&quot;: model_hint, &quot;length&quot;: len(cleaned)}
+
+# Root 함수(mini_rag_pipeline) 호출 시 langsmith_extra로 고유 batch_tag 주입
+batch_tag = f&quot;u06_01_{uuid.uuid4().hex[:8]}&quot;
+res1 = mini_rag_pipeline(
+    &quot;프레시패스 P100 개정약관의 단순 변심 반품 기한은 며칠인가요?&quot;,
+    <span class="code-hl" data-tip="함수 인자를 오염시키지 않고 실행 시점에만 프로젝트명·배치 태그·실행 이름을 동적으로 주입합니다.">langsmith_extra={&quot;project_name&quot;</span>: PROJECT_NAME, &quot;tags&quot;: [&quot;unit-06&quot;, &quot;lesson-01&quot;, batch_tag]},
+)
+print(f&quot;[배치 태그: {batch_tag}] 토큰: in={res1[&#x27;input_tokens&#x27;]}/out={res1[&#x27;output_tokens&#x27;]}/total={res1[&#x27;total_tokens&#x27;]}&quot;)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>자동 트리 결합</strong>: 상위 함수 1회 호출로 자식 함수 3개 + <code>ChatOpenAI</code> 1개가 단일 <code>trace_id</code> 아래로 묶입니다.</li><li><strong>3가지 계측 방식</strong>: <code>@traceable</code> 기본 호출, <code>langsmith_extra</code> 이름 재지정, <code>with ls.trace(...)</code> 컨텍스트 블록 비교.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ Root 호출 &amp; 토큰 계측 결과 (셀 7 · stdout)</div><pre>[배치 태그: u06_01_8ac1eee2]
+답변: 프레시패스 P100 개정약관의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
+토큰: in=277 / out=57 / total=334</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 반환값은 평소 파이썬 dict와 100% 동일하지만, 뒤에서는 4개 Span이 하나의 trace_id와 batch_tag로 자동 연결되었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>학생들에게 타이핑 부담을 줄이기 위해 <code>normalize_question</code>과 <code>mini_rag_pipeline</code> 호출 흐름을 강사가 시연하고, 출력의 4요소 출처와 토큰 합계 읽기에 집중시켜 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 3 · ASYNC QUERY</div>
+            <h2 class="slide-title">await ls_client.runs.query(): Root 목록 &amp; 자식 Span 체인 해부</h2>
+          </div>
+          <span class="slide-step-pill">08 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · 비동기 wait_for_roots() + include_subtree_usage=True</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code># 1) 수집기에 Root Run 3건이 도착할 때까지 비동기 폴링 대기 (time.sleep 금지!)
+roots = <span class="code-hl" data-tip="내부에서 await asyncio.sleep()을 써서 주피터 이벤트 루프를 멈추지 않고 수집 완료를 기다립니다.">await wait_for_roots(</span>
+    ls_client, project_id=PROJECT_ID, batch_tag=batch_tag,
+    min_start_time=MIN_START, expected_count=3,
+)
+# 2) trace_id 기준 하위 Span 전체를 시간순 조회해 실행 체인 복원
+resp = await ls_client.runs.query(
+    project_ids=[PROJECT_ID],
+    trace_id=str(root.trace_id),
+    min_start_time=MIN_START,
+    <span class="code-hl" data-tip="이 옵션을 켜야 Root Run 행에서 하위 ChatOpenAI 호출의 누적 total_tokens(334)를 바로 읽을 수 있습니다.">include_subtree_usage=True</span>,
+    select=RUN_SELECT_FIELDS,
+)
+# 결과: normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>비동기 표준 API</strong>: 구버전 동기 <code>list_runs</code> 대신 최신 비동기 <code>await ls_client.runs.query()</code>를 사용합니다.</li><li><strong>자식 체인 복원</strong>: <code>trace_id</code>로 하위 Span을 조회하면 <code>정규화 → 검색 → 조립 → LLM</code> 실행 순서가 그대로 보입니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ Root 3건 &amp; 자식 Span 체인 복원 예시 (stdout)</div><pre>mini_rag_pipeline   | total_tokens=334 | children: normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)
+mini_rag_b200_check | total_tokens=328 | children: normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> include_subtree_usage=True 덕분에 Root 행에서 하위 LLM 토큰(334/328)과 전체 자식 실행 체인이 한눈에 보입니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>이 조회 코드는 다소 길기 때문에 강사가 먼저 실행해 표 출력을 읽어 주고, 학생들은 Cell 25의 핵심 인자(<code>include_subtree_usage=True</code>, <code>min_start_time</code>) 채우기에 집중하게 하세요.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">3 MUST-KNOW PITFALLS</div>
+            <h2 class="slide-title">LangSmith 첫 추적에서 자주 막히는 3가지 포인트</h2>
+          </div>
+          <span class="slide-step-pill">09 / 11</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="grid-3"><div class="sl-card tone-problem"><div class="sl-card-tag">CHECK 1</div><h3 class="sl-card-title"><code>include_subtree_usage=True</code></h3><ul class="sl-bullets"><li>생략하면 Root <code>chain</code> 자체의 토큰이 <code>0</code>으로 표시되어 비용 집계가 틀어집니다.</li><li>Root 기준 비용 집계 시 반드시 켜 두세요.</li></ul></div><div class="sl-card tone-amber"><div class="sl-card-tag">CHECK 2</div><h3 class="sl-card-title"><code>min_start_time</code> &amp; <code>wait_for_roots</code></h3><ul class="sl-bullets"><li><code>min_start_time</code> 생략 시 기본 최근 24시간만 조회됩니다.</li><li>비동기 셀에서는 <code>time.sleep</code> 대신 <code>await wait_for_roots</code>로 대기하세요.</li></ul></div><div class="sl-card tone-brand"><div class="sl-card-tag">CHECK 3</div><h3 class="sl-card-title">자식 함수에도 <code>@traceable</code></h3><ul class="sl-bullets"><li>Root 함수에만 붙이면 안쪽 일반 Python 검색 함수는 트리에 숨겨집니다.</li><li><code>retrieve_*</code>에는 <code>run_type=&#x27;retriever&#x27;</code>를 꼭 붙여 검색 시간을 분리 계측하세요.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>실습 중 &#x27;토큰이 0으로 나와요!&#x27; 또는 &#x27;검색 단계가 트리에 안 보여요!&#x27;라는 질문의 90%가 이 세 가지에서 나옵니다.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB</div>
+            <h2 class="slide-title">실습: @traceable 중첩 트리 &amp; runs.query() 핵심 인자 (#TODO 1~5)</h2>
+          </div>
+          <span class="slide-step-pill">10 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-06/01_langsmith_setup_and_first_trace.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 5 · 9 (<code># TODO 1~2</code>)**: <code>normalize_question(chain)</code>, <code>retrieve_guide_snippets(retriever)</code>, <code>format_rag_context(chain)</code>에 <code>@traceable</code> 부착</li><li>**Cell 11 · 13 (<code># TODO 3~4</code>)**: Root <code>mini_rag_pipeline</code> 완성 및 <code>langsmith_extra={&#x27;project_name&#x27;: PROJECT_NAME, &#x27;tags&#x27;: [..., batch_tag]}</code> 주입</li><li>**Cell 25 (<code># TODO 5</code>)**: <code>await ls_client.runs.query()</code>에 <code>project_ids</code>, <code>min_start_time</code>, <code>include_subtree_usage=True</code> 채우기</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                **<code>Local Fallback</code>은 정상 &amp; <code>time.sleep</code> 금지!** API 키가 없어 로컬 수집기로 실행되어도 그대로 진행하세요. 또 <code>include_subtree_usage=True</code>를 빠뜨리면 Root 토큰이 0으로 출력됩니다.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>01강은 타이핑 부담을 줄이기 위해 Cell 5·9·11·13·25의 핵심 데코레이터와 쿼리 인자 5곳만 집중 구현하고, 결과 표에서 4개 자식 Span 체인이 찍히는지 확인하며 마무리합니다.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">01강 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">11 / 11</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>Trace vs Run(Span)</strong>: Trace는 질문 1건의 전체 흐름(<code>trace_id</code>), Run(Span)은 전처리·검색·조립·LLM 개별 단계 기록이다.</li><li><strong>중첩 계측 &amp; 동적 태그</strong>: 자식 함수에도 <code>@traceable(run_type=...)</code>을 붙이고 호출 시 <code>langsmith_extra</code>로 <code>batch_tag</code>를 주입한다.</li><li><strong>비동기 조회 표준</strong>: <code>wait_for_roots</code> + <code>await ls_client.runs.query(..., include_subtree_usage=True)</code>로 지연·누적 토큰을 해부한다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 01강의 Root/Child Span 타임라인 출력과 Local Fallback 안내를 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 33 &#x27;사내 헬프데스크 3계층 @traceable Run Tree &amp; 동적 langsmith_extra 기록&#x27; 백지 훈련을 완성하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 02강: 메타데이터 · 태그 기록과 실행 조건 필터링 (<code>index_fingerprint</code> · <code>get_current_run_tree</code> · Prefix 필터)</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="02-tags-metadata-and-filtering.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>01강을 마쳤습니다. 이제 기록된 수백 건의 Trace 중에서 색인 버전·등급·에러 조건만으로 1초 만에 원하는 실행을 건져 올리는 02강으로 이어갑니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="index.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="02-tags-metadata-and-filtering.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 11</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (11장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

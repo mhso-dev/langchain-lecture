@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 07. 체크포인터·스레드 격리와 정적 중단(interrupt_before)·타임 트래블 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/pre-mid/unit-05/07-checkpointer-and-threads.html" data-textbook-page="/pre-mid/unit-05/07-checkpointer-and-threads.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 05 · Part 1 · 35일차 · 07강 · 07. 체크포인터·스레드 격리와 정적 중단(interrupt_before)·타임 트래블</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../pre-mid/unit-05/07-checkpointer-and-threads.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 05 · Part 1 · 35일차 · 07강</span><span class="sl-badge">체크포인터 · 정적 HITL · 타임 트래블 · 4시간</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">07. 체크포인터·스레드 격리와 정적 중단(interrupt_before)·타임 트래블</h1>
+          <p class="cover-subtitle">InMemorySaver와 thread_id 스레드 격리부터, 순수 HITL 워밍업 → 도구 승인·거절 분기 → 과거 checkpoint_id 타임 트래블 재실행까지 3계단으로 마스터합니다.</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">InMemorySaver와 configurable.thread_id로 다중 사용자 대화를 독립 격리하고 get_state() 스냅샷 4속성을 진단한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">도구·LLM 없는 순수 HITL 워밍업(notice_app)에서 interrupt_before·update_state·invoke(None) 재개 원리를 체화한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">도구 호출 승인·거절(ToolMessage as_node=&#x27;tools&#x27;)과 get_state_history 기반 타임 트래블 재실행을 구현한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../pre-mid/unit-05/07-checkpointer-and-threads.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-05/07_checkpointer_and_threads.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-05/07_checkpointer_and_threads.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>35일차 오후 07강입니다. 오늘 수업은 3계단 흐름이 핵심입니다. ① 도구도 LLM도 없는 순수 HITL 워밍업 → ② 실제 도구 호출 승인·거절 분기 → ③ 과거 체크포인트 타임 트래블 순으로 단계별 난이도를 올려 가세요.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WHY &amp; MENTAL MODEL</div>
+            <h2 class="slide-title">MessagesState를 썼는데 왜 2턴에서 기억 상실이 날까?</h2>
+          </div>
+          <span class="slide-step-pill">02 / 12</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">체크포인터(InMemorySaver) + thread_id가 있어야 스냅샷이 저장되고, 멈춤·교정·거절·타임 트래블이 열립니다.</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">기본 compile() (Stateless)</div><h3 class="sl-card-title">호출 종료 즉시 기억 증발 &amp; 스레드 혼선 위험</h3><ul class="sl-bullets"><li><strong>2턴 기억 상실</strong>: <code>MessagesState</code>를 써도 <code>checkpointer</code>가 없으면 2턴 메시지 수가 4개가 아닌 2개로 초기화됩니다.</li><li>**같은 <code>thread_id</code> 공유 사고**: 여러 사용자가 같은 <code>thread_id</code>를 쓰면 타인의 예약·개인정보가 대화에 섞입니다.</li><li><strong>승인만 있는 반쪽 HITL</strong>: 결제 도구를 거절할 때 그냥 방치하면 스레드가 영원히 중단 상태에 갇힙니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">Checkpointer 3계단 제어 모델</div><h3 class="sl-card-title">① 순수 HITL 워밍업 → ② 거절 분기 → ③ 타임 트래블</h3><ul class="sl-bullets"><li><strong>스레드 격리</strong>: <code>thread-alice</code>, <code>thread-bob</code>, <code>thread-charlie</code> 슬롯별 독립 스냅샷 체인을 유지합니다.</li><li><strong>정적 중단·재개·거절</strong>: <code>interrupt_before</code>로 멈춘 뒤 <code>invoke(None, cfg)</code> 재개 또는 거절 <code>ToolMessage</code>를 주입합니다.</li><li><strong>타임 트래블(Fork)</strong>: 과거 <code>checkpoint_id</code>에서 <code>stream(None, past.config)</code>로 앞 단계 재실행 없이 새 분기를 엽니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>강사 운영 팁: 07강은 분량이 많으므로 &#x27;도구도 LLM도 없는 순수 HITL 워밍업 → 거절 분기 → 타임 트래블&#x27; 3계단 구조를 칠판이나 화면에 먼저 그려 두고 진행하면 학생들이 길을 잃지 않습니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SVG ANIMATION</div>
+            <h2 class="slide-title">InMemorySaver 스레드 격리 · 정적 HITL · 타임 트래블(Fork) 타임라인</h2>
+          </div>
+          <span class="slide-step-pill">03 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u05-checkpointer-timetravel.svg" alt="InMemorySaver 스레드 격리 · 정적 HITL · 타임 트래블(Fork) 타임라인" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① thread_id별 독립 타임라인</strong>싱글톤 그래프 1개와 체크포인터 1개로 여러 사용자의 스냅샷 체인을 섞임 없이 격리 보관합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② interrupt_before 일시 정지</strong>지정 노드 실행 직전에 스냅샷을 저장하고 멈춰(<code>snapshot.next=(&#x27;tools&#x27;,)</code>), 사람이 검토·수정·거절합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 과거 checkpoint_id 분기(Fork)</strong>원본 이력을 덮어쓰지 않고 과거 체크포인트에서 새 가지를 뻗어 비용 큰 앞 단계를 재실행하지 않습니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>애니메이션에서 타임 트래블이 과거를 지우는 것이 아니라 Git 브랜치처럼 새 체크포인트 가지를 추가한다는 점(<code>5개 -&gt; 7개</code>)을 미리 예고해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 1</div>
+            <h2 class="slide-title">Stateless 기억 상실 재현 → InMemorySaver + thread_id 격리</h2>
+          </div>
+          <span class="slide-step-pill">04 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · thread-alice · thread-bob · thread-charlie 독립 검증</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>from langgraph.checkpoint.memory import InMemorySaver
+
+<span class="code-hl" data-tip="호출마다 새 InMemorySaver()를 생성하면 이전 기억과 중단 지점이 모두 날아갑니다!">memory = InMemorySaver()</span>  # 매 호출마다 새로 만들지 말고 1회 생성!
+stateful_graph = builder.compile(checkpointer=memory)
+
+# ❌ thread_id 없이 호출 시 ValueError로 즉시 차단!
+cfg_alice = {&quot;configurable&quot;: {<span class="code-hl" data-tip="실제 웹 서비스(Unit 09-05)에서는 로그인 user_id가 본인 소유 thread_id만 접근하도록 서버 권한 검증을 결합합니다.">&quot;thread_id&quot;: &quot;thread-alice&quot;</span>}}
+cfg_bob   = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;thread-bob&quot;}}
+
+stateful_graph.invoke({&quot;messages&quot;: [HumanMessage(&quot;앨리스, 성수동 브런치...&quot;)]}, cfg_alice)
+stateful_graph.invoke({&quot;messages&quot;: [HumanMessage(&quot;밥, 여의도 한강 러닝...&quot;)]}, cfg_bob)
+# 2턴: 새 질문 1개만 보내도 각 스레드 1턴 기억만 정확히 이어받음!
+a2 = stateful_graph.invoke({&quot;messages&quot;: [HumanMessage(&quot;정중한 1문장으로 고쳐 줘&quot;)]}, cfg_alice)
+snap = stateful_graph.get_state(cfg_alice)  # next=(), msgs=4</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li>**<code>thread_id</code> 필수 방어**: <code>config</code> 없이 호출하면 <code>ValueError</code>가 발생해 슬롯 누락 사고를 막습니다.</li><li><strong>완벽한 교차 격리</strong>: 중간에 <code>bob</code>이 끼어들어도 <code>alice</code> 2턴에는 성수동 브런치 기억만 남고 <code>charlie</code>는 빈 기억입니다.</li><li><strong>비용 없는 상태 조회</strong>: <code>get_state(cfg)</code>는 LLM 호출 없이 최신 <code>values</code>, <code>next</code>, <code>config</code>, <code>metadata</code>를 조회합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>❌ config(thread_id) 누락 -&gt; ValueError: Checkpointer requires ... thread_id
+[thread-alice  ] -&gt; 앨리스님께서 물어보신 모임 장소는 성수동 브런치 키친입니다. (msgs=4, next=())
+[thread-bob    ] -&gt; 밥님, 물어보신 모임 장소는 여의도 한강 러닝 크루였습니다.
+[thread-charlie] -&gt; 죄송하지만, 이전 대화에서 사용자의 이름이나 장소는 기억하지 못합니다.</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 세 스레드가 서로의 대화를 전혀 엿보지 않고 독립 격리되었으며, thread_id 누락 시 ValueError로 즉시 차단됩니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>강의 현장에서 학생들이 가장 자주 하는 실수가 같은 <code>thread_id=&#x27;test&#x27;</code>를 여러 실험에 재사용해 이전 대화가 섞이는 사고입니다. 새 실험에는 <code>uuid4()</code>나 고유한 <code>thread_id</code>를 쓰라고 안내하세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 2 (LADDER 1)</div>
+            <h2 class="slide-title">1계단 워밍업: 도구·LLM 없는 순수 HITL (멈춤 → 교정 → None 재개)</h2>
+          </div>
+          <span class="slide-step-pill">05 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · notice_app(draft_notice → send_notice) 정적 중단</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>warm_builder = StateGraph(NoticeState)
+warm_builder.add_node(&quot;draft_notice&quot;, draft_notice)
+warm_builder.add_node(&quot;send_notice&quot;, send_notice)
+warm_builder.add_edge(START, &quot;draft_notice&quot;)
+warm_builder.add_edge(&quot;draft_notice&quot;, &quot;send_notice&quot;)
+warm_builder.add_edge(&quot;send_notice&quot;, END)
+notice_app = warm_builder.compile(
+    checkpointer=InMemorySaver(),
+    <span class="code-hl" data-tip="도구도 LLM도 없는 2-노드 그래프에서 &#x27;발송 직전 브레이크&#x27;의 순수 메커니즘만 먼저 체화합니다.">interrupt_before=[&quot;send_notice&quot;]</span>,
+)
+cfg = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;hitl-warmup&quot;}}
+notice_app.invoke({&quot;draft&quot;: &quot;&quot;, &quot;sent&quot;: False}, cfg)  # send_notice 직전 정지!
+notice_app.update_state(cfg, {&quot;draft&quot;: &quot;[공지] 토요일 12:00로 변경!&quot;})
+result = <span class="code-hl" data-tip="중단 지점이나 과거 체크포인트에서 이어 달리려면 첫 인자에 반드시 None을 전달해야 합니다!">notice_app.invoke(None, cfg)</span>  # None = 멈춘 지점부터 이어 달리기!</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>발송 전 안전 정지</strong>: 1차 <code>invoke</code> 후 <code>snap.next == (&#x27;send_notice&#x27;,)</code>이고 <code>sent == False</code>로 실제 발송이 차단됩니다.</li><li><strong>사람의 초안 교정</strong>: <code>update_state(cfg, {&#x27;draft&#x27;: ...})</code>로 11:30 → 12:00으로 수정한 뒤 <code>invoke(None, cfg)</code>로 재개합니다.</li><li><strong>앞 노드 비재실행</strong>: <code>draft_notice</code>를 다시 돌리지 않고 수정된 초안으로 <code>send_notice</code>만 실행해 <code>next == ()</code>로 종료됩니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>다음 대기 노드: (&#x27;send_notice&#x27;,) | 발송 여부: False
+수정 후 초안: [공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명
+📤 발송: [공지] 토요일 12:00로 변경! 성수동 브런치 키친 4명
+발송 완료   : True | 다음 대기 노드: ()</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> API 비용 0원 워밍업에서 interrupt_before 정지 → update_state 교정 → invoke(None) 재개 3박자를 완벽히 확인했습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>강사 팁: 바로 ToolNode와 LLM을 섞어 HITL을 설명하면 개념이 과부하됩니다. 반드시 이 0원 순수 워밍업(<code>notice_app</code>)에서 <code>next=(&#x27;send_notice&#x27;,)</code>와 <code>invoke(None, cfg)</code>의 의미를 완전히 납득시킨 뒤 2계단으로 넘어가세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">MERMAID DIAGRAM · WARMUP HITL</div>
+            <h2 class="slide-title">notice_app 2단계 대조: 발송 직전 게이트 정지 → 교정 후 재개</h2>
+          </div>
+          <span class="slide-step-pill">06 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/mermaid-u05-07-interrupt-before-send.svg" alt="notice_app 2단계 대조: 발송 직전 게이트 정지 → 교정 후 재개" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 좌측: 게이트 정지 상태</strong><code>draft_notice</code> 완료 후 <code>send_notice</code> 직전 체크포인트에 초안이 저장되고 <code>sent=False</code>로 대기합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 중간: update_state 교정</strong>사람이 화이트보드의 <code>draft</code> 값을 직접 수정해도 앞선 <code>draft_notice</code> 노드는 재실행되지 않습니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 우측: invoke(None, cfg) 재개</strong><code>None</code> 입력이 &#x27;멈춘 곳부터 계속&#x27; 신호가 되어 고친 내용 그대로 발송하고 <code>__end__</code>에 도달합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>좌측 멈춤 상태와 우측 재개 완료 상태를 비교하며, 재개할 때 실수로 <code>None</code> 대신 새 dict를 넣으면 새 입력으로 처리되어 의도가 어긋난다는 점을 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 3 (LADDER 2)</div>
+            <h2 class="slide-title">2계단 도구 HITL: 승인(None) vs 거절(ToolMessage as_node=&#x27;tools&#x27;)</h2>
+          </div>
+          <span class="slide-step-pill">07 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · interrupt_before=[&#x27;tools&#x27;] 승인·거절 양방향 완결</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code># chatbot + ToolNode(hitl_tools) + tools_condition -&gt; interrupt_before=[&#x27;tools&#x27;]
+hitl_graph = hitl_builder.compile(checkpointer=InMemorySaver(), interrupt_before=[&quot;tools&quot;])
+
+# [승인 경로] 대기 중인 tool_calls 확인(실행 0회) -&gt; stream(None, cfg)로 도구 실행 재개
+# [거절 경로] 결제 도구 실행 없이 동일 tool_call_id 거절 ToolMessage 주입!
+reason = &quot;사용자가 예약금 결제를 거절했습니다. 결제하지 마세요.&quot;
+rejection = ToolMessage(content=reason, <span class="code-hl" data-tip="대기 중인 AI tool_call의 고유 ID와 정확히 일치하는 ToolMessage를 넣어야 LLM이 거절을 인식합니다.">tool_call_id=pending_id</span>)
+hitl_graph.update_state(cfg_reject, {&quot;messages&quot;: [rejection]}, <span class="code-hl" data-tip="tools 노드가 이미 거절 결과를 반환한 것처럼 상태를 갱신해 실제 결제 실행을 우회하고 chatbot으로 되돌립니다.">as_node=&quot;tools&quot;</span>)
+hitl_graph.invoke(None, cfg_reject)
+# 결과: 결제 실행 증가량=0, 최종 응답=&#x27;예약금 결제가 거절되었습니다&#x27;, next=()</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>승인 흐름</strong>: <code>snapshot.next == (&#x27;tools&#x27;,)</code>·실행 횟수 0을 확인한 뒤 <code>stream(None, cfg)</code>로 도구 1회 실행 후 종료합니다.</li><li><strong>거절 완결성</strong>: <code>as_node=&#x27;tools&#x27;</code>로 거절 메시지를 넣으면 결제 0건으로 유지된 채 스레드가 <code>next=()</code>로 깔끔히 닫힙니다.</li><li><strong>정적 중단의 한계</strong>: 안전한 날씨 조회(Read)도 <code>tools</code> 전체가 멈추므로 후반부 <code>Unit 07-13</code> <code>HumanInTheLoopMiddleware</code>로 진화합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>[승인] 대기: (&#x27;tools&#x27;,) · 실행=0 -&gt; stream(None) -&gt; 실행=[&#x27;check_calendar_weather(토요일)&#x27;] · next=()
+[거절] 저장된 거절 ID: [&#x27;call_kvlESRHY...&#x27;] | 결제 실행 증가량: 0
+       최종 응답: 예약금 결제가 거절되었습니다. 다른 도움이 필요하시면 말씀해 주세요!</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 승인은 None 재개, 거절은 동일 tool_call_id의 ToolMessage를 as_node=&#x27;tools&#x27;로 주입해 결제 0건으로 안전 마감합니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>승인만 있는 HITL은 반쪽입니다! 거절 분기에서 <code>as_node=&#x27;tools&#x27;</code>가 왜 필요한지(실제 <code>tools</code> 노드를 건너뛰고 바로 <code>chatbot</code>이 거절 안내를 하게 만듦) 꼭 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE · STEP 4 (LADDER 3)</div>
+            <h2 class="slide-title">3계단 타임 트래블(Time Travel Replay): 과거 checkpoint_id 분기</h2>
+          </div>
+          <span class="slide-step-pill">08 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · get_state_history 조회 &amp; 도구 중복 호출 없는 재실행</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code># 1) 전체 체크포인트 계보 조회 (최신 -&gt; 과거 역순)
+history_list = list(<span class="code-hl" data-tip="step=-1(출발점)부터 최신 step까지 스레드의 전체 체크포인트 계보를 역순으로 조회합니다.">hitl_graph.get_state_history(config_hitl)</span>)
+
+# 2) 도구 실행 직후(msgs=3, next=(&#x27;chatbot&#x27;,)) 과거 체크포인트 선택
+to_replay = next(
+    s for s in history_list
+    if len(s.values.get(&quot;messages&quot;, [])) == 3 and s.next == (&quot;chatbot&quot;,)
+)
+
+# 3) None + 과거 snapshot.config 그대로 전달 -&gt; 앞 도구 재호출 없이 분기 재실행!
+for event in <span class="code-hl" data-tip="과거 스냅샷의 config(thread_id + checkpoint_id)를 그대로 넘기면 원본 보존 + 새 분기가 생성됩니다.">hitl_graph.stream(None, to_replay.config</span>, stream_mode=&quot;values&quot;):
+    replayed = event[&quot;messages&quot;][-1]
+after_hist = list(<span class="code-hl" data-tip="step=-1(출발점)부터 최신 step까지 스레드의 전체 체크포인트 계보를 역순으로 조회합니다.">hitl_graph.get_state_history(config_hitl)</span>)
+print(f&quot;체크포인트: {len(history_list)}개 -&gt; {len(after_hist)}개 | 도구 로그: {TOOL_EXECUTION_LOG}&quot;)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>체크포인트 계보</strong>: <code>step=-1</code>부터 <code>step=3</code>까지 총 5개 스냅샷이 쌓여 있으며 원하는 중간 시점을 고를 수 있습니다.</li><li><strong>도구 중복 호출 0회</strong>: 도구 완료 직후(<code>msgs=3</code>)에서 재실행하므로 외부 조회·결제 도구를 다시 부르지 않습니다.</li><li><strong>비파괴 분기(Fork)</strong>: 기존 이력을 지우지 않고 체크포인트가 <code>5개 -&gt; 7개</code>로 늘어나며 새 실행 가지가 생깁니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>=== thread-hitl-tier1 체크포인트 이력: 총 5개 (최신 -&gt; 과거) ===
+  [0] step=3 next=() msgs=4 | [1] step=2 next=(&#x27;chatbot&#x27;,) msgs=3 | [2] step=1 next=(&#x27;tools&#x27;,) msgs=2
+[타임 트래블 완료 검증]
+  - 체크포인트 총 개수 변화 : 5개 -&gt; 7개 (새 실행 분기 생성!)
+  - 도구 누적 실행 기록     : [&#x27;check_calendar_weather(토요일)&#x27;] (중복 호출 없음)</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 새 체크포인트 분기가 생성(5 -&gt; 7개)되면서도 비용 큰 앞 단계 도구는 중복 실행 없이 1회로 유지되었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>3계단 타임 트래블의 핵심 가치는 &#x27;부작용이 있거나 비싼 앞 단계(검색·결제·도구 호출)를 다시 돌리지 않고, 원하는 중간 체크포인트부터 프롬프트나 상태를 바꿔 재실험한다&#x27;는 점입니다.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">MERMAID DIAGRAM · HITL &amp; TIME TRAVEL</div>
+            <h2 class="slide-title">hitl_graph 2대 제어 모드: 정적 도구 중단 vs 과거 checkpoint_id 타임 트래블</h2>
+          </div>
+          <span class="slide-step-pill">09 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/mermaid-u05-07-hitl-tools-timetravel.svg" alt="hitl_graph 2대 제어 모드: 정적 도구 중단 vs 과거 checkpoint_id 타임 트래블" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>① 좌측: interrupt_before=[&#x27;tools&#x27;]</strong><code>chatbot</code>이 <code>tool_calls</code>를 요청하면 <code>tools</code> 진입 직전에 멈춰 승인·거절 결정을 기다립니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>② 우측: 과거 체크포인트 복원</strong>이미 도구 결과가 기록된 <code>step=2</code>(<code>to_replay</code>)부터 <code>chatbot</code>만 재실행해 도구 중복 호출을 원천 차단합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>③ 후반부 진화 연결</strong>정적 중단의 Read/Write 미구분 한계는 후반부 <code>Unit 07-13</code> <code>HumanInTheLoopMiddleware</code>로 발전합니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>좌측 정적 중단과 우측 타임 트래블이 모두 체크포인터가 저장한 스냅샷(<code>checkpoint_id</code>)이라는 하나의 뿌리에서 나온다는 점을 정리해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SNAPSHOT &amp; CHECKPOINTER GUIDE</div>
+            <h2 class="slide-title">StateSnapshot 4대 속성 &amp; 체크포인터 단계별 진화</h2>
+          </div>
+          <span class="slide-step-pill">10 / 12</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>항목 / 체크포인터</th><th>구조 · 유지 범위</th><th>실무 활용 &amp; 과정 연결</th></tr></thead>
+              <tbody><tr><td><code>snapshot.values</code> · <code>.next</code></td><td>전체 State dict / 다음 대기 노드 튜플</td><td><code>()</code>이면 완료, <code>(&#x27;tools&#x27;,)</code>이면 중단 대기 중</td></tr><tr><td><code>snapshot.config</code> · <code>.metadata</code></td><td><code>checkpoint_id</code> 포함 주소 / <code>step</code>·<code>source</code></td><td><code>stream(None, snap.config)</code>에 그대로 넣어 타임 트래블</td></tr><tr><td><code>InMemorySaver</code></td><td>프로세스 RAM 저장 (재시작 시 초기화)</td><td>Unit 05 본 강의 실습 (격리·정적 HITL·타임 트래블)</td></tr><tr><td><code>SqliteSaver</code></td><td>로컬 단일 파일 영속 저장 (별도 DB 불필요)</td><td>프로토타입·단일 서버 운영 영속화</td></tr><tr><td><code>PostgresSaver</code> &amp; <code>Store</code></td><td>PostgreSQL 영속 체크포인터 + 교차 스레드 기억</td><td>후반부 <code>Unit 07-07</code> · <code>Unit 09-02~08</code> 풀스택 연동</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p><code>InMemorySaver → SqliteSaver → PostgresSaver</code>로 넘어갈 때 그래프 코드는 한 줄도 안 바뀌고 <code>compile(checkpointer=...)</code>에 넘기는 객체만 갈아 끼우면 된다는 점을 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB</div>
+            <h2 class="slide-title">학생용 노트북 실습: 스레드 격리 · 3계단 HITL · 타임 트래블</h2>
+          </div>
+          <span class="slide-step-pill">11 / 12</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-05/07_checkpointer_and_threads.ipynb</div>
+              <ul class="todo-steps"><li>**Cell 7·9 (<code># TODO 1~2</code>)**: <code>InMemorySaver()</code>로 <code>stateful_graph</code> 컴파일 후 <code>thread-alice</code> 1턴 실행 및 격리 검증</li><li>**Cell 17 (<code># TODO 3</code>)**: <code>NoticeState</code> 2-노드 그래프를 <code>interrupt_before=[&#x27;send_notice&#x27;]</code>로 컴파일해 워밍업 실행</li><li>**Cell 30 (<code># TODO 4</code>)**: <code>chatbot</code> + <code>ToolNode(hitl_tools)</code> + <code>tools_condition</code>을 <code>interrupt_before=[&#x27;tools&#x27;]</code>로 조립</li><li>**Cell 41 (<code># TODO 5</code>)**: <code>get_state_history(config_hitl)</code>에서 <code>msgs=3</code> 스냅샷을 골라 <code>stream(None, to_replay.config)</code> 실행</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                ① 재개·타임 트래블 시 <code>None</code> 대신 새 메시지 전달 금지 ② 같은 <code>thread_id</code> 공유 사고 주의(사용자·실험별 독립 키 + 서버 권한 검증 필수) ③ 매 호출마다 새 <code>InMemorySaver()</code> 생성 금지!
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>15분 실습 중 학생이 &#x27;거절 후 스레드가 멈춰 있다&#x27;고 하면 Cell 22의 <code>update_state(..., as_node=&#x27;tools&#x27;)</code> + <code>invoke(None, cfg)</code> 패턴을 확인하게 도와주세요.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">07강 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">12 / 12</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>스레드 격리</strong>: 싱글톤 <code>InMemorySaver</code> + <code>configurable.thread_id</code>로 다중 사용자 대화를 독립 보관합니다.</li><li><strong>3계단 HITL 마스터</strong>: 순수 워밍업(<code>notice_app</code>) → 도구 승인(<code>None</code> 재개) &amp; 거절(<code>ToolMessage as_node=&#x27;tools&#x27;</code>) → 타임 트래블.</li><li><strong>타임 트래블(Fork)</strong>: <code>get_state_history</code>에서 과거 <code>snapshot.config</code>를 골라 앞 단계 중복 실행 없이 새 가지를 엽니다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 07강에서 <code>StateSnapshot</code> 4속성 표와 정적 HITL의 Read/Write 미구분 한계 칼럼을 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 50 백지 훈련: <code>mentor_app</code>으로 <code>thread-minsu</code>/<code>thread-jihye</code> 교차 2턴 격리 + 1턴 직후 스냅샷 타임 트래블을 구현하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 07b강에서는 그래프 배선 없이 파이썬 제어문으로 체크포인터와 내구 실행을 쓰는 Functional API(<code>@entrypoint</code>·<code>@task</code>)를 배웁니다.</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="07b-functional-api-entrypoint-and-task.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>07강까지 마치면 LangGraph의 핵심 4기둥(State·Node·Edge·Checkpointer)을 모두 손에 넣은 것입니다. 다음 07b강에서는 같은 체크포인터 위에서 동작하는 또 하나의 API 스타일을 비교합니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="06-messages-state-and-reducer.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="07b-functional-api-entrypoint-and-task.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 12</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (12장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

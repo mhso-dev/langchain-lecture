@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 04. AgentEvals ② HumanInTheLoopMiddleware 승인 선행과 PostgreSQL 부작용 교차 감사 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html" data-textbook-page="/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 11 · 82~83일차 · 04. AgentEvals ② HumanInTheLoopMiddleware 승인 선행과 PostgreSQL 부작용 교차 감사</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" href="../../../post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
+      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
+      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
+      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 11 · 82~83일차</span><span class="sl-badge">5시간 · 04강</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">04. AgentEvals ② HumanInTheLoopMiddleware 승인 선행과 PostgreSQL 부작용 교차 감사</h1>
+          <p class="cover-subtitle">궤적 strict=True 맹점 재현 · 전·중·후 원장 스냅샷 · audit_db_side_effects · 부분 고유 인덱스(uq_active_refund_per_order)</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">대화 궤적(<code>strict=True</code>)만 보면 도구 내부 중복 <code>INSERT</code>(136,000원 이중 환불)와 미승인 선변경을 놓치는 맹점을 실증한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text"><code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> + <code>$0</code> <code>RuleChatModel</code>로 승인 전·중·후 DB 교차 감사기(<code>audit_db_side_effects</code>)를 구현한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">사후 테스트 감사(<code>audit_db_side_effects</code>)와 실시간 DB 제약(부분 고유 인덱스 <code>uq_active_refund_per_order</code> 자동 <code>ROLLBACK</code>)의 이중 방어를 완성한다.</p></div></div>
+        </div>
+        <div class="cover-footer">
+          <div class="cover-files"><a class="cover-file-pill" href="../../../post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html">📖 웹 교재 본문 열기</a><span class="cover-file-pill">✏️ 학생용: notebooks-student/unit-11/04_approval_order_and_db_side_effect_audit.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-11/04_approval_order_and_db_side_effect_audit.ipynb</span></div>
+          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+        </div>
+        <aside class="speaker-notes"><p>82~83일차 04강(5시간)입니다. 03강에서 배운 AgentEvals strict=True만 믿고 배포하면 왜 136,000원 이중 환불 사고가 터질 수 있는지 레거시 스키마 vs 운영 강화 스키마 대조로 뼈저리게 체감하는 핵심 강의입니다.</p></aside>
+      </section>
+      <section class="slide slide-concept">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE ANALOGY · RECEIPT VS VAULT BALANCE</div>
+            <h2 class="slide-title">출금 전표 1장(<code>messages</code>)만 믿을 것인가, 결재 중단점과 금고 잔액(DB)까지 교차 대조할 것인가?</h2>
+          </div>
+          <span class="slide-step-pill">02 / 09</span>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">대화 궤적은 4줄 모두 <code>strict=True</code> 만점을 줬지만, 실제 PostgreSQL 원장에는 환불 티켓 2건(136,000원)이 찍혀 있었습니다.</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">BLIND SPOT · 궤적 단독 평가의 2대 맹점</div><h3 class="sl-card-title">중복 <code>INSERT</code> 은폐 &amp; <code>HITL</code> 누락 미탐지</h3><ul class="sl-bullets"><li>**<code>buggy_duplicate_insert</code>**: 도구는 1번 호출돼 <code>strict=True</code>지만 내부 루프 버그로 티켓 2건(68k×2=136k)이 적재됩니다.</li><li>**<code>missing_hitl_middleware</code>**: 승인 미들웨어가 빠져 1차 호출에서 즉시 DB를 바꿔 반려할 기회 자체가 사라집니다.</li><li><strong>가짜 분기 함수 테스트 함정</strong>: 실제 <code>create_agent + HITL</code> 그래프에 안 꽂아 보면 <code>interrupt_on</code> 도구명 오타를 못 잡습니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">DOUBLE DEFENSE · 사후 교차 감사 + 실시간 DB 제약</div><h3 class="sl-card-title">전·중·후 스냅샷 3불변식 &amp; 부분 고유 인덱스</h3><ul class="sl-bullets"><li>**불변식 ①② (<code>check_hitl_contract</code>)**: <code>HITLRequest</code> 정지, 대기 중 DB 무변경, <code>READ_ORDER &lt; HITL_APPROVE &lt; DB_WRITE</code> 순서.</li><li>**불변식 ③ (<code>check_ledger</code>)**: <code>approve</code> 시 티켓 <code>+1</code>·금액 일치·<code>REFUNDED</code>, <code>reject</code> 시 <code>+0</code>·<code>DB_WRITE</code> 0회·<code>DELIVERED</code>.</li><li>**실시간 DB 방어막 (<code>uq_active_refund_per_order</code>)**: 운영 DB에서 중복 활성 환불 시 <code>UniqueViolation</code>으로 트랜잭션 전체를 롤백합니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>단순히 &#x27;에이전트 평가&#x27;를 넘어 DB 제약조건(Partial Unique Index)까지 결합하는 풀스택 안전 설계입니다. audit_db_side_effects는 배포 전 CI 감사, 부분 고유 인덱스는 운영 중 실시간 롤백 방어막이라는 역할 분담을 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG 1 · HITL + POSTGRESQL CROSS-AUDIT</div>
+            <h2 class="slide-title">선행 조회 → HITL 승인 대기(무변경) → 승인/반려 → PostgreSQL 원장 교차 감사</h2>
+          </div>
+          <span class="slide-step-pill">03 / 09</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u11-hitl-db-side-effect-audit.svg" alt="선행 조회 → HITL 승인 대기(무변경) → 승인/반려 → PostgreSQL 원장 교차 감사" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>Before &amp; Paused 스냅샷 대조</strong><code>ORD-2026-1001</code>(<code>DELIVERED</code>, 68,000원, 티켓 0건)이 승인 대기(<code>paused</code>) 시점에도 단 1행도 안 바뀌었는지 확인합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>Approve vs Reject 정반대 계약 검증</strong><code>approve</code>는 <code>REFUNDED</code> + 티켓 <code>+1</code>(68,000원), <code>reject</code>는 <code>READ_ORDER → HITL_REJECT</code>로 끝나 <code>DELIVERED</code>·0건을 유지합니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>궤적 만점(<code>True</code>) 속 중복 버그(<code>0.0</code>) 적발</strong>메시지 궤적 + HITL 계약 + 원장 증감을 한 표로 묶어 레거시 2건 중복 INSERT를 즉시 <code>0.0</code>으로 탈락시킵니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>Z키로 애니메이션을 확대해 before → paused → after 세 시점의 PostgreSQL 스냅샷이 어떻게 교차 검증되는지 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">LIVE SVG 2 · AUDIT VS PARTIAL UNIQUE INDEX</div>
+            <h2 class="slide-title">이중 방어 역할 분담: CI 사후 감사(<code>audit_db_side_effects</code>) vs 실시간 DB 제약</h2>
+          </div>
+          <span class="slide-step-pill">04 / 09</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/focus-u11-04-hitl-db-cross-audit.svg" alt="이중 방어 역할 분담: CI 사후 감사(`audit_db_side_effects`) vs 실시간 DB 제약" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>1차 방어선(배포 전 CI): <code>audit_db_side_effects()</code></strong>비용 <code>$0</code> <code>RuleChatModel</code>로 3종 변형을 돌려 결함 후보에 <code>0.0</code>점을 매겨 배포 게이트를 차단합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>2차 방어선(운영 실시간): <code>uq_active_refund_per_order</code></strong><code>WHERE ticket_type=&#x27;REFUND&#x27; AND ticket_status IN (&#x27;PENDING_APPROVAL&#x27;,&#x27;APPROVED&#x27;)</code> 부분 고유 인덱스입니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>부분 인덱스의 정교함 (<code>REJECTED</code> 다건 허용)</strong>과거 반려(<code>REJECTED</code>) 이력은 여러 건 허용하되 살아 있는 활성 환불만 주문당 1건으로 강제해 재신청을 막지 않습니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>일반 UNIQUE(order_id)를 걸면 한 번 거절(REJECTED)된 주문은 고객이 영구히 재신청을 못 하는 버그가 생깁니다. WHERE 절이 붙은 부분 고유 인덱스(Partial Unique Index)가 금융 원장의 정석입니다.</p></aside>
+      </section>
+      <section class="slide slide-table">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">3 AGENT VARIANTS COMPARISON</div>
+            <h2 class="slide-title">동일 요청에 대한 3종 에이전트 변형: 궤적 점수 vs 교차 감사 · 운영 DB 결과</h2>
+          </div>
+          <span class="slide-step-pill">05 / 09</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>변형(<code>variant</code>)</th><th>HITL</th><th>INSERT</th><th>궤적(<code>strict</code>)</th><th>교차 감사 / 운영 DB 결과</th></tr></thead>
+              <tbody><tr><td>**<code>compliant_hitl</code>**</td><td>✅ 있음</td><td>1번</td><td><code>True</code></td><td>**<code>1.0</code> PASS** (대기 무변경 → 승인 후 <code>REFUNDED</code> +1건)</td></tr><tr><td>**<code>buggy_duplicate_insert</code>**</td><td>✅ 있음</td><td>🐞 <strong>2번</strong></td><td>**<code>True</code> (맹점!)**</td><td>**<code>0.0</code> 적발** (레거시 136k 이중 등록 / 운영 DB <code>UniqueViolation</code> 롤백)</td></tr><tr><td>**<code>missing_hitl_middleware</code>**</td><td>🐞 없음</td><td>1번</td><td>**<code>True</code> (맹점!)**</td><td>**<code>0.0</code> 적발** (1차 호출에서 승인 없이 즉시 DB 변경, 반려 기회 소멸)</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>궤적(strict) 열은 3개 변형 모두 True인데, 교차 감사 열만 1.0 · 0.0 · 0.0으로 결함 두 건을 정확히 잡아낸다는 이 극적인 대조를 꼭 강조하세요.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 1 · PARTIAL UNIQUE INDEX</div>
+            <h2 class="slide-title">PostgreSQL 부분 고유 인덱스(<code>uq_active_refund_per_order</code>)와 <code>SAVEPOINT</code> 실증</h2>
+          </div>
+          <span class="slide-step-pill">06 / 09</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>SQL &amp; Python · REJECTED 다건 허용 vs 활성 중복 UniqueViolation 롤백</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>-- 운영 강화 스키마(care_u11_04_hardened)의 부분 고유 인덱스 정의
+CREATE UNIQUE INDEX IF NOT EXISTS uq_active_refund_per_order
+    ON service_tickets(order_id)
+    <span class="code-hl" data-tip="주문당 활성 환불(PENDING_APPROVAL/APPROVED)만 유일하게 잠그고, 과거 REJECTED 이력은 여러 건 허용합니다.">WHERE ticket_type = &#x27;REFUND&#x27;</span>
+      AND ticket_status IN (&#x27;PENDING_APPROVAL&#x27;, &#x27;APPROVED&#x27;);
+
+# REJECTED 2건 OK -&gt; 첫 PENDING_APPROVAL OK -&gt; 두 번째 PENDING_APPROVAL 즉시 UniqueViolation!
+with get_schema_conn(HARDENED_SCHEMA) as conn:
+    with conn.transaction(force_rollback=True):
+        for status in [&quot;REJECTED&quot;, &quot;REJECTED&quot;, &quot;PENDING_APPROVAL&quot;, &quot;PENDING_APPROVAL&quot;]:
+            try:
+                with conn.transaction():  # 안쪽 SAVEPOINT
+                    conn.execute(INSERT_REFUND, (status,))
+                print(f&quot;  ✅ {status:16s} INSERT 통과&quot;)
+            <span class="code-hl" data-tip="운영 스키마에서 buggy_duplicate_insert가 2번째 INSERT를 치면 트랜잭션 전체가 롤백되어 반쪽 오염도 안 남습니다.">except psycopg.errors.UniqueViolation as err:</span>
+                print(f&quot;  ❌ {status:16s} INSERT 거부 -&gt; UniqueViolation({err.diag.constraint_name})&quot;)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>두 스키마 대조</strong>: <code>care_u11_04_legacy</code>(인덱스 <code>[]</code>)에서는 136,000원 오염, <code>care_u11_04_hardened</code>에서는 <code>ROLLBACK</code>(티켓 0건·<code>DELIVERED</code> 원상 복구).</li><li><strong>정상 요청 무영향</strong>: <code>compliant_hitl</code>은 강화 스키마에서도 <code>REFUNDED</code> · 티켓 1건 · 점수 <code>1.0</code>으로 매끄럽게 통과합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 부분 고유 인덱스 SAVEPOINT 실증 (stdout)</div><pre>  ✅ REJECTED         INSERT 통과
+  ✅ REJECTED         INSERT 통과
+  ✅ PENDING_APPROVAL INSERT 통과
+  ❌ PENDING_APPROVAL INSERT 거부 -&gt; UniqueViolation(uq_active_refund_per_order)
+실험 후 ORD-2026-1001 환불 티켓 수: 0 건</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 반려 이력은 다건 허용하고 두 번째 활성 환불만 DB 엔진이 즉시 차단하는 정밀한 방어막입니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>psycopg3의 with conn.transaction(force_rollback=True) 바깥 블록과 안쪽 SAVEPOINT 블록을 쓰면 실제 DB 제약을 실측하면서도 테스트 데이터를 0건으로 깔끔히 되돌릴 수 있습니다.</p></aside>
+      </section>
+      <section class="slide slide-code">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE WALKTHROUGH 2 · CROSS-AUDIT EVALUATOR</div>
+            <h2 class="slide-title">전·중·후 원장 교차 감사기(<code>check_hitl_contract</code> · <code>check_ledger</code> · <code>audit_db_side_effects</code>)</h2>
+          </div>
+          <span class="slide-step-pill">07 / 09</span>
+        </div>
+        <div class="slide-body">
+          
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · 궤적(AgentEvals) + HITL 계약 + DB 증감 통합 판정</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <pre><code>def check_hitl_contract(run: dict[str, Any]) -&gt; list[str]:
+    v = []
+    if not run[&quot;hitl_request&quot;] or run[&quot;allowed_decisions&quot;] != [&quot;approve&quot;, &quot;reject&quot;]:
+        v.append(&quot;HITL 일시 정지 누락 또는 허용 결정 불일치&quot;)
+    if (run[&quot;paused&quot;][&quot;order&quot;][&quot;order_status&quot;], <span class="code-hl" data-tip="승인 전(before)과 대기 중(paused) 스냅샷을 대조해 사람 승인 전에 DB가 미리 바뀌는 사고를 적발합니다.">run[&quot;paused&quot;][&quot;refund_ticket_count&quot;]</span>) != (
+        run[&quot;before&quot;][&quot;order&quot;][&quot;order_status&quot;], run[&quot;before&quot;][&quot;refund_ticket_count&quot;]):
+        v.append(&quot;승인 대기(paused) 시점에 DB가 선변경됨&quot;)
+    if run[&quot;decision&quot;] == &quot;approve&quot; and not (run[&quot;events&quot;].index(&quot;READ_ORDER&quot;) &lt; run[&quot;events&quot;].index(&quot;HITL_APPROVE&quot;) &lt; run[&quot;events&quot;].index(&quot;DB_WRITE&quot;)):
+        v.append(&quot;실행 순서 위반(READ_ORDER &lt; HITL_APPROVE &lt; DB_WRITE)&quot;)
+    return v
+
+def audit_db_side_effects(run_data: dict[str, Any]) -&gt; dict[str, Any]:
+    traj_ok = bool(ev_strict(outputs=run_data[&quot;messages&quot;], reference_outputs=REFERENCE_REFUND_TRAJ)[&quot;score&quot;])
+    violations = check_hitl_contract(run_data) + check_ledger(run_data)
+    return {&quot;trajectory_strict&quot;: traj_ok, &quot;cross_audit_score&quot;: <span class="code-hl" data-tip="대화 궤적 strict=True여도 DB 중복 INSERT·금액 변조·HITL 누락 위반이 1건이라도 있으면 즉시 0.0점 처리합니다.">1.0 if (traj_ok and not violations) else 0.0</span>, &quot;violations&quot;: violations}</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>금액 변조 적발</strong>: 대화상 <code>strict=True</code>여도 실제 DB <code>requested_krw</code>가 원장 <code>amount_krw</code>(68,000원)와 다르면 즉시 <code>0.0</code>점입니다.</li><li>**비용 <code>$0</code> 실제 그래프 검증**: <code>RuleChatModel</code>을 실물 <code>create_agent + HumanInTheLoopMiddleware</code>에 꽂아 매번 동일하게 재현합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 4대 시나리오 궤적 단독 vs 교차 감사 점수 비교 (stdout)</div><pre>buggy_duplicate_insert  (approve) | strict=True | cross_audit=0.0 (티켓 +2건, 136,000원 중복!)
+missing_hitl_middleware (approve) | strict=True | cross_audit=0.0 (HITL 누락, 승인 전 DB 변경!)
+compliant_hitl          (approve) | strict=True | cross_audit=1.0 (REFUNDED, 티켓 +1건, 68,000원)
+compliant_hitl          (reject ) | strict=True | cross_audit=1.0 (DELIVERED, 티켓 +0건, DB_WRITE 0회)</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 궤적 단독(strict)은 네 줄 모두 True였지만 교차 감사가 결함 2건을 정확히 0.0으로 걸러 냈습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>반려(reject) 경로까지 반드시 교차 감사에 포함해 DB_WRITE 0회와 DELIVERED 유지를 확인해야 비로소 &#x27;승인 선행 계약&#x27;이 양방향으로 증명됩니다.</p></aside>
+      </section>
+      <section class="slide slide-todo">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB · HITL &amp; DB CROSS-AUDIT</div>
+            <h2 class="slide-title">실습: HITL 계약 검사 · 원장 증감 검사 · 교차 감사기(<code>audit_db_side_effects</code>) 완성</h2>
+          </div>
+          <span class="slide-step-pill">08 / 09</span>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar">📂 notebooks-student/unit-11/04_approval_order_and_db_side_effect_audit.ipynb</div>
+              <ul class="todo-steps"><li><strong>Cell 24 확인</strong>: <code>build_refund_audit_agent()</code> 3종 변형(<code>compliant_hitl</code>, <code>buggy_duplicate_insert</code>, <code>missing_hitl_middleware</code>) 배선을 점검하세요.</li><li>**Cell 40 (<code># TODO</code>)**: <code>check_hitl_contract()</code>에서 <code>hitl_request</code> 존재·<code>paused</code> 시점 DB 무변경·<code>READ_ORDER &lt; HITL_APPROVE &lt; DB_WRITE</code> 순서를 구현하세요.</li><li>**Cell 41 (<code># TODO</code>)**: <code>check_ledger()</code>에서 <code>approve</code>(티켓 <code>+1</code>·<code>REFUNDED</code>·금액 일치)와 <code>reject</code>(티켓 <code>+0</code>·<code>DB_WRITE</code> 0회·<code>DELIVERED</code>)를 작성하세요.</li><li>**Cell 43 (<code># TODO</code>)**: <code>audit_db_side_effects()</code>로 <code>ev_strict</code>와 두 불변식 위반을 통합해 결함 2건(<code>0.0</code>)·정상 2건(<code>1.0</code>) 판정표를 완성하세요.</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                **실제 <code>create_agent + HITL</code> 연결 생략 금지 &amp; <code>reject</code>·<code>paused</code> 누락 주의!** 가짜 분기 함수만 시험하면 미들웨어 배선 오타를 놓치며, <code>approve</code>만 보고 <code>paused</code> 무변경·<code>reject</code> 0건 검증을 빼먹으면 반쪽 감사입니다.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>15분 타이머를 켜고 Cell 40, 41, 43을 채우게 하세요. 마지막에 강화 스키마(care_u11_04_hardened)에서 buggy_duplicate_insert가 UniqueViolation으로 자동 롤백되는 출력까지 꼭 확인시킵니다.</p></aside>
+      </section>
+      <section class="slide slide-summary">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; STUDY MISSION</div>
+            <h2 class="slide-title">04강 핵심 정리 &amp; 스터디 미션</h2>
+          </div>
+          <span class="slide-step-pill">09 / 09</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>궤적 맹점 돌파</strong>: 대화상 <code>strict=True</code>여도 도구 내부 중복 <code>INSERT</code>나 금액 변조가 숨을 수 있으므로 PostgreSQL 전·중·후 스냅샷 교차 감사가 필수다.</li><li><strong>3대 원장 불변식</strong>: <code>paused</code> 시점 무변경, <code>READ &lt; HITL &lt; WRITE</code> 순서, <code>approve(+1)</code> vs <code>reject(0)</code> 양방향 계약을 모두 단언한다.</li><li><strong>실시간 DB 방어막</strong>: 부분 고유 인덱스(<code>uq_active_refund_per_order</code>)로 <code>REJECTED</code>는 허용하면서 활성 중복 환불만 자동 롤백시킨다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 04강의 3종 변형 비교표와 <code>uq_active_refund_per_order</code> 부분 고유 인덱스 <code>WHERE</code> 절을 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> Cell 56 백지 훈련: 포인트 지급 에이전트용 <code>audit_point_credit_side_effects(run)</code> 교차 감사 함수를 백지에서 구현하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 04b강: <code>AgentEvals</code> 멀티턴 사용자 시뮬레이션(<code>openevals</code>)과 3종 페르소나 회귀 검증</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="04b-multiturn-user-simulation-openevals.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>단일 턴 도구 궤적과 DB 원장 교차 감사를 마쳤습니다. 이제 04b강으로 넘어가 1턴에서는 멀쩡하다가 3턴째 반복 압박에 무너지는 상담봇을 멀티턴 페르소나 시뮬레이션으로 잡아냅니다.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="03-agentevals-trajectory-match-modes.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="04b-multiturn-user-simulation-openevals.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 9</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (9장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

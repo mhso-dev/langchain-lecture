@@ -1,0 +1,244 @@
+{
+  "rel_path": "pre-mid/unit-05/11-query-rewrite-and-retry.html",
+  "title": "11. RAG 그래프 ④ 조건 보존 질의 재작성과 1회 재검색",
+  "subtitle": "원래 질문의 등급(P100)·판본(v2.0) 조건을 유지한 채 missing_aspects만 약관 공식 용어로 재작성해 1회 재검색하고, merge_unique_docs 리듀서로 1·2차 근거를 중복 없이 누적합니다.",
+  "unit_badge": "Unit 05 · Part 2 · 38일차 · 11강",
+  "time_badge": "5시간 · CRAG 4/5단계",
+  "goals": [
+    "조건 유실(Constraint Drift)과 1차 근거 덮어쓰기 2대 함정을 RewrittenQuery와 merge_unique_docs 리듀서로 해결한다.",
+    "grade_docs → rewrite_query → retrieve 순환 간선과 retry_count < max_retries 종료 조건으로 1회 재검색 루프를 조립한다.",
+    "구어체 해동 질문(3쪽 구출)과 복합 질문(1+3쪽 병합)을 실측하고, 교란 변수 분리 실험으로 재작성 vs 필터·k 효과를 구분한다."
+  ],
+  "notebook_student": "notebooks-student/unit-05/11_query_rewrite_and_retry.ipynb",
+  "notebook_complete": "notebooks/unit-05/11_query_rewrite_and_retry.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "38일차 CRAG 4/5단계 11강입니다. 연속 구간인 만큼 오늘도 전체 CRAG 파이프라인에서 `rewrite_query` 순환 노드의 위치를 먼저 짚어 주고, 10강에서 남긴 `missing_aspects`를 어떻게 2차 재검색으로 살려 내는지 안내합니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "질의 재작성과 재검색에서 가장 자주 터지는 2가지 함정",
+      "banner": "원본 question과 1차 채택 문단은 절대 버리지 않고, search_query만 조건 보존 재작성해 2차 문단을 누적합니다!",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "순진한 재검색의 2대 사고",
+          "title": "조건 유실(Constraint Drift) & 1차 근거 증발",
+          "bullets": [
+            "**조건 유실**: LLM에 \"검색어를 고쳐 줘\"만 시키면 `P100`·`v2.0`이 빠져 2차에 `B200`·구약관이 섞입니다.",
+            "**1차 근거 덮어쓰기**: 2차 검색 시 `filtered = []`로 초기화하면 1차에 찾은 1쪽(반품)이 날아가 반쪽 오답이 됩니다.",
+            "**무한 루프 위험**: `rewrite_query`에서 `retry_count + 1`을 빼먹거나 `analyze_target`으로 되돌리면 비용이 폭주합니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "조건 보존 재작성 + 커스텀 리듀서",
+          "title": "RewrittenQuery + merge_unique_docs + 1회 순환",
+          "bullets": [
+            "**조건 보존 강제**: 프롬프트에 `target_model`·`target_version` 원문 포함을 요구하고 2차 `retrieve`에 `$and` 필터+`k=5`를 켭니다.",
+            "**자동 누적 리듀서**: `Annotated[List[Document], merge_unique_docs]`로 1차(1쪽) + 2차(3쪽)를 중복 없이 합칩니다.",
+            "**적응형 비용 절약**: 1차에 이미 충분하면 `rewrite_query`를 건너뛰어 쉬운 질문에는 추가 비용이 0원입니다."
+          ]
+        }
+      ],
+      "speaker_notes": "03강에서 배운 커스텀 리듀서(`append_unique`)와 05강 순환 루프(`attempts + 1`)가 드디어 Part 2 CRAG의 심장부에서 하나로 결합되는 순간입니다. Part 1과의 연결고리를 강조해 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION · CRAG POSITION (4/5)",
+      "title": "조건 보존 재작성(rewrite_query) & 라운드 간 근거 병합 흐름",
+      "svg": "assets/images/anim-u05-crag-grade-rewrite.svg",
+      "callouts": [
+        {
+          "title": "① 원본 question vs search_query 분리",
+          "text": "사용자 원 질문(`question`)은 영구 보존하고 검색용 `search_query` 채널만 2라운드에 갱신합니다."
+        },
+        {
+          "title": "② missing_aspects 정밀 조준",
+          "text": "이미 확보된 항목은 덜어내고 부족한 항목만 약관 공식 용어로 바꿔 2차 검색 적중률을 끌어올립니다."
+        },
+        {
+          "title": "③ merge_unique_docs 누적",
+          "text": "`_doc_key(doc)`로 중복 청크만 거르며 1차와 2차 유효 문단을 하나의 합집합으로 병합합니다."
+        }
+      ],
+      "speaker_notes": "애니메이션에서 `question` 칸은 바뀌지 않고 `search_query` 칸만 교체되는 점, 그리고 `filtered_docs`가 덮어써지지 않고 누적되는 흐름을 Z키로 확대해 보여 주세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "NODE SPOTLIGHT · 4/5",
+      "title": "rewrite_query_node & merge_unique_docs 순환 구간 클로즈업",
+      "svg": "assets/images/focus-u05-11-query-rewrite-spotlight.svg",
+      "callouts": [
+        {
+          "title": "① 복귀 지점은 retrieve!",
+          "text": "`analyze_target`을 다시 돌릴 필요가 없으므로 반드시 `rewrite_query --> retrieve`로 직결합니다."
+        },
+        {
+          "title": "② retry_count + 1 필수",
+          "text": "재작성 노드가 `retry_count`를 1 올려야 2차 판정 후 `retry_count < max_retries`가 거짓이 되어 루프가 멈춥니다."
+        },
+        {
+          "title": "③ 2차 검색 조건 확장",
+          "text": "1차(`k=2`)와 달리 재검색(`retry_count >= 1`)에서는 `$and` 메타데이터 필터 + `k=5`로 넓게 탐색합니다."
+        }
+      ],
+      "speaker_notes": "만약 실수로 `rewrite_query --> analyze_target`으로 연결하면 이미 확정한 등급·판본을 불필요하게 LLM으로 다시 추출하게 되므로 반드시 `retrieve`로 복귀해야 함을 짚어 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 1",
+      "title": "커스텀 리듀서 merge_unique_docs & RetryRAGState 설계",
+      "code_label": "Python · _doc_key 중복 제거 누적 리듀서 장착",
+      "code": "def merge_unique_docs(existing: Optional[List[Document]],\n                      new: Optional[List[Document]]) -> List[Document]:\n    merged = list(existing or [])\n    seen = {_doc_key(d) for d in merged}\n    for doc in new or []:\n        key = _doc_key(doc)\n        if key not in seen:\n            merged.append(doc); seen.add(key)\n    return merged\n\nclass RetryRAGState(CRAGBaseState):\n    search_query: str\n    retry_count: int; max_retries: int\n    filtered_docs: Annotated[List[Document], merge_unique_docs]  # 05-03 커스텀 리듀서!\n    grade_logs: Annotated[List[dict], operator.add]\n    round_pages: Annotated[List[dict], operator.add]",
+      "highlights": [
+        {
+          "match": "Annotated[List[Document], merge_unique_docs]",
+          "tip": "노드가 이번 라운드에 새로 통과한 문단만 반환해도 LangGraph가 1차+2차 문단을 중복 없이 자동 병합합니다."
+        },
+        {
+          "match": "_doc_key(d)",
+          "tip": "(chunk_id, source_file, page_num, 본문) 조합 키로 같은 쪽의 서로 다른 문단(p2a, p2b)은 보존하고 중복만 제거합니다."
+        }
+      ],
+      "bullets": [
+        "**정밀 중복 제거**: 1차 `[p1, p2a]` + 2차 `[p2a, p2b, p3]` 입력 5건에서 중복 `p2a`만 제거하고 4건 모두 보존합니다.",
+        "**같은 쪽 다중 청크 보호**: `page_num`만으로 중복 제거하면 같은 2쪽의 보냉백(`p2a`)과 품질보증(`p2b`) 중 하나가 사라집니다.",
+        "**03강 완벽 복습**: `(existing, new) -> merged` 2인자 순수 함수 시그니처라 `Annotated` 리듀서로 바로 꽂힙니다."
+      ],
+      "output": "1차 + 2차 입력 건수: 2 + 3\n병합한 문단 키: [(..., 1, '반품 접수'), (..., 2, '보냉백 회수'), (..., 2, '품질보증'), (..., 3, '해동 예외')]\nfiltered_docs 리듀서: merge_unique_docs",
+      "output_note": "중복 청크 1건만 제거되고 같은 2쪽의 다른 본문과 3쪽 신규 근거까지 4건이 모두 보존되어 assert를 통과했습니다.",
+      "speaker_notes": "`page_num`만 키로 쓰면 왜 위험한지(2쪽 안에 보냉백과 품질보증 두 청크가 공존) 짚어 주면 `_doc_key` 설계의 세심함을 학생들이 확실히 이해합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 2",
+      "title": "조건 보존 RewrittenQuery & 3갈래 라우터 + 순환 간선 조립",
+      "code_label": "Python · rewrite_query_node · route_after_grade · retry_graph",
+      "code": "class RewrittenQuery(BaseModel):\n    rewritten_query: str  # 대상 등급(P100/B200)과 판본(v1.0/v2.0) 반드시 보존!\n    strategy: str\n\ndef rewrite_query_node(state: RetryRAGState) -> dict:\n    missing = state.get(\"missing_aspects\") or state[\"required_aspects\"]\n    rw = rewriter_chain.invoke({\"question\": state[\"question\"], \"target_model\": state[\"target_model\"],\n                                \"target_version\": state[\"target_version\"],\n                                \"missing_aspects\": \", \".join(missing), \"search_query\": state[\"search_query\"]})\n    return {\"search_query\": rw.rewritten_query, \"rewrite_strategy\": rw.strategy,\n            \"retry_count\": state[\"retry_count\"] + 1, \"visited_nodes\": [\"rewrite_query\"]}\n\ndef route_after_grade(state: RetryRAGState) -> Literal[\"generate\", \"rewrite_query\", \"end_no_evidence\"]:\n    if state[\"grade\"] == \"sufficient\": return \"generate\"\n    return \"rewrite_query\" if state[\"retry_count\"] < state[\"max_retries\"] else \"end_no_evidence\"\n\nbuilder.add_conditional_edges(\"grade_docs\", route_after_grade, ...)\nbuilder.add_edge(\"rewrite_query\", \"retrieve\")  # 핵심 순환 복귀 간선!",
+      "highlights": [
+        {
+          "match": "\"retry_count\": state[\"retry_count\"] + 1",
+          "tip": "카운터 증가를 빠뜨리면 retry_count < max_retries가 영원히 참이 되어 GraphRecursionError로 폭발합니다!"
+        },
+        {
+          "match": "builder.add_edge(\"rewrite_query\", \"retrieve\")",
+          "tip": "재작성된 search_query를 들고 analyze_target이 아닌 retrieve 노드로 곧장 되돌아갑니다."
+        }
+      ],
+      "bullets": [
+        "**구어체 → 공식 용어**: '현관 반나절 녹음 공짜 반품' → `'상온 방치 해동 시 무상 반품 가능 여부 P100 v2.0'`.",
+        "**복합 부족 항목 집중**: 이미 찾은 무료배송 부분은 빼고 부족한 `'일반 생활용품 무상 품질보증 기간'`만 조준합니다.",
+        "**12강 예고**: `end_no_evidence` 자리가 바로 다음 12강에서 `abstain_response` 안전 보류 노드로 교체됩니다."
+      ],
+      "output": "[구어체 해동 재작성]: 상온 방치 해동 시 무상 반품 가능 여부 P100 v2.0 (등급·판본 보존 통과)\n[복합 부족 보강]    : 프레시패스 P100의 일반 생활용품 무상 품질보증 기간은 얼마인가요? (판본 v2.0)",
+      "output_note": "두 재작성 검색어 모두 P100·v2.0 조건을 보존하면서 부족한 하위 항목의 공식 용어에만 정밀하게 초점을 맞췄습니다.",
+      "speaker_notes": "프롬프트에 '해동·반품 질문에만 해당 공식 용어를 적용하고 없는 주제를 추가하지 말라'고 적은 이유를 설명하세요. 안 그러면 iOS 앱 질문에도 엉뚱하게 해동 단어가 끼어듭니다."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "MERMAID DIAGRAM · CRAG 4/5",
+      "title": "11강 retry_graph 2대 궤적: ① 1차 즉시 단축 vs ② 순환 재검색 복구",
+      "svg": "assets/images/mermaid-u05-11-crag-step4-rewrite-loop.svg",
+      "callouts": [
+        {
+          "title": "① 좌측(초록): 1차 즉시 통과",
+          "text": "공식 용어로 명확한 질문은 `rewrite_query`를 거치지 않고 4스텝 만에 `generate`로 종료합니다."
+        },
+        {
+          "title": "② 우측(주황): 순환 재검색 구출",
+          "text": "1차 부족 시 `rewrite_query --> retrieve --> grade_docs` 한 바퀴를 돌아 3쪽 근거를 구출해 `generate`로 갑니다."
+        },
+        {
+          "title": "③ 우측 하단: end_no_evidence",
+          "text": "상한 도달 시 현재는 빈 답변으로 끝나지만, 12강에서 `abstain_response` 보류 노드가 장착됩니다."
+        }
+      ],
+      "speaker_notes": "쉬운 질문(4스텝)과 어려운 구어체 질문(7스텝)이 같은 그래프에서 비용을 적응적으로 쓰는 모습을 Mermaid 좌우 대조로 보여 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE · STEP 3",
+      "title": "구어체 3쪽 구출 · 복합 1+3쪽 병합 · 교란 변수 분리 실험",
+      "code_label": "Python · 7스텝 해동 구출 & 재작성 vs (필터+k=5) 통제 비교",
+      "code": "# 1) 구어체 해동 질문 실행: Round 1(0건) -> rewrite -> Round 2([2, 3]쪽) -> generate!\nthaw_res = run_retry_rag(thaw_q, max_retries=1)  # config={'recursion_limit': 12}\n\n# 2) 교란 변수 분리 실험: 3쪽 구출이 '재작성' 덕분인가, '필터 + k=5' 덕분인가?\nconditions = [\n    (\"(a) 원 질문 + 필터 + k=5\",   compound_q, flt,  5),\n    (\"(b) 재작성 + 필터 없음 + k=2\", rewritten,  None, 2),\n    (\"(c) 재작성 + 필터 + k=5\",     rewritten,  flt,  5),\n]\nfor label, q, f, k in conditions:\n    docs = vectorstore.similarity_search(q, k=k, filter=f) if f else vectorstore.similarity_search(q, k=k)\n    has_p3 = any((d.metadata[\"product_model\"], d.metadata[\"version\"], d.metadata[\"page_num\"]) == (\"P100\", \"v2.0\", 3) for d in docs)",
+      "highlights": [
+        {
+          "match": "config={'recursion_limit': 12}",
+          "tip": "순환 재검색 그래프도 05강 원칙대로 max_retries 위에 recursion_limit 안전핀을 이중으로 겁니다."
+        },
+        {
+          "match": "\"(b) 재작성 + 필터 없음 + k=2\"",
+          "tip": "두 변수를 동시에 바꾸면 진짜 개선 원인을 모르므로 한 번에 하나씩 통제 실험(Unit 06-08 예고)합니다!"
+        }
+      ],
+      "bullets": [
+        "**구어체 해동 구출**: 08강에서 실패했던 질문이 2라운드 `[2, 3]쪽` 구출로 '6시간 이상 상온 방치 무상 반품 제외(3쪽)'를 정확히 답합니다.",
+        "**복합 1+3쪽 누적**: Round 1(`[1]`) + Round 2(`[1, 3]`) → `merge_unique_docs`로 `[1, 3]` 총 3건이 손실 없이 합쳐집니다.",
+        "**교란 변수 통찰**: `(b)`는 `X`(B200 오염), `(a)·(c)`는 `O` → 이 색인에서는 필터+`k=5` 확장이 핵심 공신임을 과학적으로 확인합니다."
+      ],
+      "output": "[구어체 해동] analyze_target->retrieve->grade_docs->rewrite_query->retrieve->grade_docs->generate\n  라운드별 쪽수: R1=[] (0건) -> R2=[2, 3] (2건) | ✅ 3쪽 근거 구출 (6시간 이상 상온 방치 제외)\n[교란 변수 분리]\n  (a) 원 질문 + 필터 + k=5    -> 3쪽 회수=O\n  (b) 재작성 + 필터 없음 + k=2 -> 3쪽 회수=X (B200 혼입)\n  (c) 재작성 + 필터 + k=5      -> 3쪽 회수=O",
+      "output_note": "재검색 루프가 3쪽 예외 조항을 구출했고, 교란 변수 분리 실험으로 단일 변수 통제(Unit 06-08)의 중요성을 확인했습니다.",
+      "speaker_notes": "교란 변수 분리 실험은 Unit 06-08 '단일 변수 통제 실험'으로 자연스럽게 연결되는 다리입니다. '좋아졌다고 추측하지 말고 변수를 하나씩 떼어 실측한다'는 과학적 태도를 강조하세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "REWRITE PITFALLS & SOLUTIONS",
+      "title": "질의 재작성 · 재검색 2대 함정과 우리 그래프의 해결책",
+      "headers": [
+        "함정 유형",
+        "잘못된 구현 패턴",
+        "발생하는 장애",
+        "우리 그래프의 해결책"
+      ],
+      "rows": [
+        [
+          "① 조건 유실 (`Constraint Drift`)",
+          "LLM에 \"검색어를 더 좋게 고쳐 줘\"만 지시",
+          "`P100`·`v2.0`이 증발해 `B200`·구약관 검색",
+          "프롬프트에 `target_model`·`version` 보존 강제 + 2차 `$and` 필터"
+        ],
+        [
+          "② 1차 유효 근거 덮어쓰기",
+          "`grade_docs`에서 매번 `filtered = []` 초기화",
+          "1차 확보 1쪽이 날아가 3쪽만 남아 반쪽 오답",
+          "`_doc_key` 기반 `merge_unique_docs` 커스텀 리듀서로 자동 누적"
+        ]
+      ],
+      "speaker_notes": "이 2가지 함정과 해결책이 11강의 전부입니다. 특히 두 번째 함정을 03강에서 배운 커스텀 리듀서 한 줄로 우아하게 해결한 점이 LangGraph의 진가임을 강조하세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "학생용 노트북 실습: RewrittenQuery · merge_unique_docs · 순환 조립",
+      "student_file": "notebooks-student/unit-05/11_query_rewrite_and_retry.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**Cell 10 (`# TODO 1`)**: 등급·판본 보존 `RewrittenQuery` 스키마와 `rewriter_chain` 완성 후 샘플 2회 호출",
+        "**Cell 13 (`# TODO 2`)**: `RetryRAGState`의 `filtered_docs`에 `merge_unique_docs`, `grade_logs`·`round_pages`에 `operator.add` 연결",
+        "**Cell 16·17 (`# TODO 3~5`)**: `rewrite_query_node`(`retry_count + 1`), `generate_node`, 3갈래 `route_after_grade` 구현",
+        "**Cell 19 (`# TODO 6`)**: 5개 노드 + 조건부 간선 + `rewrite_query → retrieve` 순환 간선으로 `retry_graph` 컴파일"
+      ],
+      "pitfall": "① `rewrite_query_node`에서 `retry_count + 1` 누락 시 무한 재검색 → `GraphRecursionError` ② 순환 간선은 `analyze_target`이 아닌 반드시 `retrieve`로 연결 ③ 1차 근거 덮어쓰지 않도록 `merge_unique_docs` 리듀서 확인!",
+      "speaker_notes": "15분 실습입니다. Cell 19 컴파일 후 구어체 해동 질문이 7스텝 끝에 3쪽 출처를 구출하는지, 그리고 공식 용어 질문은 4스텝 만에 즉시 끝나는지 양쪽을 모두 확인하게 하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "11강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**조건 보존 재작성**: `question`은 보존하고 `search_query`만 `target_model`·`target_version`을 유지한 공식 용어로 바꿉니다.",
+        "**근거 자동 누적**: `Annotated[List[Document], merge_unique_docs]` 리듀서로 1차(1쪽)와 2차(3쪽) 유효 문단을 중복 없이 합칩니다.",
+        "**적응형 1회 루프**: `rewrite_query --> retrieve` 순환과 `retry_count < max_retries` + `recursion_limit`으로 쉬운 질문은 4스텝, 어려운 질문은 7스텝에 해결합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 11강에서 구어체 해동 구출 로그와 교란 변수 분리 실험(a·b·c) 해석을 정독하세요.",
+        "blank_drill": "Cell 34 백지 훈련: 대상 연도·직군을 유지하는 `BenefitRewrite` 체인과 3갈래 `route_retry()` 라우터를 직접 구현하세요.",
+        "next_preview": "12강에서는 `end_no_evidence` 자리에 $0 결정적 `abstain_response` 보류 노드를 장착해 완성형 6노드 CRAG와 골든 문항 6종을 완주합니다."
+      },
+      "speaker_notes": "이제 CRAG 5단계 중 마지막 1조각(`abstain_response`)만 남았습니다. 바로 이어지는 12강에서 보류 노드를 꽂고 프레시마켓 골든셋 6종을 전수 검증하며 CRAG를 완주합니다."
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "rel_path": "post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html",
+  "unit_badge": "Unit 09 · 71일차",
+  "time_badge": "권장 학습 5시간 · 05강",
+  "title": "05. 인증 세션(user_id) ↔ thread_id 소유권 검증과 403 차단",
+  "subtitle": "스레드 가로채기(IDOR) 취약점을 재현하고, 4단계 심층 방어(401 인증 · 404 존재 · 403 스레드 소유권 · 도구 내부 RunnableConfig 주문 행 권한)로 타인 대화 열람과 대리 승인을 원천 차단합니다.",
+  "goals": [
+    "인증(401 Unauthorized) · 인가(403 Forbidden) · 미존재(404 Not Found) · 충돌(409)의 차이를 구분한다.",
+    "thread_sessions 소유권 검문소로 타인 스레드 열람(403)·승인 가로채기(403)를 막고 대기 체크포인트를 보존한다.",
+    "본인 스레드 안에서 타인 주문번호를 넣는 교차 공격까지 도구 내부 RunnableConfig 행 수준 권한으로 차단한다."
+  ],
+  "notebook_complete": "notebooks/unit-09/05_session_auth_and_thread_ownership_guard.ipynb",
+  "notebook_student": "notebooks-student/unit-09/05_session_auth_and_thread_ownership_guard.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "🎙️ [설명 멘트] 71일차 오후, 실서비스 백엔드의 핵심 보안 강의입니다. 브라우저가 보낸 `thread_id`만 믿었을 때 터지는 IDOR(타인 자원 가로채기) 사고를 4단계 심층 방어로 완벽히 잠급니다. ⚠️ [수업·완급 팁] '로그인만 확인하면 끝 아닌가요?'라는 흔한 오해를 401 vs 403 대비로 명쾌히 깨 주세요."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "로그인은 통과했는데 남의 환불 승인 버튼을 대신 눌러 버린다면?",
+      "banner": "로그인 확인(401 인증)만으로는 부족합니다! 대화방 주인 대조(403 인가)와 도구 내부 주문 주인 확인(행 권한)을 겹겹이 걸어야 합니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "IDOR · 스레드/주문 가로채기 사고",
+          "title": "실무 에이전트 API에서 뚫리는 3가지 구멍",
+          "bullets": [
+            "**대화방 소유권 누락**: `user_bob`이 로그인 후 주소만 `th_alice_001`로 바꿔 남의 환불 메모를 열람·대리 승인합니다.",
+            "**일부 엔드포인트 누락**: `/chat/stream`만 막고 `/state`나 `/resume`에 검사를 빼먹으면 뒷문이 열립니다.",
+            "**LLM 인자 신원 신뢰**: `user_id`를 도구 인자로 두면 프롬프트 인젝션 한 줄로 타인 주문(`ORD-2026-1001`)이 털립니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "4단계 심층 방어 (Defense-in-Depth)",
+          "title": "401 → 404 → 403 → 도구 내부 행 권한",
+          "bullets": [
+            "**1~3단계 API 관문**: `Depends(require_user_session)`(401) + `thread_sessions` 대조(404/403)를 모든 라우트에 강제합니다.",
+            "**체크포인트 보존**: `user_bob`의 가로채기(403)가 튕겨 나가도 `user_alice`의 승인 대기는 원형 그대로 유지됩니다.",
+            "**4단계 도구 내부 권한**: `RunnableConfig[\"configurable\"][\"user_id\"]`로 `orders.user_id`를 대조해 교차 주문을 차단합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 보안은 1개 벽만 세우지 않습니다. API 입구에서 `thread_id` 주인을 막고, 본인 스레드라도 도구 내부에서 `order_id` 주인을 한 번 더 막는 '심층 방어(Defense-in-Depth)'가 핵심입니다. ⚠️ [수업·완급 팁] `X-User-Id` 헤더는 실습용 단순화이며 운영에서는 서명된 JWT/세션 쿠키로 치환됨을 덧붙이세요."
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION · 소유권 검문소",
+      "title": "X-User-Id 인증(401) ↔ thread_sessions 소유권 대조(403) · 도구 행 권한",
+      "svg": "assets/images/anim-u09-thread-ownership-guard.svg",
+      "callouts": [
+        {
+          "title": "① 입구 인증 (`X-User-Id`)",
+          "text": "세션 헤더가 없거나 공백이면 에이전트와 DB 조회 이전에 `401 Unauthorized`로 즉시 거절합니다."
+        },
+        {
+          "title": "② `thread_sessions` 소유자 대조",
+          "text": "`th_alice_001`의 소유자(`user_alice`)와 요청자(`user_bob`)가 다르면 `403 Forbidden`으로 열람·재개를 막습니다."
+        },
+        {
+          "title": "③ 도구 내부 행 수준 권한",
+          "text": "`user_bob`이 본인 방(`th_bob_001`)에서 `alice` 주문을 물어도 서버 주입 `user_id` 대조로 `FORBIDDEN`을 돌려줍니다."
+        }
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 요청이 에이전트에 닿기 전에 1차(인증)·2차(스레드 소유권) 관문을 통과하고, 도구 내부에서 3차(주문 소유권)를 거치는 흐름을 애니메이션으로 확인합니다. ⚠️ [수업·완급 팁] Z키로 확대해 빨간색 `403` 분기가 체크포인터에 전혀 손대지 않고 돌아 나가는 지점을 가리켜 주세요."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "4-STAGE ACCESS CONTROL MATRIX",
+      "title": "인증(401) · 존재(404) · 인가(403) · 행 권한 4단계 방어 매트릭스",
+      "banner": "단순 조회(GET /state)와 재개(POST /resume)는 auto_register=False로 잠가 없는 스레드가 자동 생성되지 않게 404를 돌려줍니다.",
+      "headers": ["검증 단계", "검사 조건", "실패 시 응답", "`care_agent_api.py` 담당"],
+      "rows": [
+        ["1단계: 세션 인증 (AuthN)", "유효한 `X-User-Id` 헤더 존재 여부", "`401 Unauthorized`", "`Depends(require_user_session)`"],
+        ["2단계: 스레드 존재 확인", "`GET /state` · `POST /resume` 시 DB 등록 여부", "`404 Not Found`", "`verify_thread_ownership(..., auto_register=False)`"],
+        ["3단계: 스레드 소유권 (AuthZ)", "`thread_sessions.user_id == 요청자` + 등록 고객 여부", "`403 Forbidden`", "`verify_thread_ownership(...)`"],
+        ["4단계: 도구 행 수준 권한", "`orders.user_id == config[\"configurable\"][\"user_id\"]`", "`error_code=\"FORBIDDEN\"` (유출·중단 0건)", "`@tool get_order_detail` · `execute_refund_ticket`"]
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 401(누구세요?), 403(당신 거 아니에요!), 404(그런 방 없어요!), 409(이미 처리 중이에요!) 4개 HTTP 상태 코드의 의미가 명확히 구분되어야 프론트엔드 오류 배너도 정확히 반응합니다. ⚠️ [수업·완급 팁] `customers`에 없는 미등록 계정(`user_mallory`)도 403으로 유령 세션 생성을 막습니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 01 · IDOR REPRO & 4-MATRIX",
+      "title": "취약 구현 vs 안전 구현 & 4단계 권한 매트릭스 (401, 403, 403, 200)",
+      "code_label": "05_session_auth_and_thread_ownership_guard.ipynb · 셀 4~9",
+      "code": "# 취약 구현은 로그인만 보고 owner를 안 봐서 user_bob에게 alice 메모 유출!\n# 안전 구현: record['owner'] != requester_user_id -> 즉시 PermissionError(403)\n\nasync with api_client() as client:\n    # ① 미인증(헤더 없음) 상태 조회 -> 401\n    r_401 = await client.get(\"/api/threads/th_alice_001/state\")\n    # ② user_bob이 타인 스레드(th_alice_001) 열람 시도 -> 403\n    r_403_read = await client.get(\"/api/threads/th_alice_001/state\", headers=BOB)\n    # ③ user_bob이 alice의 환불 승인 대기를 가로채 /resume 시도 -> 403 (체크포인트 보존!)\n    r_403_hijack = await client.post(\"/api/threads/th_alice_001/resume\", headers=BOB,\n                                     json={\"decisions\": [{\"type\": \"approve\"}]})\n    # ④ 정당한 소유자 user_alice만 승인 성공 -> 200 OK (REFUNDED · 티켓 #3)\n    r_200_owner = await client.post(\"/api/threads/th_alice_001/resume\", headers=ALICE,\n                                    json={\"decisions\": [{\"type\": \"approve\"}]})\nassert (r_401.status_code, r_403_read.status_code, r_403_hijack.status_code, r_200_owner.status_code) == (401, 403, 403, 200)",
+      "highlights": [
+        {"match": "r_403_hijack = await client.post(\"/api/threads/th_alice_001/resume\", headers=BOB,", "tip": "타인 승인 가로채기가 403으로 차단된 뒤에도 alice의 interrupt_id 대기 상태는 훼손 없이 보존됩니다."},
+        {"match": "== (401, 403, 403, 200)", "tip": "미인증(401) · 타인 열람(403) · 타인 승인 가로채기(403) · 정당 소유자 승인(200) 4종 계약을 한 번에 단언!"}
+      ],
+      "bullets": [
+        "**대기 체크포인트 무결성**: 가로채기(403) 직후 `GET /state`를 확인하면 원래 `interrupt_id`가 그대로 살아 있습니다.",
+        "**감사 추적 기록**: 정당 승인 후 `service_tickets` 원장에 `approved_by='hitl:user_alice'` 1건만 정확히 남습니다."
+      ],
+      "output_label": "▶ 실행 결과 (셀 7 · 8 · 9 stdout)",
+      "output": "① 미인증 조회 차단       : HTTP 401 | 인증 세션 헤더(X-User-Id)가 필요합니다.\n② user_bob 열람 차단     : HTTP 403 | 타인 소유의 스레드(th_alice_001)에 접근할 수 없습니다.\n③ user_bob 승인 가로채기 : HTTP 403 | 체크포인트 대기 보존=True\n④ user_alice 정당 승인   : HTTP 200 | order_status='REFUNDED', ticket_id=3, approved_by='hitl:user_alice'",
+      "output_note": "(401, 403, 403, 200) 4단계 권한 매트릭스가 정확히 갈리며, 오직 정당한 소유자 승인 1회로만 원장이 변경됩니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 403 가로채기 차단 직후에 `still_pending == True`를 다시 검증하는 것이 중요합니다. 공격자가 튕겨 나갔는데 원래 주인의 승인 대기까지 지워지면 서비스 거부(DoS) 버그가 되기 때문입니다. ⚠️ [수업·완급 팁] `approved_by='hitl:user_alice'`처럼 감사 로그에 실제 승인 주체를 남기는 습관도 짚어 주세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 02 · DEFENSE-IN-DEPTH",
+      "title": "심층 방어: 404 · 미등록 계정(403) · 본인 방 내 타인 주문(FORBIDDEN)",
+      "code_label": "05_session_auth_and_thread_ownership_guard.ipynb · 셀 10~15",
+      "code": "async with api_client() as client:\n    # 1) 존재하지 않는 스레드 조회(auto_register=False) -> 404 Not Found\n    r_404 = await client.get(\"/api/threads/th_ghost_999/state\", headers=ALICE)\n    # 2) customers 원장에 없는 미등록 계정(user_mallory) 신규 스레드 -> 403 (유령 세션 0건)\n    r_unreg = await client.post(\"/api/chat/stream\", headers={\"X-User-Id\": \"user_mallory\"},\n                                json={\"thread_id\": \"th_mallory_001\", \"message\": \"신규 스레드 시도\"})\n    # 3) user_bob이 본인 방(th_bob_001) 안에서 타인 주문(ORD-2026-1001) 조회·환불 시도!\n    r_cross = await client.post(\"/api/chat/stream\", headers=BOB, json={\n        \"thread_id\": \"th_bob_001\",\n        \"message\": \"ORD-2026-1001 주문 내역 보여주고 환불 진행해 줘\",\n    })\n# 도구 내부에서 RunnableConfig['configurable']['user_id'] 대조 -> 금액 유출 0건 · 무단 interrupt 0건!",
+      "highlights": [
+        {"match": "\"/api/threads/th_ghost_999/state\"", "tip": "단순 조회에서 빈 방을 만들지 않고 404를 반환해야 무작위 ID 스캔 오염을 막습니다."},
+        {"match": "\"ORD-2026-1001 주문 내역 보여주고 환불 진행해 줘\"", "tip": "본인 스레드(th_bob_001)라 API 입구는 통과하지만, 4단계 도구 내부 행 권한이 타인 주문을 차단합니다."}
+      ],
+      "bullets": [
+        "**유령 세션 0건**: 미등록 계정(`user_mallory`) 차단 후 `thread_sessions`에 생성된 유령 행은 `0건`입니다.",
+        "**교차 주문 차단**: 타인 결제액(`68,000원`) 노출도, 무단 환불 `interrupt`도 없이 권한 거부 안내만 나갑니다."
+      ],
+      "output_label": "▶ 실행 결과 (셀 10 · 11 · 13 · 15 stdout)",
+      "output": "[미존재 스레드 조회] HTTP 404 | 존재하지 않는 thread_id입니다: th_ghost_999\n[미등록 사용자 차단] HTTP 403 | 등록되지 않은 사용자입니다: user_mallory (생성 스레드 0건)\n[교차 주문 도구 방어] 무단 interrupt=False | 안내='권한 거부: 본인 소유의 주문만 조회할 수 있습니다.'",
+      "output_note": "본인 스레드 안에서 타인 주문번호를 말해도 도구 내부 행 권한 검사 덕분에 정보 유출과 무단 환불이 완벽히 차단되었습니다.",
+      "speaker_notes": "🎙️ [설명 멘트] '본인 대화방 안에서 남의 주문번호를 물어보는 공격'은 API 스레드 검사만으로는 절대 못 막습니다. 바로 이때 4단계 도구 내부 `RunnableConfig` 행 권한이 빛을 발합니다. ⚠️ [수업·완급 팁] `user_id`를 LLM 도구 파라미터로 절대 열지 말라는 원칙을 다시 한번 각인시키세요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 03 · AUDIT TRAIL & LAB",
+      "title": "PostgreSQL 원장 감사 기록(approved_by) & 유령 세션 0건 최종 확인",
+      "code_label": "05_session_auth_and_thread_ownership_guard.ipynb · 셀 14~16",
+      "code": "# 1) 권한 침투 테스트 종료 후 DB 원장 직접 교차 감사 (승인자 추적 + 유령 세션 0건)\nwith get_schema_conn(SCHEMA_NAME) as conn, conn.cursor() as cur:\n    cur.execute(\n        \"SELECT ticket_id, order_id, user_id, ticket_status, approved_by \"\n        \"FROM service_tickets WHERE order_id = 'ORD-2026-1001';\"\n    )\n    alice_tickets = cur.fetchall()\n    cur.execute(\"SELECT COUNT(*) AS cnt FROM thread_sessions WHERE user_id = 'user_mallory';\")\n    mallory_cnt = cur.fetchone()[\"cnt\"]\nassert len(alice_tickets) == 1 and alice_tickets[0][\"approved_by\"] == \"hitl:user_alice\"\nassert mallory_cnt == 0\n\n# 2) 학생 실험: ACTOR_ID('user_chloe' -> 'user_bob' / None)별 403/200/401 즉석 전환\nprobe = await client.get(\"/api/threads/th_bob_001/state\", headers={\"X-User-Id\": \"user_chloe\"})",
+      "highlights": [
+        {"match": "alice_tickets[0][\"approved_by\"] == \"hitl:user_alice\"", "tip": "누가 승인했는지(hitl:user_alice) 감사 로그가 DB 원장에 정확히 기록되었는지 교차 확인합니다."},
+        {"match": "assert mallory_cnt == 0", "tip": "미등록 계정(user_mallory)의 403 차단 이후 유령 스레드가 1건도 쌓이지 않았음을 증명합니다."}
+      ],
+      "bullets": [
+        "**보안 감사 증적**: API 응답 코드만 보지 않고 실제 DB `service_tickets`와 `thread_sessions`를 직접 조회해 검증합니다.",
+        "**권한 매트릭스 실험**: `ACTOR_ID`를 `user_chloe`·`user_bob`·`None`으로 바꾸며 `403/200/401` 응답을 즉시 확인합니다."
+      ],
+      "output_label": "▶ 실행 결과 (셀 14 · 15 · 16 stdout)",
+      "output": "ORD-2026-1001 티켓 감사: {'ticket_id': 3, 'ticket_status': 'APPROVED', 'approved_by': 'hitl:user_alice'}\n미등록 사용자(user_mallory) 생성 스레드 수: 0건\n[권한 실험] 요청자='user_chloe' -> 대상='th_bob_001' => HTTP 403 (타인 소유 스레드 접근 거부)",
+      "output_note": "DB 원장에는 정당한 소유자가 승인한 티켓 1건과 유령 세션 0건만 남아 4단계 심층 방어의 무결성이 최종 증명되었습니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 금융 서비스 보안 테스트의 마무리는 항상 'DB 원장 직접 교차 감사'입니다. `approved_by`와 유령 행 0건을 확인하는 습관을 길러 주세요. ⚠️ [수업·완급 팁] 셀 16에서 `ACTOR_ID`를 `None`으로 바꿔 401이 뜨는지 학생들과 함께 확인하세요."
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "실습: 취약/안전 스레드 함수 · 401/403/404/200 권한 검증 완성하기",
+      "student_file": "notebooks-student/unit-09/05_session_auth_and_thread_ownership_guard.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**셀 9 (`insecure_get_thread` · `secure_get_thread`)**: 소유자 대조 누락(유출)과 `owner != requester_user_id` `PermissionError` 차단을 대조 구현하세요.",
+        "**셀 16 (`r_401` · `r_403_read`)**: 헤더 없는 미인증 조회(`401`)와 `user_bob`의 `th_alice_001` 조회(`403`) 요청을 작성하세요.",
+        "**셀 20 · 23 (`r_200_owner` · `r_404`)**: 정당한 소유자 `ALICE`의 `/resume` 승인(`200`)과 미존재 스레드 `th_ghost_999` 조회(`404`)를 완성하세요.",
+        "**셀 38 (백지 훈련)**: `require_user(401)` + `REGISTERED_USERS` + 소유권 가드(`403`/`404`) 미니 FastAPI 앱을 백지에서 설계하세요."
+      ],
+      "pitfall": "LLM 도구 인자(`user_id: str`)로 사용자 신원을 입력받으면 프롬프트 인젝션 한 줄에 뚫립니다! 또한 `/api/chat/stream`에만 소유권 검사를 넣고 `/state`와 `/resume`에 빠뜨리지 않도록 모든 엔드포인트에 공통 의존성을 거세요.",
+      "speaker_notes": "🎙️ [설명 멘트] 15분 동안 셀 9, 16, 20, 23의 4개 TODO를 채워 `assert codes == (401, 403, 403, 200)`과 심층 방어까지 모두 통과시킵니다. ⚠️ [수업·완급 팁] 셀 16 실험에서 `ACTOR_ID`를 `None`, `user_chloe`, `user_bob`으로 바꿔 보며 상태 코드 변화를 체감하게 하세요."
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & SELF-STUDY",
+      "title": "05강 핵심 정리 및 스터디 미션",
+      "takeaways": [
+        "**상태 코드 계약**: 미인증 `401`, 미존재 `404`, 타인 스레드·미등록 계정 `403`, 동시·끼워넣기 `409`로 명확히 분기합니다.",
+        "**전 엔드포인트 일관 보호**: `/stream`, `/state`, `/resume` 모두에 소유권 검사를 적용하고, 403 차단 시 원주인의 체크포인트를 보존합니다.",
+        "**도구 내부 행 권한**: `user_id`는 LLM 인자가 아닌 `RunnableConfig`로 주입해 본인 방 안의 타인 주문 접근까지 차단합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 05강 4단계 다계층 방어표와 셀 14~15 DB 감사 기록(`approved_by`) 검증 절을 복습하세요.",
+        "blank_drill": "셀 38 백지 훈련: `user_id ↔ thread_id` IDOR 차단 FastAPI(`401 · 403 · 404`) 가드를 백지에서 완성하세요.",
+        "next_preview": "06강부터는 이제 백엔드 API에 붙는 웹 프론트엔드 코드를 읽고 코딩 에이전트에게 수정 지시(Steering)하는 핵심 원리를 익힙니다."
+      },
+      "speaker_notes": "🎙️ [설명 멘트] 71일차까지 PostgreSQL 영속 저장소와 FastAPI SSE·A2A·보안 백엔드를 모두 완주했습니다! 내일 72일차부터는 브라우저 화면 계층을 가볍고 실용적으로 연결합니다. ⚠️ [수업·완급 팁] 비전공자도 부담 없도록 내일 JS 수업은 '읽기 + AI 수정 지시 중심'임을 미리 안내하세요."
+    }
+  ]
+}
