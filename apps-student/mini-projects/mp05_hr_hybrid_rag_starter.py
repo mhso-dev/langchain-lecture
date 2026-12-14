@@ -227,6 +227,18 @@ def rrf_fuse_to_parents(
     return []
 
 
+def extract_cited_clauses(
+    answer_text: str,
+    retrieved_candidates: list[dict],
+    abstained: bool,
+) -> list[dict]:
+    """TODO 6-보조: 판본 별칭(v1.0<->2025, v2.0<->2027)을 정규화해 실제 인용 확정 조항만 추출하세요.
+    - 예: `[출처: v2.0, 제10조]`는 2027(v2.0) 제10조 1건만 귀속(2025 구판 중복 귀속 금지)
+    - 예: 복수 판본 후보가 공존할 때 판본 표기 없는 단독 `제10조`는 중복 확정하지 않고 미확정 처리
+    """
+    return []
+
+
 def run_hr_rag_turn(
     engine: dict,
     question: str,
@@ -237,12 +249,15 @@ def run_hr_rag_turn(
 ) -> dict:
     """TODO 5: 활성 검색 모드(Vector 단독 vs Hybrid)에 맞는 보류(Abstain) 게이트 → RRF/FlashRank를 구현하고,
     TODO 6: ChatPromptTemplate | ChatOpenAI로 답변을 생성한 뒤 retrieved_candidates와 cited_clauses를 분리해 반환하세요.
+      - abstained=False이면서 len(cited_clauses) >= 1이면 reason='근거 인용 완료'
+      - abstained=False이면서 len(cited_clauses) == 0이면 reason='직접 인용 미확정 · 검색 후보 참고'
     """
     return {
         "answer": "아직 # TODO 1~6이 구현되지 않았습니다. 구현 후 다시 질문해 주세요!",
         "abstained": False,
         "reason": "스타터 템플릿",
         "cited_clauses": [],
+        "ambiguous_articles": [],
         "retrieved_candidates": [],
         "citations": [],
         "usage": None,
@@ -273,16 +288,25 @@ def main() -> None:
 
     for msg in st.session_state["mp05_starter_messages"]:
         with st.chat_message(msg["role"]):
-            if msg["role"] == "assistant" and msg.get("abstained"):
-                st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
+            if msg["role"] == "assistant":
+                cited_clauses = msg.get("cited_clauses", [])
+                if msg.get("abstained"):
+                    st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
+                elif len(cited_clauses) >= 1:
+                    st.success(f"✅ 근거 인용 완료 ({len(cited_clauses)}건 확정)")
+                elif msg.get("reason") != "스타터 템플릿":
+                    st.info(f"ℹ️ {msg.get('reason') or '직접 인용 미확정 · 검색 후보 참고'}")
             st.markdown(msg["content"])
             if msg["role"] == "assistant":
                 cited_clauses = msg.get("cited_clauses", [])
                 retrieved_candidates = msg.get("retrieved_candidates", [])
                 st.markdown(f"**📌 답변이 실제 인용한 조항 (`cited_clauses`, {len(cited_clauses)}건)**")
-                for c in cited_clauses:
-                    with st.expander(f"✅ [실제 인용] {c['version']} · {c['article']}"):
-                        st.write(c["text"])
+                if cited_clauses:
+                    for c in cited_clauses:
+                        with st.expander(f"✅ [실제 인용] {c['version']} · {c['article']}"):
+                            st.write(c["text"])
+                else:
+                    st.caption("실제 인용 확정 조항 없음 (판본 미특정 · 출처 미표기 · 보류)")
                 st.markdown(f"**🔎 검색된 후보 조항 (`retrieved_candidates`, {len(retrieved_candidates)}건)**")
                 for c in retrieved_candidates:
                     with st.expander(f"📄 {c['version']} · {c['article']} (Score={c['final_score']:.4f})"):

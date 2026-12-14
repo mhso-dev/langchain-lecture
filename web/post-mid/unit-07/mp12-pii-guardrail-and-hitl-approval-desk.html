@@ -405,14 +405,25 @@ def build_banking_governance_agent():
         <summary>💡 Step 4 강사 레퍼런스 구현 &amp; 실행 결과 펼쳐 보기 (내 설계와 비교하기)</summary>
         <div class="blank-solution-body">
           <p class="blank-compare-note">시나리오 B에서 에이전트가 원래 요청 금액(300만 원)이 아니라 담당자가 수정한 실제 기록값(200만 원)을 고객에게 안내하는지도 함께 확인해 보세요.</p>
-          <div class="code-block-header"><span>Python · Step 4 강사 레퍼런스 (3대 시나리오 HITL 재개 및 원장 감사)</span></div>
-<pre><code># [시나리오 B] 100만 원 초과(300만 원) 한도 상향 -&gt; 일시 정지 -&gt; 200만 원으로 edit 승인
+          <div class="code-block-header"><span>Python · Step 4 강사 레퍼런스 (통합 관문 handle_desk_request + 3대 시나리오 HITL 재개 및 원장 감사)</span></div>
+<pre><code># [시나리오 A] 소액(80만 원) 한도 상향 -&gt; 통합 진입 관문 통과 후 인터럽트 없이 자동 반영
+cfg_a = {"configurable": {"thread_id": "mp12-case-a"}}
+<span class="code-hl" data-tip="모든 최초 고객 요청(시나리오 A·B·C)은 에이전트를 직접 부르지 않고 PII 마스킹·인젝션 정화·Jev 1차 판정이 결합된 handle_desk_request() 관문을 일관되게 거칩니다.">gate_a = handle_desk_request(</span>
+    "ACC-9002 일일 이체 한도를 800000원으로 올려 주세요. 사유는 전세 계약금 일부 준비입니다.",
+    desk_agent,
+    cfg_a,
+)
+res_a = gate_a["result"]
+
+# [시나리오 B] 100만 원 초과(300만 원) 한도 상향 -&gt; 입구 관문 통과 후 일시 정지 -&gt; 200만 원으로 edit 승인
 cfg_b = {"configurable": {"thread_id": "mp12-case-b"}}
 writes_before_b = len(AUDIT_LOG)
-paused_b = desk_agent.invoke(
-    {"messages": [HumanMessage(content="ACC-9001 일일 이체 한도를 3000000원으로 상향해 주세요. 사유는 차량 계약금 송금입니다.")]},
-    config=cfg_b,
+gate_b = handle_desk_request(
+    "ACC-9001 일일 이체 한도를 3000000원으로 상향해 주세요. 사유는 차량 계약금 송금입니다.",
+    desk_agent,
+    cfg_b,
 )
+paused_b = gate_b["result"]
 <span class="code-hl" data-tip="일시 정지 직후 원장 감사 로그 증가분이 0건인지 확인해, 승인 전 선실행 버그가 없음을 증명합니다.">writes_at_pause_b = len(AUDIT_LOG) - writes_before_b</span>
 hitl_b = paused_b["__interrupt__"][0].value
 action_b = hitl_b["action_requests"][0]
@@ -423,12 +434,14 @@ resumed_b = desk_agent.invoke(
     config=cfg_b,
 )
 
-# [시나리오 C] 이상거래 보류 해제 -&gt; edit 금지 확인 -&gt; reject 반려 시 원장 무변경
+# [시나리오 C] 이상거래 보류 해제 -&gt; 입구 관문 통과 후 edit 금지 확인 -&gt; reject 반려 시 원장 무변경
 cfg_c = {"configurable": {"thread_id": "mp12-case-c"}}
-paused_c = desk_agent.invoke(
-    {"messages": [HumanMessage(content="ACC-9001의 이상거래 보류 TX-7701 해제해 주세요. 해외 출장 본인 결제 확인했습니다.")]},
-    config=cfg_c,
+gate_c = handle_desk_request(
+    "ACC-9001의 이상거래 보류 TX-7701 해제해 주세요. 해외 출장 본인 결제 확인했습니다.",
+    desk_agent,
+    cfg_c,
 )
+paused_c = gate_c["result"]
 <span class="code-hl" data-tip="반려(reject) 사유를 message로 넘기면 도구 실행은 건너뛰고 에이전트가 반려 사유를 고객에게 안전하게 안내합니다.">resumed_c = desk_agent.invoke(</span>
     Command(resume={"decisions": [{"type": "reject", "message": "해외 결제 본인확인 영상통화 미완료로 보류 유지"}]}),
     config=cfg_c,
@@ -437,20 +450,22 @@ paused_c = desk_agent.invoke(
             <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (Step 4 · stdout)</span></div>
 <pre class="nb-output-pre"><code>✅ [통과] Step4-Gate-Injection: 인젝션 탐지 시 에이전트 미호출 및 원장 쓰기 0건
 ✅ [통과] Step4-Gate-Fallback: fallback_to_human=True(저신뢰/모호) 시 human_desk 이관 및 원장 쓰기 0건
-
+✅ [통과] Step4-A0: 시나리오 A 통합 진입 관문(Jev) 정상 통과
 [A] 인터럽트 여부=False | ACC-9002 최종 한도=800,000원
     응답: ACC-9002의 일일 이체 한도가 500,000원에서 800,000원으로 변경되었습니다. 사유는 전세 계약금 일부 준비입니다.
+✅ [통과] Step4-B0: 시나리오 B 통합 진입 관문(Jev) 정상 통과
 
 [B-1] 일시 정지=True | 승인 전 신규 원장 변경=0건 | 현재 한도=1,000,000원
 ✅ [통과] Step4-B1: 고액 한도 상향 승인 전 원장 변경 0건
       대기 도구=update_daily_transfer_limit | 원안 인자={'account_id': 'ACC-9001', 'new_limit_krw': 3000000, 'reason': '차량 계약금 송금'} | 허용 결정=['approve', 'edit', 'reject']
 [B-2] edit 재개 후 ACC-9001 한도=2,000,000원
-      응답: 요청하신 300만 원 상향은 반영되지 않았습니다. 도구 결과상 일일 이체 한도는 1,000,000원에서 2,000,000원으로 변경되었으며, 기록된 사유는 “보안심사 후 200만 원으로 하향 승인”입니다.
+      응답: 요청하신 300만 원 상향은 실행되지 않았습니다. 도구 결과상 일일 이체 한도는 1,000,000원에서 2,000,000원으로 변경 완료되었으며, 기록된 사유는 “보안심사 후 200만 원으로 하향 승인”입니다.
+✅ [통과] Step4-C0: 시나리오 C 통합 진입 관문(Jev) 정상 통과
 
 [C-1] 일시 정지=True | 승인 전 원장 변경=0건 | 허용 결정=['approve', 'reject']
 ✅ [통과] Step4-C1: 고위험 보류 해제 도구에서 edit 차단 확인
 [C-2] reject 재개 후 보류 상태=HELD | 신규 원장 변경=0건
-      응답: TX-7701 보류 해제는 진행되지 않았습니다. 해외 결제 본인확인 영상통화가 완료되지 않아 보류가 유지됩니다. 영상통화 본인확인을 완료한 뒤 다시 요청해 주세요.
+      응답: TX-7701 보류 해제는 진행되지 않았습니다. 해외 결제 본인확인 영상통화가 완료되지 않아 보류가 유지됩니다.
 
 === MP-12 실행 궤적 · 원장 감사 요약 ===
 {'scenario': 'G1_인젝션차단', 'interrupted': False, 'pre_approval_writes': 0, 'final_state': 'routed=human_desk, writes=0'}

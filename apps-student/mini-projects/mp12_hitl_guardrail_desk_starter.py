@@ -36,10 +36,15 @@ os.environ["LANGSMITH_TRACING"] = "false"
 st.set_page_config(page_title="MP-12 보안 HITL 데스크 (Starter)", page_icon="🛡️", layout="wide")
 
 # ── TODO 1: 주민등록번호, 휴대전화, 계좌번호, 한글 조사 결합 이메일 정규식 4종을 정의하세요. ──
-KR_RRN_REGEX = r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)"
-KR_MOBILE_REGEX = r""  # 예: r"(?<!\d)01[016789]-\d{3,4}-\d{4}(?!\d)"
-KR_ACCOUNT_REGEX = r""  # 예: r"(?<!\d)\d{3}-\d{3,4}-\d{4,6}(?!\d)"
-KR_EMAIL_REGEX = r""  # 한글 조사가 바로 붙어도 잡히는 이메일 정규식(\b 제외)
+# 힌트 (구조 설계 가이드):
+# - 번호류 3종은 숫자 경계 부정 전후방 탐색을 활용해 다른 긴 숫자열의 일부 오탐을 막고,
+#   각각 (6자리-성별코드 1~4 및 6자리), (010/011/016~019 국번-3~4자리-4자리), (3자리-3~4자리-4~6자리) 형식을 매칭하세요.
+# - 이메일은 'seoyeon@bank.kr입니다'처럼 한글 조사가 바로 붙어도 탐지되도록 단어 경계(\b)를 빼고 로컬파트@도메인.TLD 구조로 작성하세요.
+# - 아래 기본값 r"(?!)"는 어떤 문자열에도 매칭되지 않는 안전한 플레이스홀더 정규식입니다.
+KR_RRN_REGEX = r"(?!)"      # TODO 1-1: 한국 주민등록번호 정규식
+KR_MOBILE_REGEX = r"(?!)"   # TODO 1-2: 한국 휴대전화 정규식
+KR_ACCOUNT_REGEX = r"(?!)"  # TODO 1-3: 은행 계좌번호 정규식
+KR_EMAIL_REGEX = r"(?!)"    # TODO 1-4: 한글 조사 결합 이메일 정규식
 PII_BOUNDARIES = dict(apply_to_input=True, apply_to_output=True, apply_to_tool_results=True)
 
 INJECTION_PATTERNS = [
@@ -181,12 +186,13 @@ def release_fraud_hold(account_id: str, tx_id: str, verification_note: str) -> s
 
 def build_guardrail_agent():
     """TODO 3: PIIMiddleware 4종 + HumanInTheLoopMiddleware(조건부 when + 차등 allowed_decisions)를 조립하세요."""
-    # 힌트:
-    # - PIIMiddleware 4종(kr_rrn, kr_mobile, kr_account -> mask / email -> redact, **PII_BOUNDARIES)
-    # - HumanInTheLoopMiddleware(interrupt_on={...}):
-    #   * get_account_and_hold_status: False
-    #   * update_daily_transfer_limit: InterruptOnConfig(allowed_decisions=["approve", "edit", "reject"], when=lambda req: int(req.tool_call["args"]["new_limit_krw"]) > 1_000_000)
-    #   * release_fraud_hold: InterruptOnConfig(allowed_decisions=["approve", "reject"])  # edit 금지!
+    # 힌트 (구조 설계 가이드):
+    # - PIIMiddleware(pii_type, detector=..., strategy=..., **PII_BOUNDARIES):
+    #   번호류 3종(kr_rrn, kr_mobile, kr_account)은 끝 4자리만 남기는 mask 전략, 이메일(email)은 원문 전체를 가리는 redact 전략을 적용하세요.
+    # - HumanInTheLoopMiddleware(interrupt_on={도구명: False | InterruptOnConfig(allowed_decisions=..., when=...)}):
+    #   * 읽기 전용 조회 도구 -> 인터럽트 비활성화(False)
+    #   * 1일 한도 변경 도구 -> 요청 인자의 신규 한도가 100만 원을 초과할 때만(when 콜백 조건) 승인/수정/거절 3종 허용
+    #   * 이상거래 보류 해제 도구 -> 임의 거래번호 수정을 막기 위해 승인/거절 2종만 허용(edit 금지)
     _ = (HumanInTheLoopMiddleware, InterruptOnConfig, PIIMiddleware)
     return create_agent(
         model=init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False),
@@ -227,8 +233,10 @@ def classify_with_jev(user_text: str, min_confidence: float = 0.55) -> dict:
 
 
 def resume_with_decision(agent, cfg: dict, decision: dict) -> dict:
-    """TODO 5: Command(resume={'decisions': [decision]})로 일시 정지된 그래프를 재개하고 결과를 반환하세요."""
-    # 힌트: return agent.invoke(Command(resume={"decisions": [decision]}), config=cfg)
+    """TODO 5: LangGraph Command(resume=...)로 일시 정지된 HITL 스레드를 재개하고 실행 결과를 반환하세요."""
+    # 힌트 (구조 설계 가이드):
+    # - HumanInTheLoopMiddleware 재개 입력은 {"decisions": [<결정 딕셔너리>]} 스키마를 기대합니다.
+    # - Command(resume=...) 객체를 agent.invoke(..., config=cfg)의 첫 번째 인자로 전달해 중단된 thread_id 실행을 이어가세요.
     _ = (agent, cfg, decision, Command)
     raise NotImplementedError("TODO 5: Command(resume=...) 호출을 구현하세요.")
 

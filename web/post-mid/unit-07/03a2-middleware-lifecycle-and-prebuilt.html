@@ -134,8 +134,12 @@ onion_agent = create_agent(
       <div class="code-block-header"><span>Python · 주 모델 장애 폴백(backup_llm) &amp; 도구 자동 재시도 (셀 5)</span></div>
 <pre><code>from langchain.agents.middleware import ToolRetryMiddleware, ModelFallbackMiddleware
 
-<span class="code-hl" data-tip="주 모델과 예비 모델이 같은 객체면 전환을 검증할 수 없습니다. 의도적으로 503 예외를 발생시키는 주 모델 래퍼(primary_llm)와 별도 예비 모델 인스턴스(backup_llm)를 분리해 실제 폴백을 실증합니다.">primary_llm = FailingPrimaryChatModel(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)</span>
-backup_llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
+<span class="code-hl" data-tip="주 모델과 예비 모델이 같은 객체면 전환을 검증할 수 없습니다. 의도적으로 503 예외를 발생시키는 주 모델(primary-failing-llm)과 별도 예비 모델 인스턴스(backup-gpt-6-luna, tags=['fallback-responder'])를 분리해 실제 폴백을 실증합니다.">primary_llm = FailingPrimaryChatModel(</span>
+    model="gpt-6-luna", name="primary-failing-llm", reasoning_effort="none", temperature=0, use_responses_api=False
+)
+backup_llm = ChatOpenAI(
+    model="gpt-6-luna", name="backup-gpt-6-luna", tags=["fallback-responder"], reasoning_effort="none", temperature=0, use_responses_api=False
+)
 assert primary_llm is not backup_llm
 
 resilient_agent = create_agent(
@@ -143,21 +147,24 @@ resilient_agent = create_agent(
     tools=[check_locker_status],
     system_prompt="보관함 상태를 check_locker_status 도구로 조회해 한 문장으로 답하세요.",
     middleware=[
-        <span class="code-hl" data-tip="wrap_model_call 훅에서 주 모델 호출이 실패(5xx·레이트 리밋·모델 오류)하면 지정한 별도 예비 모델(backup_llm)로 자동 전환합니다.">ModelFallbackMiddleware(backup_llm),</span>
+        <span class="code-hl" data-tip="wrap_model_call 훅에서 주 모델 호출이 실패(5xx·레이트 리밋·모델 오류)하면 지정한 별도 예비 모델(backup-gpt-6-luna)로 자동 전환합니다.">ModelFallbackMiddleware(backup_llm),</span>
         <span class="code-hl" data-tip="wrap_tool_call 훅에서 단일 도구 실행 내부의 handler를 지수 백오프로 최대 max_retries회 물리적 재호출합니다.">ToolRetryMiddleware(max_retries=2, initial_delay=0.1, backoff_factor=1.5, tools=[check_locker_status]),</span>
     ],
 )
 res_retry = resilient_agent.invoke({"messages": [("human", "LOCKER-07 상태 확인해줘.")]})
 responding_model = res_retry["messages"][-1].response_metadata.get("model_name", "unknown")
-print(f"주 모델 실패 전환 횟수: {primary_llm.fail_calls}회 | 실제 응답 예비 모델(backup_llm): {responding_model}")
+print(
+    f"전환 경로: {primary_llm.name} (503 장애 {primary_llm.fail_calls}회) -&gt; "
+    f"{backup_llm.name} (예비 모델 정상 응답 | tags={backup_llm.tags}, model_name={responding_model})"
+)
 print("총 도구 물리 시도 횟수:", flaky_counter["attempts"], "(1회 실패 후 자동 재시도 성공)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
-<pre class="nb-output-pre"><code>[주 모델 primary_llm] 호출 #1 -&gt; 503 장애 발생! ModelFallbackMiddleware로 예비 모델 전환
-[주 모델 primary_llm] 호출 #2 -&gt; 503 장애 발생! ModelFallbackMiddleware로 예비 모델 전환
-주 모델 실패 전환 횟수: 2회 | 실제 응답 예비 모델(backup_llm): gpt-6-luna
+<pre class="nb-output-pre"><code>[주 모델 primary-failing-llm] 호출 #1 -&gt; 503 장애 발생! ModelFallbackMiddleware로 예비 모델 전환
+[주 모델 primary-failing-llm] 호출 #2 -&gt; 503 장애 발생! ModelFallbackMiddleware로 예비 모델 전환
+전환 경로: primary-failing-llm (503 장애 2회) -&gt; backup-gpt-6-luna (예비 모델 정상 응답 | tags=['fallback-responder'], model_name=gpt-6-luna)
 총 도구 물리 시도 횟수: 2 (1회 실패 후 자동 재시도 성공)
-최종 답변: LOCKER-07은 정상 가동 중이며, 내부 온도는 -18°C입니다.</code></pre>
+최종 답변: LOCKER-07 보관함은 정상 가동 중이며, 내부 온도는 -18°C입니다.</code></pre>
       </div>
 
       <h2>3. 호출 예산 내장 미들웨어 2종: <code>ModelCallLimitMiddleware</code> · <code>ToolCallLimitMiddleware</code></h2>

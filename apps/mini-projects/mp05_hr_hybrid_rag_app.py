@@ -277,57 +277,94 @@ def rrf_fuse_to_parents(
     return [(parent_store[pid], round(sc, 5)) for pid, sc in ranked if pid in parent_store]
 
 
-def extract_cited_clauses(
+VERSION_2025_PATTERN = re.compile(r"2025|구판|(?<![0-9A-Za-z])v1(?:\.0)?(?![0-9A-Za-z])|_v1(?![0-9A-Za-z])", re.IGNORECASE)
+VERSION_2027_PATTERN = re.compile(r"2027|개정판|(?<![0-9A-Za-z])v2(?:\.0)?(?![0-9A-Za-z])|_v2(?![0-9A-Za-z])", re.IGNORECASE)
+
+
+def extract_version_years(text: str) -> set[str]:
+    """판본 별칭(v1.0/구판/2025 -> '2025', v2.0/개정판/2027 -> '2027')을 정규화해 추출합니다."""
+    years: set[str] = set()
+    if VERSION_2025_PATTERN.search(text):
+        years.add("2025")
+    if VERSION_2027_PATTERN.search(text):
+        years.add("2027")
+    return years
+
+
+def extract_citation_audit(
     answer_text: str,
     retrieved_candidates: list[dict],
     abstained: bool,
-) -> list[dict]:
-    """답변 내 [출처: ...] 인용 표기(또는 본문 조항 언급)와 일치하는 실제 인용 조항만 분리합니다."""
+) -> tuple[list[dict], list[str]]:
+    """답변 내 [출처: ...] 또는 본문 조항 언급을 판본 별칭 정규화로 대조해
+    (실제 인용 확정 조항 목록, 판본 미특정 모호 조항 목록)을 반환합니다.
+    """
     if abstained or not retrieved_candidates:
-        return []
+        return [], []
 
     citation_blocks = re.findall(r"\[출처\s*:([^\]]+)\]", answer_text)
     if citation_blocks:
         segments: list[str] = []
         for block in citation_blocks:
-            segments.extend(part.strip() for part in re.split(r"[;\n]+", block) if part.strip())
+            segments.extend(part.strip() for part in re.split(r"[;\n/]+", block) if part.strip())
     else:
-        segments = [answer_text]
+        segments = [part.strip() for part in re.split(r"[\n]+|(?<=[.!?。])\s+", answer_text) if part.strip()]
+
+    versions_by_article: dict[str, set[str]] = {}
+    for cand in retrieved_candidates:
+        article_code = cand["article"].split("(")[0].strip()
+        cand_years = extract_version_years(f"{cand.get('version', '')} {cand.get('source_file', '')}")
+        cand_year = "2027" if "2027" in cand_years else "2025"
+        versions_by_article.setdefault(article_code, set()).add(cand_year)
 
     cited: list[dict] = []
     seen_pids: set[str] = set()
+    ambiguous_articles: list[str] = []
+
     for cand in retrieved_candidates:
         pid = cand["parent_id"]
         if pid in seen_pids:
             continue
         article_code = cand["article"].split("(")[0].strip()
         art_pattern = rf"(?<![0-9A-Za-z가-힣]){re.escape(article_code)}(?![0-9A-Za-z의])"
-        cand_year = "2027" if "2027" in cand["version"] else "2025"
-        other_year = "2025" if cand_year == "2027" else "2027"
+        cand_years = extract_version_years(f"{cand.get('version', '')} {cand.get('source_file', '')}")
+        cand_year = "2027" if "2027" in cand_years else "2025"
+        has_multiple_versions = len(versions_by_article.get(article_code, set())) > 1
 
         matched = False
+        saw_ambiguous = False
         for seg in segments:
-            has_article = bool(re.search(art_pattern, seg))
-            if not has_article:
+            if not re.search(art_pattern, seg):
                 continue
-            has_own_version = (
-                cand["source_file"] in seg
-                or cand_year in seg
-                or ("개정판" in seg and cand_year == "2027")
-                or ("구판" in seg and cand_year == "2025")
-            )
-            has_other_version = (
-                other_year in seg
-                or ("구판" in seg and cand_year == "2027")
-                or ("개정판" in seg and cand_year == "2025")
-            )
-            if has_own_version or not has_other_version:
+            seg_years = extract_version_years(seg)
+            if cand["source_file"] in seg or cand_year in seg_years:
                 matched = True
                 break
+            if not seg_years:
+                if not has_multiple_versions:
+                    matched = True
+                    break
+                saw_ambiguous = True
 
         if matched:
             seen_pids.add(pid)
             cited.append(cand)
+        elif saw_ambiguous and article_code not in ambiguous_articles:
+            ambiguous_articles.append(article_code)
+
+    # 동일 조항이 다른 세그먼트에서 판본 확정된 경우 모호 목록에서 제거
+    cited_article_codes = {c["article"].split("(")[0].strip() for c in cited}
+    ambiguous_articles = [code for code in ambiguous_articles if code not in cited_article_codes]
+    return cited, ambiguous_articles
+
+
+def extract_cited_clauses(
+    answer_text: str,
+    retrieved_candidates: list[dict],
+    abstained: bool,
+) -> list[dict]:
+    """답변 내 판본·조항 인용과 고유하게 일치하는 실제 인용 확정 조항만 반환합니다."""
+    cited, _ = extract_citation_audit(answer_text, retrieved_candidates, abstained)
     return cited
 
 
@@ -355,6 +392,7 @@ def run_hr_rag_turn(
                 "abstained": True,
                 "reason": f"[Vector 단독] 최고 벡터 유사도({best_vec_sim:.4f}) < 기준({min_vec_sim})",
                 "cited_clauses": [],
+                "ambiguous_articles": [],
                 "retrieved_candidates": [],
                 "citations": [],
                 "usage": None,
@@ -368,6 +406,7 @@ def run_hr_rag_turn(
                 "abstained": True,
                 "reason": f"[{search_mode}] 최고 벡터 유사도({best_vec_sim:.4f}) < 기준({min_vec_sim}) 및 Kiwi BM25 미적중",
                 "cited_clauses": [],
+                "ambiguous_articles": [],
                 "retrieved_candidates": [],
                 "citations": [],
                 "usage": None,
@@ -410,12 +449,21 @@ def run_hr_rag_turn(
         }
         for d, sc in final_pairs
     ]
-    cited_clauses = extract_cited_clauses(answer_text, retrieved_candidates, abstained)
+    cited_clauses, ambiguous_articles = extract_citation_audit(answer_text, retrieved_candidates, abstained)
+    if abstained:
+        reason = "근거 부족 보류"
+    elif cited_clauses:
+        reason = "근거 인용 완료"
+    elif ambiguous_articles:
+        reason = f"직접 인용 미확정 · 검색 후보 참고 (판본 미특정: {', '.join(ambiguous_articles)})"
+    else:
+        reason = "직접 인용 미확정 · 검색 후보 참고"
     return {
         "answer": answer_text,
         "abstained": abstained,
-        "reason": "근거 부족 보류" if abstained else "근거 인용 완료",
+        "reason": reason,
         "cited_clauses": cited_clauses,
+        "ambiguous_articles": ambiguous_articles,
         "retrieved_candidates": retrieved_candidates,
         "citations": cited_clauses,
         "usage": message.usage_metadata,
@@ -459,12 +507,20 @@ def main() -> None:
 
     for msg in st.session_state["mp05_messages"]:
         with st.chat_message(msg["role"]):
-            if msg["role"] == "assistant" and msg.get("abstained"):
-                st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
+            if msg["role"] == "assistant":
+                cited_clauses = msg.get("cited_clauses", [])
+                ambiguous_articles = msg.get("ambiguous_articles", [])
+                if msg.get("abstained"):
+                    st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
+                elif len(cited_clauses) >= 1:
+                    st.success(f"✅ 근거 인용 완료 ({len(cited_clauses)}건 확정)")
+                else:
+                    st.info(f"ℹ️ {msg.get('reason') or '직접 인용 미확정 · 검색 후보 참고'}")
             st.markdown(msg["content"])
 
             if msg["role"] == "assistant":
                 cited_clauses = msg.get("cited_clauses", [])
+                ambiguous_articles = msg.get("ambiguous_articles", [])
                 retrieved_candidates = msg.get("retrieved_candidates", [])
                 cited_pids = {c["parent_id"] for c in cited_clauses}
 
@@ -476,8 +532,12 @@ def main() -> None:
                             f"✅ [실제 인용] {badge} · {c['article']} ({c['source_file']})"
                         ):
                             st.write(c["text"])
+                elif ambiguous_articles:
+                    st.caption(
+                        f"판본 미특정(후보 참조): {', '.join(ambiguous_articles)} — 복수 판본 조항에 판본 표기가 없어 아래 검색 후보를 참고하세요."
+                    )
                 else:
-                    st.caption("실제 인용된 조항 없음 (근거 부족 보류 또는 출처 미표기)")
+                    st.caption("실제 인용 확정 조항 없음 (근거 부족 보류 또는 출처 미표기)")
 
                 st.markdown(f"**🔎 검색된 후보 조항 (`retrieved_candidates`, {len(retrieved_candidates)}건)**")
                 if retrieved_candidates:
@@ -509,6 +569,7 @@ def main() -> None:
                 "abstained": result["abstained"],
                 "reason": result["reason"],
                 "cited_clauses": result["cited_clauses"],
+                "ambiguous_articles": result.get("ambiguous_articles", []),
                 "retrieved_candidates": result["retrieved_candidates"],
                 "citations": result["citations"],
             }

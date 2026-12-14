@@ -299,6 +299,7 @@ async def lifespan(app_instance: FastAPI):
     app_instance.state.thread_owners = {}
     app_instance.state.thread_locks = {}
     app_instance.state.thread_status = {}
+    app_instance.state.in_flight_threads = set()
     yield
     if db_path.exists():
         db_path.unlink(missing_ok=True)
@@ -380,15 +381,27 @@ async def list_coupons(user_id: str = Depends(require_user_session)):
 @app.post("/api/chat/stream")
 async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require_user_session)):
     cfg = verify_thread_ownership(payload.thread_id, user_id)
-    if get_pending_interrupt(cfg) is not None:
-        raise HTTPException(status_code=409, detail="이미 승인 대기 중인 HITL 작업이 있습니다. 먼저 /resume 처리하세요.")
+    thread_lock = get_thread_lock(payload.thread_id)
+
+    async with thread_lock:
+        current_status = app.state.thread_status.get(payload.thread_id)
+        if (
+            payload.thread_id in app.state.in_flight_threads
+            or current_status in {"pending", "processing", "in_flight"}
+            or get_pending_interrupt(cfg) is not None
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="이미 진행 중이거나 승인 대기 중인 작업이 있습니다. 완료 또는 /resume 처리 후 다시 요청하세요.",
+            )
+        app.state.in_flight_threads.add(payload.thread_id)
+        app.state.thread_status[payload.thread_id] = "in_flight"
 
     safe_message = mask_korean_pii(payload.message)
-    lock = get_thread_lock(payload.thread_id)
 
     async def event_generator():
         masker = KoreanPIIStreamMasker()
-        async with lock:
+        try:
             yield sse_frame({"type": "step", "node": "session_guard", "detail": f"{user_id} 소유 스레드 검증 통과"})
             async for mode, chunk in app.state.agent.astream(
                 {"messages": [HumanMessage(content=safe_message)]},
@@ -435,6 +448,12 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
             else:
                 app.state.thread_status[payload.thread_id] = "idle"
                 yield sse_frame({"type": "done", "thread_id": payload.thread_id})
+        finally:
+            app.state.in_flight_threads.discard(payload.thread_id)
+            if app.state.thread_status.get(payload.thread_id) == "in_flight":
+                app.state.thread_status[payload.thread_id] = (
+                    "pending" if get_pending_interrupt(cfg) is not None else "idle"
+                )
 
     return StreamingResponse(
         event_generator(),
@@ -455,7 +474,7 @@ async def resume_thread(
         # 임계 구역 안에서 pending 상태 확인 -> 승인/반려 전이 -> 쿠폰 발급 실행을 원자적으로 수행
         pending = get_pending_interrupt(cfg)
         current_status = app.state.thread_status.get(thread_id)
-        if pending is None or current_status != "pending":
+        if thread_id in app.state.in_flight_threads or pending is None or current_status != "pending":
             raise HTTPException(
                 status_code=409,
                 detail="대기 중인 HITL 요청이 없거나 이미 승인/반려 처리되었습니다.",
