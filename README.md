@@ -1,6 +1,6 @@
 # 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 (전·후반부 통합 교재 및 실습 저장소)
 
-- **라이브 웹 교재 (Vercel 프로덕션 · 총 172페이지)**: [https://hankyung-tossbank-llm-textbook.vercel.app/](https://hankyung-tossbank-llm-textbook.vercel.app/)
+- **라이브 웹 교재 (Vercel 프로덕션 · 총 215페이지: 본선·미니PJT 200p + 심화 부록 15p)**: [https://hankyung-tossbank-llm-textbook.vercel.app/](https://hankyung-tossbank-llm-textbook.vercel.app/)
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
 - **스페셜 단원 · 3대 에이전트 실전 바이브코딩 & DayPilot 풀스택 (`Unit 12 · 13강`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html)
@@ -23,9 +23,9 @@
 
 | 구간 | 편성 및 시수 | 핵심 패러다임 및 실무 엔지니어링 흐름 | 교재 산출물 규모 |
 |---|---|---|---|
-| **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프**: 단일/추론(`gpt-5-mini`) 지시문·스트리밍·`web_search`, `BM25 + Vector(RRF)`·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract 글자 구간 근거 추출(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph` 자기교정 RAG · `Send` 동적 병렬 분기(`05b`) · Functional API 내구 실행(`07b`), LangSmith 평가 기준선 | 웹 교재 **92페이지**(단원 91 + 가이드 1) · 노트북 **85개** · SVG **13종** · Streamlit 앱 **11개** |
-| **후반부** (`53~120일`) | 일반 수업 `264h`(`53~85일`) + 최종 프로젝트 `248h`(`86~116일`, `86~87일차` Unit 12 심화 연계) + 특강·현장실습 `32h`(`117~120일`) | **컨텍스트 4대 축 · 내장 미들웨어/Jev · 비동기 PostgreSQL · 듀얼모드 풀스택 웹/API · 클라우드 배포 · `Deep Agents` 하네스 · OpenTelemetry/`AgentEvals` + 스페셜 바이브코딩(`Unit 12`)**: 컨텍스트 4대 축·거버넌스·TypeSafe `Jev`(`Unit 07 · 53~65일`, `Unit 07-15b·15c` 포함) → PostgreSQL·트랜잭션·`psycopg3` 비동기 풀(`Unit 08 · 66~68일`) → `pgvector`·FastAPI SSE·승인 웹 UI(`Unit 09 · 69~73일`) → Docker·AWS·CI/CD(`Unit 10 · 74~79일`) → `Deep Agents`(`80일 · Unit 10B`) → OpenTelemetry·`AgentEvals`(`Unit 11 · 81~85일`) → 3대 코딩 에이전트 하네스 & `DayPilot` 풀스택(`Unit 12 Special`) | 웹 교재 **79페이지**(정규 65 + Unit 12 13 + 가이드 1, 포털 홈 별도 1) · 노트북 **60개** · SVG **13종**(정규 11 + Unit 12 2) · 실행 앱 **13개**(Streamlit 8 · MCPServer 1 · FastAPI 2 · A2A 1 · **`DayPilot` 풀스택** 1) · HTML/JS 실습 2종 |
-| **합계** (`1~120일`) | **총 960시간** (`일반 수업 600h 완결` · `프로젝트 328h` · `특강 32h`) | 결정론적 RAG·워크플로 기준선에서 자율 하네스·통제·배포·회귀 검증 및 에이전틱 소프트웨어 공학까지 완주 | **웹 교재 총 172페이지** · **실습 노트북 총 145개** · **한국어 SVG 26종** · **풀스택/실행 앱 24개** |
+| **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **110페이지**(개요 6 + 강의 94 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 103개(총 206개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
+| **후반부** (`53~120일`) | 일반 수업 `264h`(`53~85일`) + 최종 프로젝트 `248h`(`86~116일`, `86~87일차` Unit 12 심화 연계) + 특강·현장실습 `32h`(`117~120일`) | **컨텍스트 4대 축 · 내장 미들웨어/Jev · 상용/커스텀 MCP · 계층형 에이전트 · 비동기 PostgreSQL/Text-to-SQL · 듀얼모드 풀스택 웹/API · 클라우드 배포 · `Deep Agents`/Pandas EDA · OpenTelemetry/`AgentEvals` + 스페셜 바이브코딩(`Unit 12`)**: 컨텍스트 4대 축·미들웨어(`03a2`)·상용 MCP(`09b`)·계층형 Supervisor(`12d`)·TypeSafe `Jev`(`Unit 07 · 53~65일`) → PostgreSQL·비동기 풀·Text-to-SQL(`Unit 08 · 66~68일`) → `pgvector`·FastAPI SSE·승인 웹 UI(`Unit 09 · 69~73일`) → Docker·AWS·CI/CD(`Unit 10 · 74~79일`) → `Deep Agents`·Pandas EDA(`80일 · Unit 10B`) → OpenTelemetry·`AgentEvals`(`Unit 11 · 81~85일`) → 3대 코딩 에이전트 & `DayPilot` 풀스택(`Unit 12`) + `MP-10~14` | 웹 교재 **89페이지**(개요 6 + 강의 64 + MP 5 + Unit 12 13 + 가이드 1, 포털 홈 1 별도) + 심화 부록 **15페이지** · 완성/학생 노트북 **각 84개(정규·MP 70 + 부록 14 = 총 168개)** · 실행 앱 **17개(+스타터 2개)** |
+| **합계** (`1~120일`) | **총 960시간** (`일반 수업 600h 완결` · `프로젝트 328h` · `특강 32h`) | 결정론적 RAG·워크플로 기준선에서 자율 하네스·통제·배포·회귀 검증·3단계 GraphRAG 및 에이전틱 소프트웨어 공학까지 완주 | **웹 교재 총 215페이지** · **노트북 총 374개(완성본 187 + 학생용 `# TODO` 187)** · **실행 앱 28개(+부록 2 · 스타터 4)** |
 
 ## 폴더 구조
 
@@ -34,16 +34,17 @@
 ├── .github/workflows/
 │   └── care-agent-ci.yml             # PR/푸시마다 pgvector 서비스 · 스모크 스위트 · 배포 게이트 CLI · Docker 빌드 자동 실행
 ├── .dockerignore                     # 로컬 .env 비밀키·가상환경·노트북/교재 아티팩트의 Docker 이미지 유입 원천 차단
-├── web/                              # Vercel 정적 배포용 HTML 웹 교재 루트 (총 172페이지: 단원 169편 + 홈/가이드 3편)
+├── web/                              # Vercel 정적 배포용 HTML 웹 교재 루트 (총 215페이지: 본선·MP 200편 + 심화 부록 15편)
 │   ├── index.html                    # 과정 통합 포털 홈
-│   ├── assets/                       # 공통 CSS(하이라이트·3탭·반응형), JS(아코디언·검색·3탭 동기화·진도), 한국어 SVG 26종
+│   ├── assets/                       # 공통 CSS(하이라이트·3탭·반응형), JS(아코디언·검색·3탭 동기화·진도), 한국어 애니메이션·개념 SVG
 │   ├── pre-mid/
 │   │   ├── reading-guide.html        # 전반부 세분화 목차 및 실습 가이드 (43일차 Unit 12 Part 1 브리지 포함)
-│   │   └── unit-01 ~ unit-06/        # 전반부 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 85 = 91편)
-│   └── post-mid/
-│       ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~11 + Unit 12 Special 매핑)
-│       ├── unit-07 ~ unit-11/        # 후반부 정규 단원별 웹 교재 레슨 (Unit 10B 포함 단원 개요 6 + 세분화 강의 59 = 65편)
-│       └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브코딩 & 에이전틱 공학 (3탭 동기화 13편)
+│   │   └── unit-01 ~ unit-06/        # 전반부 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 94 + 마일스톤 MP 9 = 109편)
+│   ├── post-mid/
+│   │   ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~11 + Unit 12 Special 매핑)
+│   │   ├── unit-07 ~ unit-11/        # 후반부 정규 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 64 + 마일스톤 MP 5 = 75편)
+│   │   └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브코딩 & 에이전틱 공학 (3탭 동기화 13편)
+│   └── appendix/                     # 선택 심화 부록: 프로덕션 · 금융 규제 · 보안 · 3단계 GraphRAG(A-01~14 + 개요 = 15편)
 ├── notebooks/                        # 스터디·복습·CI 검증용 완성본 Jupyter Notebook (본선+미니PJT 173개 .ipynb, 실행 결과 및 백지 훈련 참고 풀이 포함)
 │   ├── unit-01 ~ unit-06/            # 전반부 완성본 노트북 (103개: 정규 94 + 마일스톤 미니PJT MP-01~09 9개) + unit-02~05/streamlit-example/
 │   └── unit-07 ~ unit-11/            # 후반부 완성본 노트북 (70개: 정규 65 + 마일스톤 미니PJT MP-10~14 5개) + unit-07/streamlit-example/
@@ -82,13 +83,13 @@
 uv sync
 ```
 
-### 2) 웹 교재 로컬 미리보기 (`총 172페이지`)
+### 2) 웹 교재 로컬 미리보기 (`총 215페이지`)
 ```bash
 python3 -m http.server -d web 8000
 # 브라우저에서 http://localhost:8000 접속
 ```
 
-### 3) Jupyter Notebook 실습 실행 (`총 145개`)
+### 3) Jupyter Notebook 실습 실행 (`완성본 187개 + 학생용 #TODO 187개 = 총 374개`)
 ```bash
 uv run jupyter lab
 ```
@@ -154,8 +155,8 @@ docker build -f deploy/unit-10/Dockerfile -t care-agent-api:local .
 ### 6) 스페셜 단원 DayPilot 풀스택 에이전트 워크스페이스 (`Unit 12 · apps/daypilot`)
 `web/post-mid/unit-12/index.html`의 전역 동기화 3탭(`Claude Code` · `OpenAI Codex` · `Google Antigravity`) 안내에 따라 `apps/daypilot/` 내 `AGENTS.md`, `specs/`, 3대 에이전트 하네스 설정, FastAPI 백엔드(`pytest` 검증) 및 React 19 + TypeScript + Tailwind 프론트엔드(`tsc --noEmit` 및 브라우저 E2E 검증)를 실행합니다.
 
-### 7) 선택 심화 부록 프로덕션 · 금융 · 취업 완결 워크스페이스 (`V15 · appendix/` · 루트 `.venv` 완전 격리)
-정규 본선(`Unit 01~12`, 172페이지 · 145개 노트북 · 600시간)의 초보자 학습 호흡과 루트 `.venv` 안정성을 100% 보존하기 위해, 프로덕션 심화 10강(`web/appendix/index.html` + `01~10강` 총 11페이지 · 노트북 10개 · 한국어 SVG 4종 · 하드닝 FastAPI/다형식·음성 Streamlit 앱 2종)은 독립된 `appendix/` `uv` 환경(`mcp 2.3` · `markitdown` · `alembic` · `ruff` · `pyjwt` · `argon2-cffi`)에서 선택 실행합니다.
+### 7) 선택 심화 부록 프로덕션 · 금융 · 3단계 GraphRAG · 취업 완결 워크스페이스 (`V15 · appendix/` · 루트 `.venv` 완전 격리)
+정규 본선(`Unit 01~12`, 200페이지 · 완성/학생 노트북 각 173개 · 600시간)의 초보자 학습 호흡과 루트 `.venv` 안정성을 100% 보존하기 위해, 프로덕션·보안·3단계 GraphRAG(인메모리 Python → Docker PostgreSQL `pgvector`+`WITH RECURSIVE` → 로컬 Docker Neo4j `Cypher`) 심화 14강(`web/appendix/index.html` + `01~14강` 총 15페이지 · 완성/학생 노트북 각 14개 · 하드닝 FastAPI/다형식·음성 Streamlit 앱 2종)은 독립된 `appendix/` `uv` 환경(`langchain-neo4j` · `neo4j` · `mcp 2.3` · `markitdown` · `alembic` · `ruff` · `pyjwt` · `argon2-cffi`)에서 선택 실행합니다.
 
 ```bash
 cd appendix
