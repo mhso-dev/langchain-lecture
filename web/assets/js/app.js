@@ -1,4 +1,4 @@
-/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 183페이지(정규·스페셜 본선 172페이지 + 선택 심화 부록 11페이지) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
+/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 215페이지(정규·스페셜·미니프로젝트 본선 200페이지 + 선택 심화 부록 15페이지) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
 (function () {
   const COURSE_NAV = [
     {
@@ -10,7 +10,7 @@
       ]
     },
     {
-      group: "Unit 01 · Python과 Git 협업 (16강)",
+      group: "Unit 01 · Python과 Git 협업 (17강 + 미니PJT 1)",
       items: [
         { title: "00. 왜 Python 기초 체력과 Git부터 배울까?", path: "/pre-mid/unit-01/index.html" },
         { title: "01. 변수와 기본 자료형·타입 변환", path: "/pre-mid/unit-01/01-variables-and-types.html" },
@@ -24,14 +24,16 @@
         { title: "09. 예외 처리(try/except)와 안전한 파일 입출력", path: "/pre-mid/unit-01/09-exceptions-and-files.html" },
         { title: "10. 클래스(class)·self와 인스턴스 상태 격리", path: "/pre-mid/unit-01/10-classes-and-instance-state.html" },
         { title: "11. 모듈·패키지·환경변수와 타입 힌트(TypedDict)", path: "/pre-mid/unit-01/11-modules-typing-async-intro.html" },
+        { title: "11b. 파이썬 읽기 브리지 (상속 · lambda · 정규식 · with)", path: "/pre-mid/unit-01/11b-python-reading-bridge.html" },
         { title: "12. [과정 B 선택] 코드 진단과 Strategy · Factory", path: "/pre-mid/unit-01/12-track-b-strategy-factory.html" },
         { title: "13. [과정 B 선택] Adapter · Decorator와 리팩터링", path: "/pre-mid/unit-01/13-track-b-adapter-decorator-refactoring.html" },
         { title: "14. Git 기초부터 브랜치 · 협업 흐름까지", path: "/pre-mid/unit-01/14-git-basics-branch-worktree.html" },
-        { title: "15. GitHub PR · 코드 리뷰 · 노트북 충돌과 재현", path: "/pre-mid/unit-01/15-github-pr-conflict-repro.html" }
+        { title: "15. GitHub PR · 코드 리뷰 · 노트북 충돌과 재현", path: "/pre-mid/unit-01/15-github-pr-conflict-repro.html" },
+        { title: "🚀 [미니 프로젝트 01] Python CLI 모임 정산 매니저 & Git 충돌 해결", path: "/pre-mid/unit-01/mp01-cli-expense-splitter-and-git-mission.html" }
       ]
     },
     {
-      group: "Unit 02 · LLM·SDK·Streamlit 기초 (14강)",
+      group: "Unit 02 · LLM·SDK·Streamlit 기초 (14강 + 미니PJT 2)",
       items: [
         { title: "00. 규칙 기반 코드에서 생성형 AI(LLM)로", path: "/pre-mid/unit-02/index.html" },
         { title: "01. 언어 모델의 원리와 토큰(Token)·과금 구조", path: "/pre-mid/unit-02/01-what-is-llm-and-token.html" },
@@ -43,14 +45,16 @@
         { title: "07. Pydantic 입문과 구조화 출력(responses.parse)", path: "/pre-mid/unit-02/07-pydantic-structured-output.html" },
         { title: "08. 멀티턴 대화 이력 구성과 정정 처리", path: "/pre-mid/unit-02/08-multiturn-conversation.html" },
         { title: "09. temperature 샘플링과 입출력 토큰 정산", path: "/pre-mid/unit-02/09-temperature-and-token-accounting.html" },
+        { title: "🚀 [미니 프로젝트 02] AI 자소서·면접 구조화 채점기 (SDK · Pydantic)", path: "/pre-mid/unit-02/mp02-resume-interview-structured-evaluator.html" },
         { title: "10. Streamlit 기초 ① 첫 실행과 텍스트·표·지표", path: "/pre-mid/unit-02/10-streamlit-basics-text-display.html" },
         { title: "11. Streamlit 기초 ② 입력 위젯과 레이아웃 배치", path: "/pre-mid/unit-02/11-streamlit-widgets-and-layout.html" },
         { title: "12. Streamlit 기초 ③ Rerun 원리와 session_state", path: "/pre-mid/unit-02/12-streamlit-rerun-and-session-state.html" },
-        { title: "13. 첫 Streamlit 멀티턴 챗봇과 중복 호출 방지", path: "/pre-mid/unit-02/13-streamlit-first-chatbot.html" }
+        { title: "13. 첫 Streamlit 멀티턴 챗봇과 중복 호출 방지", path: "/pre-mid/unit-02/13-streamlit-first-chatbot.html" },
+        { title: "🚀 [미니 프로젝트 03] 페르소나 멀티턴 면접 코치 Streamlit 챗봇", path: "/pre-mid/unit-02/mp03-persona-interview-coach-streamlit.html" }
       ]
     },
     {
-      group: "Unit 03 · LangChain과 직선형·멀티모달 RAG (22강)",
+      group: "Unit 03 · LangChain과 직선형·멀티모달 RAG (25강 + 미니PJT 2)",
       items: [
         { title: "00. 환각은 왜 생길까? RAG와 LangChain 전체 지도", path: "/pre-mid/unit-03/index.html" },
         { title: "01. ChatOpenAI · init_chat_model 초기화와 메시지 객체", path: "/pre-mid/unit-03/01-langchain-models-and-messages.html" },
@@ -59,25 +63,30 @@
         { title: "04. invoke · batch · stream과 Runnable 기초", path: "/pre-mid/unit-03/04-lcel-execution-interface.html" },
         { title: "04b. RunnableConfig와 런타임 설정 바꾸기 (with_config · configurable)", path: "/pre-mid/unit-03/04b-runnable-config-and-runtime-configure.html" },
         { title: "05. Document 구조와 PDF 로딩 · 메타데이터 보존", path: "/pre-mid/unit-03/05-pdf-loading-and-metadata.html" },
+        { title: "05b. 한국형 실무 로더: HWP · HWPX 문서와 웹 페이지(BS4) 수집", path: "/pre-mid/unit-03/05b-hwp-hwpx-and-web-loaders.html" },
         { title: "06. 청킹(Chunking) 기초와 분할기 동작 원리", path: "/pre-mid/unit-03/06-chunking-fundamentals.html" },
         { title: "07. 실전 청킹 실험: 쪽 경계 예외 조항 구출하기", path: "/pre-mid/unit-03/07-page-boundary-chunking-lab.html" },
         { title: "08. 임베딩(Embedding) 원리와 의미 유사도 계산", path: "/pre-mid/unit-03/08-embeddings-and-similarity.html" },
         { title: "09. 벡터 저장소 ① Chroma 저장과 새 커널 재로딩", path: "/pre-mid/unit-03/09-chroma-vectorstore.html" },
         { title: "10. 벡터 저장소 ② 동일 벡터 FAISS 비교와 필터링", path: "/pre-mid/unit-03/10-faiss-comparison-and-filters.html" },
+        { title: "🚀 [미니 프로젝트 04] 다형식 문서(HWPX·PDF·웹) 통합 색인 & 필터 검색기", path: "/pre-mid/unit-03/mp04-multiformat-doc-indexer-and-filter-search.html" },
         { title: "11. Retriever 변환과 첫 RAG 문맥 조립 체인", path: "/pre-mid/unit-03/11-retriever-and-rag-context.html" },
         { title: "12. 구판·개정판 출처 인용과 근거 부족 보류(Abstain)", path: "/pre-mid/unit-03/12-version-citation-and-abstain.html" },
         { title: "12b. 근거 문자 구간까지 검수하는 정보 추출: LangExtract", path: "/pre-mid/unit-03/12b-langextract-grounded-span-extraction.html" },
         { title: "13. 검색 품질 평가 지표 (Hit@K · Recall@K · MRR@K)", path: "/pre-mid/unit-03/13-retrieval-metrics-recall-mrr.html" },
         { title: "13b. 하이브리드 검색(BM25 + Vector)과 RRF", path: "/pre-mid/unit-03/13b-hybrid-search-bm25-and-rrf.html" },
+        { title: "13b-2. Kiwi 한국어 형태소 BM25와 대체 토크나이저·Sparse 비교", path: "/pre-mid/unit-03/13b2-kiwi-korean-bm25-and-sparse-alternatives.html" },
         { title: "13c. Contextual Retrieval 문맥 부착 청킹과 하이브리드 결합", path: "/pre-mid/unit-03/13c-contextual-retrieval-chunk-enrichment.html" },
+        { title: "13d. 고급 검색 패턴: Parent-Child 청킹과 Multi-Query · 구조화 Self-Query", path: "/pre-mid/unit-03/13d-parent-child-and-multiquery-retrievers.html" },
         { title: "14. Reranking(FlashRank) 재정렬 원리와 효과 해석", path: "/pre-mid/unit-03/14-reranking-with-flashrank.html" },
         { title: "14b. 멀티모달 Vision PDF 표 · 차트 RAG (무-GPU)", path: "/pre-mid/unit-03/14b-multimodal-vision-pdf-table-chart-rag.html" },
         { title: "15. 3종 캐시 구분과 첫 LangSmith 실행 기록 열기", path: "/pre-mid/unit-03/15-three-caches-and-first-trace.html" },
-        { title: "16. 통합 실습: 출처가 보이는 Streamlit RAG 챗봇", path: "/pre-mid/unit-03/16-streamlit-rag-chatbot.html" }
+        { title: "16. 통합 실습: 출처가 보이는 Streamlit RAG 챗봇", path: "/pre-mid/unit-03/16-streamlit-rag-chatbot.html" },
+        { title: "🚀 [미니 프로젝트 05] 사내 취업규칙 하이브리드 RAG 출처·보류 챗봇", path: "/pre-mid/unit-03/mp05-hr-policy-hybrid-rag-citation-chatbot.html" }
       ]
     },
     {
-      group: "Unit 04 · OpenAI SDK 워크플로 패턴 (12강)",
+      group: "Unit 04 · OpenAI SDK 워크플로 패턴 (13강 + 미니PJT 2)",
       items: [
         { title: "00. 단일 호출을 넘어: 워크플로 vs 자율 에이전트", path: "/pre-mid/unit-04/index.html" },
         { title: "01. 프롬프트 체이닝 ① 단계 분리의 원리", path: "/pre-mid/unit-04/01-single-call-vs-prompt-chaining.html" },
@@ -85,16 +94,19 @@
         { title: "03. 라우팅 ① 구조화 의도 분류기 설계", path: "/pre-mid/unit-04/03-routing-classification.html" },
         { title: "04. 라우팅 ② Python 분기 실행과 누락 정보 재질문", path: "/pre-mid/unit-04/04-routing-clarification-and-dispatch.html" },
         { title: "05. 병렬화 기초: 초보자를 위한 async/await와 AsyncOpenAI", path: "/pre-mid/unit-04/05-python-async-for-llm.html" },
-        { title: "06. 병렬화 실전: 동시 검토와 부분 실패 재시도", path: "/pre-mid/unit-04/06-parallelization-and-partial-retry.html" },
+        { title: "06. 병렬화 실전 ① 다관점 동시 호출(asyncio.gather)과 결과 종합", path: "/pre-mid/unit-04/06-parallelization-and-partial-retry.html" },
+        { title: "06b. [심화] 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed", path: "/pre-mid/unit-04/06b-partial-retry-and-fail-closed.html" },
+        { title: "🚀 [미니 프로젝트 06] 문의 의도 라우터 & 3관점 병렬 상품·뉴스 브리핑 봇", path: "/pre-mid/unit-04/mp06-intent-router-and-parallel-product-briefing.html" },
         { title: "07. 오케스트레이터–워커 ① 동적 과제 계획과 상한 통제", path: "/pre-mid/unit-04/07-orchestrator-dynamic-planning.html" },
         { title: "08. 오케스트레이터–워커 ② 워커 실행과 보고서 취합", path: "/pre-mid/unit-04/08-workers-execution-and-synthesis.html" },
         { title: "09. 평가자–최적화 ① 생성·평가·피드백 루프", path: "/pre-mid/unit-04/09-evaluator-optimizer-loop.html" },
         { title: "10. 평가자–최적화 ② 3가지 종료 조건과 안전장치", path: "/pre-mid/unit-04/10-stopping-conditions-and-guardrails.html" },
-        { title: "11. 통합 실습: Streamlit 단계별 중간 결과 추적기", path: "/pre-mid/unit-04/11-streamlit-workflow-inspector.html" }
+        { title: "11. 통합 실습: Streamlit 단계별 중간 결과 추적기", path: "/pre-mid/unit-04/11-streamlit-workflow-inspector.html" },
+        { title: "🚀 [미니 프로젝트 07] 자동 코드·블로그 리뷰어 & 맞춤 여행 플래너", path: "/pre-mid/unit-04/mp07-code-blog-reviewer-and-travel-planner.html" }
       ]
     },
     {
-      group: "Unit 05 · LangGraph와 자기교정 RAG (16강)",
+      group: "Unit 05 · LangGraph와 자기교정 RAG (19강 + 미니PJT 1)",
       items: [
         { title: "00. LangGraph란? 왜 상태 그래프(StateGraph)인가", path: "/pre-mid/unit-05/index.html" },
         { title: "01. 상태(State) 설계와 TypedDict 화이트보드", path: "/pre-mid/unit-05/01-state-schema-and-typeddict.html" },
@@ -103,19 +115,23 @@
         { title: "04. 조건부 간선(add_conditional_edges) 분기 제어", path: "/pre-mid/unit-05/04-conditional-edges.html" },
         { title: "05. 순환(Loop) 재작성과 안전한 종료 제어", path: "/pre-mid/unit-05/05-loops-and-termination.html" },
         { title: "05b. Send로 구현하는 동적 병렬 분기(Map-Reduce)", path: "/pre-mid/unit-05/05b-send-dynamic-map-reduce.html" },
+        { title: "05c. 서브그래프(Subgraphs): 독립 스키마 변환과 다계층 모듈화", path: "/pre-mid/unit-05/05c-subgraphs-modular-and-nested-schemas.html" },
         { title: "06. 대화 메시지 상태와 add_messages 리듀서", path: "/pre-mid/unit-05/06-messages-state-and-reducer.html" },
         { title: "07. 체크포인터·스레드 격리와 정적 중단(interrupt_before)·타임 트래블", path: "/pre-mid/unit-05/07-checkpointer-and-threads.html" },
         { title: "07b. Functional API(@entrypoint · @task)와 내구 실행", path: "/pre-mid/unit-05/07b-functional-api-entrypoint-and-task.html" },
+        { title: "07c. LangGraph 스트리밍 완전 정복 (5대 모드 · stream_writer · astream_events)", path: "/pre-mid/unit-05/07c-langgraph-streaming-modes-and-events.html" },
         { title: "08. RAG 그래프 ① Unit 03 Retriever 노드 연결", path: "/pre-mid/unit-05/08-retriever-node-integration.html" },
         { title: "09. RAG 그래프 ② 대상 모델·판본 시행일 판별", path: "/pre-mid/unit-05/09-target-resolution-and-metadata.html" },
         { title: "10. RAG 그래프 ③ 근거 적합성 및 복합 질문 충분성 판정", path: "/pre-mid/unit-05/10-evidence-grading-node.html" },
         { title: "11. RAG 그래프 ④ 조건 보존 질의 재작성과 재검색", path: "/pre-mid/unit-05/11-query-rewrite-and-retry.html" },
         { title: "12. RAG 그래프 ⑤ 답변 보류 노드와 CRAG 완주", path: "/pre-mid/unit-05/12-abstain-node-and-full-crag.html" },
-        { title: "13. 통합 실습: 경로가 보이는 Streamlit LangGraph 챗봇", path: "/pre-mid/unit-05/13-streamlit-graph-path-app.html" }
+        { title: "12b. 그래프 RAG 아키텍처 확장: CRAG vs Self-RAG vs Adaptive-RAG", path: "/pre-mid/unit-05/12b-self-rag-and-adaptive-rag.html" },
+        { title: "13. 통합 실습: 경로가 보이는 Streamlit LangGraph 챗봇", path: "/pre-mid/unit-05/13-streamlit-graph-path-app.html" },
+        { title: "🚀 [미니 프로젝트 08] 환각 자가검증(Self-RAG · CRAG) 법률·약관 상담 그래프", path: "/pre-mid/unit-05/mp08-self-verifying-legal-policy-graph-advisor.html" }
       ]
     },
     {
-      group: "Unit 06 · LangSmith RAG LLMOps (11강)",
+      group: "Unit 06 · LangSmith RAG LLMOps (12강 + 미니PJT 1)",
       items: [
         { title: "00. LLMOps와 LangSmith 핵심 개념 입문", path: "/pre-mid/unit-06/index.html" },
         { title: "01. LangSmith 추적 기초 (@traceable · Run 트리)", path: "/pre-mid/unit-06/01-langsmith-setup-and-first-trace.html" },
@@ -124,42 +140,50 @@
         { title: "04. 골든 데이터셋 설계와 dev / holdout 분리", path: "/pre-mid/unit-06/04-golden-dataset-design.html" },
         { title: "05. 자동 평가자 ① 코드 기반 인용·보류 정밀 채점", path: "/pre-mid/unit-06/05-rule-based-evaluators.html" },
         { title: "06. 자동 평가자 ② LLM-as-Judge 근거성(Groundedness)", path: "/pre-mid/unit-06/06-llm-as-judge-groundedness.html" },
+        { title: "06b. RAGAS 프레임워크: 한국어 합성 테스트셋 생성과 4대 지표 평가", path: "/pre-mid/unit-06/06b-ragas-korean-testset-and-metrics.html" },
         { title: "07. 기준선(Baseline) 측정: LCEL vs LangGraph CRAG", path: "/pre-mid/unit-06/07-baseline-lcel-vs-langgraph.html" },
         { title: "08. 단일 변수 통제 실험과 정답 순위·토큰 비교", path: "/pre-mid/unit-06/08-controlled-experiment.html" },
         { title: "09. 채택 판단(SHIP / HOLD) 게이트와 회귀 VETO", path: "/pre-mid/unit-06/09-ship-hold-decision-gate.html" },
-        { title: "10. 신규 실패의 회귀 등록과 중간 프로젝트 연결", path: "/pre-mid/unit-06/10-regression-registration-and-midterm-bridge.html" }
+        { title: "10. 신규 실패의 회귀 등록과 중간 프로젝트 연결", path: "/pre-mid/unit-06/10-regression-registration-and-midterm-bridge.html" },
+        { title: "🚀 [미니 프로젝트 09] 중간PJT 리허설: RAG 품질 부검 · RAGAS · SHIP/HOLD 리포트", path: "/pre-mid/unit-06/mp09-rag-audit-ragas-and-ship-hold-report.html" }
       ]
     },
     {
-      group: "Unit 07 · 컨텍스트 엔지니어링 4대 축과 에이전트 (53~65일 · 23강)",
+      group: "Unit 07 · 컨텍스트 엔지니어링 4대 축과 에이전트 (53~65일 · 26강 + 미니PJT 3)",
       items: [
         { title: "00. 프롬프트 엔지니어링을 넘어 컨텍스트 엔지니어링으로", path: "/post-mid/unit-07/index.html" },
         { title: "01. Function Calling 원리와 수동 도구 실행 루프", path: "/post-mid/unit-07/01-function-calling-and-tool-loop.html" },
         { title: "02. 매뉴얼 검색(Retriever Tool)과 정형 주문 원장 조회 결합", path: "/post-mid/unit-07/02-retriever-tool-and-db-read-tools.html" },
         { title: "03. 수동 루프 vs ToolNode 그래프 vs create_agent 정책", path: "/post-mid/unit-07/03-toolnode-and-create-agent.html" },
-        { title: "03b. 미들웨어 훅 생명주기와 체이닝·동적 라우팅 워크플로", path: "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html" },
+        { title: "03a-2. 미들웨어 기초: 6단계 훅 생명주기와 내장 미들웨어(복원력·예산·Todo)", path: "/post-mid/unit-07/03a2-middleware-lifecycle-and-prebuilt.html" },
+        { title: "03b. 미들웨어 체이닝과 5단계 에이전틱 워크플로 구현", path: "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html" },
         { title: "04. [축 ① 적시 로딩] SKILL.md 구조와 단계적 공개", path: "/post-mid/unit-07/04-skill-progressive-disclosure-basics.html" },
         { title: "05. [축 ① 적시 로딩] 상시 적재 vs 온디맨드 Skill 토큰·정확도", path: "/post-mid/unit-07/05-skill-routing-and-token-budget.html" },
         { title: "06. [축 ② 수명주기·압축] 단기 메모리 압축(trim · 요약)", path: "/post-mid/unit-07/06-short-term-compaction-trim-and-summary.html" },
-        { title: "07. [축 ② 수명주기·압축] 장기 기억 LangGraph Store와 네임스페이스", path: "/post-mid/unit-07/07-long-term-memory-store-and-namespaces.html" },
+        { title: "07. [축 ② 수명주기·압축] 장기 기억 LangGraph Store·시맨틱 검색과 네임스페이스", path: "/post-mid/unit-07/07-long-term-memory-store-and-namespaces.html" },
         { title: "08. [축 ② 수명주기·압축] 런타임 동적 주입과 3단계 기억 격리", path: "/post-mid/unit-07/08-runtime-context-and-3step-isolation-test.html" },
-        { title: "09. [축 ③ 표준 연결] MCP 프로토콜 구조와 로컬 MCP 서버(MCPServer)", path: "/post-mid/unit-07/09-mcp-architecture-and-fastmcp-server.html" },
-        { title: "10. [축 ③ 표준 연결] MCP 클라이언트 예외 처리와 도구 노출 제어", path: "/post-mid/unit-07/10-mcp-client-and-tool-exposure-control.html" },
+        { title: "🚀 [미니 프로젝트 10] 취향을 기억하는 VIP 컨시어지 에이전트 (Skill · Store)", path: "/post-mid/unit-07/mp10-vip-concierge-skill-and-semantic-memory.html" },
+        { title: "09. [축 ③ 표준 연결] MCP 프로토콜 구조와 커스텀 MCP 서버 직접 제작", path: "/post-mid/unit-07/09-mcp-architecture-and-fastmcp-server.html" },
+        { title: "09b. [축 ③ 표준 연결] 대표 상용·공식 MCP 4종(Context7·FS·웹·DB)과 LangGraph 연동", path: "/post-mid/unit-07/09b-commercial-mcp-servers-with-langgraph.html" },
+        { title: "10. [축 ③ 표준 연결] 다중 MCP 예외 격리와 도구 스키마 과다 노출 제어", path: "/post-mid/unit-07/10-mcp-client-and-tool-exposure-control.html" },
         { title: "11. [축 ④ 컨텍스트 격리] 서브에이전트 위임과 컨텍스트 오염 차단", path: "/post-mid/unit-07/11-subagent-delegation-and-context-isolation.html" },
         { title: "12. [축 ④ 컨텍스트 격리] 단일 vs 서브에이전트 토큰·호출 기록 대조", path: "/post-mid/unit-07/12-single-vs-subagent-token-and-trace-audit.html" },
         { title: "12b. [조합 워크플로] 병렬 조사와 서브에이전트 오케스트레이터", path: "/post-mid/unit-07/12b-parallel-and-orchestrator-workflows.html" },
         { title: "12c. [조합 워크플로] 멀티에이전트 핸드오프와 Swarm 제어권 이양", path: "/post-mid/unit-07/12c-multi-agent-handoffs-and-swarm.html" },
+        { title: "12d. [조합 워크플로] Supervisor 패턴과 2팀 계층형(Hierarchical) 멀티에이전트", path: "/post-mid/unit-07/12d-supervisor-and-hierarchical-agent-teams.html" },
+        { title: "🚀 [미니 프로젝트 11] 상용·커스텀 MCP 연동 멀티에이전트 리서치 팀", path: "/post-mid/unit-07/mp11-mcp-multi-agent-research-team.html" },
         { title: "13. [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 HumanInTheLoopMiddleware", path: "/post-mid/unit-07/13-read-write-separation-and-hitl-interrupt.html" },
         { title: "13b. [거버넌스 실습] Streamlit 승인·수정·거절 버튼형 HITL 챗봇 구현", path: "/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html" },
         { title: "14. [거버넌스 ② 보안] 간접 프롬프트 인젝션 차단과 한국어 PII 마스킹", path: "/post-mid/unit-07/14-indirect-prompt-injection-and-pii-guardrails.html" },
         { title: "15. [거버넌스 ② 검증] GEV 루프와 타입 안전 도구 계약", path: "/post-mid/unit-07/15-gev-verification-and-typesafe-contracts.html" },
         { title: "15b. [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API", path: "/post-mid/unit-07/15b-typesafe-jev-basics-and-langchain-decisions.html" },
         { title: "15c. [의사결정 모델 ② 실전] LangGraph Jev 라우팅과 AutoMode · ModelRouter 미들웨어", path: "/post-mid/unit-07/15c-typesafe-jev-langgraph-and-agent-middleware.html" },
-        { title: "16. 에이전트 실행 경로(Trajectory) 점검과 외부 상태 단언 기초", path: "/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html" }
+        { title: "16. 에이전트 실행 경로(Trajectory) 점검과 외부 상태 단언 기초", path: "/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html" },
+        { title: "🚀 [미니 프로젝트 12] 한국어 PII 가드레일 & 고액 승인 HITL 상담 데스크", path: "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html" }
       ]
     },
     {
-      group: "Unit 08 · PostgreSQL·트랜잭션과 비동기 DB (66~68일 · 7강)",
+      group: "Unit 08 · PostgreSQL·트랜잭션과 비동기 DB (66~68일 · 8강)",
       items: [
         { title: "00. 왜 에이전트에 관계형 DB와 트랜잭션이 필요할까?", path: "/post-mid/unit-08/index.html" },
         { title: "01. 로컬 PostgreSQL 연결과 관계형 스키마(PK · FK · CHECK)", path: "/post-mid/unit-08/01-postgres-setup-and-relational-schema.html" },
@@ -167,11 +191,12 @@
         { title: "03. JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계", path: "/post-mid/unit-08/03-sql-join-and-group-by.html" },
         { title: "04. INSERT · UPDATE · DELETE 바인딩과 SQL 인젝션 차단", path: "/post-mid/unit-08/04-dml-parameter-binding-and-sql-injection.html" },
         { title: "05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 복구", path: "/post-mid/unit-08/05-transactions-commit-rollback-isolation.html" },
-        { title: "06. 비동기 DB 커넥션 풀(AsyncConnectionPool)과 세션 수명주기", path: "/post-mid/unit-08/06-async-psycopg-pool-and-session-lifecycle.html" }
+        { title: "06. 비동기 DB 커넥션 풀(AsyncConnectionPool)과 세션 수명주기", path: "/post-mid/unit-08/06-async-psycopg-pool-and-session-lifecycle.html" },
+        { title: "07. Text-to-SQL 에이전트: 스키마 탐색 · 쿼리 자가 교정 · 읽기 전용 안전장치", path: "/post-mid/unit-08/07-text-to-sql-agent-and-guardrails.html" }
       ]
     },
     {
-      group: "Unit 09 · 영속 메모리 · FastAPI · 스트리밍 웹 UI (11강)",
+      group: "Unit 09 · 영속 메모리 · FastAPI · 스트리밍 웹 UI (11강 + 미니PJT 1)",
       items: [
         { title: "00. 영속 메모리 · FastAPI 백엔드 · 스트리밍 웹 UI 한눈에 보기", path: "/post-mid/unit-09/index.html" },
         { title: "01. 전반부 매뉴얼의 pgvector 이관과 Chroma 기준선 대조", path: "/post-mid/unit-09/01-pgvector-migration-and-chroma-comparison.html" },
@@ -183,7 +208,8 @@
         { title: "06. 웹 프론트엔드 기초: HTML·CSS·JS 이벤트와 ID 상태 렌더링", path: "/post-mid/unit-09/06-web-dom-events-and-state-rendering.html" },
         { title: "07. 브라우저 fetch + ReadableStream SSE 파서와 오류 처리", path: "/post-mid/unit-09/07-fetch-sse-stream-reader-and-error-ui.html" },
         { title: "08. 통합 실습: 스트리밍 + HITL 승인 카드 풀스택 웹 콘솔", path: "/post-mid/unit-09/08-hitl-approval-card-and-end-to-end-ui.html" },
-        { title: "09. 최종 프로젝트 프론트엔드 범위와 스트리밍 보일러플레이트 가이드", path: "/post-mid/unit-09/09-frontend-scope-and-project-boilerplate-guide.html" }
+        { title: "09. 최종 프로젝트 프론트엔드 범위와 스트리밍 보일러플레이트 가이드", path: "/post-mid/unit-09/09-frontend-scope-and-project-boilerplate-guide.html" },
+        { title: "🚀 [미니 프로젝트 13] 매출 분석 Text-to-SQL & FastAPI 실시간 SSE 콘솔", path: "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html" }
       ]
     },
     {
@@ -201,16 +227,17 @@
       ]
     },
     {
-      group: "Unit 10B · Deep Agents와 에이전트 하네스 (4강)",
+      group: "Unit 10B · Deep Agents와 에이전트 하네스 (5강)",
       items: [
         { title: "00. 프롬프트 의존('바이브 코딩')을 넘어 에이전트 하네스로", path: "/post-mid/unit-10b/index.html" },
         { title: "01. Deep Agents 아키텍처와 가상 파일시스템 무손실 오프로딩", path: "/post-mid/unit-10b/01-deep-agents-virtual-fs-and-composite-backend.html" },
         { title: "02. 코딩·데이터 분석 하네스: AGENTS.md · SKILL.md · 멀티모달 검수", path: "/post-mid/unit-10b/02-coding-and-analysis-harness-skills-subagents.html" },
-        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 비용 $0 결정론적 테스팅", path: "/post-mid/unit-10b/03-harness-guardrails-hitl-and-deterministic-testing.html" }
+        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 비용 $0 결정론적 테스팅", path: "/post-mid/unit-10b/03-harness-guardrails-hitl-and-deterministic-testing.html" },
+        { title: "04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인", path: "/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html" }
       ]
     },
     {
-      group: "Unit 11 · 서비스 LLMOps와 AgentEvals 게이트 (11강)",
+      group: "Unit 11 · 서비스 LLMOps와 AgentEvals 게이트 (11강 + 미니PJT 1)",
       items: [
         { title: "00. 왜 에이전트 서비스에는 AgentEvals와 배포 게이트가 필요할까?", path: "/post-mid/unit-11/index.html" },
         { title: "01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트", path: "/post-mid/unit-11/01-service-end-to-end-trace-and-version-manifest.html" },
@@ -222,7 +249,8 @@
         { title: "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정", path: "/post-mid/unit-11/05b-gepa-reflective-prompt-optimization.html" },
         { title: "06. GitHub Actions 연동 CI 회귀 검사기와 배포 차단 게이트", path: "/post-mid/unit-11/06-ci-regression-gate-and-deploy-blocker.html" },
         { title: "07. 시험 배포(Canary) 모니터링: 지연·오류율·피드백 집계", path: "/post-mid/unit-11/07-canary-monitoring-and-feedback-collection.html" },
-        { title: "08. 운영 실패 Trace 재현·수리·회귀 편입과 Holdout 최종 승인", path: "/post-mid/unit-11/08-production-incident-to-regression-loop.html" }
+        { title: "08. 운영 실패 Trace 재현·수리·회귀 편입과 Holdout 최종 승인", path: "/post-mid/unit-11/08-production-incident-to-regression-loop.html" },
+        { title: "🚀 [미니 프로젝트 14] 최종PJT 리허설: CSV 분석 Deep Agent & AgentEvals 배포 게이트", path: "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
       ]
     },
     {
@@ -244,7 +272,7 @@
       ]
     },
     {
-      group: "부록 (선택 심화) · 실무/금융/취업 (12강 + 전체 지도)",
+      group: "부록 (선택 심화) · 실무/금융/취업 (14강 + 전체 지도)",
       isAppendix: true,
       items: [
         { title: "A-00. 부록 전체 지도 · 상황별 발췌 가이드", path: "/appendix/index.html" },
@@ -258,8 +286,10 @@
         { title: "A-08. [워크숍] 다형식 오피스(MarkItDown) RAG & 음성 AI(STT/TTS)", path: "/appendix/08-multiformat-markitdown-and-voice-agent-workshop.html" },
         { title: "A-09. [워크숍] 자동 레드팀(Red Teaming)과 ASR 정량 보안 리포트", path: "/appendix/09-automated-red-teaming-and-asr-security-report.html" },
         { title: "A-10. [커리어] 취업·프로젝트 마감 핸드북 (루브릭·ADR·면접 15선)", path: "/appendix/10-career-interview-adr-postmortem-handbook.html" },
-        { title: "A-11. [선택] GraphRAG ① 지식 그래프 구축과 다중 홉(Local) 탐색", path: "/appendix/11-graphrag-knowledge-graph-and-local-search.html" },
-        { title: "A-12. [선택] GraphRAG ② 커뮤니티 요약(Global)과 하이브리드 라우팅", path: "/appendix/12-graphrag-community-summary-and-hybrid-routing.html" }
+        { title: "A-11. [선택] GraphRAG ① (1단계: 인메모리) 지식 그래프 구축과 Local 탐색", path: "/appendix/11-graphrag-knowledge-graph-and-local-search.html" },
+        { title: "A-12. [선택] GraphRAG ② (1단계: 인메모리) 커뮤니티 요약(Global)과 라우팅", path: "/appendix/12-graphrag-community-summary-and-hybrid-routing.html" },
+        { title: "A-13. [선택] GraphRAG ③ (2단계: PostgreSQL) pgvector + WITH RECURSIVE 실무 그래프", path: "/appendix/13-postgresql-pgvector-recursive-graphrag.html" },
+        { title: "A-14. [선택] GraphRAG ④ (3단계: Neo4j 컨테이너) Cypher · Text2Cypher와 3단계 비교", path: "/appendix/14-neo4j-cypher-and-text2cypher-graphrag.html" }
       ]
     }
   ];
@@ -1743,7 +1773,7 @@
           <button class="btn-ghost menu-toggle" id="sidebar-toggle" type="button" aria-label="목차 열기">☰ 목차</button>
           <a class="topbar-brand" href="${homeHref}">
             <span class="brand-badge">한경 × 토스뱅크</span>
-            <span>LLM 개발자·엔지니어 웹 교재 (전·후반부 + 바이브코딩 172페이지)</span>
+            <span>LLM 개발자·엔지니어 웹 교재 (본선·미니PJT 200p + 심화 부록 15p · 총 215페이지)</span>
           </a>
         </div>
         <div class="topbar-actions">
@@ -1860,6 +1890,31 @@
     initCodeHighlightPopovers();
     initDiagramLightbox();
     initWorkflowSimulators();
+
+    // 완성본 노트북(.badge-nb) 옆에 학생용 #TODO 노트북(.badge-nb-student) 배지 자동 쌍 표시
+    document.querySelectorAll(".lesson-meta .badge-nb").forEach((nbBadge) => {
+      const raw = (nbBadge.textContent || "").trim();
+      const cleaned = raw.replace(/^📘\s*완성본:\s*/, "").trim();
+      let studentPath = null;
+      if (/^notebooks\/.+\.ipynb$/.test(cleaned)) {
+        studentPath = cleaned.replace(/^notebooks\//, "notebooks-student/");
+      } else if (/^appendix\/notebooks\/.+\.ipynb$/.test(cleaned)) {
+        studentPath = cleaned.replace(/^appendix\/notebooks\//, "appendix/notebooks-student/");
+      }
+      if (studentPath) {
+        if (!raw.startsWith("📘")) {
+          nbBadge.textContent = "📘 완성본: " + cleaned;
+          nbBadge.title = "스터디·복습용 전체 코드 및 실행 결과 포함 완성본 노트북";
+        }
+        if (!nbBadge.parentElement.querySelector(".badge-nb-student")) {
+          const stBadge = document.createElement("span");
+          stBadge.className = "badge badge-nb-student";
+          stBadge.textContent = "✏️ 학생용 TODO: " + studentPath;
+          stBadge.title = "수업 시간 강사 슬라이드를 보며 직접 타이핑하는 # TODO 및 백지 훈련 노트북";
+          nbBadge.insertAdjacentElement("afterend", stBadge);
+        }
+      }
+    });
 
     document.querySelectorAll("pre").forEach((pre) => {
       const header = pre.previousElementSibling;

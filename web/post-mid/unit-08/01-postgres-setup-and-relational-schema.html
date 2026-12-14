@@ -600,6 +600,64 @@ with get_schema_conn(SCHEMA) as conn:
       <div class="output-note">기본 설정에서는 모든 규칙을 통과해 삽입된 행을 확인한 뒤 모의 실행(드라이런) 롤백으로 깔끔히 마무리됩니다. 값을 하나씩 잘못된 값으로 바꿔 보며 어떤 제약조건 이름이 출력되는지 확인해 보세요.</div>
       <!--nb:21:end-->
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 도서 대출 원장 스키마(`PK` · `FK` · `CHECK`) 무결성 검증</div>
+        <p>프레시마켓 원장 대신 &#x27;사내 도서관 대출 원장&#x27; 임시 테이블(<code>TEMP TABLE</code>)을 PostgreSQL에 직접 설계하고 <code>PK</code>, <code>FK</code>, <code>CHECK</code> 제약 조건이 잘못된 데이터를 엔진 수준에서 차단하는지 확인해 보세요. 결정론적 스키마 검증 문제이므로 가벼운 <code>assert</code>를 포함합니다.</p>
+        <ol>
+          <li><code>drill_members(member_id PK, name NOT NULL)</code>와 <code>drill_loans(loan_id PK, member_id FK, overdue_days INT CHECK (overdue_days &gt;= 0))</code> 두 임시 테이블을 생성하세요.</li>
+          <li>미등록 회원(<code>M-999</code>) 대출 입력 시 <code>psycopg.errors.ForeignKeyViolation</code>이 발생하고, 음수 연체일(<code>-3</code>) 입력 시 <code>psycopg.errors.CheckViolation</code>이 발생하는지 확인하세요.</li>
+          <li>정상 행 1건만 적재되었는지 <code>SELECT COUNT(*)</code> 결과(<code>assert count == 1</code>)로 검증하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 DDL 무결성 검증 문제입니다. <code>FK</code>와 <code>CHECK</code> 제약이 예외를 정확히 발생시키고, 실패한 트랜잭션 이후에도 정상 행 1건이 온전하게 남는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import psycopg
+from langchain_lecture.post_mid_db import get_postgres_uri
+
+with psycopg.connect(get_postgres_uri()) as conn:
+    with conn.cursor() as cur:
+        cur.execute(&quot;&quot;&quot;
+            CREATE TEMP TABLE drill_members (
+                member_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TEMP TABLE drill_loans (
+                loan_id TEXT PRIMARY KEY,
+                member_id TEXT NOT NULL REFERENCES drill_members(member_id),
+                overdue_days INTEGER NOT NULL CHECK (overdue_days &gt;= 0)
+            );
+            INSERT INTO drill_members VALUES (&#x27;M-001&#x27;, &#x27;김지민&#x27;);
+            INSERT INTO drill_loans VALUES (&#x27;L-001&#x27;, &#x27;M-001&#x27;, 0);
+        &quot;&quot;&quot;)
+    conn.commit()
+
+    # 1) FK 위반 차단 검증
+    fk_blocked = False
+    try:
+        with conn.transaction():
+            conn.execute(&quot;INSERT INTO drill_loans VALUES (&#x27;L-002&#x27;, &#x27;M-999&#x27;, 0)&quot;)
+    except psycopg.errors.ForeignKeyViolation:
+        fk_blocked = True
+
+    # 2) CHECK 위반 차단 검증
+    chk_blocked = False
+    try:
+        with conn.transaction():
+            conn.execute(&quot;INSERT INTO drill_loans VALUES (&#x27;L-003&#x27;, &#x27;M-001&#x27;, -3)&quot;)
+    except psycopg.errors.CheckViolation:
+        chk_blocked = True
+
+    count = conn.execute(&quot;SELECT COUNT(*) FROM drill_loans&quot;).fetchone()[0]
+    assert fk_blocked is True
+    assert chk_blocked is True
+    assert count == 1
+    print(&quot;DDL 무결성 검증 통과 | fk_blocked=True, chk_blocked=True, rows=&quot;, count)</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

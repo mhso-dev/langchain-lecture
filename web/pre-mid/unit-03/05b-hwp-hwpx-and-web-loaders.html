@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05b. 한국형 실무 로더: HWP · HWPX 문서와 웹 페이지(BS4) 수집 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/pre-mid/unit-03/05b-hwp-hwpx-and-web-loaders.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 15일차</span>
+        <span class="badge badge-time">3시간 · 05b강</span>
+        <span class="badge badge-nb">notebooks/unit-03/05b_hwp_hwpx_and_web_loaders.ipynb</span>
+        <span class="badge badge-nb-student">notebooks-student/unit-03/05b_hwp_hwpx_and_web_loaders.ipynb</span>
+      </div>
+
+      <h1>05b. 한국형 실무 로더: HWP · HWPX 문서와 웹 페이지(BS4) 수집</h1>
+      <p class="lesson-lead">
+        직전 <code>05강</code>에서는 PDF 문서를 <code>Document</code> 객체로 읽었습니다. 그런데 한국 공공기관·금융권·기업 실무에서는 PDF만큼이나 <mark class="hl-yellow">구형 한글 바이너리(<code>.hwp</code>), 신형 개방형 한글(<code>.hwpx</code>), 고객센터·위키 웹 페이지(HTML)</mark>가 압도적인 비중을 차지합니다. 이번 강의에서는 일몰된 <code>langchain_community</code> 래퍼 없이도 <span class="hl-blue"><code>olefile</code> · <code>zipfile</code> + <code>ElementTree</code> · <code>httpx</code> + <code>BeautifulSoup4</code></span>만으로 세 형식의 껍질을 깔끔히 벗겨 동일한 <code>langchain_core.documents.Document</code>로 통합하는 실무 패턴을 익힙니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 파일 확장자는 달라도 '서류 가방 여는 법'만 알면 본문은 똑같아요</div>
+        <p>
+          <strong>① 구형 <code>.hwp</code> = 잠금장치가 달린 압축 서류 가방 (OLE 복합 문서)</strong>: 한 파일 안에 <code>FileHeader</code>(목록표)와 <code>BodyText/Section0</code>(본문 서랍)가 따로 들어 있습니다. <code>olefile</code>로 가방을 열고 <code>zlib</code>로 압축을 푼 뒤, <strong>문단 글자 스티커(<code>tag_id = 67</code>)</strong>가 붙은 쪽지만 꺼내 읽으면 한글 본문이 복원됩니다.<br />
+          <strong>② 신형 <code>.hwpx</code> = 지퍼백에 담긴 XML 서류철 (ZIP + OWPML)</strong>: 최신 공공기관·기업 표준 <code>.hwpx</code>는 사실 <code>.zip</code> 파일과 완전히 같은 구조입니다! 파이썬 기본 도구인 <code>zipfile</code>로 압축을 열어 <code>Contents/section0.xml</code>을 읽으면 문단(<code>&lt;hp:p&gt;</code>)뿐 아니라 <strong>표(<code>&lt;hp:tbl&gt;</code>)의 행·열 구조까지 마크다운 표로 손실 없이</strong> 살려 낼 수 있습니다.<br />
+          <strong>③ 웹 페이지 HTML = 전단지·간판이 덕지덕지 붙은 게시판</strong>: 웹 페이지를 통째로 복사하면 로그인 버튼, 특가 광고 배너, 저작권 푸터까지 벡터 DB에 들어가 검색을 망칩니다. <code>BeautifulSoup4</code>로 <code>&lt;nav&gt;</code>·<code>&lt;aside&gt;</code>·<code>&lt;footer&gt;</code> 껍질을 떼어 내고 <strong>진짜 본문(<code>&lt;article&gt;</code>)과 제목·갱신일 메타데이터</strong>만 깨끗하게 담습니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u03-05b-hwp-web-loaders.svg" alt="구형 HWP, 신형 HWPX, 웹 HTML 3종 로더가 각자의 껍질을 벗겨 공통 LangChain Document로 통합되는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 3-05b. 한국형 실무 로더 3트랙 파이프라인: 형식별 추출 단계를 지나면 모두 동일한 <code>Document(page_content, metadata)</code>로 합류해 이후 06강 청킹·09강 Chroma 색인 코드를 단 한 줄도 고치지 않고 재사용합니다.</figcaption>
+      </figure>
+
+      <h2>1. 실습 샘플 3종 확인과 구형 바이너리 <code>.hwp</code> 서류 가방 열기</h2>
+      <p>
+        <code>data/docs/</code> 폴더에는 프레시마켓 약관 공지를 담은 <code>.hwp</code>·<code>.hwpx</code>·<code>.html</code> 샘플 3종이 준비되어 있습니다.
+        먼저 환경과 샘플 파일을 확인한 뒤, <code>olefile.OleFileIO</code>로 <code>.hwp</code> 내부 스트림 목록과 <span class="hl-blue"><code>FileHeader</code> 36바이트 위치의 압축 플래그(bit 0)</span>를 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 실습 샘플 3종 경로 및 크기 확인 (셀 1)</span></div>
+<pre><code>from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import os
+import re
+import struct
+import zipfile
+import zlib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import httpx
+<span class="code-hl" data-tip="구형 한글(.hwp 5.0)이 사용하는 마이크로소프트 OLE2 복합 문서 컨테이너를 열기 위한 경량 패키지입니다. 파일 내부의 가상 폴더(Storage)와 파일(Stream)을 안전하게 탐색할 수 있습니다.">import olefile</span>
+from bs4 import BeautifulSoup
+from langchain_core.documents import Document
+
+os.environ["LANGSMITH_TRACING"] = "false"
+DOCS_DIR = get_data_dir() / "docs"
+
+HWP_PATH = DOCS_DIR / "freshmarket_notice_sample.hwp"
+HWPX_PATH = DOCS_DIR / "freshmarket_notice_sample.hwpx"
+HTML_PATH = DOCS_DIR / "freshmarket_faq_sample.html"
+
+for p in (HWP_PATH, HWPX_PATH, HTML_PATH):
+    assert p.exists(), f"샘플 파일 없음: {p}"
+    print(f"- {p.relative_to(ROOT)} ({p.stat().st_size:,} bytes)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05b_hwp_hwpx_and_web_loaders.ipynb · 셀 1 stdout)</span></div>
+<pre class="nb-output-pre"><code>- data/docs/freshmarket_notice_sample.hwp (3,072 bytes)
+- data/docs/freshmarket_notice_sample.hwpx (1,673 bytes)
+- data/docs/freshmarket_faq_sample.html (3,050 bytes)
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 같은 프레시마켓 공지 내용을 담고 있지만 구형 바이너리(<code>.hwp</code>), 개방형 ZIP XML(<code>.hwpx</code>), 웹 문서(<code>.html</code>) 3종이 모두 <code>data/docs/</code>에 준비되었습니다.</div>
+
+      <div class="code-block-header"><span>Python · OLE 내부 스트림과 FileHeader 압축 플래그 확인 (셀 2)</span></div>
+<pre><code># OLE 복합 문서 내부 스트림 목록과 압축 플래그 확인
+with olefile.OleFileIO(str(HWP_PATH)) as ole:
+    streams = ["/".join(entry) for entry in ole.listdir()]
+    file_header = ole.openstream("FileHeader").read()
+    <span class="code-hl" data-tip="HWP 5.0 파일 명세에서 FileHeader의 36번째 바이트부터 4바이트 리틀엔디안 정수(&lt;I)가 문서 속성 플래그입니다. 0번 비트(&amp; 0x01)가 1이면 BodyText/Section* 스트림이 zlib raw deflate로 압축되어 있다는 뜻입니다.">flags = struct.unpack_from("&lt;I", file_header, 36)[0]</span>
+    is_compressed = bool(flags &amp; 0x01)
+
+print("OLE 내부 스트림:", streams)
+print("FileHeader 시그니처:", file_header[:17].decode("ascii", errors="ignore"))
+print("본문 압축 여부(bit 0):", is_compressed)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05b_hwp_hwpx_and_web_loaders.ipynb · 셀 2 stdout)</span></div>
+<pre class="nb-output-pre"><code>OLE 내부 스트림: ['BodyText/Section0', 'FileHeader']
+FileHeader 시그니처: HWP Document File
+본문 압축 여부(bit 0): True
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>BodyText/Section0</code> 서랍이 들어 있고 <code>본문 압축 여부(bit 0): True</code>이므로, 본문 바이트를 읽기 전에 반드시 <code>zlib.decompress(raw, -15)</code>로 압축을 풀어야 합니다.</div>
+
+      <h2>2. <code>.hwp</code> 바이너리 레코드 파싱 (<code>HWPTAG_PARA_TEXT = 67</code>) → <code>Document</code></h2>
+      <p>
+        압축을 푼 <code>BodyText/Section0</code> 스트림은 4바이트 레코드 헤더와 본문 데이터가 번갈아 이어진 구조입니다.
+        4바이트 헤더의 하위 10비트(<code>hdr &amp; 0x3FF</code>)가 레코드 종류(<code>tag_id</code>)이고, 상위 12비트(<code>(hdr &gt;&gt; 20) &amp; 0xFFF</code>)가 바이트 길이(<code>size</code>)입니다.
+        <mark class="hl-yellow"><code>tag_id == 67</code>(<code>HWPTAG_PARA_TEXT</code>) 레코드만 골라 UTF-16LE로 해독</mark>하되, <span class="hl-red">HWP 전용 확장 제어 문자(표·각주·하이퍼링크 자리표시자, 16바이트 차지)를 건너뛰지 않으면 한글 뒤에 깨진 한자·기호가 섞이므로</span> 제어 문자 필터를 반드시 함께 넣습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 구형 .hwp 바이너리 파서 및 Document 변환 (셀 3)</span></div>
+<pre><code>HWPTAG_PARA_TEXT = 67
+# HWP 확장/인라인 제어 문자 코드(16바이트 = uint16 8개 차지)
+HWP_EXTENDED_CTRL_CODES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23}
+
+
+def _decode_hwp_para_text(rec_bytes: bytes) -&gt; str:
+    """HWPTAG_PARA_TEXT(67) 레코드 바이트에서 제어 문자를 건너뛰고 UTF-16LE 본문만 복원합니다."""
+    chars: list[str] = []
+    i = 0
+    while i + 2 &lt;= len(rec_bytes):
+        code = struct.unpack_from("&lt;H", rec_bytes, i)[0]
+        if code in HWP_EXTENDED_CTRL_CODES:
+            <span class="code-hl" data-tip="실제 한글 문서에서 표·그림·각주 등 특수 개체가 끼어 있는 자리는 2바이트가 아니라 16바이트(uint16 8개) 제어 블록을 차지합니다. i += 16으로 통째로 건너뛰어야 뒤따르는 정상 한글 문자가 깨지지 않습니다.">i += 16  # 확장 제어 문자는 8개의 uint16(16바이트)를 차지합니다.</span>
+            continue
+        if code &lt; 32:
+            if code in (10, 13):
+                chars.append("\n")
+            i += 2
+            continue
+        chars.append(chr(code))
+        i += 2
+    return "".join(chars).strip()
+
+
+def load_hwp_documents(hwp_path: Path) -&gt; list[Document]:
+    """구형 바이너리 .hwp 파일의 각 Section을 LangChain Document 리스트로 변환합니다."""
+    docs: list[Document] = []
+    with olefile.OleFileIO(str(hwp_path)) as ole:
+        header_bytes = ole.openstream("FileHeader").read()
+        is_compressed = bool(struct.unpack_from("&lt;I", header_bytes, 36)[0] &amp; 0x01)
+        sections = sorted(
+            "/".join(entry)
+            for entry in ole.listdir()
+            if entry[0] == "BodyText" and entry[1].startswith("Section")
+        )
+        for sec_idx, sec_name in enumerate(sections, start=1):
+            raw = ole.openstream(sec_name).read()
+            <span class="code-hl" data-tip="HWP 본문 스트림은 일반 gzip/zlib 헤더가 없는 'raw deflate' 형식입니다. 두 번째 인자 wbits에 -15를 넘겨야 헤더 검사 오류 없이 정확히 압축이 풀립니다.">data = zlib.decompress(raw, -15) if is_compressed else raw</span>
+            paragraphs: list[str] = []
+            pos = 0
+            while pos + 4 &lt;= len(data):
+                hdr = struct.unpack_from("&lt;I", data, pos)[0]
+                <span class="code-hl" data-tip="4바이트 레코드 헤더 비트 언패킹: 하위 10비트는 레코드 종류(tag_id), 중간 10비트는 트리 깊이(level), 상위 12비트는 데이터 길이(size)입니다. size가 0xFFF(4095)이면 바로 뒤 4바이트에 실제 확장 길이가 이어집니다.">tag_id = hdr &amp; 0x3FF</span>
+                size = (hdr &gt;&gt; 20) &amp; 0xFFF
+                pos += 4
+                if size == 0xFFF:  # 4095바이트 이상 확장 길이 레코드
+                    size = struct.unpack_from("&lt;I", data, pos)[0]
+                    pos += 4
+                rec = data[pos : pos + size]
+                pos += size
+                if tag_id == HWPTAG_PARA_TEXT:
+                    line = _decode_hwp_para_text(rec)
+                    if line:
+                        paragraphs.append(line)
+            docs.append(
+                Document(
+                    page_content="\n".join(paragraphs),
+                    metadata={
+                        "source_file": hwp_path.name,
+                        "source_type": "hwp",
+                        "section_num": sec_idx,
+                        "paragraph_count": len(paragraphs),
+                    },
+                )
+            )
+    return docs
+
+
+hwp_docs = load_hwp_documents(HWP_PATH)
+print(f"추출된 HWP Document 수: {len(hwp_docs)}")
+print("메타데이터:", hwp_docs[0].metadata)
+print("--- 본문 미리보기 ---")
+print(hwp_docs[0].page_content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05b_hwp_hwpx_and_web_loaders.ipynb · 셀 3 stdout)</span></div>
+<pre class="nb-output-pre"><code>추출된 HWP Document 수: 1
+메타데이터: {'source_file': 'freshmarket_notice_sample.hwp', 'source_type': 'hwp', 'section_num': 1, 'paragraph_count': 6}
+--- 본문 미리보기 ---
+[프레시마켓 공지사항] 프레시패스 P100 개정약관 v2.0 시행 안내 (문서번호: FM-NOTICE-2026-09)
+시행일: 2026년 9월 1일 | 담당부서: 프레시마켓 고객경험(CX) 정책팀 | 문의: 1588-0100
+1. 단순 변심 반품 기한 확대: 기존 수령일로부터 7일 이내에서 개정약관 v2.0 기준 14일 이내로 연장됩니다.
+2. 다회용 알루미늄 보냉백(에코백 v2.4) 자동 회수: 다음 주문 시 [보냉백 회수 신청]을 체크하고 잔여 보증금 0원 조건이 충족되면 무료 자동 회수됩니다.
+3. 무상 반품 제외 기준: 수령 완료 알림 이후 6시간 이상 상온 방치로 해동·변질된 냉동식품과 밀봉 씰 개봉 상품은 제4조의2에 따라 유상 회수비가 부과됩니다.
+4. 미주문 장기 보관 안내: 보냉백 수령 후 30일 이상 미주문 상태가 지속되면 고객행복센터 방문 회수 접수가 필요합니다.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 깨진 바이너리 바이트 없이 6개 문단 전체와 문서번호(<code>FM-NOTICE-2026-09</code>), 전화번호(<code>1588-0100</code>), 14일 반품 기한이 깔끔하게 복원되었습니다. 이 동일한 파서는 실제 공공기관 <code>.hwp</code> 공문서에도 그대로 동작합니다.</div>
+
+      <h2>3. 신형 개방형 <code>.hwpx</code> (ZIP + XML) 로더 — 표 구조까지 마크다운으로 복원</h2>
+      <p>
+        2021년 이후 정부·공공기관·대기업의 기본 저장 형식이 된 <code>.hwpx</code>는 국제·국가 표준(KS X 6101)에 맞춘 <mark class="hl-yellow">ZIP 압축 XML 문서</mark>입니다.
+        외부 C 바이너리나 서드파티 패키지 없이 파이썬 기본 모듈 <code>zipfile</code>과 <code>xml.etree.ElementTree</code>만으로 <code>Contents/section*.xml</code>을 읽을 수 있으며, 특히 <span class="hl-green">표(<code>&lt;hp:tbl&gt;</code>)를 줄글로 뭉개지 않고 마크다운 파이프 표(<code>| 열1 | 열2 |</code>)로 복원하면 RAG 답변에서 등급별 금액·기한이 뒤섞이는 사고를 크게 줄일 수 있습니다.</span>
+      </p>
+
+      <div class="code-block-header"><span>Python · 신형 .hwpx ZIP+XML 문단 및 마크다운 표 추출 (셀 4)</span></div>
+<pre><code># 1) .hwpx 내부 ZIP 파일 구조 먼저 확인하기
+with zipfile.ZipFile(HWPX_PATH, "r") as zf:
+    print("HWPX ZIP 내부 파일 목록:", zf.namelist())
+
+
+def _local_name(tag: str) -&gt; str:
+    <span class="code-hl" data-tip="ElementTree는 XML 네임스페이스 URI를 '{http://www.hancom.co.kr/...}tbl'처럼 중괄호에 붙여 반환합니다. '}' 뒤의 로컬 이름('tbl', 'tr', 'tc', 't')만 떼어 내면 버전별 네임스페이스 차이에 흔들리지 않고 안정적으로 파싱할 수 있습니다.">return tag.rsplit("}", 1)[-1]</span>
+
+
+def _extract_hwpx_table_markdown(tbl_elem: ET.Element) -&gt; str:
+    """&lt;hp:tbl&gt; 요소를 마크다운 표(| 열1 | 열2 |) 문자열로 변환합니다."""
+    rows: list[list[str]] = []
+    for child in tbl_elem:
+        if _local_name(child.tag) == "tr":
+            row_cells: list[str] = []
+            for cell in child:
+                if _local_name(cell.tag) == "tc":
+                    texts = [t.text.strip() for t in cell.iter() if _local_name(t.tag) == "t" and t.text and t.text.strip()]
+                    row_cells.append(" ".join(texts))
+            if row_cells:
+                rows.append(row_cells)
+    if not rows:
+        return ""
+    header = "| " + " | ".join(rows[0]) + " |"
+    divider = "| " + " | ".join(["---"] * len(rows[0])) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in rows[1:]]
+    return "\n".join([header, divider, *body])
+
+
+def load_hwpx_documents(hwpx_path: Path) -&gt; list[Document]:
+    """신형 개방형 .hwpx(ZIP+XML)에서 문단과 표를 순서대로 추출해 Document 리스트를 반환합니다."""
+    docs: list[Document] = []
+    with zipfile.ZipFile(hwpx_path, "r") as zf:
+        <span class="code-hl" data-tip=".hwpx 본문은 구역(Section) 수에 따라 Contents/section0.xml, section1.xml... 형태로 저장됩니다. 정렬해서 읽어야 문서 앞쪽부터 순서가 유지됩니다.">section_files = sorted(</span>
+            name for name in zf.namelist() if name.startswith("Contents/section") and name.endswith(".xml")
+        )
+        for sec_idx, sec_file in enumerate(section_files, start=1):
+            root = ET.fromstring(zf.read(sec_file))
+            blocks: list[str] = []
+            table_count = 0
+            for p_elem in root:
+                if _local_name(p_elem.tag) != "p":
+                    continue
+                # 표가 들어 있는 문단은 마크다운 표로 먼저 변환
+                tables = [el for el in p_elem.iter() if _local_name(el.tag) == "tbl"]
+                if tables:
+                    for tbl in tables:
+                        md_table = _extract_hwpx_table_markdown(tbl)
+                        if md_table:
+                            blocks.append(md_table)
+                            table_count += 1
+                else:
+                    texts = [t.text.strip() for t in p_elem.iter() if _local_name(t.tag) == "t" and t.text and t.text.strip()]
+                    if texts:
+                        blocks.append(" ".join(texts))
+            docs.append(
+                Document(
+                    page_content="\n\n".join(blocks),
+                    metadata={
+                        "source_file": hwpx_path.name,
+                        "source_type": "hwpx",
+                        "section_num": sec_idx,
+                        "table_count": table_count,
+                    },
+                )
+            )
+    return docs
+
+
+hwpx_docs = load_hwpx_documents(HWPX_PATH)
+print("메타데이터:", hwpx_docs[0].metadata)
+print("--- HWPX 추출 결과 (마크다운 표 포함) ---")
+print(hwpx_docs[0].page_content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05b_hwp_hwpx_and_web_loaders.ipynb · 셀 4 stdout)</span></div>
+<pre class="nb-output-pre"><code>HWPX ZIP 내부 파일 목록: ['mimetype', 'version.xml', 'Contents/header.xml', 'Contents/section0.xml']
+메타데이터: {'source_file': 'freshmarket_notice_sample.hwpx', 'source_type': 'hwpx', 'section_num': 1, 'table_count': 1}
+--- HWPX 추출 결과 (마크다운 표 포함) ---
+[프레시마켓 개방형 공지 · HWPX] 2026년 하반기 배송 등급별 반품 및 수수료 기준표
+
+문서번호: FM-HWPX-2026-V2 | 시행일: 2026년 9월 1일 | 적용 등급: 프레시패스 P100 · 일반택배 B200
+
+프레시마켓은 공공기관·기업 표준 개방형 문서 규격(KS X 6101 HWPX)에 맞춰 약관 요약과 회수 수수료 기준표를 함께 배포합니다.
+
+| 등급 구분 | 단순 변심 반품 | 무료 배송 기준 | 다회용 보냉백 |
+| --- | --- | --- | --- |
+| 프레시패스 P100 (v2.0) | 수령 후 14일 이내 | 15,000원 이상 | 에코백 v2.4 무료 자동 회수 |
+| 프레시패스 P100 (구판 v1.0) | 수령 후 7일 이내 | 20,000원 이상 | 일회용 보냉박스 전용 (미지원) |
+| 일반택배 베이직 B200 (v2.0) | 수령 후 7일 이내 | 30,000원 이상 | 미지원 (주간 일반 택배) |
+
+유의사항: 수령 완료 알림 후 6시간 이상 상온 방치로 해동된 냉동식품은 무상 반품 대상에서 제외되며, 제4조의2 수수료 단가표에 따라 회수·폐기 실비가 청구됩니다.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 05강의 PDF 사양표처럼 칸이 줄글로 풀려 버리지 않고, <code>P100 v2.0</code>·<code>P100 v1.0</code>·<code>B200 v2.0</code> 세 행이 깔끔한 마크다운 표로 살아남았습니다.</div>
+
+      <h2>4. 웹 페이지 HTML 로더 (<code>httpx</code> + <code>BeautifulSoup4</code>) — 노이즈 제거와 메타데이터 수집</h2>
+      <p>
+        고객센터 FAQ나 기술 블로그 같은 웹 문서를 수집할 때 가장 흔한 실수는 HTML 전체에 <code>.get_text()</code>를 바로 호출하는 것입니다.
+        그러면 상단 네비게이션(<code>로그인 · 장바구니 · 특가 이벤트</code>), 광고 배너(<code>[광고] 친구 초대 10,000원</code>), 하단 저작권 문구(<code>Copyright</code>)가 모든 문서 청크에 반복 혼입됩니다.
+        반드시 <span class="hl-blue"><code>tag.decompose()</code></span>로 노이즈 DOM 트리를 도려낸 뒤 <code>&lt;article&gt;</code> 또는 <code>&lt;main&gt;</code> 영역만 추출하세요.
+      </p>
+
+      <div class="code-block-header"><span>Python · 노이즈 제거 전/후 대조 및 HTML 정밀 파서 (셀 5)</span></div>
+<pre><code>raw_html = HTML_PATH.read_text(encoding="utf-8")
+
+# 1) 나쁜 예: 필터 없이 전체 HTML 텍스트를 그대로 추출
+naive_text = re.sub(r"\s+", " ", BeautifulSoup(raw_html, "html.parser").get_text(" ")).strip()
+
+# 2) 좋은 예: 노이즈 태그 제거 + 본문 컨테이너(article/main) 정밀 추출 + 메타데이터 보존
+NOISE_TAGS = ("nav", "header", "footer", "aside", "script", "style", "noscript")
+
+
+def parse_html_to_document(html: str, source_url: str) -&gt; Document:
+    """HTML 문자열에서 광고·메뉴·스크립트 노이즈를 제거하고 본문과 메타데이터를 Document로 변환합니다."""
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    updated_meta = soup.find("meta", attrs={"name": "updated"})
+    updated_at = updated_meta["content"].strip() if updated_meta and updated_meta.get("content") else ""
+
+    for tag in soup.find_all(NOISE_TAGS):
+        <span class="code-hl" data-tip="decompose()는 해당 HTML 태그와 그 안의 모든 자식 텍스트를 파싱 트리에서 완전히 삭제합니다. 단순 문자열 치환보다 훨씬 안전하게 광고·메뉴·푸터를 제거할 수 있습니다.">tag.decompose()  # 노이즈 DOM 노드 완전 제거</span>
+
+    <span class="code-hl" data-tip="시맨틱 웹 표준을 따르는 페이지는 핵심 본문이 &lt;article&gt; 또는 &lt;main&gt; 안에 들어 있습니다. 없는 페이지에 대비해 soup.body → soup 순서로 안전한 폴백(Fallback)을 둡니다.">container = soup.find("article") or soup.find("main") or soup.body or soup</span>
+    doc_id = container.get("data-doc-id", "") if hasattr(container, "get") else ""
+    lines = [ln.strip() for ln in container.get_text("\n").splitlines() if ln.strip()]
+    clean_text = "\n".join(lines)
+
+    return Document(
+        page_content=clean_text,
+        metadata={
+            "source": source_url,
+            "source_type": "web_html",
+            "title": title,
+            "updated_at": updated_at,
+            "doc_id": doc_id,
+        },
+    )
+
+
+web_doc = parse_html_to_document(raw_html, source_url="https://freshmarket.example.com/faq/p100")
+
+print(f"[노이즈 제거 전] 길이: {len(naive_text)}자 | '특가 이벤트' 포함={('특가 이벤트' in naive_text)} | '[광고]' 포함={('[광고]' in naive_text)} | 'Copyright' 포함={('Copyright' in naive_text)}")
+print(f"[노이즈 제거 후] 길이: {len(web_doc.page_content)}자 | '특가 이벤트' 포함={('특가 이벤트' in web_doc.page_content)} | '[광고]' 포함={('[광고]' in web_doc.page_content)} | 'Copyright' 포함={('Copyright' in web_doc.page_content)}")
+print("추출된 메타데이터:", web_doc.metadata)
+print("--- 정제된 본문 ---")
+print(web_doc.page_content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05b_hwp_hwpx_and_web_loaders.ipynb · 셀 5 stdout)</span></div>
+<pre class="nb-output-pre"><code>[노이즈 제거 전] 길이: 838자 | '특가 이벤트' 포함=True | '[광고]' 포함=True | 'Copyright' 포함=True
+[노이즈 제거 후] 길이: 611자 | '특가 이벤트' 포함=False | '[광고]' 포함=False | 'Copyright' 포함=False
+추출된 메타데이터: {'source': 'https://freshmarket.example.com/faq/p100', 'source_type': 'web_html', 'title': '프레시마켓 고객센터 FAQ — 새벽배송·보냉백·반품 안내', 'updated_at': '2026-09-15', 'doc_id': 'FAQ-P100-2026-09'}
+--- 정제된 본문 ---
+프레시패스 P100 자주 묻는 질문 (FAQ)
+최종 갱신일:
+2026년 9월 15일
+· 카테고리: 배송/반품/보냉백
+Q1. 다회용 알루미늄 보냉백(에코백 v2.4)은 어떻게 반납하나요?
+다음 새벽배송 주문 결제 화면에서 [보냉백 회수 신청]을 체크하고, 문 앞에 빈 보냉백을 내놓으시면 배송 기사가 무료로 자동 회수합니다. 단, 잔여 보증금 0원 조건이 충족되어야 하며 30일 이상 미주문 시 고객행복센터(1588-0100) 방문 회수 접수가 필요합니다.
+Q2. 냉동식품이 문 앞에서 녹아 있으면 무조건 무상 환불이 되나요?
+배송 완료 시점부터 이미 해동된 상태였다면 100% 신선도 보장 원칙에 따라 무상 교환·환불해 드립니다. 다만 수령 완료 알림 이후 고객 부주의로 6시간 이상 상온에 방치하여 해동·변질된 경우에는 무상 반품 대상에서 제외되며 제4조의2에 따른 유상 회수비가 부과됩니다.
+Q3. 외포장 택배 박스만 개봉한 미사용 일반 생활용품 반품 기한은 며칠인가요?
+개정약관 v2.0 기준 프레시패스 P100 회원은 상품 수령일로부터 14일 이내에 단순 변심 반품이 가능합니다. 외포장 택배 박스 개봉은 허용되나 본품 밀봉 씰을 훼손하거나 사은품을 소비한 경우에는 반품이 제한됩니다.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 838자에서 불필요한 227자(27%)의 광고·메뉴·푸터 노이즈가 0건으로 줄어들고, <code>title</code>·<code>updated_at</code>·<code>doc_id</code>가 출처 메타데이터로 깔끔하게 보존되었습니다.</div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 입력 (노이즈가 섞인 원본 웹 HTML · 838자)</div>
+          <div class="io-panel-body">
+            <code>&lt;nav&gt;</code> 로그인 · 장바구니 · <strong>특가 이벤트 50% 쿠폰!</strong><br />
+            <code>&lt;aside&gt;</code> <strong>[광고]</strong> 친구 초대 시 적립금 10,000원 즉시 지급!<br />
+            <code>&lt;article&gt;</code> Q1 보냉백 반납 · Q2 해동 환불 · Q3 14일 반품<br />
+            <code>&lt;footer&gt;</code> <strong>Copyright © 2026</strong> 사업자등록번호…
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 출력 (정제된 Document · 611자 + 메타데이터)</div>
+          <div class="io-panel-body">
+            <strong>page_content</strong>: FAQ Q1~Q3 핵심 정책 본문만 보존 (노이즈 0건)<br />
+            <strong>metadata</strong>: <code>source</code> URL, <code>title</code>, <code>updated_at="2026-09-15"</code>, <code>doc_id="FAQ-P100-2026-09"</code>
+          </div>
+        </div>
+      </div>
+
+      <p>실제 원격 URL에서 HTML을 받아 올 때는 <code>httpx.Client</code>에 명시적인 <code>User-Agent</code>, <code>timeout</code>, <code>follow_redirects=True</code>, <code>resp.raise_for_status()</code>를 붙여 방어적으로 수집합니다. 아래 코드는 <code>httpx.MockTransport</code>로 네트워크 없이도 HTTP 요청-응답 파이프라인을 100% 재현 검증한 뒤, 3개 형식을 확장자별 자동 라우터로 묶습니다.</p>
+
+      <div class="code-block-header"><span>Python · httpx 수집 함수와 확장자별 통합 로더 라우터 (셀 6~7)</span></div>
+<pre><code>def fetch_web_document(
+    url: str,
+    timeout: float = 10.0,
+    transport: httpx.BaseTransport | None = None,
+) -&gt; Document:
+    """httpx로 웹 페이지 HTML을 가져온 뒤 BeautifulSoup으로 본문만 추출해 Document로 반환합니다."""
+    headers = {"User-Agent": "FreshMarket-RAG-Crawler/1.0 (+edu-course)"}
+    <span class="code-hl" data-tip="timeout과 follow_redirects=True를 명시하지 않으면 느린 서버에 워커가 영원히 멈추거나 301/302 리다이렉트에서 빈 페이지를 수집할 수 있습니다. resp.raise_for_status()로 404·500 에러 페이지가 벡터 DB에 색인되는 사고를 원천 차단합니다.">with httpx.Client(headers=headers, timeout=timeout, follow_redirects=True, transport=transport) as client:</span>
+        resp = client.get(url)
+        resp.raise_for_status()
+        return parse_html_to_document(resp.text, source_url=str(resp.url))
+
+
+def load_korean_enterprise_doc(path: Path) -&gt; list[Document]:
+    """파일 확장자에 따라 HWP · HWPX · HTML 로더를 자동 선택해 통일된 Document 리스트를 반환합니다."""
+    ext = path.suffix.lower()
+    if ext == ".hwp":
+        return load_hwp_documents(path)
+    if ext == ".hwpx":
+        return load_hwpx_documents(path)
+    if ext in (".html", ".htm"):
+        return [parse_html_to_document(path.read_text(encoding="utf-8"), source_url=str(path.name))]
+    raise ValueError(f"지원하지 않는 확장자입니다: {ext}")
+
+
+all_docs: list[Document] = []
+for sample_path in (HWP_PATH, HWPX_PATH, HTML_PATH):
+    all_docs.extend(load_korean_enterprise_doc(sample_path))
+
+print(f"통합 수집 완료: 총 {len(all_docs)}개 Document")
+for d in all_docs:
+    first_line = d.page_content.splitlines()[0][:58]
+    print(f"  [{d.metadata['source_type']:8s}] {len(d.page_content):4d}자 | {first_line}...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (05b_hwp_hwpx_and_web_loaders.ipynb · 셀 7 stdout)</span></div>
+<pre class="nb-output-pre"><code>통합 수집 완료: 총 3개 Document
+  [hwp     ]  443자 | [프레시마켓 공지사항] 프레시패스 P100 개정약관 v2.0 시행 안내 (문서번호: FM-NOTICE-2...
+  [hwpx    ]  574자 | [프레시마켓 개방형 공지 · HWPX] 2026년 하반기 배송 등급별 반품 및 수수료 기준표...
+  [web_html]  611자 | 프레시패스 P100 자주 묻는 질문 (FAQ)...
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>hwp</code>·<code>hwpx</code>·<code>web_html</code> 세 형식 모두 <code>list[Document]</code>로 정규화되었습니다. 이제 다음 <code>06강</code> 청킹 분할기에 <code>all_docs</code>를 그대로 넘길 수 있습니다.</div>
+
+      <h2>5. 한국형 실무 로더 3종 비교 및 선택 기준</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>형식</th>
+              <th>내부 구조</th>
+              <th>핵심 도구</th>
+              <th>강점 / 표 처리</th>
+              <th>실무 주의사항</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>구형 <code>.hwp</code></strong></td>
+              <td>OLE2 복합 문서 + raw deflate 바이너리</td>
+              <td><code>olefile</code> + <code>zlib(-15)</code></td>
+              <td>기존 공공·금융 레거시 공문서 다수 커버</td>
+              <td>암호화·배포용 문서(bit 1·2)는 별도 해제 필요; 복잡한 병합 표는 LibreOffice → PDF/HWPX 변환 병행</td>
+            </tr>
+            <tr>
+              <td><strong>신형 <code>.hwpx</code></strong></td>
+              <td>ZIP 압축 + OWPML XML</td>
+              <td>표준 <code>zipfile</code> + <code>ElementTree</code></td>
+              <td><span class="hl-green">외부 의존성 0개 · <code>&lt;hp:tbl&gt;</code> 마크다운 표 복원 우수</span></td>
+              <td>XML 네임스페이스 URI가 버전마다 달라질 수 있어 로컬 태그명(<code>rsplit("}", 1)[-1]</code>) 기준 파싱 권장</td>
+            </tr>
+            <tr>
+              <td><strong>웹 HTML</strong></td>
+              <td>HTTP 응답 + DOM 트리</td>
+              <td><code>httpx</code> + <code>BeautifulSoup4</code></td>
+              <td>실시간 갱신 FAQ·위키·공지 수집 및 <code>updated_at</code> 태깅</td>
+              <td><span class="hl-red">React/Vue SPA처럼 JS 실행 후 그려지는 페이지는 빈 HTML이 내려오므로 Playwright 렌더링 필요</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>wbits=-15</code> 누락과 404 에러 페이지 색인</div>
+        <ul>
+          <li><strong><code>zlib.decompress(raw)</code>에 <code>-15</code>를 빼먹는 실수</strong>: HWP <code>BodyText</code> 스트림은 zlib 헤더가 없는 raw deflate입니다. <code>-15</code>를 생략하면 즉시 <code>zlib.error: incorrect header check</code>로 실패합니다.</li>
+          <li><strong>HTTP 에러 응답을 그대로 색인하는 실수</strong>: <code>resp.raise_for_status()</code> 없이 <code>resp.text</code>를 저장하면 <em>"404 페이지를 찾을 수 없습니다"</em>나 로그인 리다이렉트 화면이 벡터 DB에 쌓여 챗봇이 엉뚱한 답을 내놓습니다.</li>
+          <li><strong><code>robots.txt</code>와 요청 속도 제한 무시</strong>: 외부 사이트를 대량 수집할 때는 반드시 <code>robots.txt</code> 정책과 저작권을 확인하고, 요청 간격(Rate Limit)을 두어 상대 서버에 과부하를 주지 마세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 인사 공지 HTML에서 광고·배너를 걷어내고 Document로 만들기</div>
+        <p>
+          <strong>독립 시나리오:</strong> 아래 사내 복지 공지 HTML 문자열(<code>hr_html</code>)에는 상단 메뉴(<code>&lt;nav&gt;</code>), 팝업 배너(<code>&lt;aside&gt;</code>), 저작권(<code>&lt;footer&gt;</code>)이 섞여 있습니다.
+          교재 코드를 보지 않고 백지에서 <code>extract_hr_notice(html: str) -&gt; Document</code> 함수를 직접 작성해 보세요.
+          ① <code>&lt;title&gt;</code>과 <code>&lt;meta name="dept"&gt;</code> 값을 <code>metadata</code>에 담고, ② 노이즈 태그를 제거한 뒤 <code>&lt;main&gt;</code> 본문만 <code>page_content</code>에 저장하세요.
+        </p>
+        <pre><code>hr_html = """&lt;html&gt;&lt;head&gt;
+  &lt;title&gt;2027년 사내 식대 지원 안내&lt;/title&gt;
+  &lt;meta name="dept" content="피플팀" /&gt;
+&lt;/head&gt;&lt;body&gt;
+  &lt;nav&gt;포털 홈 | 전자결재&lt;/nav&gt;
+  &lt;aside&gt;[배너] 사내 동호회 신규 모집!&lt;/aside&gt;
+  &lt;main&gt;&lt;h1&gt;중식·석식 지원 기준&lt;/h1&gt;&lt;p&gt;평일 중식 15,000원 한도 실비 지원합니다.&lt;/p&gt;&lt;/main&gt;
+  &lt;footer&gt;대외비 · 무단 배포 금지&lt;/footer&gt;
+&lt;/body&gt;&lt;/html&gt;"""</code></pre>
+        <details class="blank-solution">
+          <summary>강사 풀이 예시 및 자가 검증 코드 확인하기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 HTML 파서이므로, 내 함수가 아래 4가지 <code>assert</code> 조건(광고 제거, 핵심 금액 보존, 제목·부서 메타데이터 추출)을 모두 통과하는지 비교해 보세요.</p>
+<pre><code>from bs4 import BeautifulSoup
+from langchain_core.documents import Document
+
+def extract_hr_notice(html: str) -&gt; Document:
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    dept_tag = soup.find("meta", attrs={"name": "dept"})
+    dept = dept_tag["content"].strip() if dept_tag and dept_tag.get("content") else ""
+
+    for noise in soup.find_all(("nav", "aside", "footer", "script", "style")):
+        noise.decompose()
+
+    main = soup.find("main") or soup.body or soup
+    text = "\n".join(ln.strip() for ln in main.get_text("\n").splitlines() if ln.strip())
+    return Document(page_content=text, metadata={"title": title, "dept": dept})
+
+doc = extract_hr_notice(hr_html)
+assert "15,000원" in doc.page_content
+assert "[배너]" not in doc.page_content and "대외비" not in doc.page_content
+assert doc.metadata["title"] == "2027년 사내 식대 지원 안내"
+assert doc.metadata["dept"] == "피플팀"
+print("✅ 백지 훈련 통과:", doc.metadata, "|", doc.page_content.replace("\n", " / "))</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          수업 중에는 <code>notebooks-student/unit-03/05b_hwp_hwpx_and_web_loaders.ipynb</code>의 <code># TODO 1~7</code> 빈칸을 직접 채워 실행하고, 복습 시 완성본 <code>notebooks/unit-03/05b_hwp_hwpx_and_web_loaders.ipynb</code>의 마지막 실험 셀에서 <code>REMOVE_TAGS</code>와 <code>TARGET_SELECTOR</code>를 바꿔 가며 광고 노이즈 혼입 변화를 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

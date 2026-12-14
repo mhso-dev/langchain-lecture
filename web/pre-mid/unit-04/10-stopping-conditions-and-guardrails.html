@@ -547,6 +547,75 @@ for s in exp["trace"]:
       </div>
 
       <div class="output-note">참고: <code>validate_constraints</code>는 루프 시작 시점에 <code>min_chars &gt; max_chars</code>, 음수 길이, <code>max_iters=0</code>, 0 이하 토큰 예산 같은 잘못된 설정을 API 호출 전에 <code>ValueError</code>로 걸러냅니다. 또한 <code>trace</code> 목록의 각 회차 기록에는 초안 원문(<code>draft</code>)이 모두 남아 있으므로, 루프가 도중에 멈췄을 때 마지막 초안 대신 가장 점수가 높았던 회차의 글(<code>max(trace, key=lambda x: x['score'])['draft']</code>)을 골라 사용자에게 보여줄 수도 있습니다.</div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 4대 가드레일(PASS · MAX_ITERS · NO_IMPROVEMENT · TOKEN_BUDGET) 종료 엔진 설계</div>
+        <p>본문의 중고거래 판매글과 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 가드레일 설계 실습이므로, <strong>사내 정책 요약기 모의(Mock) 최적화 루프</strong>에 Fail-Fast 사전 검증 + 4대 종료 조건을 백지에서 구현하고, 점수 정체와 토큰 예산 초과가 각각 의도된 <code>stop_reason</code>으로 조기 종료되는지 확인한 뒤 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li><code>min_len &gt; max_len</code> 또는 <code>max_iters &lt; 1</code>일 때 즉시 <code>ValueError</code>를 던지는 Fail-Fast 검증 함수를 작성하세요.</li>
+          <li>모의 평가 점수 시퀀스(예: <code>[60, 72, 72, 90]</code>)와 회차당 토큰 비용을 입력받아 ① 합격(<code>pass</code>), ② 점수 정체(<code>no_improvement</code>), ③ 토큰 예산 초과(<code>token_budget_exceeded</code>), ④ 반복 상한(<code>max_iters_reached</code>)을 판정하는 루프를 구현하세요.</li>
+          <li>4가지 입력 조합을 실행해 각각의 <code>stop_reason</code>, 시도 횟수, 누적 토큰과 서비스 후속 조치(즉시 노출 / 사람 검토 / 비용 알림)를 매핑 출력하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">종료 사유 라벨과 후속 처리 정책 매핑에는 하나의 정답만 있지 않습니다. ① 호출 직전에 토큰 예산을 먼저 체크해 다음 회차 폭주를 막았는지, ② <code>prev_score</code>와 현재 점수를 비교할 때 1회차(<code>prev_score is None</code>)를 오판하지 않도록 방어했는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>NEXT_ACTION_MAP = {
+    &quot;pass&quot;: &quot;자동 승인 및 사용자에게 즉시 노출&quot;,
+    &quot;no_improvement&quot;: &quot;프롬프트 개선 필요 — 최고 점수 초안을 담당자 검토 큐로 이관&quot;,
+    &quot;token_budget_exceeded&quot;: &quot;예산 알림 발송 후 현재 최선 초안 반환&quot;,
+    &quot;max_iters_reached&quot;: &quot;반복 상한 도달 — 수동 편집 화면으로 전환&quot;,
+}
+
+def simulate_guarded_loop(
+    score_seq: list[int],
+    tokens_per_iter: int = 400,
+    pass_threshold: int = 85,
+    max_iters: int = 5,
+    max_tokens: int | None = None,
+    stop_on_stagnation: bool = True,
+) -&gt; dict:
+    if max_iters &lt; 1 or pass_threshold &lt;= 0:
+        raise ValueError(&quot;Fail-Fast: max_iters와 pass_threshold는 1 이상이어야 합니다.&quot;)
+
+    total_tokens, prev_score, attempts = 0, None, 0
+    stop_reason = &quot;max_iters_reached&quot;
+    for idx in range(min(max_iters, len(score_seq))):
+        if max_tokens is not None and total_tokens &gt;= max_tokens:
+            stop_reason = &quot;token_budget_exceeded&quot;
+            break
+        attempts += 1
+        score = score_seq[idx]
+        total_tokens += tokens_per_iter
+        if score &gt;= pass_threshold:
+            stop_reason = &quot;pass&quot;
+            break
+        if stop_on_stagnation and prev_score is not None and score &lt;= prev_score:
+            stop_reason = &quot;no_improvement&quot;
+            break
+        prev_score = score
+
+    return {
+        &quot;stop_reason&quot;: stop_reason,
+        &quot;attempts&quot;: attempts,
+        &quot;total_tokens&quot;: total_tokens,
+        &quot;next_action&quot;: NEXT_ACTION_MAP[stop_reason],
+    }
+
+cases = [
+    (&quot;정상 개선 통과&quot;, dict(score_seq=[65, 88, 92], max_iters=4)),
+    (&quot;점수 정체 조기 종료&quot;, dict(score_seq=[60, 72, 72, 95], max_iters=4, stop_on_stagnation=True)),
+    (&quot;토큰 예산 조기 차단&quot;, dict(score_seq=[50, 60, 70, 80], tokens_per_iter=500, max_iters=4, max_tokens=900, stop_on_stagnation=False)),
+    (&quot;최대 반복 도달&quot;, dict(score_seq=[50, 60, 70], max_iters=3, stop_on_stagnation=False)),
+]
+for name, kw in cases:
+    res = simulate_guarded_loop(**kw)
+    print(f&quot;[{name:12s}] reason={res[&#x27;stop_reason&#x27;]:21s} | {res[&#x27;attempts&#x27;]}회 | {res[&#x27;total_tokens&#x27;]}tok | 후속: {res[&#x27;next_action&#x27;]}&quot;)</code></pre>
+          </div>
+        </details>
+      </div>
+
     <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

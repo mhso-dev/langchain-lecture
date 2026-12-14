@@ -1053,6 +1053,81 @@ print(f"[최종 프로젝트 권장 계층] {arch_choice}")</code></pre>
         </p>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 운영 설정 변경 하네스 보안 경계(Docker 정책 · 마스킹 · 조건부 HITL) & $0 결정론적 테스트 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. 사내 <strong>결제 수수료 설정 파일</strong>을 변경하는 에이전트 하네스에 컨테이너 샌드박스·출력 정화·조건부 승인(<code>InterruptOnConfig(when=...)</code>)을 걸고, 외부 API 호출 없이 <code>ScriptedChatModel</code>로 저위험(자동 통과) vs 고위험(정지 후 승인)을 검증하는 설계를 작성한 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li><code>DockerExecutionPolicy</code>에서 외부 네트워크 차단(<code>network_enabled=False</code>), 읽기 전용 루트(<code>read_only_rootfs=True</code>), 종료 즉시 삭제, 메모리/타임아웃 상한을 지정하세요.</li>
+          <li><code>RedactionRule</code>로 쉘 출력에 섞일 수 있는 DB 비밀번호/API 키 패턴을 마스킹하세요.</li>
+          <li><code>InterruptOnConfig(when=...)</code>를 사용해 <code>fee_rate_bps</code>(수수료율)를 건드리거나 변경 줄 수가 <code>30</code>줄을 넘길 때만 사람 승인을 요구하도록 구성하세요.</li>
+          <li><code>ScriptedChatModel</code> + <code>InMemorySaver</code>로 외부 과금 $0 상태에서 고위험 호출이 승인 전에는 반영되지 않고 <code>Command(resume=approve)</code> 후에만 실행되는 검증 흐름을 설계하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">샌드박스 리소스 수치, 정규식 패턴, 승인 조건 임계값은 서비스 위험 등급에 따라 자유롭게 조정합니다. 강사 예시와 비교하며 <strong>① Fail-Closed 샌드박스 기본값 ② 조건부 HITL의 승인 전 부작용 0건 확인 ③ 테스트 간 InMemorySaver 격리</strong>가 반영되었는지 점검해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 설계 예시</span></div>
+<pre><code>from deepagents import create_deep_agent
+from langchain.agents.middleware import DockerExecutionPolicy, RedactionRule, ShellToolMiddleware
+from langchain.agents.middleware.human_in_the_loop import InterruptOnConfig
+from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+from langchain_lecture.fakes import ScriptedChatModel, make_tool_call_msg
+
+
+def build_sandbox_shell_middleware(workspace_root):
+    policy = DockerExecutionPolicy(
+        image=&quot;python:3.12-alpine3.19&quot;,
+        network_enabled=False,
+        read_only_rootfs=True,
+        remove_container_on_exit=True,
+        memory_bytes=256 * 1024 * 1024,
+        cpus=&quot;0.5&quot;,
+        command_timeout=15.0,
+    )
+    redactions = [
+        RedactionRule(pii_type=&quot;api_key&quot;, strategy=&quot;redact&quot;, detector=r&quot;sk-[A-Za-z0-9_-]{12,}&quot;),
+        RedactionRule(pii_type=&quot;pg_uri_pw&quot;, strategy=&quot;redact&quot;, detector=r&quot;://[^:\s]+:[^@\s]+@&quot;),
+    ]
+    return ShellToolMiddleware(
+        workspace_root=workspace_root,
+        execution_policy=policy,
+        redaction_rules=redactions,
+    )
+
+
+def build_fee_config_zero_cost_harness(diff_lines: int, touches_fee_rate: bool, applied_log: list):
+    @tool
+    def apply_fee_config(diff_lines: int, touches_fee_rate: bool) -&gt; str:
+        &quot;&quot;&quot;결제 수수료 설정 변경안을 반영합니다.&quot;&quot;&quot;
+        applied_log.append({&quot;diff_lines&quot;: diff_lines, &quot;touches_fee_rate&quot;: touches_fee_rate})
+        return &quot;APPLIED&quot;
+
+    script = [
+        make_tool_call_msg(
+            &quot;apply_fee_config&quot;,
+            {&quot;diff_lines&quot;: diff_lines, &quot;touches_fee_rate&quot;: touches_fee_rate},
+            call_id=&quot;call_fee_01&quot;,
+        ),
+        &quot;수수료 설정 변경을 마쳤습니다.&quot;,
+    ]
+    return create_deep_agent(
+        model=ScriptedChatModel(messages=script),
+        tools=[apply_fee_config],
+        interrupt_on={
+            &quot;apply_fee_config&quot;: InterruptOnConfig(
+                allowed_decisions=[&quot;approve&quot;, &quot;reject&quot;],
+                when=lambda req: req.tool_call[&quot;args&quot;][&quot;touches_fee_rate&quot;]
+                or req.tool_call[&quot;args&quot;][&quot;diff_lines&quot;] &gt; 30,
+            )
+        },
+        checkpointer=InMemorySaver(),
+    )</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

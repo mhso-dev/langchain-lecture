@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>13b-2. Kiwi 한국어 형태소 BM25와 대체 토크나이저·Sparse 비교 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/pre-mid/unit-03/13b2-kiwi-korean-bm25-and-sparse-alternatives.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 03 · 21일차</span>
+        <span class="badge badge-time">3시간 · 13b-2강</span>
+        <span class="badge badge-nb">notebooks/unit-03/13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb</span>
+        <span class="badge badge-nb-student">notebooks-student/unit-03/13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb</span>
+      </div>
+
+      <h1>13b-2. Kiwi 한국어 형태소 BM25와 대체 토크나이저 · Sparse 모델 비교</h1>
+      <p class="lesson-lead">
+        직전 <code>13b강</code>에서는 공백과 끝 조사 정규식만으로 동작하는 경량 <code>SimpleBM25Retriever</code>를 구현했습니다.
+        그런데 실제 한국어 고객 질문에는 <mark class="hl-yellow">용언 활용(<code>"해동되어 녹은"</code> ↔ <code>"해동된 · 녹아"</code>)과 붙여 쓴 복합명사(<code>"보냉백미회수수수료"</code>)</mark>가 끊임없이 등장합니다.
+        이번 강의에서는 한국어 현업 1순위 형태소 분석기 <span class="hl-blue"><code>kiwipiepy</code>(<code>Kiwi</code>) + 도메인 사용자 사전</span>으로 BM25를 업그레이드하고, 경량 대안(<strong>문자 2-gram · <code>tiktoken</code> 서브워드</strong>)과 최신 신경망 Sparse 모델(<strong><code>BAAI/bge-m3</code> Sparse · <code>SPLADE</code></strong>)까지 실측과 아키텍처 기준으로 명쾌하게 비교합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 영어는 '단어 블록', 한국어는 '레고처럼 꼬리가 붙는 교착어'</div>
+        <p>
+          영어 문장은 띄어쓰기만 잘라도 <code>refund</code>, <code>fee</code>처럼 뜻이 담긴 알맹이가 거의 그대로 나옵니다.
+          반면 한국어는 하나의 알맹이(어간·명사) 뒤에 수많은 조사(<code>을/를/에서/까지</code>)와 어미(<code>되어/된/했을/녹아/녹은</code>)가 레고 블록처럼 달라붙습니다.
+          <strong>공백 분리</strong>는 <code>"보냉백을"</code>과 <code>"보냉백미회수수수료"</code>를 완전히 남남으로 보지만, <strong>형태소 분석기(<code>Kiwi</code>)</strong>는 꼬리(조사·어미)를 깔끔히 떼어 내고 <mark class="hl-yellow">알맹이(내용어: <code>보냉백</code>, <code>회수</code>, <code>수수료</code>, <code>해동</code>, <code>녹</code>)</mark>만 뽑아 BM25 역색인에 넣어 줍니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u03-13b2-kiwi-bm25-sparse.svg" alt="공백 분리 BM25 한계를 넘어 Kiwi 형태소 + 사용자 사전 + 코드 보존 BM25와 문자 2-gram·tiktoken·bge-m3 Sparse 대안을 비교하는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 3-13b2. 한국어 교착어·복합명사 검색 업그레이드: 공백 분리(Hit@1=0.375)에서 Kiwi 형태소+사용자 사전(Hit@1=1.000)으로의 도약과 상황별 Sparse 검색 대안 스펙트럼.</figcaption>
+      </figure>
+
+      <h2>1. 왜 공백·끝 조사 정규식만으론 부족한가? — 실패 사례 재현</h2>
+      <p>
+        먼저 <code>13b강</code>의 23개 청크 코퍼스를 불러온 뒤, 실제 고객 질문과 약관 문구 3쌍에서 단순 공백 분리(<code>str.split()</code>)와 끝 조사 제거 정규식(<code>tokenize_ko_en</code>)이 몇 개나 단어를 맞히는지 재현해 봅니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 공백 분리 vs 정규식 조사 제거의 한국어 실패 사례 재현 (셀 2)</span></div>
+<pre><code>def tokenize_whitespace(text: str) -&gt; list[str]:
+    return [tok.lower() for tok in text.split() if tok.strip()]
+
+
+tricky_pairs = [
+    ("용언 활용", "해동되어 녹은 상품 환불", "상온 방치로 해동된 냉동식품은 무상 반품 제외"),
+    ("복합명사 붙여쓰기", "보냉백을 분실했을 때 수수료", "에코백 v2.4 보냉백미회수수수료는 12,000원 부과"),
+    ("신조어·상품코드", "프레시패스 P100 FM-P100-2026-V2", "프레시패스P100개정약관(FM-P100-2026-V2) 14일 반품"),
+]
+
+for label, q, doc_text in tricky_pairs:
+    <span class="code-hl" data-tip="질문 토큰 집합과 문서 토큰 집합의 교집합(&amp;)이 빈 집합([])이면 BM25 점수는 정확히 0.0이 되어 해당 문서는 검색 후보에서 완전히 탈락합니다.">ws_overlap = set(tokenize_whitespace(q)) &amp; set(tokenize_whitespace(doc_text))</span>
+    re_overlap = set(tokenize_ko_en(q)) &amp; set(tokenize_ko_en(doc_text))
+    print(f"=== [{label}] ===")
+    print(f"  질문: {q}")
+    print(f"  문서: {doc_text}")
+    print(f"  공백 split 겹치는 토큰 : {sorted(ws_overlap)}")
+    print(f"  정규식 조사제거 겹침   : {sorted(re_overlap)}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · 셀 2 stdout)</span></div>
+<pre class="nb-output-pre"><code>=== [용언 활용] ===
+  질문: 해동되어 녹은 상품 환불
+  문서: 상온 방치로 해동된 냉동식품은 무상 반품 제외
+  공백 split 겹치는 토큰 : []
+  정규식 조사제거 겹침   : []
+=== [복합명사 붙여쓰기] ===
+  질문: 보냉백을 분실했을 때 수수료
+  문서: 에코백 v2.4 보냉백미회수수수료는 12,000원 부과
+  공백 split 겹치는 토큰 : []
+  정규식 조사제거 겹침   : []
+=== [신조어·상품코드] ===
+  질문: 프레시패스 P100 FM-P100-2026-V2
+  문서: 프레시패스P100개정약관(FM-P100-2026-V2) 14일 반품
+  공백 split 겹치는 토큰 : []
+  정규식 조사제거 겹침   : ['fm-p100-2026-v2', 'p100', '프레시패스']
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>"해동되어"</code>와 <code>"해동된"</code>은 끝 글자만 다른데도 정규식 조사 제거까지 겹침이 <code>[]</code>(0개)입니다. <code>"보냉백미회수수수료"</code>처럼 붙어 쓴 복합명사 역시 공백과 정규식 모두 단 한 글자도 맞히지 못했습니다.</div>
+
+      <h2>2. 왜 현업 한국어 BM25 1순위는 <code>kiwipiepy</code>(<code>Kiwi</code>)일까?</h2>
+      <p>
+        과거 한국어 자연어 처리 교재에서는 KoNLPy(<code>Okt</code>·<code>Kkma</code>·<code>Komoran</code>)나 <code>Mecab</code>을 많이 썼습니다.
+        하지만 실무 배포(Docker 컨테이너, macOS Apple Silicon, Windows 노트북)에서는 <span class="hl-red">KoNLPy가 무거운 JVM(Java JDK) 설치를 요구하고, <code>Mecab</code>은 OS별 C++ 컴파일과 사전 경로 설정이 까다로워</span> 팀원 온보딩과 CI 빌드에서 잦은 장애를 일으킵니다.
+        반면 <mark class="hl-yellow"><code>kiwipiepy</code>(<code>Kiwi</code>)</mark>는 사전이 내장된 C++ 휠로 배포되어 <strong><code>uv add kiwipiepy</code> 한 줄로 모든 OS에서 즉시 동작</strong>하고, 속도도 빠르며 <span class="hl-blue"><code>kiwi.add_user_word()</code></span>로 사내 브랜드·상품명을 실시간 등록할 수 있어 현업 1순위로 자리 잡았습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Kiwi 사용자 사전(add_user_word) 등록 전/후 형태소 분석 대조 (셀 3)</span></div>
+<pre><code>kiwi_raw = Kiwi()
+kiwi = Kiwi()
+
+# 도메인 고유명사 사용자 사전 등록 (NNP: 고유명사, NNG: 일반명사)
+DOMAIN_WORDS = [
+    ("프레시패스", "NNP", 10.0),
+    ("프레시마켓", "NNP", 10.0),
+    ("보냉백", "NNG", 10.0),
+    ("에코백", "NNG", 10.0),
+    ("새벽배송", "NNG", 8.0),
+    ("밀키트", "NNG", 8.0),
+]
+for word, tag, score in DOMAIN_WORDS:
+    <span class="code-hl" data-tip="add_user_word(단어, 품사태그, 점수)로 사내 고유명사를 사전에 올리면, '보냉백'이 '보(동사)+냉+백'으로 산산조각 나는 현상을 막고 단일 명사 토큰('보냉백', 'NNG')으로 깔끔하게 인식합니다.">kiwi.add_user_word(word, tag, score)</span>
+
+sample_sentence = "프레시패스 P100 보냉백미회수수수료와 해동되어 녹은 냉동식품 환불"
+print("[사용자 사전 등록 전]", [(t.form, t.tag) for t in kiwi_raw.tokenize(sample_sentence)])
+print("[사용자 사전 등록 후]", [(t.form, t.tag) for t in kiwi.tokenize(sample_sentence)])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · 셀 3 stdout)</span></div>
+<pre class="nb-output-pre"><code>[사용자 사전 등록 전] [('프레시패스', 'NNP'), ('P', 'SL'), ('100', 'SN'), ('보', 'VV'), ('냉', 'NNG'), ('백', 'NNG'), ('미', 'NNG'), ('회수', 'NNG'), ('수수료', 'NNG'), ('와', 'JC'), ('해동', 'NNG'), ('되', 'XSV'), ('어', 'EC'), ('녹', 'VV'), ('은', 'ETM'), ('냉동', 'NNG'), ('식품', 'NNG'), ('환불', 'NNG')]
+[사용자 사전 등록 후] [('프레시패스', 'NNP'), ('P', 'SL'), ('100', 'SN'), ('보냉백', 'NNG'), ('미', 'XPN'), ('회수', 'NNG'), ('수수료', 'NNG'), ('와', 'JC'), ('해동', 'NNG'), ('되', 'XSV'), ('어', 'EC'), ('녹', 'VV'), ('은', 'ETM'), ('냉동', 'NNG'), ('식품', 'NNG'), ('환불', 'NNG')]
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 등록 전에는 <code>'보냉백'</code>이 <code>('보', 'VV'), ('냉', 'NNG'), ('백', 'NNG')</code>으로 쪼개졌지만, <code>add_user_word("보냉백", "NNG", 10.0)</code> 한 줄 뒤에는 <code>('보냉백', 'NNG'), ('회수', 'NNG'), ('수수료', 'NNG')</code>로 완벽히 분해되었습니다!</div>
+
+      <h2>3. 내용어 품사 필터 + 코드 보존 Kiwi 토크나이저 &amp; 대체 토크나이저 2종 구현</h2>
+      <p>
+        BM25에 조사(<code>와/JC</code>), 어미(<code>어/EC</code>, <code>은/ETM</code>)까지 전부 넣으면 문법 요소 때문에 엉뚱한 문서의 점수가 올라갑니다.
+        따라서 <span class="hl-blue">내용어 품사(<code>NNG</code> 일반명사, <code>NNP</code> 고유명사, <code>VV</code> 동사 어간, <code>VA</code> 형용사 어간, <code>XR</code> 어근, <code>SL</code> 영문, <code>SN</code> 숫자)</span>만 남기고, <code>FM-P100-2026-V2</code>·<code>제4조의2</code>·<code>1588-0100</code> 같은 식별자 코드는 정규식으로 통째 보존해 덧붙입니다.
+        동시에 형태소 분석기를 깔기 어려운 초경량 환경을 위한 대안인 <strong>문자 2-gram(Character Bigram)</strong>과 <strong><code>tiktoken</code> BPE 서브워드</strong> 토크나이저도 나란히 구현해 8문항 벤치마크로 실측합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Kiwi 내용어 + 코드 보존 토크나이저 및 문자 2-gram · tiktoken 비교 구현 (셀 4)</span></div>
+<pre><code>CONTENT_POS_TAGS = {"NNG", "NNP", "VV", "VA", "XR", "SL", "SN"}
+CODE_KEEP_PATTERN = re.compile(r"제\d+조(?:의\d+)?|[A-Za-z0-9]+(?:[-/.][A-Za-z0-9]+)+")
+ENC = tiktoken.get_encoding("cl100k_base")
+
+
+def tokenize_kiwi(text: str) -&gt; list[str]:
+    """Kiwi 내용어 형태소(명사·동사/형용사 어간·영문·숫자) + 특수 문서/조항 코드를 함께 추출합니다."""
+    tokens = [
+        tok.form.lower()
+        for tok in kiwi.tokenize(text)
+        <span class="code-hl" data-tip="1글자라도 핵심 의미를 갖는 동사/형용사 어간('녹', '찢')과 명사('백', '물'), 숫자('14')는 살리고 조사·어미·기호는 모두 걸러 냅니다.">if tok.tag in CONTENT_POS_TAGS and (len(tok.form) &gt;= 2 or tok.tag in {"NNG", "NNP", "VV", "VA", "SN"})</span>
+    ]
+    <span class="code-hl" data-tip="형태소 분석기는 'FM-P100-2026-V2'를 ['fm', 'p', '100', '2026', 'v', '2']로 쪼개 버립니다. 정규식으로 원본 하이픈/점 결합 코드를 추가 보존하면 정확한 문서번호 매칭력이 유지됩니다.">codes = [m.group(0).lower() for m in CODE_KEEP_PATTERN.finditer(text)]</span>
+    return tokens + codes
+
+
+def tokenize_char_bigram(text: str) -&gt; list[str]:
+    """형태소 사전 없이 공백 제거 텍스트에서 인접 2글자(문자 바이그램)를 슬라이딩 추출합니다."""
+    cleaned = re.sub(r"[^0-9A-Za-z가-힣]+", " ", text.lower()).strip()
+    grams: list[str] = []
+    for word in cleaned.split():
+        if len(word) &lt;= 2:
+            grams.append(word)
+        else:
+            grams.extend(word[i : i + 2] for i in range(len(word) - 1))
+    return grams
+
+
+def tokenize_tiktoken_subword(text: str) -&gt; list[str]:
+    """OpenAI BPE 토크나이저(cl100k_base)의 토큰 ID를 문자열 토큰으로 변환합니다."""
+    return [f"bpe_{tid}" for tid in ENC.encode(text.lower())]</code></pre>
+
+      <div class="code-block-header"><span>Python · 4종 토크나이저 BM25 실측 벤치마크 실행 결과 (셀 5 stdout)</span></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · 셀 5 stdout)</span></div>
+<pre class="nb-output-pre"><code>방식                 | Hit@1  | MRR@3  | 문항별 정답 순위 (Q1~Q8)
+----------------------------------------------------------------------------------
+공백 BM25            |  0.375 |  0.375 | [ 1  -  -  1  1  -  -  -]
+문자 2-gram BM25     |  0.875 |  0.938 | [ 1  1  1  1  1  1  1  2]
+tiktoken BPE BM25  |  1.000 |  1.000 | [ 1  1  1  1  1  1  1  1]
+Kiwi 형태소 BM25      |  1.000 |  1.000 | [ 1  1  1  1  1  1  1  1]
+
+[상세 비교 · Q7 '금융보험'(유사음절 함정) &amp; Q8 '완전히 녹은 아이스크림'(1글자 어간)]
+  Q7 유사음절 함정: '금융보험' (정답=D7_finance_ins)
+    - 공백 BM25            1위 → None
+    - 문자 2-gram BM25     1위 → D7_finance_ins
+    - tiktoken BPE BM25  1위 → D7_finance_ins
+    - Kiwi 형태소 BM25      1위 → D7_finance_ins
+  Q8 1글자 용언(녹다): '완전히 녹은 아이스크림' (정답=D9_melted)
+    - 공백 BM25            1위 → D10_ice_temp
+    - 문자 2-gram BM25     1위 → D10_ice_temp
+    - tiktoken BPE BM25  1위 → D9_melted
+    - Kiwi 형태소 BM25      1위 → D9_melted
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> ① <strong>공백 BM25</strong>는 8문항 중 5문항을 놓쳐 <code>Hit@1=0.375</code>에 그쳤습니다. ② <strong>문자 2-gram</strong>은 사전 없이도 복합명사와 신조어를 잘 잡았지만(<code>0.875</code>), Q8(<code>"녹은"</code> ↔ <code>"녹아"</code>)처럼 <strong>1글자 동사 어간(<code>녹</code>)</strong>에서는 2글자 조각이 전혀 겹치지 않아 오답(<code>D10_ice_temp</code>)에 1위를 내주었습니다. ③ <strong>Kiwi 형태소 BM25</strong>는 <code>'녹은'</code>과 <code>'녹아'</code>를 동일한 <code>('녹', 'VV')</code>로 정규화해 8문항 모두 1위(<code>Hit@1=1.000</code>)를 달성했습니다.</div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 입력 (Q8: "완전히 녹은 아이스크림" ↔ D9: "...녹아 형태가 무너진...")</div>
+          <div class="io-panel-body">
+            <strong>문자 2-gram</strong>: 질문 <code>['녹은']</code> vs 문서 <code>['녹아']</code> → 겹침 0개! 공통 단어 <code>'아이스크림'</code>만 남아 문서 길이가 짧은 오답(<code>D10_ice_temp</code>)이 1위로 역전<br />
+            <strong>tiktoken BPE</strong>: 한글 1음절을 UTF-8 바이트 2~3토큰으로 쪼개 우연히 겹치지만, 인덱스 용량이 2~3배 커지고 무의미한 바이트 충돌 위험 증가
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 출력 (Kiwi 형태소 + 사용자 사전)</div>
+          <div class="io-panel-body">
+            질문: <code>['녹', '아이스크림']</code> ↔ 문서 D9: <code>['아이스크림', '배송', '녹', '형태', '무너지', ...]</code><br />
+            핵심 동사 어간 <code>'녹'</code>과 명사 <code>'아이스크림'</code>이 정확히 겹쳐 <strong>D9가 압도적 1위</strong>!
+          </div>
+        </div>
+      </div>
+
+      <h2>4. 프레시마켓 23청크 실전 적용: <code>Kiwi BM25 + Vector RRF</code> 하이브리드</h2>
+      <p>
+        이제 <code>13b강</code>과 동일한 프레시마켓 4종 PDF 23청크에 <code>Kiwi BM25</code>와 <code>OpenAIEmbeddings</code> Chroma(<code>data/chroma_u03_13b2</code>)를 <code>reciprocal_rank_fusion</code>으로 합쳐 실행해 봅니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · Kiwi BM25 + OpenAI Vector RRF 하이브리드 결합 (셀 6)</span></div>
+<pre><code>kiwi_bm25_23 = ConfigurableBM25Retriever(chunks, tokenize_kiwi)
+regex_bm25_23 = ConfigurableBM25Retriever(chunks, tokenize_ko_en)
+
+
+def kiwi_hybrid_rrf(query: str, k: int = 4, fetch_k: int = 10, rrf_k: int = 60) -&gt; list[tuple[Document, float]]:
+    <span class="code-hl" data-tip="Kiwi 형태소 BM25가 뽑은 상위 10개 후보와 Chroma 의미 벡터가 뽑은 상위 10개 후보를 13b강의 RRF(rrf_k=60)로 안전하게 융합합니다.">k_docs = [d for d, _ in kiwi_bm25_23.search_with_score(query, k=fetch_k)]</span>
+    v_docs = vectorstore.similarity_search(query, k=fetch_k)
+    return reciprocal_rank_fusion([k_docs, v_docs], weights=[1.0, 1.0], rrf_k=rrf_k)[:k]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · 셀 6 stdout)</span></div>
+<pre class="nb-output-pre"><code>=== 질문: 해동되어 녹은 냉동식품 무상 환불 제외 기준 ===
+  정규식 BM25 1위 : freshmarket_p100_fee_and_chart_v2_v2.0_p1_c019
+  Kiwi BM25  1위 : freshmarket_p100_guide_v1_v1.0_p3_c005
+  Kiwi+Vec RRF   : ['freshmarket_p100_fee_and_chart_v2_v2.0_p1_c022', 'freshmarket_p100_guide_v1_v1.0_p1_c001', 'freshmarket_p100_guide_v2_v2.0_p3_c013']
+=== 질문: 에코백 v2.4 보냉백을 30일 미주문했을 때 방문 회수 ===
+  정규식 BM25 1위 : freshmarket_p100_guide_v2_v2.0_p2_c011
+  Kiwi BM25  1위 : freshmarket_p100_guide_v2_v2.0_p2_c011
+  Kiwi+Vec RRF   : ['freshmarket_p100_guide_v2_v2.0_p1_c008', 'freshmarket_p100_guide_v2_v2.0_p2_c011', 'freshmarket_p100_guide_v2_v2.0_p1_c009']
+=== 질문: 제4조의2 수수료 단가표 문서번호 FM-P100-FEE-2026-V2 ===
+  정규식 BM25 1위 : freshmarket_p100_fee_and_chart_v2_v2.0_p1_c019
+  Kiwi BM25  1위 : freshmarket_p100_fee_and_chart_v2_v2.0_p1_c019
+  Kiwi+Vec RRF   : ['freshmarket_p100_fee_and_chart_v2_v2.0_p1_c019', 'freshmarket_p100_fee_and_chart_v2_v2.0_p1_c020', 'freshmarket_p100_guide_v2_v2.0_p2_c011']
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <em>"해동되어 녹은 냉동식품 무상 환불 제외 기준"</em>에서 <code>Kiwi BM25</code>는 3쪽 해동 예외 조항(<code>p3_c005</code>)을 곧바로 1위로 끌어올렸고, RRF 하이브리드는 <code>v2.0 p3_c013</code>(개정판 해동 예외)까지 Top-3에 함께 묶어 주었습니다.</div>
+
+      <h2>5. 형태소 분석기 없는 최신 대안까지: 토크나이저 &amp; 신경망 Sparse 모델 비교표</h2>
+      <p>
+        실무에서는 항상 형태소 분석기만 정답은 아닙니다. 특히 다국어 문서가 많거나, 이미 사내 GPU 추론 서버에서 오픈웨이트 임베딩을 띄우고 있다면 <mark class="hl-yellow">신경망 Sparse 임베딩(<code>BAAI/bge-m3</code> Lexical Weight, <code>SPLADE</code>)</mark>이 강력한 대안이 됩니다.
+        <strong><code>BAAI/bge-m3</code></strong>는 문장 하나를 모델에 한 번 통과시키기만 하면 ① 1,024차원 <strong>Dense 벡터</strong>, ② 토큰별 중요도를 딥러닝이 학습해 뽑는 <strong>Sparse(Lexical) 가중치 사전</strong>(예: <code>{"해동": 0.34, "6시간": 0.41, "보냉백": 0.29}</code>), ③ 다중 벡터 <strong>ColBERT</strong> 표현까지 동시에 출력합니다.
+        별도 형태소 사전을 관리하지 않아도 한국어·영어·일본어 혼합 문서에서 어휘 중요도를 학습 기반으로 추정해 주는 것이 핵심 장점입니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>방식 / 모델</th>
+              <th>설치 무게 · 의존성</th>
+              <th>실행 속도(CPU/GPU)</th>
+              <th>신조어·도메인 튜닝</th>
+              <th>실무 추천 시나리오</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>공백 / 조사 정규식 BM25</strong></td>
+              <td>표준 라이브러리만 (0 MB)</td>
+              <td>CPU 0.1ms 미만</td>
+              <td>정규식 수동 수정</td>
+              <td>영문 위주 또는 정확한 코드 번호 전용 보조 검색</td>
+            </tr>
+            <tr>
+              <td><strong>문자 2-gram BM25</strong></td>
+              <td>표준 라이브러리만 (0 MB)</td>
+              <td>CPU ~0.5ms</td>
+              <td>사전 관리 불필요 (오타·신조어 강함)</td>
+              <td><span class="hl-green">형태소기 설치 불가한 초경량 서버리스·브라우저 환경</span> (단, 1글자 어간 취약)</td>
+            </tr>
+            <tr>
+              <td><strong><code>tiktoken</code> BPE BM25</strong></td>
+              <td><code>tiktoken</code> (~3 MB)</td>
+              <td>CPU ~0.5ms</td>
+              <td>별도 사전 튜닝 불가</td>
+              <td>한·영·일 다국어 혼합 코퍼스 빠른 프로토타입 (인덱스 비대화 주의)</td>
+            </tr>
+            <tr>
+              <td><strong><code>Kiwi</code> 형태소 BM25 ⭐</strong></td>
+              <td><code>kiwipiepy</code> (~80 MB, JDK 불필요)</td>
+              <td>CPU ~1~3ms</td>
+              <td><span class="hl-green"><code>add_user_word()</code> 즉시 도메인 사전 반영</span></td>
+              <td><strong>한국어 상용 RAG + API 임베딩(OpenAI) 조합의 현업 1순위 표준</strong></td>
+            </tr>
+            <tr>
+              <td><strong><code>BAAI/bge-m3</code> Sparse / <code>SPLADE</code></strong></td>
+              <td>PyTorch + 가중치 (~2.2 GB)</td>
+              <td>GPU ~10~30ms (CPU 수백 ms)</td>
+              <td>사전 대신 파인튜닝 필요; 동의어 확장 자동</td>
+              <td>자체 GPU 서버·온프레미스 환경에서 Dense+Sparse를 단일 모델·단일 벡터DB(Qdrant/Milvus/pgvector)로 통합할 때</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 형태소 분석기가 고유 코드를 쪼개 버리는 함정</div>
+        <ul>
+          <li><strong>코드 보존 정규식 없이 <code>kiwi.tokenize()</code>만 쓰는 실수</strong>: 문서번호 <code>FM-P100-2026-V2</code>가 <code>['fm', 'p', '100', '2026', 'v', '2']</code>로 조각나 다른 버전 문서(<code>FM-P100-2025-V1</code>)와 겹치는 토큰이 많아져 변별력이 떨어집니다. 반드시 <code>CODE_KEEP_PATTERN</code>으로 원본 코드를 함께 보존하세요.</li>
+          <li><strong>인덱스 생성 때와 검색 때 서로 다른 토크나이저를 쓰는 실수</strong>: 색인 시에는 <code>add_user_word</code>를 등록했는데, 검색 API 서버에서는 기본 <code>Kiwi()</code>를 쓰면 <code>'보냉백'</code> vs <code>['보','냉','백']</code>으로 엇갈려 검색 결과가 0건이 됩니다. 사용자 사전 등록 로직을 반드시 하나의 공용 초기화 함수로 묶어 공유하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 도메인 사용자 사전과 내용어 필터가 결합된 금융 약관 Kiwi 토크나이저</div>
+        <p>
+          <strong>독립 시나리오:</strong> 토스뱅크 상품 안내 문장 <code>"토스뱅크모임통장을 해지했을 때 이자지급규정(TB-2026-M1)을 알려 주세요"</code>를 분석하는 <code>tokenize_fintech(text: str) -&gt; list[str]</code> 함수를 백지에서 작성해 보세요.
+          ① <code>Kiwi()</code>에 사용자 단어 <code>"토스뱅크"</code>(<code>NNP</code>), <code>"모임통장"</code>(<code>NNG</code>)을 등록하고, ② 내용어(<code>NNG</code>, <code>NNP</code>, <code>VV</code>, <code>VA</code>, <code>SL</code>, <code>SN</code>)와 상품코드(<code>TB-2026-M1</code>)를 소문자로 추출하세요.
+        </p>
+        <details class="blank-solution">
+          <summary>강사 풀이 예시 및 자가 검증 코드 확인하기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 형태소·정규식 토크나이저이므로 아래 4가지 <code>assert</code>가 모두 통과하는지 확인해 보세요.</p>
+<pre><code>import re
+from kiwipiepy import Kiwi
+
+_fin_kiwi = Kiwi()
+_fin_kiwi.add_user_word("토스뱅크", "NNP", 10.0)
+_fin_kiwi.add_user_word("모임통장", "NNG", 10.0)
+
+_POS = {"NNG", "NNP", "VV", "VA", "SL", "SN"}
+_CODE_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
+
+def tokenize_fintech(text: str) -&gt; list[str]:
+    morphs = [t.form.lower() for t in _fin_kiwi.tokenize(text) if t.tag in _POS]
+    codes = [m.group(0).lower() for m in _CODE_RE.finditer(text)]
+    return morphs + codes
+
+out = tokenize_fintech("토스뱅크모임통장을 해지했을 때 이자지급규정(TB-2026-M1)을 알려 주세요")
+assert "토스뱅크" in out and "모임통장" in out
+assert "해지" in out and "tb-2026-m1" in out
+assert "을" not in out  # 조사는 제거되어야 합니다.
+print("✅ 백지 훈련 통과:", out)</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          수업 중에는 <code>notebooks-student/unit-03/13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb</code>의 <code># TODO 1~6</code>을 채워 4종 BM25 벤치마크와 하이브리드 RRF를 완성해 보세요. 마지막 실험 셀에서 사전에 없는 신조어(<code>반품보냉함</code> 등)를 <code>add_user_word</code>에 넣기 전과 후의 토큰 변화를 직접 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

@@ -503,6 +503,59 @@ for rank, (doc, score) in enumerate(custom_results, 1):
       </div>
 
             <p class="appendix-jump-note" data-appendix-jump="v15" style="margin-top:24px; padding:10px 14px; border-radius:10px; background:var(--bg-subtle, #f8fafc); border:1px solid var(--border-color, #e2e8f0); font-size:0.93rem;">📌 <strong>[선택 심화 부록]</strong> 본선 완주 후 상용 수준 확장이 필요하다면 <a href="../../appendix/03-incremental-indexing-and-document-acl-rag.html"><strong>A-03. rmtree 없는 무중단 증분 색인(RecordManager · Update/Delete) →</strong></a>를 참고하세요(초보자는 건너뛰어도 됩니다).</p>
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 동네 도서관 안내 Chroma 영속 저장 → 재로딩(Load-Only) → 의역 검색 & where 점검</div>
+        <p>본문의 프레시마켓 컬렉션과 독립된 도서관 이용 안내 시나리오입니다. 임시 폴더에 <code>Chroma.from_documents()</code>로 색인한 뒤, 새 객체 <code>Chroma(...)</code>로 재로딩해 의역 질문 검색과 <code>get(where=...)</code> 메타데이터 점검을 직접 구현해 보세요.</p>
+        <ol>
+          <li><code>tempfile.TemporaryDirectory</code>를 저장 경로로 사용해, 도서관 안내 <code>Document</code> 4건(대출·연체·열람실·주차, 메타데이터 <code>category</code>·<code>doc_id</code> 포함)을 <code>Chroma.from_documents(..., ids=..., collection_name="library_guide")</code>로 저장하세요.</li>
+          <li><code>from_documents()</code>가 아닌 <code>Chroma(collection_name="library_guide", embedding_function=..., persist_directory=...)</code> 생성자로 재로딩해 저장 건수를 확인하세요.</li>
+          <li>의역 질문("책 반납 날짜를 놓치면 벌금이 나오나요?")에 <code>similarity_search_with_score(..., k=2)</code>를 실행하고, <code>get(where={"category": "대출"})</code>으로 메타데이터 조회 결과도 함께 출력해 보세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">벡터 저장소 색인·검색 설계 실습이므로 단일 정답 <code>assert</code>가 없습니다. 재로딩 시 <code>from_documents()</code> 대신 <code>Chroma(...)</code> 생성자를 썼는지, <code>ids</code>를 명시해 중복 적재를 방지했는지 강사 예시와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code># ✍️ 백지 훈련 코딩 풀이 예시 (독립 시나리오: 도서관 안내 Chroma 저장 · 재로딩 · 의역 검색)
+import tempfile
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_openai import OpenAIEmbeddings
+
+lib_docs = [
+    Document(page_content=&quot;일반 도서는 1인 최대 5권까지 14일간 대출할 수 있습니다.&quot;, metadata={&quot;doc_id&quot;: &quot;lib_01&quot;, &quot;category&quot;: &quot;대출&quot;}),
+    Document(page_content=&quot;반납 기한을 초과하면 연체 일수만큼 신규 대출이 정지됩니다.&quot;, metadata={&quot;doc_id&quot;: &quot;lib_02&quot;, &quot;category&quot;: &quot;대출&quot;}),
+    Document(page_content=&quot;3층 자유 열람실은 오전 8시부터 밤 10시까지 키오스크 좌석 발권 후 이용합니다.&quot;, metadata={&quot;doc_id&quot;: &quot;lib_03&quot;, &quot;category&quot;: &quot;시설&quot;}),
+    Document(page_content=&quot;지하 주차장은 도서 대출 영수증 제시 시 2시간 무료 주차가 적용됩니다.&quot;, metadata={&quot;doc_id&quot;: &quot;lib_04&quot;, &quot;category&quot;: &quot;시설&quot;}),
+]
+lib_emb = OpenAIEmbeddings(model=&quot;text-embedding-3-small&quot;)
+
+with tempfile.TemporaryDirectory(prefix=&quot;drill_chroma_&quot;) as tmp_dir:
+    Chroma.from_documents(
+        documents=lib_docs,
+        embedding=lib_emb,
+        ids=[d.metadata[&quot;doc_id&quot;] for d in lib_docs],
+        collection_name=&quot;library_guide&quot;,
+        persist_directory=tmp_dir,
+        collection_metadata={&quot;hnsw:space&quot;: &quot;l2&quot;},
+    )
+
+    # Load-Only 재로딩 (재임베딩 비용 $0)
+    reloaded = Chroma(
+        collection_name=&quot;library_guide&quot;,
+        embedding_function=lib_emb,
+        persist_directory=tmp_dir,
+    )
+    print(&quot;재로딩 문서 수:&quot;, len(reloaded.get()[&quot;ids&quot;]))
+    print(&quot;대출 카테고리 ID:&quot;, reloaded.get(where={&quot;category&quot;: &quot;대출&quot;})[&quot;ids&quot;])
+
+    q = &quot;빌린 책을 제때 못 돌려주면 어떤 불이익이 생기나요?&quot;
+    for rank, (doc, score) in enumerate(reloaded.similarity_search_with_score(q, k=2), 1):
+        print(f&quot;  Top-{rank} | L2^2={score:.4f} | {doc.metadata[&#x27;doc_id&#x27;]} | {doc.page_content}&quot;)</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

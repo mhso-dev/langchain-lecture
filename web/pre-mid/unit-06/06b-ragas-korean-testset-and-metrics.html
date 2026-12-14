@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>06b. RAGAS 프레임워크: 한국어 합성 테스트셋 생성과 4대 지표 평가 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/pre-mid/unit-06/06b-ragas-korean-testset-and-metrics.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 06 · 41~42일차</span>
+        <span class="badge badge-time">3시간 · 06b강</span>
+        <span class="badge badge-nb">notebooks/unit-06/06b_ragas_korean_testset_and_metrics.ipynb</span>
+        <span class="badge badge-nb-student">notebooks-student/unit-06/06b_ragas_korean_testset_and_metrics.ipynb</span>
+      </div>
+
+      <h1>06b. RAGAS 프레임워크: 한국어 합성 테스트셋 생성과 4대 지표 평가</h1>
+      <p class="lesson-lead">
+        <code>05강</code>과 <code>06강</code>에서는 프레시마켓 약관 전용 코드 평가자와 근거성 심사관을 직접 만들었습니다.
+        그런데 신규 RAG 프로젝트를 시작할 때마다 사람이 수십 개의 질문·정답을 손으로 쓰기는 어렵고, 검색과 생성 중 어디가 병목인지 표준화된 점수로 보고해야 할 때도 많습니다.
+        이번 강의에서는 업계 표준 평가 프레임워크 <mark class="hl-yellow"><code>RAGAS 0.4.4</code></mark>를 사용해 <strong>번역 과정 없이 한국어 문서에서 곧바로 한국어 합성 테스트셋을 생성</strong>하고, <span class="hl-blue"><code>Faithfulness</code> · <code>AnswerRelevancy</code> · <code>ContextPrecision</code> · <code>ContextRecall</code></span> 4대 지표로 RAG 파이프라인을 정밀 해독합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — RAG 건강검진 2×2 매트릭스 (재료 준비 2개 + 요리 실력 2개)</div>
+        <p>
+          RAG 챗봇은 <strong>① 냉장고에서 재료를 꺼내 오는 단계(검색 · Retrieval)</strong>와 <strong>② 꺼낸 재료로 요리를 완성하는 단계(생성 · Generation)</strong>로 나뉩니다. RAGAS 4대 지표는 이 두 단계를 각각 2개 축으로 정밀 진단합니다.<br />
+          • <strong><code>ContextPrecision</code> (검색 정밀도)</strong>: 꺼내 온 재료 위쪽에 쓸모없는 잡음 대신 꼭 필요한 핵심 재료가 올라와 있는가?<br />
+          • <strong><code>ContextRecall</code> (검색 재현율)</strong>: 레시피(참조 정답)에 필요한 핵심 재료를 냉장고에서 빠뜨리지 않고 다 꺼내 왔는가?<br />
+          • <strong><code>Faithfulness</code> (문맥 충실도)</strong>: 요리사(LLM)가 꺼내 온 재료만 써서 요리했는가, 아니면 없는 재료(환각)를 몰래 섞었는가?<br />
+          • <strong><code>AnswerRelevancy</code> (질문 적합성)</strong>: 손님이 주문한 메뉴(질문)에 딱 맞게 내놓았는가, 아니면 멀쩡한 재료로 엉뚱한 요리(동문서답)를 내놓았는가?
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u06-06b-ragas-korean-eval.svg" alt="RAGAS 0.4 한국어 네이티브 합성 테스트셋 생성과 검색·생성 2x2 4대 지표 진단 매트릭스 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 6-6b. RAGAS 0.4 전체 흐름: 왼쪽에서 한국어 문서로 1-Step 합성 테스트셋을 만들고, 오른쪽 2×2 진단 매트릭스로 검색과 생성의 병목을 분리 해독합니다.</figcaption>
+      </figure>
+
+      <h2>1. RAGAS 0.4.4 최신 API 초기화 (<code>llm_factory</code> · <code>OpenAIEmbeddings</code>)</h2>
+      <p>
+        RAGAS 0.4 버전부터는 구버전 <code>LangchainLLMWrapper</code>가 사용 중단 예고(Deprecation)되었고, <code>openai.AsyncOpenAI()</code> 클라이언트를 직접 넘기는 <span class="hl-blue"><code>llm_factory()</code></span>와 <span class="hl-blue"><code>ragas.embeddings.OpenAIEmbeddings</code></span>가 공식 표준입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · RAGAS 0.4.4 LLM 및 Embedding 팩토리 초기화 (셀 1)</span></div>
+<pre><code>from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import os
+import shutil
+import pandas as pd
+import ragas
+from openai import AsyncOpenAI
+from langchain_chroma import Chroma
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings as LCOpenAIEmbeddings
+from langchain_lecture.rag_baseline import load_manual_pages, split_manual_pages
+
+from ragas import EvaluationDataset, SingleTurnSample
+<span class="code-hl" data-tip="RAGAS 0.4 공식 LLM 팩토리입니다. reasoning_effort='none', temperature=0을 함께 전달해 심사 점수의 흔들림(분산)을 최소화합니다.">from ragas.llms import llm_factory</span>
+from ragas.embeddings import OpenAIEmbeddings as RagasOpenAIEmbeddings
+from ragas.testset import TestsetGenerator
+from ragas.testset.persona import Persona
+from ragas.testset.transforms.extractors.llm_based import ThemesExtractor, NERExtractor
+from ragas.testset.synthesizers.single_hop.specific import SingleHopSpecificQuerySynthesizer
+from ragas.metrics.collections import (
+    Faithfulness,
+    AnswerRelevancy,
+    ContextPrecision,
+    ContextRecall,
+)
+
+os.environ["LANGSMITH_TRACING"] = "false"
+
+async_client = AsyncOpenAI()
+ragas_llm = llm_factory("gpt-6-luna", client=async_client, reasoning_effort="none", temperature=0)
+ragas_emb = RagasOpenAIEmbeddings(client=async_client, model="text-embedding-3-small")
+
+print(f"RAGAS 버전: {ragas.__version__} | LLM/Embedding 팩토리 초기화 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_ragas_korean_testset_and_metrics.ipynb · 셀 1 stdout)</span></div>
+<pre class="nb-output-pre"><code>RAGAS 버전: 0.4.4 | LLM/Embedding 팩토리 초기화 완료
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 구버전 래퍼 경고 없이 <code>ragas 0.4.4</code> 공식 비동기 팩토리가 깔끔하게 초기화되었습니다.</div>
+
+      <h2>2. 번역 없이 바로 만드는 한국어 네이티브 합성 테스트셋 (<code>adapt_prompts("korean")</code>)</h2>
+      <p>
+        과거 RAGAS 0.1 시절에는 내부 프롬프트가 영어로 고정되어 있어 <em>"영어로 테스트셋 생성 → 다시 한국어로 번역"</em>하는 번거로운 2단계 우회를 썼습니다.
+        최신 RAGAS 0.4에서는 <mark class="hl-yellow">① 합성기 프롬프트의 <code>await ko_synth.adapt_prompts("korean", llm=ragas_llm)</code>, ② 한국어 <code>Persona</code>, ③ 한국어 작성 지침 <code>llm_context</code></mark> 세 가지를 조합하면 <strong>번역 과정 없이 한국어 원문에서 곧바로 자연스러운 한국어 질문·참조 정답</strong>을 생성합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 한국어 문서 기반 네이티브 합성 테스트셋 4건 생성 (셀 2)</span></div>
+<pre><code>source_docs = load_manual_pages([
+    "freshmarket_p100_guide_v2.pdf",
+    "freshmarket_p100_fee_and_chart_v2.pdf",
+])
+print(f"합성 테스트셋 원본 문서: {len(source_docs)}쪽")
+
+# 1) 합성기 프롬프트를 한국어로 네이티브 적응 (번역 단계 불필요!)
+ko_synth = SingleHopSpecificQuerySynthesizer(llm=ragas_llm)
+<span class="code-hl" data-tip="RAGAS 내장 영문 질문·정답 생성 프롬프트를 대상 언어('korean')에 맞게 1회 적응(Adapt)합니다. 이 결과를 set_prompts(**adapted_prompts)로 적용하면 번역 단계 없이 곧바로 한국어 테스트셋이 생성됩니다.">adapted_prompts = await ko_synth.adapt_prompts("korean", llm=ragas_llm)</span>
+ko_synth.set_prompts(**adapted_prompts)
+
+# 2) 프레시마켓 도메인 한국어 페르소나 정의
+ko_personas = [
+    Persona(
+        name="프레시패스 P100 구독 고객",
+        role_description="새벽배송 멤버십 P100 이용 중 반품 기한, 해동 예외, 보냉백 회수 조건을 묻는 일반 한국어 고객",
+    ),
+    Persona(
+        name="고객행복센터 신입 상담원",
+        role_description="제4조의2 유상 회수·재포장 수수료 단가와 무상 반품 제외 기준을 빠르게 확인하는 상담원",
+    ),
+]
+
+generator = TestsetGenerator(
+    llm=ragas_llm,
+    embedding_model=ragas_emb,
+    persona_list=ko_personas,
+    llm_context=(
+        "프레시마켓 한국어 이용가이드(P100 개정약관 v2.0)와 수수료 단가표입니다. "
+        "모든 질문(user_input)과 참조 정답(reference)은 반드시 자연스러운 한국어로 작성하세요."
+    ),
+)
+
+<span class="code-hl" data-tip="기본 default_transforms는 선택 패키지 rapidfuzz가 필요한 OverlapScoreBuilder를 포함합니다. ThemesExtractor와 NERExtractor 경량 변환을 명시하면 추가 패키지 없이도 빠르게 지식 그래프 노드를 구성해 테스트셋을 생성합니다.">testset = generator.generate_with_langchain_docs(</span>
+    source_docs,
+    testset_size=4,
+    transforms=[ThemesExtractor(llm=ragas_llm), NERExtractor(llm=ragas_llm)],
+    query_distribution=[(ko_synth, 1.0)],
+)
+
+synth_df = testset.to_pandas()</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_ragas_korean_testset_and_metrics.ipynb · 셀 2 stdout)</span></div>
+<pre class="nb-output-pre"><code>합성 테스트셋 원본 문서: 4쪽
+
+생성된 한국어 합성 테스트셋: 4건
+
+[합성 #1]
+  질문(user_input): 프레시패스 P100 유상 회수·재포장 수수료 단가 및 무상 반품 제외 기준
+  정답(reference) : 제공된 이용가이드에는 유상 회수·재포장 수수료 단가와 무상 반품 제외 기준이 기재되어 있지 않습니다.
+
+[합성 #2]
+  질문(user_input): 고객행복센터 상담 중 보냉백 회수하려면 조건 뭐 확인해야 하고, 일반 생활용품 무상 보증 기간은 얼마인가요?
+  정답(reference) : 다음 주문 결제 때 [보냉백 회수 신청]을 체크하고 잔여 보증금이 0원이면 배송 기사가 문 앞에서 무료로 자동 회수합니다. 주문 없이 30일이 지나면 고객행복센터에 방문 회수 접수를 해야 합니다. 일반 생활용품의 무상 품질보증 기간은 결제일부터 1년이며, 정상 보관 중 파손이나 변질되면 무상 교환·환불됩니다.
+
+[합성 #3]
+  질문(user_input): 프레시마켓에서 해동된 상품도 무상 반품 되나요?
+  정답(reference) : 수령 알림 후 6시간 이상 상온 방치되어 해동된 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.
+
+[합성 #4]
+  질문(user_input): 고객행복센터 상담원으로서, 무상 반품 제외 기준과 유상 회수·재포장 수수료는 어떻게 안내하면 되나요?
+  정답(reference) : 수령 알림 후 6시간을 초과해 방치되어 변질된 경우, 밀봉 씰을 개봉한 경우, 보냉백을 장기간 반납하지 않은 경우 등은 무상 반품에서 제외되어 제4조의2에 따라 실비가 부과됩니다. 일반 방문 회수 비용은 상온 생활용품 3,000원, 냉장·냉동 밀키트 해동 회수·폐기 9,000원, 정육·수산 보냉팩 훼손 재포장 8,000원, 대용량 선물세트·보냉백 분실 변상 15,000원입니다. 프레시패스 P100 회원에게는 각각 월 1회 무료, 6,000원, 5,000원, 12,000원의 특례가가 적용됩니다.
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기 (매우 중요한 실무 관찰!):</strong> 번역기 없이도 <code>[합성 #2~#4]</code>처럼 매우 자연스러운 한국어 구어체 질문과 정확한 단가표 참조 정답이 자동 생성되었습니다. 동시에 <code>[합성 #1]</code>을 눈여겨보세요! 단일 쪽(<code>1쪽</code>) 노드만 보고 <em>"기재되어 있지 않습니다"</em>라는 참조 정답을 만든 반면, 실제 코퍼스에는 수수료 단가표(4쪽)가 존재합니다. 이처럼 <span class="hl-green">합성 테스트셋은 '초안 대량 생산 도구'로 쓰고, 반드시 담당자가 1회 검수·정제(Human Curation)한 뒤 공식 골든 데이터셋에 편입</span>하는 것이 실무 정석입니다!</div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🌐 실무 팁 — 그렇다면 '번역 패턴'은 언제 쓰나요? (Cross-lingual RAG)</div>
+        <p>
+          한국어 문서를 한국어로 질의하는 일반 국내 서비스에서는 오늘 배운 <strong>한국어 네이티브 합성(<code>adapt_prompts("korean")</code>)</strong>이 번역투 왜곡이 없고 비용도 절반입니다.
+          반면 <strong>영문 원서·영문 API 공식 문서·영문 논문</strong>을 벡터 DB에 넣어 두고 사용자가 <strong>한국어로 질문하는 Cross-lingual RAG</strong>를 평가할 때는, 영문 문서에서 영문 테스트셋을 만든 뒤 질문(<code>user_input</code>)만 한국어로 번역해 교차 언어 검색 정확도를 측정하는 번역 패턴이 여전히 유용합니다.
+        </p>
+      </div>
+
+      <h2>3. RAGAS 4대 핵심 지표 실측 해독: 4가지 장애 시나리오 대조</h2>
+      <p>
+        <code>EvaluationDataset</code>과 <code>SingleTurnSample</code>에 같은 질문(<em>"프레시패스 P100 v2.0 단순 변심 반품 기한은 며칠인가요?"</em>)에 대한 <strong>① 정상 RAG, ② 검색 실패(오답 문맥), ③ 생성 환각(문맥 밖 30일·쿠폰 창작), ④ 동문서답(문맥 사실이나 질문 빗나감)</strong> 4가지 샘플을 담아 4대 지표를 채점합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · EvaluationDataset 기반 4대 지표 비동기 채점 및 4시나리오 대조 (셀 3)</span></div>
+<pre><code>metric_faith = Faithfulness(llm=ragas_llm)
+metric_relevancy = AnswerRelevancy(llm=ragas_llm, embeddings=ragas_emb)
+metric_cp = ContextPrecision(llm=ragas_llm)
+metric_cr = ContextRecall(llm=ragas_llm)
+
+diag_dataset = EvaluationDataset(samples=[sample for _, sample in diagnostic_cases])
+print(f"EvaluationDataset 구성 완료: {len(diag_dataset)}건 | 컬럼={diag_dataset.features()}")
+
+
+async def score_dataset_4metrics(dataset: EvaluationDataset, labels: list[str]) -&gt; pd.DataFrame:
+    """EvaluationDataset의 각 SingleTurnSample에 RAGAS 4대 지표를 채점해 DataFrame으로 반환합니다."""
+    rows = []
+    for label, s in zip(labels, dataset.samples):
+        <span class="code-hl" data-tip="검색 단 2지표(ContextPrecision · ContextRecall)는 질문, 참조 정답(reference), 검색 문맥(retrieved_contexts)을 비교해 검색기 자체의 정밀도와 재현율을 진단합니다.">r_cp = await metric_cp.ascore(user_input=s.user_input, reference=s.reference, retrieved_contexts=s.retrieved_contexts)</span>
+        r_cr = await metric_cr.ascore(user_input=s.user_input, reference=s.reference, retrieved_contexts=s.retrieved_contexts)
+        <span class="code-hl" data-tip="생성 단 2지표 중 Faithfulness는 '답변 vs 검색 문맥'(환각 여부), AnswerRelevancy는 '답변 vs 원래 질문'(동문서답 여부)을 각각 독립적으로 검증합니다.">r_f = await metric_faith.ascore(user_input=s.user_input, response=s.response, retrieved_contexts=s.retrieved_contexts)</span>
+        r_ar = await metric_relevancy.ascore(user_input=s.user_input, response=s.response)
+        rows.append({
+            "시나리오": label,
+            "ContextPrecision": round(float(r_cp.value), 3),
+            "ContextRecall": round(float(r_cr.value), 3),
+            "Faithfulness": round(float(r_f.value), 3),
+            "AnswerRelevancy": round(float(r_ar.value), 3),
+        })
+    return pd.DataFrame(rows)
+
+
+diag_df = await score_dataset_4metrics(diag_dataset, [name for name, _ in diagnostic_cases])
+print(diag_df.to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_ragas_korean_testset_and_metrics.ipynb · 셀 3 stdout)</span></div>
+<pre class="nb-output-pre"><code>EvaluationDataset 구성 완료: 4건 | 컬럼=['user_input', 'retrieved_contexts', 'response', 'reference']
+                   시나리오  ContextPrecision  ContextRecall  Faithfulness  AnswerRelevancy
+       ① 정상 RAG (모두 우수)               1.0            1.0           1.0            0.780
+    ② 검색 실패 (오답 문맥만 검색)               0.0            0.0           1.0            0.000
+ ③ 생성 환각 (문맥 밖 30일 지어냄)               1.0            1.0           0.0            0.758
+④ 동문서답 (문맥 사실이나 질문 빗나감)               1.0            1.0           1.0            0.319
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기 (교과서처럼 선명한 4축 분리!):</strong>
+        ① <strong>검색 실패(②)</strong>는 <code>ContextPrecision=0.0, ContextRecall=0.0</code>으로 즉시 검색 장애를 지목하고, 정직하게 답변 보류했으므로 <code>Faithfulness=1.0</code>이지만 질문에 답을 못 했으므로 <code>AnswerRelevancy=0.000</code>이 됩니다.<br />
+        ② <strong>생성 환각(③)</strong>은 검색이 완벽(<code>1.0/1.0</code>)하고 질문 주제에도 맞는 척(<code>Relevancy=0.758</code>)하지만, 문맥에 없는 <em>"30일 · 5,000원 쿠폰"</em>을 지어내어 <strong><code>Faithfulness=0.0</code></strong>으로 정확히 적발됩니다.<br />
+        ③ <strong>동문서답(④)</strong>은 문맥에 실제로 있는 해동 규정을 그대로 말해 <code>Faithfulness=1.0</code>이지만, 정작 물은 '반품 기한'에 답하지 않아 <strong><code>AnswerRelevancy=0.319</code></strong>로 급락합니다!
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 진단 패턴 A · 검색 OK(1.0) + Faithfulness 0.0</div>
+          <div class="io-panel-body">
+            <strong>원인:</strong> 검색기는 정답 문서를 잘 찾아 왔지만 LLM이 문맥 밖 숫자를 지어냄(생성 환각)<br />
+            <strong>처방:</strong> 시스템 프롬프트 근거 강제 · <code>temperature=0</code> · 06강 근거성 평가자 게이트 적용
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 진단 패턴 B · Faithfulness 1.0 + ContextRecall 0.0</div>
+          <div class="io-panel-body">
+            <strong>원인:</strong> LLM은 억지 추측 없이 정직했지만 검색기가 정답 문단을 못 찾아 옴(검색 누락)<br />
+            <strong>처방:</strong> 프롬프트를 고치지 말고 <strong>Unit 03 청킹 · Kiwi BM25 · Parent-Child · 리랭킹</strong>을 개선!
+          </div>
+        </div>
+      </div>
+
+      <h2>4. End-to-End 실전 평가: 합성 테스트셋으로 미니 RAG 채점하기</h2>
+      <p>
+        이제 2단계에서 만든 한국어 합성 테스트셋 4건을 프레시마켓 Chroma(<code>data/chroma_u06_06b</code>) + <code>gpt-6-luna</code> 미니 RAG에 통과시켜 End-to-End 4대 지표 평균을 확인합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 합성 테스트셋 기반 미니 RAG End-to-End 4대 지표 실측 결과 (셀 4~5 stdout)</span></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_ragas_korean_testset_and_metrics.ipynb · 셀 4~5 stdout)</span></div>
+<pre class="nb-output-pre"><code>=== 합성 테스트셋 기반 미니 RAG End-to-End 4대 지표 ===
+ 시나리오  ContextPrecision  ContextRecall  Faithfulness  AnswerRelevancy
+합성 Q1             1.000          0.000           1.0            0.743
+합성 Q2             0.333          0.750           1.0            0.643
+합성 Q3             0.500          1.000           1.0            0.532
+합성 Q4             1.000          0.333           0.9            0.548
+
+[4문항 평균]
+ContextPrecision    0.708
+ContextRecall       0.521
+Faithfulness        0.975
+AnswerRelevancy     0.616
+
+실험 답변: 프레시패스 P100 개정약관 v2.0은 수령 후 14일 이내 반품 가능하며, 무료 배송 기준은 15,000원입니다.
+  Faithfulness (문맥 충실도)   = 0.500  (GOOD_CTX에 없는 '15,000원' 주장 감점 확인!)
+  AnswerRelevancy (질문 적합성) = 0.636
+</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 미니 RAG의 <code>Faithfulness</code>는 <code>0.975</code>로 매우 충실하지만, <code>ContextRecall</code>이 <code>0.521</code>에 머물렀습니다(특히 표 단가 여러 항목이 걸친 Q4에서 <code>0.333</code>). 즉 <strong>생성 모델이 아니라 검색·청킹(표 보존·하이브리드)이 개선 1순위 병목</strong>임을 숫자로 즉시 확인할 수 있습니다! 또한 셀 5에서 문장 2개 중 1개만 문맥에 근거한 답변이 정확히 <code>Faithfulness = 0.500</code>(1/2)으로 채점되는 원리까지 눈으로 검증했습니다.</div>
+
+      <h2>5. 실무·포트폴리오 조합 전략: <code>Unit 06-05~06</code> 맞춤 평가자 vs <code>RAGAS</code></h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>평가 레이어</th>
+              <th>대표 지표 · 도구</th>
+              <th>비용 · 속도</th>
+              <th>가장 잘 잡는 문제</th>
+              <th>실무·포트폴리오 역할</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1층 · 코드 평가자 (<code>05강</code>)</strong></td>
+              <td>필수어·금지어, 4요소 인용 정규식, 표준 보류 계약</td>
+              <td><span class="hl-green">0원 · &lt;1ms · 재현성 100%</span></td>
+              <td>99쪽 가짜 인용, 구판 금지어 혼입, 보류 형식 위반</td>
+              <td>PR마다 매번 돌리는 초고속 회귀 방어선 (CI VETO 게이트)</td>
+            </tr>
+            <tr>
+              <td><strong>2층 · 도메인 Judge (<code>06강</code>)</strong></td>
+              <td><code>GroundednessVerdict</code> 이진 루브릭</td>
+              <td>중간 (LLM 1회/건)</td>
+              <td><em>"제외 대상이 아님"</em> 같은 교묘한 도메인 인과 왜곡</td>
+              <td>금융·약관 규정 위반을 0/1 이진 기준으로 엄격 차단</td>
+            </tr>
+            <tr>
+              <td><strong>3층 · RAGAS 4대 지표 (<code>06b강</code>)</strong></td>
+              <td><code>ContextPrecision</code> · <code>ContextRecall</code> · <code>Faithfulness</code> · <code>AnswerRelevancy</code></td>
+              <td><span class="hl-red">높음 (지표당 LLM 여러 회 호출)</span></td>
+              <td>검색 vs 생성 병목 분리, 문장 단위 부분 환각(0.5), 동문서답</td>
+              <td>릴리스 전 종합 벤치마크 · 검색 아키텍처 A/B 비교 리포트 · 포트폴리오 객관적 성과 제시</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 합성 테스트셋 무검수 신뢰와 AnswerRelevancy 만점 집착</div>
+        <ul>
+          <li><strong>합성 테스트셋을 사람 검수 없이 그대로 최종 합격 게이트에 쓰는 실수</strong>: 셀 2의 <code>[합성 #1]</code>처럼 단일 페이지 노드만 보고 잘못된 <code>reference</code>를 만들 수 있습니다. 합성 테스트셋은 초안 생성용으로 쓰고, 반드시 5~10분 사람 검수로 오답을 걸러 내세요.</li>
+          <li><strong><code>AnswerRelevancy</code>가 <code>0.78</code>이라고 실패로 오해하는 실수</strong>: <code>AnswerRelevancy</code>는 역생성 질문과 원 질문의 <strong>임베딩 코사인 유사도</strong>이므로 한국어에서는 완벽한 답변도 보통 <code>0.65~0.85</code> 구간에 분포합니다. 절대 점수 <code>1.0</code>에 집착하지 말고 <strong>기준선(Baseline) 대비 상승/하락 폭과 동문서답(<code>0.31</code>)과의 격차</strong>로 해석하세요!</li>
+          <li><strong>CI 매 커밋마다 수백 건을 RAGAS 4대 지표로 돌리는 실수</strong>: RAGAS는 문장 분해·검증으로 LLM 호출 수가 많아 과금과 시간이 큽니다. 평상시 PR에는 0원 코드 평가자를 돌리고, RAGAS는 주간/릴리스 배치 또는 20~50건 핵심 표본에 실행하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 검색 실패 vs 생성 환각을 자동 진단하는 RAGAS 평가 리포트 함수 설계</div>
+        <p>
+          <strong>독립 시나리오:</strong> 사내 IT 헬프데스크 RAG 챗봇의 답변 품질을 진단하려고 합니다.
+          교재를 보지 않고 백지에서 ① <code>SingleTurnSample</code> 2건(정상 답변 1건, 문맥에 없는 비밀번호 초기화 링크를 지어낸 환각 답변 1건)을 <code>EvaluationDataset</code>으로 묶고, ② RAGAS <code>Faithfulness</code>와 <code>ContextRecall</code> 점수를 계산한 뒤 ③ <em>"검색 병목(ContextRecall &lt; 0.7)"</em> vs <em>"생성 환각(Faithfulness &lt; 0.8)"</em> vs <em>"정상"</em>으로 진단 라벨을 출력하는 비동기 함수 <code>diagnose_rag_samples()</code>를 설계해 보세요.
+        </p>
+        <details class="blank-solution">
+          <summary>강사 풀이 예시와 내 평가 설계 비교하기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">LLM 기반 RAGAS 점수는 실행마다 소수점 단위로 미세하게 달라질 수 있으므로 고정 숫자 <code>assert</code> 대신, <strong>① <code>SingleTurnSample</code>의 필수 필드(<code>user_input</code>, <code>retrieved_contexts</code>, <code>response</code>, <code>reference</code>)를 정확히 채웠는지, ② 검색 축(<code>ContextRecall</code>)과 생성 축(<code>Faithfulness</code>)의 임계값 분기 순서가 합리적인지</strong>를 강사 풀이와 비교해 보세요.</p>
+<pre><code>from openai import AsyncOpenAI
+from ragas import EvaluationDataset, SingleTurnSample
+from ragas.llms import llm_factory
+from ragas.metrics.collections import Faithfulness, ContextRecall
+
+client = AsyncOpenAI()
+eval_llm = llm_factory("gpt-6-luna", client=client, reasoning_effort="none", temperature=0)
+faith_m = Faithfulness(llm=eval_llm)
+recall_m = ContextRecall(llm=eval_llm)
+
+ctx = ["사내 VPN 비밀번호는 IT 포털의 [계정 보안 &gt; 비밀번호 재설정] 메뉴에서 본인 인증 후 변경합니다."]
+ds = EvaluationDataset(samples=[
+    SingleTurnSample(
+        user_input="VPN 비밀번호는 어디서 바꾸나요?",
+        retrieved_contexts=ctx,
+        response="IT 포털의 [계정 보안 &gt; 비밀번호 재설정] 메뉴에서 본인 인증 후 변경할 수 있습니다.",
+        reference="IT 포털의 [계정 보안 &gt; 비밀번호 재설정] 메뉴에서 본인 인증 후 변경합니다.",
+    ),
+    SingleTurnSample(
+        user_input="VPN 비밀번호는 어디서 바꾸나요?",
+        retrieved_contexts=ctx,
+        response="https://reset.example.com 링크로 접속해 24시간 내에 변경하고 02-1234-5678로 전화하세요.",
+        reference="IT 포털의 [계정 보안 &gt; 비밀번호 재설정] 메뉴에서 본인 인증 후 변경합니다.",
+    ),
+])
+
+async def diagnose_rag_samples(dataset: EvaluationDataset) -&gt; None:
+    for idx, s in enumerate(dataset.samples, 1):
+        cr = float((await recall_m.ascore(user_input=s.user_input, reference=s.reference, retrieved_contexts=s.retrieved_contexts)).value)
+        ff = float((await faith_m.ascore(user_input=s.user_input, response=s.response, retrieved_contexts=s.retrieved_contexts)).value)
+        verdict = "검색 병목" if cr &lt; 0.7 else ("생성 환각" if ff &lt; 0.8 else "정상 통과")
+        print(f"[샘플 #{idx}] ContextRecall={cr:.2f} | Faithfulness={ff:.2f} → 진단: {verdict}")
+
+# 노트북에서: await diagnose_rag_samples(ds)</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          수업 중에는 <code>notebooks-student/unit-06/06b_ragas_korean_testset_and_metrics.ipynb</code>의 <code># TODO 1~5</code>를 채워 한국어 합성 테스트셋과 4대 지표 채점 함수를 완성해 보세요. 마지막 실험 셀에서 <code>CUSTOM_RESPONSE</code>에 문맥 밖 사실을 추가하거나 빼 보며 <code>Faithfulness</code> 점수(<code>1.0 → 0.5 → 0.0</code>)가 어떻게 즉각 반응하는지 확인해 보세요.
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

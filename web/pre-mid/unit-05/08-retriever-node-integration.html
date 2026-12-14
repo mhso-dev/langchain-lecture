@@ -682,6 +682,70 @@ for row in exp_out["evidence_table"]:
         </p>
       </div>
 
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 검색 노드 + 출처 표 조립 노드 2단계 RAG 검색 그래프 & stream(updates) 추적</div>
+        <p>본문의 프레시마켓 이용가이드 검색과 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 LangGraph 검색 노드 설계 실습이므로, <strong>사내 보안 정책 미니 벡터스토어</strong>를 감싸는 <code>retrieve → format_context</code> 2-노드 그래프를 만들고 <code>stream(stream_mode='updates')</code>로 노드별 부분 갱신을 추적해 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li>사내 보안 정책 <code>Document</code> 4건(메타데이터: <code>source_file</code>, <code>category</code>, <code>page_num</code>)을 임시 Chroma에 색인하세요.</li>
+          <li><code>SecRAGState</code>(<code>question</code>, <code>top_k</code>, <code>docs</code>, <code>summary_rows</code>, <code>context</code>, <code>visited_nodes</code> 리듀서)와 <code>retrieve_sec</code> · <code>format_sec</code> 2개 노드를 구현하세요.</li>
+          <li><code>stream(..., stream_mode='updates')</code>로 각 노드가 어떤 키만 갱신하는지 출력하고, 최종 <code>context</code>에 출처 헤더가 빠짐없이 조립되었는지 확인하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">상태 키 이름과 근거 요약표 포맷에는 하나의 정답만 있지 않습니다. ① 검색 노드에서 원본 <code>Document</code>와 디버깅용 메타데이터 요약표(<code>summary_rows</code>)를 함께 기록했는지, ② <code>stream_mode='updates'</code> 출력에서 각 노드가 자기 담당 키만 Partial Update하는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import operator
+from typing import Annotated, Any, Dict, List
+from typing_extensions import TypedDict
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_openai import OpenAIEmbeddings
+from langgraph.graph import StateGraph, START, END
+
+sec_docs = [
+    Document(page_content=&quot;비밀번호는 영문·숫자·특수문자 조합 12자 이상으로 90일마다 변경해야 합니다.&quot;, metadata={&quot;source_file&quot;: &quot;sec_policy_v2.pdf&quot;, &quot;category&quot;: &quot;account&quot;, &quot;page_num&quot;: 1}),
+    Document(page_content=&quot;외부 카페 등 공용 Wi-Fi 접속 시 반드시 사내 VPN을 활성화해야 합니다.&quot;, metadata={&quot;source_file&quot;: &quot;sec_policy_v2.pdf&quot;, &quot;category&quot;: &quot;network&quot;, &quot;page_num&quot;: 2}),
+    Document(page_content=&quot;고객 개인정보가 포함된 엑셀 파일은 암호화 후 승인된 사내 드라이브에만 보관합니다.&quot;, metadata={&quot;source_file&quot;: &quot;sec_policy_v2.pdf&quot;, &quot;category&quot;: &quot;data&quot;, &quot;page_num&quot;: 3}),
+    Document(page_content=&quot;분실된 사원증은 즉시 보안데스크(내선 119)에 신고해 출입 권한을 정지해야 합니다.&quot;, metadata={&quot;source_file&quot;: &quot;sec_policy_v2.pdf&quot;, &quot;category&quot;: &quot;physical&quot;, &quot;page_num&quot;: 4}),
+]
+sec_vs = Chroma.from_documents(sec_docs, embedding=OpenAIEmbeddings(model=&quot;text-embedding-3-small&quot;), collection_name=&quot;u05_08_sec_drill&quot;)
+
+class SecRAGState(TypedDict):
+    question: str
+    top_k: int
+    docs: List[Document]
+    summary_rows: List[Dict[str, Any]]
+    context: str
+    visited_nodes: Annotated[List[str], operator.add]
+
+def retrieve_sec(state: SecRAGState) -&gt; dict:
+    hits = sec_vs.similarity_search(state[&quot;question&quot;], k=state.get(&quot;top_k&quot;, 2))
+    rows = [{&quot;rank&quot;: i, &quot;category&quot;: d.metadata[&quot;category&quot;], &quot;page&quot;: d.metadata[&quot;page_num&quot;], &quot;snippet&quot;: d.page_content[:45]} for i, d in enumerate(hits, 1)]
+    return {&quot;docs&quot;: hits, &quot;summary_rows&quot;: rows, &quot;visited_nodes&quot;: [&quot;retrieve_sec&quot;]}
+
+def format_sec(state: SecRAGState) -&gt; dict:
+    ctx = &quot;\n\n&quot;.join(f&quot;[{d.metadata[&#x27;source_file&#x27;]} | {d.metadata[&#x27;category&#x27;]} | {d.metadata[&#x27;page_num&#x27;]}쪽]\n{d.page_content}&quot; for d in state[&quot;docs&quot;])
+    return {&quot;context&quot;: ctx, &quot;visited_nodes&quot;: [&quot;format_sec&quot;]}
+
+sg = StateGraph(SecRAGState)
+sg.add_node(&quot;retrieve_sec&quot;, retrieve_sec)
+sg.add_node(&quot;format_sec&quot;, format_sec)
+sg.add_edge(START, &quot;retrieve_sec&quot;)
+sg.add_edge(&quot;retrieve_sec&quot;, &quot;format_sec&quot;)
+sg.add_edge(&quot;format_sec&quot;, END)
+sec_app = sg.compile()
+
+init = {&quot;question&quot;: &quot;카페 공용 와이파이 쓸 때 보안 수칙은 무엇인가요?&quot;, &quot;top_k&quot;: 2, &quot;docs&quot;: [], &quot;summary_rows&quot;: [], &quot;context&quot;: &quot;&quot;, &quot;visited_nodes&quot;: []}
+for step, ev in enumerate(sec_app.stream(init, stream_mode=&quot;updates&quot;), 1):
+    for node, patch in ev.items():
+        print(f&quot;Step {step} [{node}] 갱신 키={list(patch.keys())}&quot;)
+print(&quot;\n최종 조립 문맥:\n&quot; + sec_app.invoke(init)[&quot;context&quot;])</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

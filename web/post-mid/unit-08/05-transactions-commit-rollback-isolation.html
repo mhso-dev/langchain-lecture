@@ -621,6 +621,61 @@ print(f"-&gt; 실행 후 {target_oid} 원장 상태:", inspect_refund_ledger(tar
       <div class="output-note">기본 설정에서는 <code>DELIVERED</code>·티켓 0건으로 안전하게 복구됩니다. 설정을 바꿔 반쪽 변경(<code>REFUND_PENDING</code>·0건)과 정상 확정(<code>REFUND_PENDING</code>·1건)을 모두 눈으로 확인해 보세요.</div>
       <!--nb:22:end-->
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 계좌 이체 `with conn.transaction():` 원자성(`COMMIT` vs `ROLLBACK`) 잔액 합계 불변 검증</div>
+        <p>주문/환불 대신 &#x27;두 계좌 간 포인트 이체&#x27; 시나리오로 <code>with conn.transaction():</code> 안에서 출금 직후 입금 단계가 <code>CHECK</code> 제약이나 예외로 실패했을 때 출금까지 완전히 <code>ROLLBACK</code>되어 두 계좌 잔액 합계가 1원도 어긋나지 않는지 <code>assert</code>로 검증해 보세요.</p>
+        <ol>
+          <li><code>drill_wallets(user_id PK, balance INT CHECK (balance &gt;= 0))</code> 임시 테이블에 <code>alice=50000</code>, <code>bob=30000</code>(총합 <code>80000</code>)을 적재하세요.</li>
+          <li><code>with conn.transaction():</code> 블록 안에서 <code>alice</code>에게서 <code>20000</code>을 차감한 직후 의도적 오류(<code>RuntimeError(&#x27;입금망 장애&#x27;)</code>)를 발생시켜 전체가 자동 <code>ROLLBACK</code>되고 <code>alice == 50000, bob == 30000</code>이 유지되는지 확인하세요.</li>
+          <li>이후 정상 트랜잭션으로 <code>20000</code>을 이체한 뒤 <code>alice == 30000, bob == 50000</code>, 총합 <code>80000</code> 불변을 <code>assert</code>로 검증하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 트랜잭션 원자성 문제입니다. 실패한 이체 후 부분 차감(Partial Update)이 남지 않았는지, 성공한 이체 후 두 계좌 합계(<code>80000</code>)가 정확히 보존되는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import psycopg
+from langchain_lecture.post_mid_db import get_postgres_uri
+
+with psycopg.connect(get_postgres_uri()) as conn:
+    conn.execute(&quot;&quot;&quot;
+        CREATE TEMP TABLE drill_wallets (
+            user_id TEXT PRIMARY KEY,
+            balance INTEGER NOT NULL CHECK (balance &gt;= 0)
+        );
+        INSERT INTO drill_wallets VALUES (&#x27;alice&#x27;, 50000), (&#x27;bob&#x27;, 30000);
+    &quot;&quot;&quot;)
+    conn.commit()
+
+    def get_balances() -&gt; dict[str, int]:
+        rows = conn.execute(&quot;SELECT user_id, balance FROM drill_wallets&quot;).fetchall()
+        return dict(rows)
+
+    # 1) 실패 시 자동 ROLLBACK 검증
+    try:
+        with conn.transaction():
+            conn.execute(&quot;UPDATE drill_wallets SET balance = balance - %s WHERE user_id = %s&quot;, (20000, &quot;alice&quot;))
+            raise RuntimeError(&quot;입금 게이트웨이 일시 장애&quot;)
+    except RuntimeError:
+        pass
+
+    after_fail = get_balances()
+    assert after_fail == {&quot;alice&quot;: 50000, &quot;bob&quot;: 30000}
+    assert sum(after_fail.values()) == 80000
+
+    # 2) 정상 COMMIT 검증
+    with conn.transaction():
+        conn.execute(&quot;UPDATE drill_wallets SET balance = balance - %s WHERE user_id = %s&quot;, (20000, &quot;alice&quot;))
+        conn.execute(&quot;UPDATE drill_wallets SET balance = balance + %s WHERE user_id = %s&quot;, (20000, &quot;bob&quot;))
+
+    after_ok = get_balances()
+    assert after_ok == {&quot;alice&quot;: 30000, &quot;bob&quot;: 50000}
+    assert sum(after_ok.values()) == 80000
+    print(&quot;트랜잭션 원자성 검증 통과:&quot;, after_ok)</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

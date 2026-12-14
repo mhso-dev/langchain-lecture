@@ -708,6 +708,73 @@ print("강화 SLA 판정    :", strict_res["Dev 조건부 판정"])</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> 품질 점수는 한 글자도 바뀌지 않았는데 판정이 <code>HOLD</code>로 바뀌었습니다. 사유에 측정값과 상한이 함께 적혀 있습니다(<code>1.697750s &gt; 1.0s</code>, <code>1920.125 &gt; 1000</code>). 화면용으로 반올림한 값(<code>1.698s</code>)이 아니라 원래 값으로 비교한다는 점도 확인하세요. 같은 후보라도 서비스가 약속한 속도·비용 상한에 따라 채택 여부가 달라집니다. <code>CUSTOM_MAX_LATENCY</code>를 <code>2.0</code>, <code>CUSTOM_MAX_TOKENS</code>를 <code>1950</code>으로 바꿔 어느 값부터 통과하는지 직접 찾아보세요.
       </div>
 
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — VETO·예산·완전성 4단계 결정론적 Ship/Hold 배포 게이트 엔진</div>
+        <p>본문의 프레시마켓 8문항 게이트와 독립된 <strong>결정론적 배포 의사결정 게이트</strong> 문제입니다. 사내 검색 챗봇 평가 결과 4문항(<code>T01~T04</code>)에 대해 ① 완전성(누락·NaN 차단) ② 근거성/핵심 문항 VETO ③ 지연·토큰 예산 ④ 평균 비교 4단계 게이트를 백지에서 작성하고 4가지 반례를 <code>assert</code>로 검증해 보세요.</p>
+        <ol>
+          <li><code>release_gate(base_rows, cand_rows, expected_ids, max_lat=3.0, max_tok=1500)</code>를 작성해 <code>('SHIP'|'HOLD', reasons)</code>를 반환하세요.</li>
+          <li>문항 ID 누락/중복 또는 <code>NaN/inf</code> 점수가 있으면 비교 전에 즉시 <code>HOLD</code>를 반환하세요.</li>
+          <li>근거성(<code>ground</code>)이 1문항이라도 하락하거나, 예산 초과, 평균 하락 시 <code>HOLD</code>로 차단되는지 정상·근거성 회귀·예산 초과·NaN 4가지 반례를 <code>assert</code>로 검증하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 배포 게이트 규칙 문제이므로 아래 4가지 <code>assert</code>가 모두 통과하는지 확인하고, 점수 평균 비교보다 완전성 검증과 VETO 규칙을 앞세우는 방어 순서를 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import math
+
+EXPECTED_TIDS = [&quot;T01&quot;, &quot;T02&quot;, &quot;T03&quot;, &quot;T04&quot;]
+
+def release_gate(
+    base_rows: list[dict],
+    cand_rows: list[dict],
+    expected_ids: list[str] = EXPECTED_TIDS,
+    max_lat: float = 3.0,
+    max_tok: float = 1500,
+) -&gt; tuple[str, list[str]]:
+    for lbl, rows in ((&quot;기준선&quot;, base_rows), (&quot;후보&quot;, cand_rows)):
+        ids = [r.get(&quot;id&quot;) for r in rows]
+        if len(ids) != len(set(ids)) or set(ids) != set(expected_ids):
+            return &quot;HOLD&quot;, [f&quot;{lbl} 문항 ID 누락/중복&quot;]
+        for r in rows:
+            for k in (&quot;kw&quot;, &quot;ground&quot;, &quot;lat&quot;, &quot;tok&quot;):
+                v = r.get(k)
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+                    return &quot;HOLD&quot;, [f&quot;{lbl} 비정상 수치({r[&#x27;id&#x27;]}.{k}={v})&quot;]
+
+    bm = {r[&quot;id&quot;]: r for r in base_rows}
+    cm = {r[&quot;id&quot;]: r for r in cand_rows}
+    reasons = []
+    for qid in expected_ids:
+        if cm[qid][&quot;ground&quot;] &lt; bm[qid][&quot;ground&quot;]:
+            reasons.append(f&quot;VETO: {qid} 근거성 회귀&quot;)
+    avg_lat = sum(cm[q][&quot;lat&quot;] for q in expected_ids) / len(expected_ids)
+    avg_tok = sum(cm[q][&quot;tok&quot;] for q in expected_ids) / len(expected_ids)
+    if avg_lat &gt; max_lat:
+        reasons.append(f&quot;지연 예산 초과({avg_lat:.2f}s &gt; {max_lat}s)&quot;)
+    if avg_tok &gt; max_tok:
+        reasons.append(f&quot;토큰 예산 초과({avg_tok:.0f} &gt; {max_tok})&quot;)
+    base_mean = sum((bm[q][&quot;kw&quot;] + bm[q][&quot;ground&quot;]) / 2 for q in expected_ids) / len(expected_ids)
+    cand_mean = sum((cm[q][&quot;kw&quot;] + cm[q][&quot;ground&quot;]) / 2 for q in expected_ids) / len(expected_ids)
+    if cand_mean &lt; base_mean:
+        reasons.append(&quot;평균 점수 하락&quot;)
+    return (&quot;SHIP&quot; if not reasons else &quot;HOLD&quot;), reasons
+
+def _mk(overrides=None, lat=1.5, tok=800):
+    overrides = overrides or {}
+    return [{&quot;id&quot;: q, &quot;kw&quot;: 1.0, &quot;ground&quot;: 1.0, &quot;lat&quot;: lat, &quot;tok&quot;: tok, **overrides.get(q, {})} for q in EXPECTED_TIDS]
+
+base = _mk()
+assert release_gate(base, _mk())[0] == &quot;SHIP&quot;
+assert release_gate(base, _mk({&quot;T02&quot;: {&quot;ground&quot;: 0.0}}))[0] == &quot;HOLD&quot;
+assert release_gate(base, _mk(lat=3.5))[0] == &quot;HOLD&quot;
+assert release_gate(base, _mk({&quot;T01&quot;: {&quot;kw&quot;: float(&quot;nan&quot;)}}))[0] == &quot;HOLD&quot;
+print(&quot;✅ 4단계 결정론적 Ship/Hold 배포 게이트 4/4 통과!&quot;)</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

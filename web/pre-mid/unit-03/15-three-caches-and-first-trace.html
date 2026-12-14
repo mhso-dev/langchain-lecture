@@ -596,7 +596,44 @@ print("탭 B messages:", session_b.session_state["messages"])</code></pre>
       </div>
       <div class="output-note">단일 Streamlit 서버 프로세스 안에서 두 세션의 <code>@st.cache_resource</code> 객체 ID는 일치(<code>True</code>)하고, 청킹 계산은 초기 1회 → <code>chunk_size=300</code> 변경 시 2회(8청크) → <code>420</code> 복귀 시 캐시 적중으로 여전히 2회입니다. 반면 <code>messages</code>는 탭 A·탭 B에 각각 독립 저장됩니다(참고로 다중 워커나 컨테이너 여러 대에 분산 배포할 때는 프로세스마다 메모리 캐시가 따로 생기며, 실제 운영 캐시 키에는 파일 내용 해시·임베딩 모델 버전·권한 범위도 함께 넣어야 합니다).</div>
 
-      <h2>3. [Unit 06-01 미리 보기] 첫 RAG 실행 기록(Trace)을 동기 함수로 해부하기</h2>
+            <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 미니 미션 — 정규화 캐시 키 생성기 & Prompt Caching 절감률 계산기</div>
+        <p>캐시 키 정규화와 토큰 단가 절감률 수식은 결정론적 순수 파이썬 문제입니다. 파일 선택 순서가 바뀌어도 동일한 캐시 키를 만들고, 캐시 적중 시 절감률(%)을 계산하는 두 함수를 구현해 <code>assert</code>로 검증해 보세요.</p>
+        <ol>
+          <li><code>make_index_cache_key(files, chunk_size, overlap)</code>를 구현해 <code>files</code>를 중복 제거·정렬한 문자열 키를 반환하세요.</li>
+          <li><code>calc_cache_saving_pct(input_tokens, cached_tokens, price_in=0.15, price_cached=0.075)</code>로 입력 토큰 비용 절감률(%)을 계산하세요.</li>
+          <li>파일 순서 무관성, 설정 변경 시 키 분기, 50% 할인 + 80% 적중 시 40% 절감을 <code>assert</code>로 검증하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 수식·키 생성 문제이므로 아래 <code>assert</code>가 모두 통과하는지 확인하고, <code>input_tokens == 0</code> 0 나눗셈 방어가 들어갔는지 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>def make_index_cache_key(files: list[str], chunk_size: int, overlap: int) -&gt; str:
+    normalized = &quot;+&quot;.join(sorted(set(files)))
+    return f&quot;{normalized}::sz={chunk_size}::ov={overlap}&quot;
+
+def calc_cache_saving_pct(
+    input_tokens: int,
+    cached_tokens: int,
+    price_in: float = 0.15,
+    price_cached: float = 0.075,
+) -&gt; float:
+    if input_tokens &lt;= 0:
+        return 0.0
+    base_cost = input_tokens * price_in
+    actual_cost = max(input_tokens - cached_tokens, 0) * price_in + cached_tokens * price_cached
+    return (base_cost - actual_cost) / base_cost * 100.0
+
+assert make_index_cache_key([&quot;b.pdf&quot;, &quot;a.pdf&quot;], 420, 90) == make_index_cache_key([&quot;a.pdf&quot;, &quot;b.pdf&quot;, &quot;a.pdf&quot;], 420, 90)
+assert make_index_cache_key([&quot;a.pdf&quot;], 420, 90) != make_index_cache_key([&quot;a.pdf&quot;], 300, 50)
+assert abs(calc_cache_saving_pct(1000, 800) - 40.0) &lt; 1e-9
+print(&quot;✅ 캐시 키 정규화 &amp; 절감률 계산기 통과!&quot;)</code></pre>
+          </div>
+        </details>
+      </div>
+
+<h2>3. [Unit 06-01 미리 보기] 첫 RAG 실행 기록(Trace)을 동기 함수로 해부하기</h2>
       <p>
         RAG가 오답을 냈을 때 가장 먼저 확인할 질문은 <strong>"검색기(Retriever)가 엉뚱한 문단을 가져왔는가, 아니면 문단은 맞았는데 LLM이 잘못 읽었는가?"</strong>입니다. <span class="hl-blue"><code>fetch_trace_tree(run_id)</code></span>(내부적으로 LangSmith 신규 <code>runs.query(trace_id=...)</code>를 동기로 감싼 헬퍼)를 호출하면 전체 체인(<strong>Root Run</strong>) 아래에 매달린 <strong><code>VectorStoreRetriever</code> → <code>ChatPromptTemplate</code> → <code>ChatOpenAI</code> → <code>StrOutputParser</code> 자식 실행 기록(Child Runs)</strong>을 한눈에 대조할 수 있습니다.
       </p>
@@ -896,6 +933,59 @@ print("답변:", my_ans)</code></pre>
         <p>
           <code>notebooks/unit-03/15_three_caches_and_first_trace.ipynb</code>를 실행해 <code>data/eval/unit03_baseline_manifest.json</code> 구조와 나만의 태그가 달린 Trace 실행을 확인해 보세요.
         </p>
+      </div>
+
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 정적 접두사 Prompt Caching + LangSmith tracing_context 추적 파이프라인</div>
+        <p>본문 프레시마켓 3종 PDF와 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 관측·최적화 설계 실습이므로, 고정 사내 온보딩 핸드북을 앞단에 배치한 프롬프트와 고유 <code>run_id</code> · <code>tags</code> 기반 LangSmith 추적 코드를 직접 설계한 뒤 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li>정적 안내문(Static Prefix)을 <code>system</code> 메시지에, 매번 달라지는 질문을 <code>human</code> 메시지에 배치한 Prompt Caching 친화 프롬프트 템플릿을 설계하세요.</li>
+          <li><code>uuid.uuid4()</code>로 고유 <code>run_id</code>를 만들고 <code>with ls.tracing_context(enabled=True, project_name=TRACE_PROJECT, client=ls_client):</code> 안에서 <code>tags</code>와 <code>run_name</code>을 붙여 체인을 실행하세요.</li>
+          <li>실행 후 <code>usage_metadata</code>의 <code>cache_read</code> 토큰과 <code>fetch_trace_tree(run_id, ...)</code>로 조회된 Span 트리를 출력해 정상 기록 여부를 점검하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">태그 명명 규칙과 정적 접두사 구성에는 하나의 정답만 있지 않습니다. ① 변하는 사용자 질문이나 현재 시각을 시스템 프롬프트 맨 앞에 넣어 캐시를 깨뜨리지 않았는지, ② <code>run_id</code>를 명시적으로 넘겨 나중에 정확히 그 Trace 1건만 다시 조회할 수 있는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import uuid
+import langsmith as ls
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+
+onboarding_handbook = &quot;\n&quot;.join([
+    &quot;[신규 입사자 온보딩 핸드북 v2.0]&quot;,
+    &quot;- 근무 제도: 코어타임 11:00~16:00 자율 출퇴근제, 주 1회 재택근무 가능.&quot;,
+    &quot;- 장비 지원: MacBook Pro 또는 ThinkPad 중 선택, 입사 1일차 IT 데스크 지급.&quot;,
+    &quot;- 복지 포인트: 분기별 50만 원 지급, 도서·운동·건강검진 항목 사용 가능.&quot;,
+    &quot;- 보안 수칙: 사내 문서는 승인된 클라우드 드라이브에만 저장하며 개인 메일 반출 금지.&quot;,
+] * 40)  # 충분한 정적 접두사 길이 확보
+
+onboarding_prompt = ChatPromptTemplate.from_messages([
+    (&quot;system&quot;, &quot;신규 입사자 안내 도우미입니다. 아래 핸드북 내용만 근거로 2문장 이내로 답하세요.\n\n&quot; + onboarding_handbook),
+    (&quot;human&quot;, &quot;{question}&quot;),
+])
+onboarding_chain = onboarding_prompt | llm
+
+drill_run_id = uuid.uuid4()
+with ls.tracing_context(enabled=True, project_name=TRACE_PROJECT, client=ls_client):
+    resp = onboarding_chain.invoke(
+        {&quot;question&quot;: &quot;복지 포인트는 분기별 얼마이고 어떤 항목에 쓸 수 있나요?&quot;},
+        config={
+            &quot;run_id&quot;: drill_run_id,
+            &quot;run_name&quot;: &quot;unit03_15_onboarding_drill&quot;,
+            &quot;tags&quot;: [&quot;unit-03&quot;, &quot;blank-drill&quot;, &quot;onboarding&quot;],
+        },
+    )
+
+u = resp.usage_metadata or {}
+cached = u.get(&quot;input_token_details&quot;, {}).get(&quot;cache_read&quot;, 0)
+print(f&quot;답변: {resp.content}&quot;)
+print(f&quot;토큰: input={u.get(&#x27;input_tokens&#x27;, 0)} | cached={cached} | output={u.get(&#x27;output_tokens&#x27;, 0)}&quot;)
+print_trace_tree(fetch_trace_tree(drill_run_id, project_name=TRACE_PROJECT, retries=6, wait=1.0))</code></pre>
+          </div>
+        </details>
       </div>
 
     <footer class="lesson-footer" id="lesson-footer"></footer>

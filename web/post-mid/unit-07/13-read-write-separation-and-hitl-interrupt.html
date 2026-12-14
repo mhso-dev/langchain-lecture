@@ -1157,6 +1157,79 @@ print("실습 폴더 삭제 완료:", not WORKSPACE_DIR.exists())</code></pre>
         </p>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 법인카드 읽기/쓰기 권한 분리 + `HumanInTheLoopMiddleware` 차등 승인 정책</div>
+        <p>파일 관리 예제 대신 &#x27;법인카드 한도 조회 · 임시 증액 · 카드 영구 정지&#x27; 시나리오로 도구별 위험도에 따라 <code>interrupt_on</code> 정책을 다르게 설계해 보세요.</p>
+        <ol>
+          <li>읽기 도구 <code>get_card_limit(card_id)</code>(승인 불필요), 중간 위험 쓰기 도구 <code>request_temp_limit_boost(card_id, amount)</code>(<code>approve</code>·<code>edit</code>·<code>reject</code> 모두 허용), 고위험 쓰기 도구 <code>terminate_card(card_id)</code>(<code>approve</code>·<code>reject</code>만 허용, <code>edit</code> 금지!) 3종을 정의하세요.</li>
+          <li><code>HumanInTheLoopMiddleware(interrupt_on=...)</code>와 <code>InMemorySaver()</code> 체크포인터를 <code>create_agent</code>에 연결하고, 일시 정지(<code>__interrupt__</code>) 후 <code>Command(resume={&#x27;decisions&#x27;: [{&#x27;type&#x27;: &#x27;reject&#x27;, ...}]})</code>로 안전하게 반려 재개하는 흐름까지 작성하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">HITL 정책 설계의 핵심은 &#x27;모든 도구에 무작정 승인을 거는 것&#x27;이 아니라 위험도에 맞춰 <code>allowed_decisions</code>를 차등 설계하는 것입니다. 내 정책표에서 ① 조회 도구가 자동 통과(<code>False</code>)되는지, ② 고위험 영구 정지 도구에서 <code>edit</code>가 차단됐는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+CARD_LEDGER = {&quot;CORP-01&quot;: {&quot;limit&quot;: 2_000_000, &quot;status&quot;: &quot;ACTIVE&quot;}}
+
+
+@tool
+def get_card_limit(card_id: str) -&gt; str:
+    &quot;&quot;&quot;법인카드의 현재 월 한도와 상태를 조회합니다 (읽기 전용).&quot;&quot;&quot;
+    info = CARD_LEDGER.get(card_id)
+    return f&quot;{card_id}: 한도 {info[&#x27;limit&#x27;]:,}원 / {info[&#x27;status&#x27;]}&quot; if info else &quot;미등록 카드&quot;
+
+
+@tool
+def request_temp_limit_boost(card_id: str, new_limit: int) -&gt; str:
+    &quot;&quot;&quot;법인카드 월 한도를 임시 증액합니다 (금액 수정·승인·반려 가능).&quot;&quot;&quot;
+    CARD_LEDGER[card_id][&quot;limit&quot;] = new_limit
+    return f&quot;{card_id} 한도가 {new_limit:,}원으로 변경되었습니다.&quot;
+
+
+@tool
+def terminate_card(card_id: str) -&gt; str:
+    &quot;&quot;&quot;법인카드를 영구 해지합니다 (되돌릴 수 없어 edit 금지).&quot;&quot;&quot;
+    CARD_LEDGER[card_id][&quot;status&quot;] = &quot;TERMINATED&quot;
+    return f&quot;{card_id}가 영구 해지되었습니다.&quot;
+
+
+card_governance_agent = create_agent(
+    model=ChatOpenAI(model=&quot;gpt-6-luna&quot;, temperature=0),
+    tools=[get_card_limit, request_temp_limit_boost, terminate_card],
+    checkpointer=InMemorySaver(),
+    middleware=[
+        HumanInTheLoopMiddleware(
+            interrupt_on={
+                &quot;get_card_limit&quot;: False,
+                &quot;request_temp_limit_boost&quot;: InterruptOnConfig(
+                    allowed_decisions=[&quot;approve&quot;, &quot;edit&quot;, &quot;reject&quot;]
+                ),
+                &quot;terminate_card&quot;: InterruptOnConfig(
+                    allowed_decisions=[&quot;approve&quot;, &quot;reject&quot;]
+                ),
+            }
+        )
+    ],
+)
+
+# 재개 예시:
+# cfg = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;corp-hitl-1&quot;}}
+# paused = card_governance_agent.invoke({&quot;messages&quot;: [(&quot;human&quot;, &quot;CORP-01 영구 해지해 줘&quot;)]}, config=cfg)
+# resumed = card_governance_agent.invoke(
+#     Command(resume={&quot;decisions&quot;: [{&quot;type&quot;: &quot;reject&quot;, &quot;message&quot;: &quot;재무팀 확인 전 해지 보류&quot;}]}),
+#     config=cfg,
+# )</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>06. 병렬화 실전: 동시 검토와 부분 실패 재시도 — 한경 × 토스뱅크 LLM 과정</title>
+  <title>06. 병렬화 실전 ① 다관점 동시 호출(asyncio.gather)과 결과 종합 — 한경 × 토스뱅크 LLM 과정</title>
   <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
 </head>
 <body data-page="/pre-mid/unit-04/06-parallelization-and-partial-retry.html">
@@ -16,725 +16,345 @@
     <main class="content-wrap">
       <div class="lesson-meta">
         <span class="badge badge-unit">Unit 04 · 27일차</span>
-        <span class="badge badge-time">5시간</span>
+        <span class="badge badge-time">3시간 · 06강</span>
         <span class="badge badge-nb">notebooks/unit-04/06_parallelization_and_partial_retry.ipynb</span>
+        <span class="badge badge-nb-student">notebooks-student/unit-04/06_parallelization_and_partial_retry.ipynb</span>
       </div>
 
-      <h1>06. 병렬화 실전: 동시 검토와 부분 실패 재시도</h1>
+      <h1>06. 병렬화 실전 ① 다관점 동시 호출(<code>asyncio.gather</code>)과 결과 종합(Synthesizer)</h1>
       <p class="lesson-lead">
-        05강에서 익힌 <code>AsyncOpenAI</code>와 <code>asyncio.gather</code>를 주말 여행 계획서 다각도 검수에 적용해 봅니다. 같은 일정안에 대해 <strong>이동 동선·시간 현실성</strong>, <strong>예산·할인 누락 점검</strong>, <strong>동행자 배려·안내 가독성</strong> 세 가지 검토를 동시에 실행합니다. 아울러 <mark class="hl-yellow"><code>return_exceptions=True</code>를 활용해 일부 호출이 실패하더라도 성공한 결과는 그대로 살려 두고, 실패한 항목만 골라 다시 실행(부분 재시도)</mark>하는 실전 장애 복구 패턴을 완성합니다.
+        하나의 기획안을 한 명의 검토자에게만 맡기면 시야가 한쪽으로 치우치기 쉽습니다.
+        이번 06강에서는 <mark class="hl-yellow">Fan-out(3가지 전문가 관점 동시 호출) → Fan-in(편집장 Synthesizer 최종 종합)</mark> 패턴을 쉽고 명쾌하게 구현합니다.
+        아울러 병렬 수집 시 초보자가 가장 자주 빠지는 <span class="hl-red"><code>asyncio.as_completed()</code> 이름표 뒤바뀜 버그</span>를 직접 재현해 보고, 왜 <span class="hl-blue"><code>asyncio.gather()</code></span>가 순서를 보장해 안전한지 확실히 짚고 넘어갑니다.
       </p>
 
       <div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 여행 계획을 검토하는 친구 3명 중 1명이 잠시 통화 중이라면?</div>
+        <div class="callout-title">💡 개념 먼저 잡기 — 3명의 전문가에게 동시에 검토받고, 편집장이 하나로 합치기 (Fan-out → Fan-in)</div>
         <p>
-          부모님과 함께 갈 주말 경주 당일치기 일정안을 세 명의 친구에게 동시에 봐 달라고 보냈다고 합시다.
-          <strong>① 길 찾기 고수(<code>이동 동선·시간 현실성</code>)</strong>, <strong>② 총무 담당(<code>예산·할인 누락 점검</code>)</strong>, <strong>③ 효도 여행 유경험자(<code>동행자 배려·안내 가독성</code>)</strong> 세 검토는 서로 결과를 기다릴 필요가 없는 완전한 독립 작업입니다.
+          새 금융 상품 기획안(<strong>‘출근길 올인원 체크카드’</strong>)을 출시하기 전, 세 명의 전문가에게 검토를 부탁한다고 상상해 봅시다.
+          <strong>① 고객 관점</strong>(혜택이 매력적인가?), <strong>② 약관·리스크 관점</strong>(과장 문구·금소법 위반 소지가 없는가?), <strong>③ 비용·운영 관점</strong>(월 한도 무제한이면 적자가 나지 않을까?)은 서로의 답을 기다릴 필요가 없는 완전한 독립 작업입니다.
         </p>
         <p>
-          그런데 총무 담당 친구만 일시적인 API 오류(429)로 응답이 실패했다고 해서, 이미 잘 도착한 나머지 두 친구의 검토 의견까지 버리고 3명 모두에게 처음부터 다시 물어본다면 시간과 토큰 비용이 아깝겠죠? <mark class="hl-yellow">성공한 결과는 그대로 챙겨 두고, 실패한 작업만 따로 골라 다시 요청하는 구조</mark>가 바로 실무 병렬화의 핵심인 <strong>부분 재시도(Partial Retry)</strong>입니다.
+          이 세 검토를 한꺼번에 출발시키는 단계가 <mark class="hl-yellow"><strong>Fan-out(분산 병렬 실행)</strong></mark>, 모인 세 의견을 수석 편집장 LLM에 넘겨 중복을 정리하고 상충하는 지점을 조율해 최종 보고서를 쓰는 단계가 <span class="hl-blue"><strong>Fan-in(Synthesizer / Aggregator)</strong></span>입니다!
         </p>
       </div>
 
-      <!-- unit04-visual-start -->
-<figure class="diagram-card">
-<img src="../../assets/images/anim-u04-parallel-retry.svg" alt="병렬 결과와 예외를 수집하고 성공 슬롯을 보존한 채 실패 슬롯만 재시도" loading="lazy" />
-<figcaption class="diagram-caption">병렬 실행 결과와 오류를 함께 모은 뒤, 성공한 결과는 보존하고 실패한 항목만 다시 실행하는 흐름입니다. 화면에서 움직이는 점(패킷)은 흐름을 이해하기 위한 시각 연출이며 실제 API 실행 결과가 아닙니다.</figcaption>
-</figure>
-<div class="wf-sim" data-interval="3200">
-<div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">단계별 데이터 흐름 · 교육용 모사 (API 호출 없음)</span><strong class="wf-sim-title">성공 두 건은 보존하고 실패한 한 항목만 재시도</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div>
-<div class="wf-scenario active" data-scenario="0"><div class="wf-track"><div class="wf-node" data-node="w1">W1<small>관점 A</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="w2">W2<small>관점 B</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="w3">W3<small>관점 C</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="merge">병합<small>순서 유지</small></div></div><div class="wf-steps">
-<div class="wf-step active" data-active="w1,w2,w3" data-visited="" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 동시 출발(Fan-out)</span>세 검토 작업을 동시에 출발시킵니다. 화면에 나란히 놓인 W1·W2·W3은 결과 칸 번호일 뿐 앞뒤 실행 순서를 뜻하지 않습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>Payload / 실행 기록</span><span>부분 실패 → 부분 재시도</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">call</span><code class="wf-v">asyncio.gather(*tasks, return_exceptions=True)</code></div><div class="wf-kv is-new"><span class="wf-k">results</span><code class="wf-v">[pending, pending, pending]</code></div></div></div></div>
-<div class="wf-step" data-active="w2" data-visited="w1,w2,w3" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 부분 실패 감지</span>프로그램이 중간에 멈추는 대신, 성공한 결과와 오류 객체가 한 리스트에 나란히 담겨 돌아옵니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>Payload / 실행 기록</span><span>부분 실패 → 부분 재시도</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">results</span><code class="wf-v">[&quot;A 검토 완료&quot;, TimeoutError(), &quot;C 검토 완료&quot;]</code></div><div class="wf-kv is-err"><span class="wf-k">failed_indexes</span><code class="wf-v">[1]</code></div><div class="wf-kv is-append"><span class="wf-k">preserved</span><code class="wf-v">results[0], results[2]</code></div></div></div></div>
-<div class="wf-step" data-active="w2" data-visited="w1,w2,w3" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 실패 항목만 재시도</span>이미 성공한 W1과 W3은 다시 부르지 않고, 실패한 W2만 정해진 횟수 안에서 다시 호출합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>Payload / 실행 기록</span><span>부분 실패 → 부분 재시도</span></div><div class="wf-state-kv"><div class="wf-kv is-warn"><span class="wf-k">retry_targets</span><code class="wf-v">[tasks[1]]</code></div><div class="wf-kv is-append"><span class="wf-k">preserved</span><code class="wf-v">[&quot;A 검토 완료&quot;, &quot;C 검토 완료&quot;]</code></div></div></div></div>
-<div class="wf-step" data-active="merge" data-visited="w1,w2,w3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 결과 취합(Fan-in)</span>재시도에 성공한 값을 원래 자리에 합칩니다. 만약 재시도까지 실패했다면 미해결 오류 기록을 그대로 남겨야 합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>Payload / 실행 기록</span><span>부분 실패 → 부분 재시도</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">results</span><code class="wf-v">[&quot;A 검토 완료&quot;, &quot;B 재시도 완료&quot;, &quot;C 검토 완료&quot;]</code></div><div class="wf-kv is-new"><span class="wf-k">extra_worker_calls</span><code class="wf-v">1</code></div></div></div></div>
-</div></div>
-</div>
-      <!-- unit04-visual-end -->
-
-      <h2>1. 주말 여행 계획서 3각도 동시 검토 실측</h2>
-      <p>
-        실습에 사용할 일정안 초안(<code>DRAFT_TO_REVIEW</code>)에는 일부러 비현실적인 결함을 여러 개 섞어 두었습니다. 서울→경주 40분 도착, 불국사→황리단길 20분 이동, 4인 380,000원 예산 초과와 사전 예매 10% 할인 누락, 그리고 실내 휴식 없이 <code>'무조건 강행군'</code>·<code>'대박 코스!!'</code> 같은 표현까지 들어 있는 초안을 세 명의 비동기 검토자에게 <span class="hl-blue"><code>async_client.responses.parse(..., text_format=ReviewResult)</code></span>로 동시에 맡겨 봅니다.
-      </p>
-
-      <p>과정 환경을 불러오고 프로젝트 루트와 데이터 폴더 위치를 출력합니다.</p>
-      <div class="code-block-header"><span>Python · 실습 경로 확인 (셀 1)</span></div>
-<pre data-cell="b81e4c6e"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
-from langchain_lecture import load_course_env, get_data_dir
-ROOT = load_course_env()
-
-print("프로젝트 루트:", ROOT)
-print("데이터 폴더:", get_data_dir())</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="b81e4c6e"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
-데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
-</code></pre>
-      </div>
-      <div class="output-note">프로젝트 루트 폴더 아래에 data 폴더 경로가 정상적으로 잡혔는지 확인해 보세요. 앞부분 경로는 실행하는 컴퓨터마다 달라집니다.</div>
-      <p>먼저 비동기 클라이언트(<code>AsyncOpenAI</code>)를 준비하고 경주 당일치기 일정이 지켜야 할 참고 기준표(<code>TRIP_REFERENCE</code>)를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 여행 기준과 클라이언트 (셀 2)</span></div>
-<pre data-cell="338737f0"><code># 1) 여행 기준표(TRIP_REFERENCE) · 결함이 섞인 일정안 초안 · 검토 결과 스키마(ReviewResult)를 준비합니다
-import asyncio
-import time
-from pydantic import BaseModel, Field
-from openai import AsyncOpenAI
-
-async_client = AsyncOpenAI()
-MODEL = "gpt-6-luna"
-
-TRIP_REFERENCE = """
-[주말 경주 당일치기 나들이 기준표]
-- 이동 시간 현실성: 서울역→경주역 KTX 이동은 최소 2시간 10분 이상 배정 필수(그 미만 도착 불가), 불국사 관람은 1시간 이상, 불국사→황리단길 차량 이동은 30분 이상 배정 필수.
-- 예산 및 할인 기준: 4인 총예산 상한 240,000원 이하, KTX 동반석·시티투어 사전 예매 10% 할인 혜택 안내 필수.
-- 동행자 배려 및 문체: 부모님 동반 일정이므로 오후 실내 찻집 휴식 시간(최소 40분) 포함 필수, '대박', '무조건 강행군' 같은 과장·재촉 표현 및 느낌표 남발 금지.
-""".strip()</code></pre>
-      <p>이어서 검수 대상이 될 결함 섞인 여행 일정 초안(<code>DRAFT_TO_REVIEW</code>)과, 각 검토자가 공통으로 돌려줄 Pydantic 결과 틀(<code>ReviewResult</code>)을 선언합니다.</p>
-      <div class="code-block-header"><span>Python · 초안과 검토 결과 스키마 (셀 3)</span></div>
-<pre data-cell="8ffc30590ac0"><code>DRAFT_TO_REVIEW = """
-경주 당일치기 대박 코스!!
-오전 9시 서울역 KTX 출발해서 9시 40분에 불국사 도착 후 10시 정각에 황리단길에서 점심을 먹습니다!
-점심 직후부터 밤 9시까지 쉬는 시간 없이 무조건 강행군 도보 투어로 돌며, 4인 총예산은 380,000원(별도 할인 없음)으로 잡았습니다!!
-""".strip()
-
-
-class ReviewResult(BaseModel):
-    reviewer: str = Field(description="검토자 ID (route_time_check, budget_discount_check, companion_readability_check)")
-    passed: bool = Field(description="해당 관점 기준 통과 여부")
-    issues: list[str] = Field(description="발견된 문제점 목록 (문제 없으면 빈 리스트)")
-    suggestion: str = Field(description="핵심 수정 제안 한 줄")</code></pre>
-      <p>세 검토자는 맡은 관점만 다르고 API 호출 구조는 똑같으므로, 관점별 지시문과 장애 연습용 오류 메시지를 딕셔너리(<code>REVIEW_SPECS</code>, <code>FAKE_ERRORS</code>) 한곳에 정리합니다.</p>
-      <div class="code-block-header"><span>Python · 세 관점의 검토 지시문 (셀 4)</span></div>
-<pre data-cell="048f8b5c"><code># 검토자 3명은 '관점 지시문'만 다르고 호출 코드는 똑같으므로, 지시문을 dict 한 곳에 모읍니다
-REVIEW_SPECS = {
-    "route_time_check": (
-        "너는 여행 이동 동선·시간 현실성 검토 담당자야. "
-        "초안이 이동·관람 시간을 물리적 최소치보다 짧게 잡았는지(서울→경주 2시간 10분 미만, 불국사 관람 1시간 미만, 불국사→황리단길 이동 30분 미만)만 검사해. "
-        "최소치 이상으로 여유 있게 배정했다면 정상 일정이므로 반드시 passed=True, issues=[]로 반환해."
-    ),
-    "budget_discount_check": (
-        "너는 여행 예산·할인 누락 점검 담당자야. "
-        "초안의 4인 총예산이 240,000원을 초과했는지와 '사전 예매 10% 할인' 언급이 아예 빠졌는지만 검사해. "
-        "총예산이 240,000원 이하이고 '사전 예매 10% 할인' 언급이 들어 있으면 반드시 passed=True, issues=[]로 반환해."
-    ),
-    "companion_readability_check": (
-        "너는 동행자 배려 및 여행 안내문 가독성 편집자야. "
-        "초안에 실내 찻집 휴식 시간(40분 이상, 60분 등도 충족)이 아예 없는지, 그리고 금지 표현('대박', '무조건 강행군')이나 연속 느낌표('!!')가 있는지만 검사해. "
-        "실내 찻집 휴식 시간이 있고 금지 표현·연속 느낌표가 없으면 반드시 passed=True, issues=[]로 반환해."
-    ),
-}
-FAKE_ERRORS = {"route_time_check": "Route-Time API 일시 타임아웃 (504)",
-               "budget_discount_check": "Budget-Check API 일시 과부하 (429)",
-               "companion_readability_check": "Companion-Style API 일시 연결 오류 (503)"}</code></pre>
-      <p>이제 검토자 이름(<code>reviewer</code>)으로 지시문을 골라 비동기로 호출하는 공통 검토 함수(<code>review</code>)를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 비동기 검토 함수 (셀 5)</span></div>
-<pre data-cell="a08ca666"><code># 검토 워커는 단 하나! reviewer 이름으로 지시문을 골라 비동기로 호출합니다
-async def review(reviewer: str, draft: str, simulate_failure: bool = False) -&gt; ReviewResult:
-    if simulate_failure:  # 장애 시뮬레이션 스위치: API를 부르지 않고 일부러 실패
-        await asyncio.sleep(0.1)
-        raise RuntimeError(f"시뮬레이션 장애: {FAKE_ERRORS[reviewer]}")
-    parsed = await async_client.responses.parse(
-        model=MODEL,
-        instructions=REVIEW_SPECS[reviewer] + f" reviewer 값은 반드시 '{reviewer}'로 넣어.",
-        input=f"{TRIP_REFERENCE}\n\n[검토할 여행 일정안]\n{draft}",
-        text_format=ReviewResult,
-        reasoning={"effort": "none"},
-        temperature=0.0,
-    )
-    return parsed.output_parsed
-
-
-print("비동기 여행 일정 검토 워커 준비 완료! 검토 관점:", list(REVIEW_SPECS))</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="a08ca666"><code>비동기 여행 일정 검토 워커 준비 완료! 검토 관점: ['route_time_check', 'budget_discount_check', 'companion_readability_check']
-</code></pre>
-      </div>
-      <div class="output-note">출력된 세 이름은 다음 호출의 분배 키입니다. 동선, 예산, 동행자 관점이 한 번씩 있는지 확인하세요.</div>
-      <p>같은 초안을 세 관점에서 차례대로 검토해 전체 시간을 측정합니다.</p>
-      <div class="code-block-header"><span>Python · 순차 검토 측정 (셀 6)</span></div>
-<pre data-cell="1a56fd4b"><code># 1) 순차 실행: 동선 검토 -&gt; 예산 검토 -&gt; 동행자 배려 검토를 한 명씩 차례로 기다립니다
-t0 = time.perf_counter()
-seq_results = [await review(rid, DRAFT_TO_REVIEW) for rid in REVIEW_SPECS]
-seq_ms = (time.perf_counter() - t0) * 1000
-print(f"순차 3회 검토 소요 시간 : {seq_ms:.0f} ms")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="1a56fd4b"><code>순차 3회 검토 소요 시간 : 6781 ms
-</code></pre>
-      </div>
-      <div class="output-note">6781 ms는 각 검토가 앞선 검토의 완료를 기다린 전체 시간입니다.</div>
-
-      <p>이번에는 독립된 세 검토를 <code>asyncio.gather()</code>로 동시에 출발시켜 같은 초안을 검토하는 데 걸리는 시간을 비교해 봅시다.</p>
-      <div class="code-block-header"><span>Python · 병렬 검토 측정 (셀 7)</span></div>
-<pre data-cell="c495b402ea3e"><code># 2) 비동기 병렬 실행: 동일한 일정안에 대해 독립된 세 검토를 동시에 출발시킵니다
-t1 = time.perf_counter()
-<span class="code-hl" data-tip="동일한 경주 여행 일정안(`DRAFT_TO_REVIEW`)을 놓고 서로의 결과에 의존하지 않는 **동선·시간(`route_time_check`), 예산·할인(`budget_discount_check`), 동행자·가독성(`companion_readability_check`) 세 가지 검토를 동시에 돌려 응답 시간을 크게 줄이는 병렬 구문**입니다. 다만 기본 `gather`는 한 작업만 일시 오류(`429`/`504`)가 나도 예외가 터지면서 이미 성공한 다른 결과까지 놓치게 되므로, 실전에서는 실패 항목만 따로 받아 내는 옵션(`return_exceptions=True`)이 필요합니다.">par_route, par_budget, par_comp = await asyncio.gather(</span>*(review(rid, DRAFT_TO_REVIEW) for rid in REVIEW_SPECS))
-par_ms = (time.perf_counter() - t1) * 1000
-print(f"병렬 3회 검토 소요 시간 : {par_ms:.0f} ms (단축률: {(1 - par_ms / seq_ms) * 100:.1f}%)\n")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="c495b402ea3e"><code>병렬 3회 검토 소요 시간 : 3305 ms (단축률: 51.3%)
-
-</code></pre>
-      </div>
-      <div class="output-note">순차 실행(6,781 ms) 대비 동시 실행(3,305 ms)에서 세 응답을 모두 받기까지의 전체 시간이 절반 이하로 줄었습니다.</div>
-
-      <p>동시에 받아 온 세 검토 결과를 펼쳐 각 담당이 어떤 문제점을 잡아냈는지 살펴봅니다.</p>
-      <div class="code-block-header"><span>Python · 세 검토 결과 읽기 (셀 8)</span></div>
-<pre data-cell="5b720f24c7cf"><code>print("[동선·시간 검토]", par_route.model_dump())
-print("[예산·할인 검토]", par_budget.model_dump())
-print("[동행자·가독성 검토]", par_comp.model_dump())</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="5b720f24c7cf"><code>[동선·시간 검토] {'reviewer': 'route_time_check', 'passed': False, 'issues': ['서울역→경주역 KTX 이동 시간이 40분으로 최소 2시간 10분 미만입니다.', '불국사 관람 시간이 0시간으로 최소 1시간 미만입니다.', '불국사→황리단길 이동 시간이 0시간으로 최소 30분 미만입니다.', '총예산이 240,000원 초과로 380,000원입니다.'], 'suggestion': '이동 및 관람 시간을 최소치 이상으로 조정하고, 예산을 240,000원 이하로 수정하세요.'}
-[예산·할인 검토] {'reviewer': 'budget_discount_check', 'passed': False, 'issues': ['총예산이 240,000원을 초과했습니다.', '사전 예매 10% 할인 언급이 없습니다.'], 'suggestion': '총예산을 240,000원 이하로 조정하고, 사전 예매 10% 할인 혜택을 포함시켜야 합니다.'}
-[동행자·가독성 검토] {'reviewer': 'companion_readability_check', 'passed': False, 'issues': ['실내 찻집 휴식 시간이 없음', "금지 표현 '대박' 사용", "금지 표현 '무조건 강행군' 사용", '연속 느낌표 사용!!'], 'suggestion': '실내 찻집 휴식 시간을 포함하고, 금지 표현 및 연속 느낌표를 제거하세요.'}
-</code></pre>
-      </div>
-      <div class="output-note">각 <code>reviewer</code>의 <code>issues</code> 목록을 따라가며 이동 시간, 총예산, 실내 휴식 및 금지어 문제가 어떻게 잡혔는지 확인해 보세요.</div>
-      <p>세 검토를 동시에 실행해 전체 대기 시간을 51.3% 아꼈습니다. 한 가지 흥미로운 점은 동선 담당(<code>route_time_check</code>)이 참고 기준표 전체를 함께 읽다 보니 예산 초과 이슈까지 더불어 지적했다는 사실입니다. 프롬프트로 역할을 나누더라도 담당 범위를 넘어선 중복 지적이 섞일 수 있으므로, 실무에서는 결과를 모을 때 중복 여부를 한 번 정돈해 주는 것이 좋습니다.</p>
-
-      <p>이제 부분 실패 상황을 자세히 관찰하기 위해, 정상 완료 기록을 남기는 모의 작업과 429 오류를 일으키는 모의 작업을 하나씩 준비합니다.</p>
-      <div class="code-block-header"><span>Python · 성공·실패 모의 작업 (셀 9)</span></div>
-<pre data-cell="5198d0ea"><code># 기본 asyncio.gather(return_exceptions=False)에서 한 태스크가 실패할 때 성공 결과도 회수 못 하는 현상을 확인합니다
-completed_log = []
-
-
-async def mock_ok_task() -&gt; str:
-    await asyncio.sleep(0.3)
-    completed_log.append("ok_task_finished_in_background")
-    return "성공한 동선 검토 데이터"
-
-
-async def mock_fail_task() -&gt; str:
-    await asyncio.sleep(0.1)
-    raise RuntimeError("API 429 오류")</code></pre>
-      <p>두 작업을 기본 <code>asyncio.gather()</code>로 동시에 실행하고, 한쪽에서 오류가 터지는 순간 결과 리스트와 기록(<code>completed_log</code>)이 어떤 상태인지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 기본 gather 예외 관찰 (셀 10)</span></div>
-<pre data-cell="20fe14762ab5"><code>try:
-    # 기본값: return_exceptions=False
-    res = await asyncio.gather(mock_ok_task(), mock_fail_task())
-    print("반환값:", res)
-except RuntimeError as exc:
-    print("❌ 기본 gather 예외 전파:", exc)
-    print("   → 이 시점에 결과 리스트를 돌려받지 못했습니다! (completed_log:", completed_log, ")")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="20fe14762ab5"><code>❌ 기본 gather 예외 전파: API 429 오류
-   → 이 시점에 결과 리스트를 돌려받지 못했습니다! (completed_log: [] )
-</code></pre>
-      </div>
-      <div class="output-note">429 오류 직후 completed_log는 비어 있고 결과 리스트도 전달되지 않았습니다.</div>
-
-      <p>잠시 기다린 뒤 성공 작업이 남긴 완료 기록을 다시 읽습니다.</p>
-      <div class="code-block-header"><span>Python · 남은 작업의 완료 확인 (셀 11)</span></div>
-<pre data-cell="c2f3dc42c6ec"><code># 잠시 뒤 확인해 보면 다른 태스크가 자동 취소되지 않고 백그라운드에서 계속 완료됨을 알 수 있습니다!
-await asyncio.sleep(0.35)
-print("0.35초 뒤 completed_log:", completed_log)</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="c2f3dc42c6ec"><code>0.35초 뒤 completed_log: ['ok_task_finished_in_background']
-</code></pre>
-      </div>
-      <div class="output-note">ok_task_finished_in_background가 추가됐습니다. 앞에서 예외를 받았어도 다른 작업은 계속 실행됐습니다.</div>
-      <h2>2. 기본 <code>gather()</code> vs <code>return_exceptions=True</code>의 결정적 차이</h2>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr>
-              <th>비교 항목</th>
-              <th><code>asyncio.gather(*coros)</code><br />(기본값 <code>return_exceptions=False</code>)</th>
-              <th><code>asyncio.gather(*coros, return_exceptions=True)</code></th>
-            </tr>
+            <tr><th>단계</th><th>패턴 이름</th><th>핵심 코드</th><th>하는 일</th></tr>
           </thead>
           <tbody>
-            <tr>
-              <td><strong>1개 실패 시 반환값</strong></td>
-              <td>결과 리스트 미반환 — 첫 번째 예외가 즉시 <code>raise</code>됨</td>
-              <td><strong>리스트 정상 반환</strong> (예: <code>[ReviewResult(...), RuntimeError(...), ReviewResult(...)]</code>)</td>
-            </tr>
-            <tr>
-              <td><strong>다른 실행 중 태스크</strong></td>
-              <td>자동 취소되지 않고 백그라운드에서 계속 진행 (노트북 3번 섹션 확인)</td>
-              <td>모두 끝까지 완료될 때까지 기다린 뒤 결과를 리스트로 수거</td>
-            </tr>
-            <tr>
-              <td><strong>성공 결과 보존 · 부분 재시도</strong></td>
-              <td>어려움 (전체 재호출 시 성공한 두 워커 토큰 낭비)</td>
-              <td><span class="hl-green">매우 쉬움 — 성공본 2개는 딕셔너리에 저장, 실패한 1개만 재호출</span></td>
-            </tr>
+            <tr><td><strong>1단계</strong></td><td><strong>Fan-out (분산)</strong></td><td><code>await asyncio.gather(*(analyze(...)))</code></td><td>하나의 안건을 3개 관점으로 동시에 LLM 호출 (대기 시간 60%+ 단축)</td></tr>
+            <tr><td><strong>2단계</strong></td><td><strong>Fan-in (종합)</strong></td><td><code>await synthesize_report(proposal, analyses)</code></td><td>편집장 LLM이 3개 관점을 비교·중복 제거해 최종 실행 권고안 생성</td></tr>
           </tbody>
         </table>
       </div>
 
-      <h2>3. 성공 결과 보존 + 지수 백오프(<code>base * 2**attempt + jitter</code>) 부분 재시도 구현</h2>
-      <div class="callout callout-key">
-        <div class="callout-title">🔎 부분 재시도 필수 원리 2가지: 새 코루틴 생성 함수와 지수 백오프 수식</div>
+      <h2>1. 검토 대상 기획안과 3가지 전문가 관점 준비하기</h2>
+      <p>
+        일부러 매력적인 혜택(<code>15% 즉시 캐시백</code>)과 위험 요소(<code>월 한도 제한 없음</code>, <code>평생 무조건 공짜!!</code>)가 함께 섞인 신규 체크카드 기획안을 준비하고, 3개 관점의 역할 지시문을 리스트(<code>PERSPECTIVES</code>)로 정의합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 검토 대상 기획안(PROPOSAL_DRAFT)과 3가지 전문가 관점 정의</span></div>
+<pre><code>import asyncio
+import time
+from openai import AsyncOpenAI
+
+<span class="code-hl" data-tip="비동기 병렬 호출을 위해 일반 `OpenAI()`가 아닌 `AsyncOpenAI()` 클라이언트를 생성합니다.">async_client = AsyncOpenAI()</span>
+MODEL = "gpt-6-luna"
+
+PROPOSAL_DRAFT = """
+[신규 상품 기획안: '출근길 올인원 체크카드']
+- 주요 혜택: 평일 출근 시간(07:00~10:00) 전국 카페·대중교통 결제 시 무조건 15% 즉시 캐시백!
+- 월 캐시백 한도: 제한 없음 (전월 실적 10만 원 이상 시 자동 적용)
+- 가입 프로모션: 첫 달 신청 고객 전원에게 2만 원 웰컴 쿠폰 즉시 지급
+- 안내 문구 초안: "출근길 커피·교통비 평생 무조건 15% 공짜 혜택! 지금 바로 신청하세요!!"
+""".strip()
+
+<span class="code-hl" data-tip="각 관점의 고유 ID, 표시용 이름표(`label`), 역할 지시문(`instruction`)을 딕셔너리 리스트로 모아 두면 관점이 4개·5개로 늘어나도 호출 코드를 한 줄도 고칠 필요가 없습니다.">PERSPECTIVES = [</span>
+    {
+        "id": "customer",
+        "label": "고객 관점",
+        "instruction": (
+            "너는 실제 카드를 쓸 일반 직장인 고객 관점의 리뷰어야. "
+            "혜택의 매력 포인트, 실제 사용 시 헷갈리거나 아쉬울 수 있는 점을 3줄 이내로 간결하게 분석해."
+        ),
+    },
+    {
+        "id": "risk_policy",
+        "label": "약관·리스크 관점",
+        "instruction": (
+            "너는 금융상품 약관 및 소비자보호(금소법) 심사 담당자야. "
+            "과장·오인 소지가 있는 문구('무조건', '평생 공짜' 등)와 꼭 명시해야 할 주의사항을 3줄 이내로 지적해."
+        ),
+    },
+    {
+        "id": "cost_ops",
+        "label": "비용·운영 관점",
+        "instruction": (
+            "너는 상품 수익성과 운영 리스크를 챙기는 핀테크 PM이야. "
+            "월 한도 무제한과 웰컴 쿠폰의 비용 폭주 위험, 체리피킹 방지 및 현실적 한도 제안을 3줄 이내로 정리해."
+        ),
+    },
+]</code></pre>
+
+      <h2>2. Fan-out 실측: 순차 3관점 vs <code>asyncio.gather()</code> 동시 3관점</h2>
+      <p>
+        하나의 공통 비동기 함수 <code>analyze_perspective()</code>를 만든 뒤, 3개 관점을 <code>for</code>문으로 차례대로 불렀을 때와 <span class="hl-blue"><code>asyncio.gather()</code></span>로 한꺼번에 출발시켰을 때의 소요 시간을 비교합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 순차 호출 vs asyncio.gather() 다관점 동시 호출 시간 비교</span></div>
+<pre><code><span class="code-hl" data-tip="관점 설정 딕셔너리(`spec`)와 기획안 원문을 받아 `AsyncOpenAI`를 호출하고, 결과에 자기 이름표(`id`, `label`)를 함께 묶어 돌려주는 공통 비동기 분석 함수입니다.">async def analyze_perspective(spec: dict, proposal: str) -&gt; dict:</span>
+    <span class="code-hl" data-tip="각 관점의 `spec['instruction']`을 `instructions` 파라미터로 전달해 같은 모델이라도 서로 완전히 다른 전문가 시각으로 기획안을 평가하게 만듭니다.">resp = await async_client.responses.create(</span>
+        model=MODEL,
+        instructions=spec["instruction"],
+        input=f"[검토 대상 기획안]\n{proposal}",
+        reasoning={"effort": "none"},
+        temperature=0.2,
+    )
+    <span class="code-hl" data-tip="응답 문자열만 달랑 반환하는 대신 `id`·`label`을 딕셔너리에 함께 포장해 반환하면, 어떤 단계를 거치더라도 어느 관점의 의견인지 절대 헷갈리지 않습니다.">return {"id": spec["id"], "label": spec["label"], "analysis": resp.output_text.strip()}</span>
+
+# 1) 순차 실행: 고객 -&gt; 약관·리스크 -&gt; 비용·운영을 차례대로 대기
+t_seq = time.perf_counter()
+seq_analyses = []
+for spec in PERSPECTIVES:
+    seq_analyses.append(await analyze_perspective(spec, PROPOSAL_DRAFT))
+seq_ms = (time.perf_counter() - t_seq) * 1000
+print(f"순차 3관점 검토 소요 시간 : {seq_ms:&gt;7.0f} ms")
+
+# 2) 병렬 실행(Fan-out): 3가지 관점을 동시에 출발!
+t_par = time.perf_counter()
+<span class="code-hl" data-tip="제너레이터 표현식에 별표(`*`)를 붙여 3개의 관점 분석 코루틴을 동시에 출발시킵니다. 가장 느린 1개 관점이 끝나면 입력 순서(`[고객, 약관·리스크, 비용·운영]`) 그대로 결과 리스트가 반환됩니다.">par_analyses = await asyncio.gather(</span>
+    *(analyze_perspective(spec, PROPOSAL_DRAFT) for spec in PERSPECTIVES)
+)
+par_ms = (time.perf_counter() - t_par) * 1000
+print(f"병렬 3관점 검토 소요 시간 : {par_ms:&gt;7.0f} ms (시간 단축률: {(1 - par_ms / seq_ms) * 100:.1f}%)\n")
+
+for item in par_analyses:
+    print(f"=== [{item['label']}] ===")
+    print(item["analysis"], "\n")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_parallelization_and_partial_retry.ipynb · stdout)</span></div>
+<pre class="nb-output-pre"><code>순차 3관점 검토 소요 시간 :    6468 ms
+병렬 3관점 검토 소요 시간 :    2481 ms (시간 단축률: 61.6%)
+
+=== [고객 관점] ===
+출근길 커피와 교통비를 함께 할인받고, 월 한도도 없다니 직장인에게 매력적이에요.
+다만 07~10시 결제만 해당되는지, 카페·교통의 가맹점 범위와 캐시백 지급 방식은 확인이 필요해요.
+‘평생·무조건·공짜’는 전월 실적 조건과 맞지 않아 오해를 부를 수 있고, 웰컴 쿠폰의 사용 조건도 안내해야 해요.
+
+=== [약관·리스크 관점] ===
+- “무조건·평생·공짜·전원·즉시”는 과장·오인 소지가 큽니다. 혜택 기간·대상 가맹점·결제 조건과 프로모션 지급 요건을 확인해 표현을 제한하세요.
+- 월 한도 없음과 전월 실적 10만 원 조건을 함께 명확히 고지하고, 실적 산정·제외 항목, 캐시백 제외 거래 및 지급 시점도 안내해야 합니다.
+- 웰컴 쿠폰은 신청 기간, 지급 대상·시점, 사용 기한·조건 및 예산 소진 시 조기 종료 여부를 명시하세요.
+
+=== [비용·운영 관점] ===
+- 월 한도 무제한 15% 캐시백은 고액·반복 결제에 비용이 폭주할 수 있으니, 카페·교통 통합 월 1만~2만 원 한도로 제한하고 전월 실적 구간별 차등 적용을 권합니다.
+- 2만 원 웰컴 쿠폰은 혜택만 받고 이탈하는 체리피킹 위험이 큽니다. 첫 결제·최소 이용액 조건을 두고, 쿠폰 비용과 캐시백을 합산해 고객당 획득비용 상한을 설정하세요.
+- “평생·무조건·공짜” 표현은 삭제하고, 대상 업종·시간·실적·월 한도·쿠폰 조건을 명시해 오인과 민원 리스크를 줄이세요.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 순차 호출 <code>6,468 ms</code>가 <code>asyncio.gather()</code> 병렬 호출로 <strong><code>2,481 ms</code>(61.6% 단축!)</strong>로 줄어들었으며, 같은 기획안을 두고 고객(매력+가맹점 궁금증) · 약관(과장 표현 경고) · 비용(월 한도 무제한 적자 경고) 세 전문가가 서로 다른 핵심 사각지대를 날카롭게 짚어 냈습니다.
+      </div>
+
+      <h2>3. ⚠️ 핵심 함정: <code>asyncio.as_completed()</code> 순서 뒤바뀜 버그 vs <code>asyncio.gather()</code></h2>
+      <p>
+        실제 여러 병렬화 튜토리얼이나 레퍼런스 코드에서 <span class="hl-red"><code>asyncio.as_completed(tasks)</code>로 결과를 모은 뒤 원래 인덱스(<code>i</code>)로 관점 이름표를 붙이는 치명적인 버그</span>가 자주 발견됩니다!
+        <code>as_completed()</code>는 입력 순서가 아니라 <strong>“가장 빨리 끝난 작업 순서”</strong>대로 결과를 꺼내 주기 때문에, 3번(<code>비용·운영 관점</code>)이 가장 빨리 끝나면 <code>responses[0]</code> 자리에 들어가 <strong>1번(<code>고객 관점</code>) 이름표를 달아 버립니다.</strong>
+      </p>
+
+      <div class="code-block-header"><span>Python · (비용 0원 시뮬레이션) as_completed() 이름표 뒤바뀜 재현 vs gather() 순서 보장</span></div>
+<pre><code>simulated_specs = [
+    ("고객 관점", 0.30, "고객 의견: 출근 시간대 혜택이 매력적임"),
+    ("약관·리스크 관점", 0.20, "약관 의견: '무조건·평생 공짜' 표현 삭제 필수"),
+    ("비용·운영 관점", 0.05, "운영 의견: 월 한도 무제한은 적자 위험이 매우 큼"),  # 가장 빨리 끝남!
+]
+
+async def fake_review(delay: float, body: str) -&gt; str:
+    await asyncio.sleep(delay)
+    return body
+
+# ❌ 위험한 패턴: as_completed() 결과를 완료 순서대로 모은 뒤 원래 인덱스(i)로 이름표 붙이기
+tasks_bug = [fake_review(d, body) for _, d, body in simulated_specs]
+as_completed_results = []
+<span class="code-hl" data-tip="`asyncio.as_completed()`는 작업이 완료되는 즉시 하나씩 꺼내 주는 스트리밍 용도입니다. 응답 속도가 가장 빠른 3번(0.05초)이 맨 먼저 `as_completed_results[0]`에 들어가므로, 원래 목록 인덱스로 이름표를 붙이면 결과가 완전히 뒤바뀝니다!">for coro in asyncio.as_completed(tasks_bug):</span>
+    as_completed_results.append(await coro)
+
+print("❌ [버그 재현] asyncio.as_completed() + 원래 인덱스 매핑:")
+for i, (label, _, _) in enumerate(simulated_specs):
+    print(f"  이름표={label:&lt;11} -&gt; 실제 내용: {as_completed_results[i]}")
+
+# ✅ 안전한 패턴: asyncio.gather()는 완료 시각과 무관하게 입력한 순서 그대로 반환!
+<span class="code-hl" data-tip="`asyncio.gather()`는 내부적으로 각 작업의 입력 위치(슬롯)를 기억해 두었다가, 3번이 먼저 끝나더라도 반드시 `[0번 결과, 1번 결과, 2번 결과]` 순서 그대로 돌려줍니다. 이름표가 섞일 걱정이 0%입니다!">gather_results = await asyncio.gather(*(fake_review(d, body) for _, d, body in simulated_specs))</span>
+
+print("\n✅ [안전 해결] asyncio.gather() 순서 보장:")
+for i, (label, _, _) in enumerate(simulated_specs):
+    print(f"  이름표={label:&lt;11} -&gt; 실제 내용: {gather_results[i]}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_parallelization_and_partial_retry.ipynb · stdout)</span></div>
+<pre class="nb-output-pre"><code>❌ [버그 재현] asyncio.as_completed() + 원래 인덱스 매핑:
+  이름표=고객 관점       -&gt; 실제 내용: 운영 의견: 월 한도 무제한은 적자 위험이 매우 큼
+  이름표=약관·리스크 관점   -&gt; 실제 내용: 약관 의견: '무조건·평생 공짜' 표현 삭제 필수
+  이름표=비용·운영 관점    -&gt; 실제 내용: 고객 의견: 출근 시간대 혜택이 매력적임
+
+✅ [안전 해결] asyncio.gather() 순서 보장:
+  이름표=고객 관점       -&gt; 실제 내용: 고객 의견: 출근 시간대 혜택이 매력적임
+  이름표=약관·리스크 관점   -&gt; 실제 내용: 약관 의견: '무조건·평생 공짜' 표현 삭제 필수
+  이름표=비용·운영 관점    -&gt; 실제 내용: 운영 의견: 월 한도 무제한은 적자 위험이 매우 큼</code></pre>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>asyncio.as_completed()</code> + 인덱스 매핑 금지!</div>
+        <p>
+          위 실행 결과를 보세요! <code>비용·운영 관점</code>(0.05초)이 제일 빨리 끝나자, <code>as_completed()</code> 방식에서는 <strong><code>고객 관점</code> 이름표 밑에 운영 적자 의견이, <code>비용·운영 관점</code> 이름표 밑에 고객 의견이 뒤바뀌어 붙었습니다.</strong>
+        </p>
         <ul>
-          <li><strong>왜 <code>workers[n](...)</code>처럼 함수를 다시 호출할까요?</strong> 한 번 <code>await</code>로 실행을 마친 코루틴 객체는 일회용 진동벨과 같아서 재사용할 수 없습니다. 따라서 <code>workers</code> 딕셔너리에 함수 자체를 담아 두고, 재시도할 때 함수를 다시 호출해 <strong>새 코루틴</strong>을 만들어야 합니다.</li>
-          <li><strong>지수 백오프 + 지터 수식 (<code>delay = base * (2 ** attempt) + jitter</code>)</strong>: 서버 과부하(<code>429</code>) 직후 0초 만에 다시 요청하면 똑같이 막히기 쉽습니다. 재시도 횟수가 늘 때마다 대기 간격을 <strong>2배씩 넓히고(<code>2 ** attempt</code>)</strong> 작은 무작위 시간(<code>jitter</code>)을 더해 요청이 한순간에 몰리는 현상을 흩어 줍니다.</li>
+          <li><span class="hl-green"><strong>원칙 ① (기본 권장)</strong>: 모든 결과를 모아 종합(Synthesizer)해야 한다면 언제나 <strong><code>asyncio.gather()</code></strong>를 쓰세요. 입력 순서를 100% 보장합니다.</span></li>
+          <li><strong>원칙 ② (실시간 진행 표시가 꼭 필요할 때)</strong>: <code>as_completed()</code>를 써야 한다면 절대 리스트 인덱스(<code>i</code>)에 의존하지 말고, 각 코루틴이 <code>{"label": "비용·운영 관점", "analysis": ...}</code>처럼 <strong>자기 이름표를 결과 딕셔너리 안에 직접 담아 반환</strong>하게 설계하세요!</li>
         </ul>
       </div>
 
-      <div class="callout callout-primer">
-        <div class="callout-title">🧩 3단계로 쪼개 보기 — [4-1] 백오프 대기 확인 → [4-2] 1차 병렬 실행과 분류 → [4-3] 실패 항목만 재시도</div>
-        <p>먼저 안쪽 함수가 바깥 변수를 기억하는 클로저(Closure) 원리를 짤막하게 확인한 뒤, 1차 <code>gather</code>와 실패 항목 재시도를 차례로 조립합니다. 이미 끝난 코루틴은 재사용하지 않고 <code>workers[n](...)</code>을 다시 불러 새 코루틴으로 실행합니다.</p>
-      </div>
-
-      <!-- r2-focus:u04-06-retry -->
-      <figure class="diagram-card">
-        <img src="../../assets/images/focus-u04-06-partial-retry-spotlight.svg" alt="병렬화 2부 중 05강 비동기 문법과 1절 검토 워커는 흐리게 두고, 1차 gather 결과를 성공과 실패로 나눈 뒤 실패한 검토만 지수 백오프 후 새 코루틴으로 재호출하는 부분 재시도 단계를 확대한 스포트라이트" loading="lazy" />
-        <figcaption class="diagram-caption">그림 4-6b. 🎯 지금 구축하는 위치: 성공한 결과는 그대로 살려 두고, 실패한 검토 이름만 골라 다시 호출하는 부분 재시도 구간을 확대했습니다. 전체 흐름을 보여주는 개념 도식입니다.</figcaption>
-      </figure>
-      <div class="focus-map">
-        <div class="focus-map-head">
-          <span class="focus-map-badge">🎯 현재 집중 구축 구간</span>
-          <strong class="focus-map-title">병렬화 2부 중 「성공 보존 + 실패분만 부분 재시도(<code>first_round</code> → <code>retry_failed</code>)」</strong>
-        </div>
-        <div class="focus-map-pipeline">
-          <div class="focus-stage is-done"><span class="focus-stage-tag">✓ 05강</span>async · gather<small>동시 대기 문법</small></div>
-          <span class="focus-arrow">→</span>
-          <div class="focus-stage is-done"><span class="focus-stage-tag">✓ 1·2절</span>검토 워커 3종<small>return_exceptions=True</small></div>
-          <span class="focus-arrow is-active">→</span>
-          <div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기!</span>부분 재시도<small>실패한 이름만 재호출</small></div>
-          <span class="focus-arrow is-active">→</span>
-          <div class="focus-stage is-next"><span class="focus-stage-tag">4절</span>Fail-Closed 취합<small>일정 확정 게이트</small></div>
-        </div>
-        <div class="focus-map-zoom">
-          <div class="focus-zoom-col">
-            <span class="focus-zoom-label in">📥 받는 입력 / 전제</span>
-            <p><code>workers</code> 딕셔너리(검토자 이름 → 호출 가능한 함수)와 1차 <code>gather</code> 결과 목록(성공 결과 또는 예외 객체)입니다.</p>
-          </div>
-          <div class="focus-zoom-col focus">
-            <span class="focus-zoom-label core">🔧 지금 집중해서 구현할 핵심</span>
-            <p><code>isinstance(res, Exception)</code>으로 성공은 <code>saved</code>에, 실패는 <code>failed</code>에 나눕니다. <code>compute_backoff_delay</code>만큼 기다린 뒤 <code>workers[n](...)</code>을 다시 호출해 새 코루틴을 만듭니다.</p>
-          </div>
-          <div class="focus-zoom-col">
-            <span class="focus-zoom-label out">📤 넘기는 출력 &amp; 막아내는 사고</span>
-            <p><code>final_reviews</code>·<code>retried_only</code>·<code>unresolved_failures</code>를 넘깁니다. 전체 재실행으로 성공한 검토까지 다시 과금되는 낭비와, 끝내 실패한 검토가 조용히 사라지는 사고를 막습니다.</p>
-          </div>
-        </div>
-      </div>
-
-      <p>카운터 하나를 세 번 호출해 바깥 변수가 어떻게 유지되는지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 클로저의 호출 횟수 (셀 12)</span></div>
-<pre data-cell="bb5f9ffd"><code># 클로저 워밍업: 안쪽 함수가 바깥 함수의 변수(n)를 '기억'합니다
-def make_counter():
-    n = 0
-
-    def inc():
-        nonlocal n  # 바깥 함수의 n을 '고쳐 쓰겠다'는 선언
-        n += 1
-        return n
-
-    return inc
-
-
-counter = make_counter()
-print(counter(), counter(), counter())  # 1 2 3 — 호출할 때마다 기억한 n이 1씩 늘어납니다</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="bb5f9ffd"><code>1 2 3
-</code></pre>
-      </div>
-      <div class="output-note">1, 2, 3으로 늘어납니다. 매번 같은 내부 상태를 갱신하는 것이 추적 워커의 기초입니다.</div>
-      <p>시도 번호를 늘리며 지수 백오프에 작은 무작위 지연을 더합니다.</p>
-      <div class="code-block-header"><span>Python · 시도별 재시도 대기 (셀 13)</span></div>
-<pre data-cell="af44c140"><code>import random
-
-
-# [4-1] 지수 백오프 + 지터: 시도 횟수(attempt)가 늘 때마다 대기 시간이 두 배가 됩니다
-def compute_backoff_delay(attempt: int, base: float = 0.15, max_jitter: float = 0.05) -&gt; float:
-    """지수 백오프 수식: base * (2 ** attempt) + 무작위 지터(jitter)"""
-    return round(base * (2 ** attempt) + random.uniform(0.0, max_jitter), 3)
-
-
-for a in range(4):
-    print(f"attempt={a} -&gt; 대기 {compute_backoff_delay(a)}초")  # 약 0.15 → 0.3 → 0.6 → 1.2</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="af44c140"><code>attempt=0 -&gt; 대기 0.196초
-attempt=1 -&gt; 대기 0.345초
-attempt=2 -&gt; 대기 0.61초
-attempt=3 -&gt; 대기 1.21초
-</code></pre>
-      </div>
-      <div class="output-note">첫 대기와 네 번째 대기를 비교하세요. 기본값은 두 배씩 증가하고 지터 때문에 소수점 값이 달라집니다.</div>
-      <p>방금 살펴본 클로저 원리를 활용해 각 검토자가 몇 번 호출되었는지 세면서 <code>review()</code>를 실행하는 추적 함수 생성기(<code>make_tracked</code>)를 만듭니다.</p>
-      <div class="code-block-header"><span>Python · 호출 횟수 추적 워커 (셀 14)</span></div>
-<pre data-cell="c90ff36f"><code>REQUIRED_REVIEW_IDS = tuple(REVIEW_SPECS)
-
-
-# [4-2] 호출 횟수를 세면서 review()를 부르는 '추적 워커'를 만들어 주는 팩토리 (클로저!)
-def make_tracked(reviewer: str, draft: str, call_counts: dict):
-    async def tracked(sim_fail: bool) -&gt; ReviewResult:
-        call_counts[reviewer] += 1  # 바깥 함수의 call_counts를 기억해서 1씩 올립니다
-        return await review(reviewer, draft, simulate_failure=sim_fail)
-    return tracked</code></pre>
-      <p>이어서 <code>return_exceptions=True</code>를 켜서 오류도 값처럼 리스트로 돌려받고, 성공한 결과는 <code>saved</code>에 보관하며 실패한 항목은 이름만 <code>failed</code>에 따로 모으는 1차 실행 함수(<code>first_round</code>)를 작성합니다.</p>
-      <div class="code-block-header"><span>Python · 첫 병렬 실행 함수 (셀 15)</span></div>
-<pre data-cell="050ed3cc3adf"><code># 1차 병렬 실행: return_exceptions=True로 성공은 보존하고, 실패는 이름만 모읍니다
-async def first_round(workers: dict, fail_flags: dict) -&gt; tuple[dict, list]:
-    names = list(workers)
-    raw = await asyncio.gather(*(workers[n](fail_flags[n]) for n in names), return_exceptions=True)
-    saved, failed = {}, []
-    print("--- [1차 3중 병렬 실행 결과] ---")
-    for name, res in zip(names, raw):
-        if isinstance(res, Exception):  # 예외 '객체'가 결과 자리에 담겨 옵니다
-            print(f"  ❌ {name}: 실패 ({type(res).__name__}: {res})")
-            failed.append(name)
-        else:
-            print(f"  ✅ {name}: 성공 → 결과 보존! (이슈 {len(res.issues)}건)")
-            saved[name] = res
-    return saved, failed</code></pre>
-      <p>1차에서 실패한 이름 목록(<code>failed</code>)이 있을 때만 지수 백오프만큼 잠시 기다렸다가 새 코루틴으로 다시 호출하고, 끝내 복구되지 않은 오류는 <code>unresolved</code>에 기록하는 2차 재시도 함수(<code>retry_failed</code>)를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 실패한 워커 재호출 (셀 16)</span></div>
-<pre data-cell="d04f563a"><code>async def retry_failed(workers, saved, failed, fail_all_on_retry=False):
-    unresolved: dict[str, str] = {}
-    if failed:
-        wait_s = compute_backoff_delay(attempt=0)
-        print(f"\n--- [2차 부분 재시도: {failed}만 지수 백오프({wait_s}s) 후 재호출] ---")
-        await asyncio.sleep(wait_s)
-        # 이미 await한 코루틴은 재사용 불가 → 워커 함수를 다시 '호출'해 새 코루틴을 만듭니다
-        retry = await asyncio.gather(*(workers[n](fail_all_on_retry) for n in failed), return_exceptions=True)
-        for name, res in zip(failed, retry):
-            if isinstance(res, Exception):
-                unresolved[name] = f"{type(res).__name__}: {res}"
-                print(f"  ❌ {name}: 재시도 실패 ({unresolved[name]})")
-            else:
-                saved[name] = res
-                print(f"  ✅ {name}: 부분 재시도 복구 성공! (이슈 {len(res.issues)}건)")
-    return unresolved</code></pre>
-      <p>이제 1차 동시 검토(<code>first_round</code>)와 실패분 재시도(<code>retry_failed</code>)를 하나로 이어 주는 전체 파이프라인 함수(<code>run_parallel_review_with_partial_retry</code>)로 조립합니다.</p>
-      <div class="code-block-header"><span>Python · 부분 재시도 함수 (셀 17)</span></div>
-<pre data-cell="9387aef015d3"><code># [4-3] 실패한 워커만 백오프 대기 후 '새 코루틴'으로 다시 부르는 부분 재시도 파이프라인
-async def run_parallel_review_with_partial_retry(draft: str, fail_once=("budget_discount_check",), fail_all_on_retry=False) -&gt; dict:
-    call_counts = {rid: 0 for rid in REQUIRED_REVIEW_IDS}
-    workers = {rid: make_tracked(rid, draft, call_counts) for rid in REQUIRED_REVIEW_IDS}
-    saved, failed = await first_round(workers, {rid: rid in fail_once for rid in REQUIRED_REVIEW_IDS})
-    unresolved = await retry_failed(workers, saved, failed, fail_all_on_retry)
-    return {"required_ids": REQUIRED_REVIEW_IDS, "preserved_on_first_try": [n for n in REQUIRED_REVIEW_IDS if n not in failed],
-            "retried_only": failed, "unresolved_failures": unresolved, "call_counts": call_counts, "final_reviews": saved}</code></pre>
-      <p>먼저 세 관점을 동시에 실행하되 예산·할인 검토(<code>budget_discount_check</code>) 한 건만 일부러 1차 실패하도록 설정해 동작을 확인해 봅시다.</p>
-      <div class="code-block-header"><span>Python · 예산 검토의 1차 장애 (셀 18)</span></div>
-<pre data-cell="dfed8c2f"><code>from langchain_lecture import soft_check
-
-# 예산·할인 검토만 1차 실패시키면: 나머지 2개는 1회만, 실패한 1개만 총 2회 호출되어야 합니다
-call_counts = {rid: 0 for rid in REQUIRED_REVIEW_IDS}
-workers = {rid: make_tracked(rid, DRAFT_TO_REVIEW, call_counts) for rid in REQUIRED_REVIEW_IDS}
-saved, failed = await first_round(workers, {rid: rid == "budget_discount_check" for rid in REQUIRED_REVIEW_IDS})</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="dfed8c2f"><code>--- [1차 3중 병렬 실행 결과] ---
-  ✅ route_time_check: 성공 → 결과 보존! (이슈 4건)
-  ❌ budget_discount_check: 실패 (RuntimeError: 시뮬레이션 장애: Budget-Check API 일시 과부하 (429))
-  ✅ companion_readability_check: 성공 → 결과 보존! (이슈 3건)
-</code></pre>
-      </div>
-      <div class="output-note">동선과 동행자 결과는 보존됩니다. 429로 실패한 이름을 읽고 어떤 워커를 다시 호출할지 정하세요.</div>
-
-      <p>첫 호출에서 실패한 예산 워커만 다시 실행해 결과에 합칩니다.</p>
-      <div class="code-block-header"><span>Python · 예산 검토만 재시도 (셀 19)</span></div>
-<pre data-cell="9360f2d3d0c0"><code>unresolved = await retry_failed(workers, saved, failed)
-recovery_report = {
-    "required_ids": REQUIRED_REVIEW_IDS, "final_reviews": saved,
-    "preserved_on_first_try": [rid for rid in REQUIRED_REVIEW_IDS if rid not in failed],
-    "retried_only": failed, "unresolved_failures": unresolved, "call_counts": call_counts,
-}</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="9360f2d3d0c0"><code>
---- [2차 부분 재시도: ['budget_discount_check']만 지수 백오프(0.156s) 후 재호출] ---
-  ✅ budget_discount_check: 부분 재시도 복구 성공! (이슈 2건)
-</code></pre>
-      </div>
-      <div class="output-note">재시도 목록에는 budget_discount_check 한 건만 있고, 이번에는 이슈 두 건이 담긴 응답을 받았습니다.</div>
-
-      <p>저장한 호출 횟수와 미해결 실패를 검사합니다.</p>
-      <div class="code-block-header"><span>Python · 재시도 횟수 검산 (셀 20)</span></div>
-<pre data-cell="89d6cb85bbb3"><code>print("\n호출 횟수:", recovery_report["call_counts"])
-soft_check(recovery_report["retried_only"] == ["budget_discount_check"] and not recovery_report["unresolved_failures"],
-           "실패한 budget_discount_check만 재시도 후 복구", label="부분 재시도")
-_ = soft_check(recovery_report["call_counts"] == {"route_time_check": 1, "budget_discount_check": 2, "companion_readability_check": 1},
-           "성공한 2개는 1회, 실패한 1개만 2회 호출", label="호출 횟수")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="89d6cb85bbb3"><code>
-호출 횟수: {'route_time_check': 1, 'budget_discount_check': 2, 'companion_readability_check': 1}
-✅ [통과] 부분 재시도: 실패한 budget_discount_check만 재시도 후 복구
-✅ [통과] 호출 횟수: 성공한 2개는 1회, 실패한 1개만 2회 호출
-</code></pre>
-      </div>
-      <div class="output-note">횟수는 동선 1, 예산 2, 동행자 1입니다. 성공한 결과를 다시 생성하지 않았는지 확인하세요.</div>
+      <h2>4. Fan-in: 편집장(Synthesizer / Aggregator) 호출로 최종 보고서 종합하기</h2>
       <p>
-        <strong>🔍 출력 결과 읽기:</strong> 맨 마지막 줄의 <code>call_counts == {'route_time_check': 1, 'budget_discount_check': 2, 'companion_readability_check': 1}</code>이 부분 재시도의 핵심 증거입니다! 1차 실행에서 <code>budget_discount_check</code>만 <code>RuntimeError(429)</code>를 냈을 때 이미 성공한 두 검토는 재호출하지 않고(<code>각 1회</code>), 실패한 예산 검토 딱 1개만 재호출(<code>2회</code>)해 복구했습니다.
+        이제 정확한 이름표가 달린 3가지 관점 분석을 하나의 프롬프트로 묶어 <mark class="hl-yellow"><strong>수석 편집장(Synthesizer) LLM</strong></mark>에게 건네줍니다.
+        편집장은 중복된 지적을 하나로 정돈하고, <em>“고객은 월 한도 무제한을 좋아하지만, 운영 관점에서는 적자 폭주 위험이 크다”</em> 같은 관점 간 충돌까지 균형 있게 비교해 최종 수정 권고안을 도출합니다.
       </p>
 
-      <div class="callout callout-key">
-        <div class="callout-title">⏱️ 운영 필수 보강 — <code>asyncio.Semaphore</code> + <code>asyncio.wait_for()</code>로 멈춘 워커(Hang) 격리하기</div>
-        <p>
-          실무 병렬 호출에서는 워커 1개가 응답 없이 멈추면 <code>asyncio.gather()</code> 전체가 무한 대기(tail latency 폭발)에 빠집니다. <code>asyncio.Semaphore(3)</code>으로 동시 실행 소켓 수를 제한하고, 각 워커를 <code>await asyncio.wait_for(coro, timeout=0.10)</code>으로 감싸 <code>gather(..., return_exceptions=True)</code>에 넘기면 멈춘 워커만 <code>TimeoutError</code>(내부 <code>CancelledError</code> 정리)로 끊어내고 정상 형제 워커의 결과는 모두 보존할 수 있습니다.
-        </p>
-      </div>
-      <div class="code-block-header"><span>Python · Semaphore 동시성 제어 + wait_for 개별 타임아웃 격리 (셀 20b)</span></div>
-<pre data-cell="sem-waitfor-code"><code># [4-4] 운영 병렬 제어: Semaphore(동시성 상한) + wait_for(워커별 타임아웃) + gather(예외 격리)
-sem = asyncio.Semaphore(3)
-cleanup_log: list[str] = []
+      <div class="code-block-header"><span>Python · 편집장(Synthesizer) 호출과 Fan-out → Fan-in 통합 파이프라인</span></div>
+<pre><code><span class="code-hl" data-tip="3명의 병렬 검토 결과(`analyses`)를 번호와 관점 이름표로 정리해 편집장 LLM에게 넘기는 Fan-in 종합 함수입니다.">async def synthesize_report(proposal: str, analyses: list[dict]) -&gt; str:</span>
+    <span class="code-hl" data-tip="`enumerate(..., start=1)`로 각 전문가 의견을 번호·이름표 블록으로 조립합니다. 앞서 `analyze_perspective()`가 `label`을 함께 반환했기 때문에 이름표가 틀릴 일이 없습니다.">sections = "\n\n".join(</span>
+        f"[{idx}. {item['label']}]\n{item['analysis']}"
+        for idx, item in enumerate(analyses, start=1)
+    )
+    synthesizer_input = (
+        f"[원본 기획안]\n{proposal}\n\n"
+        f"[전문가 3관점 병렬 검토 결과]\n{sections}"
+    )
+    <span class="code-hl" data-tip="편집장 역할을 맡은 최종 LLM 호출입니다. 출력 구조를 1) 핵심 장점, 2) 관점 간 충돌·리스크, 3) 필수 수정 권고안 3가지로 명확히 지정해 보고서 품질을 일정하게 유지합니다.">resp = await async_client.responses.create(</span>
+        model=MODEL,
+        instructions=(
+            "너는 핀테크 상품 출시 위원회의 수석 편집장(Synthesizer)이야. "
+            "세 전문가의 검토 의견을 종합해 아래 3개 항목으로 명확한 최종 보고서를 작성해:\n"
+            "1) 핵심 장점 요약 (2줄)\n"
+            "2) 관점 간 충돌 및 핵심 리스크 (2~3줄)\n"
+            "3) 출시 전 필수 수정 권고안 3가지 (번호 목록)"
+        ),
+        input=synthesizer_input,
+        reasoning={"effort": "none"},
+        temperature=0.2,
+    )
+    return resp.output_text.strip()
 
-async def guarded_worker(name: str, delay: float) -&gt; str:
-    async with sem:
-        try:
-            await asyncio.sleep(delay)
-            return f"{name}:ok"
-        <span class="code-hl" data-tip="`asyncio.wait_for()`가 제한 시간(`0.10s`)을 넘기면 대상 코루틴 내부로 `asyncio.CancelledError`를 주입합니다. 리소스 정리나 로그 기록 뒤 반드시 `raise`로 다시 던져 주어야 취소가 깔끔하게 완료됩니다.">except asyncio.CancelledError:</span>
-            cleanup_log.append(f"{name}:cancelled")
-            raise
+<span class="code-hl" data-tip="1단계 Fan-out(`asyncio.gather`)과 2단계 Fan-in(`synthesize_report`)을 하나의 함수로 묶고, 단계별 소요 시간(`fanout_ms`, `fanin_ms`)까지 함께 반환해 병목 지점을 투명하게 측정합니다.">async def run_multi_perspective_pipeline(proposal: str, perspectives: list[dict]) -&gt; dict:</span>
+    t0 = time.perf_counter()
+    analyses = await asyncio.gather(*(analyze_perspective(spec, proposal) for spec in perspectives))
+    fanout_ms = (time.perf_counter() - t0) * 1000
+    t1 = time.perf_counter()
+    report = await synthesize_report(proposal, analyses)
+    fanin_ms = (time.perf_counter() - t1) * 1000
+    return {"analyses": analyses, "final_report": report, "fanout_ms": round(fanout_ms, 1), "fanin_ms": round(fanin_ms, 1), "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
 
-async def run_with_timeout(name: str, delay: float, limit: float = 0.10) -&gt; str:
-    return await asyncio.wait_for(guarded_worker(name, delay), timeout=limit)
-
-jobs = [("route", 0.02), ("hung_budget", 1.0), ("companion", 0.03), ("weather", 0.02)]
-outcomes = await asyncio.gather(*(run_with_timeout(n, d) for n, d in jobs), return_exceptions=True)
-
-for (name, _), out in zip(jobs, outcomes):
-    status = f"⏱️ {type(out).__name__}" if isinstance(out, Exception) else f"✅ {out}"
-    print(f"  {name:&lt;12} -&gt; {status}")
-print("타임아웃 취소 정리 로그:", cleanup_log)
-assert cleanup_log == ["hung_budget:cancelled"]</code></pre>
+final_report = await synthesize_report(PROPOSAL_DRAFT, par_analyses)
+print(final_report)</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20b · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="sem-waitfor-code"><code>  route        -&gt; ✅ route:ok
-  hung_budget  -&gt; ⏱️ TimeoutError
-  companion    -&gt; ✅ companion:ok
-  weather      -&gt; ✅ weather:ok
-타임아웃 취소 정리 로그: ['hung_budget:cancelled']</code></pre>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06_parallelization_and_partial_retry.ipynb · stdout)</span></div>
+<pre class="nb-output-pre"><code>📝 편집장(Synthesizer) 종합 완료 (3728 ms)
+
+### 1) 핵심 장점 요약
+출근 시간대 카페와 대중교통 혜택을 결합해 직장인의 일상 지출에 직접적인 가치를 제공합니다.
+월 한도 없는 캐시백과 웰컴 쿠폰은 초기 관심과 가입 전환을 높일 수 있습니다.
+
+### 2) 관점 간 충돌 및 핵심 리스크
+고객에게는 매력적인 혜택이지만, ‘월 한도 없음’과 15% 캐시백은 고액·반복 결제에 따른 비용 부담이 큽니다.
+또한 전월 실적 조건과 ‘평생·무조건·공짜’ 표현이 충돌해 혜택을 오인하게 할 수 있으며, 가맹점 범위·지급 방식·쿠폰 조건이 불명확하면 민원과 체리피킹 위험이 커집니다.
+
+### 3) 출시 전 필수 수정 권고안
+1. 캐시백 비용 통제: 카페·교통 통합 월 한도를 설정하고, 전월 실적 구간별 혜택을 검토하세요. 실적 산정·제외 항목과 캐시백 제외 거래 및 지급 시점도 명시해야 합니다.
+2. 혜택·프로모션 조건 구체화: 적용 시간, 대상 가맹점, 결제 조건을 분명히 하고, 웰컴 쿠폰의 신청 기간·지급 대상과 시점·사용 기한 및 조건·조기 종료 여부를 안내하세요.
+3. 광고 문구 수정: ‘평생·무조건·공짜·전원·즉시’ 표현을 삭제하고, 전월 실적 등 주요 조건과 혜택 기간·한도를 함께 고지하는 문구로 바꾸세요.</code></pre>
       </div>
-      <div class="output-note">1초 동안 멈춘 <code>hung_budget</code>만 0.10초 시점에 <code>TimeoutError</code>로 끊기고 내부 <code>CancelledError</code> 정리 로그를 남겼으며, 나머지 정상 워커 3개(<code>route</code>, <code>companion</code>, <code>weather</code>)는 블로킹 없이 모두 성공했습니다.</div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 단일 LLM에게 한 번에 검토를 시켰을 때보다 훨씬 입체적으로 <strong>고객 매력 vs 운영 비용 충돌</strong>을 짚어 내고, 약관·비용·고객 관점의 핵심을 중복 없이 3가지 실행 권고안으로 깔끔하게 합쳐 냈습니다.
+      </div>
 
       <div class="io-grid">
         <div class="io-panel">
-          <div class="io-panel-header input">📥 시나리오 ① 결함 초안 + <code>budget_discount_check</code> 1회 실패</div>
+          <div class="io-panel-header input">📥 입력 (단일 기획안 1건 + 3관점 병렬)</div>
           <div class="io-panel-body">
-<pre>1차: ✅ route_time_check 보존 / ❌ budget 429 / ✅ companion 보존
-2차: ['budget_discount_check']만 지수 백오프 후 재호출 → 복구 성공!
-호출 횟수: {'route_time_check': 1, 'budget_discount_check': 2,
-           'companion_readability_check': 1}</pre>
+            <ul>
+              <li>원본 기획안: <code>출근길 올인원 체크카드</code> 초안</li>
+              <li>Fan-out 3관점 동시 호출: <code>2,481 ms</code> (순차 <code>6,468 ms</code> 대비 61.6% 단축)</li>
+              <li>Fan-in 편집장 종합 1회: <code>3,728 ms</code></li>
+            </ul>
           </div>
         </div>
         <div class="io-panel">
-          <div class="io-panel-header output">📤 시나리오 ② 보완된 <code>CLEAN_DRAFT</code> + <code>route_time_check</code> 1회 실패</div>
+          <div class="io-panel-header output">📤 출력 (균형 잡힌 출시 위원회 최종 보고서)</div>
           <div class="io-panel-body">
-<pre>1차: ❌ route 504 / ✅ budget(이슈 0) / ✅ companion(이슈 0)
-2차: ['route_time_check']만 재호출 → 복구 성공(이슈 0)!
-호출 횟수: {'route_time_check': 2, 'budget_discount_check': 1,
-           'companion_readability_check': 1}
-일정 공유 승인 여부: ✅ 승인 | 발견 이슈: []</pre>
+            <ul>
+              <li><span class="hl-green">중복 제거</span>: 3관점이 공통 지적한 과장 문구 문제를 1개 권고안으로 정리</li>
+              <li><span class="hl-blue">충돌 비교</span>: 고객 매력(무제한) vs 수익성(비용 폭주) 트레이드오프 명시</li>
+              <li><span class="hl-yellow">실행 가능</span>: 월 한도 도입·조건 고지·문구 수정 3대 액션 아이템 도출</li>
+            </ul>
           </div>
         </div>
       </div>
 
-      <h2>4. 병렬 검토 결과 취합(Aggregation)과 Fail-Closed 일정 확정 게이트</h2>
-      <p>
-        복구된 검토 결과는 <code>aggregate_reviews()</code>에서 하나로 취합됩니다.
-        단순히 <code>all(r.passed for r in reviews.values())</code>만 확인하면 <span class="hl-red">치명적인 Fail-Open(실패를 승인으로 통과시키는) 버그</span>가 발생합니다. Python에서 <code>all([])</code>은 <code>True</code>를 반환하기 때문입니다!
-        따라서 반드시 <mark class="hl-yellow">Fail-Closed(누락·오류 시 자동 보류)</mark> 원칙에 따라 <span class="hl-green">① 필수 검토 3종 ID 정확 일치</span>, <span class="hl-green">② 미해결 실패 0건</span>, <span class="hl-green">③ 전 검토 <code>passed=True</code></span> 세 조건을 모두 만족할 때만 <code>publish_approved = True</code>를 허용해야 합니다.
-      </p>
-
-      <p>각 검토자가 지적한 이슈에 빠진 검토자 ID, 미등록 ID, 끝내 해결되지 않은 오류 사유까지 빠짐없이 덧붙여 주는 보조 함수(<code>collect_issues</code>)를 먼저 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 검토 이슈 모으기 (셀 21)</span></div>
-<pre data-cell="41267370"><code>def collect_issues(reviews, missing_ids, unexpected_ids, unresolved_list):
-    all_issues = [
-        f"[{reviewer_id}] {issue}"
-        for reviewer_id, rv in reviews.items()
-        for issue in rv.issues
-    ]
-    if missing_ids:
-        all_issues.append(f"[system] 필수 검토 누락: {', '.join(missing_ids)}")
-    if unexpected_ids:
-        all_issues.append(f"[system] 미등록 검토 ID 포함: {', '.join(unexpected_ids)}")
-    for fail_detail in unresolved_list:
-        all_issues.append(f"[unresolved_failure] {fail_detail}")
-    return all_issues</code></pre>
-      <p>이제 필수 검토자 3종 일치, 미해결 실패 0건, 모든 검토 통과(<code>passed=True</code>) 세 가지 조건을 한꺼번에 확인하는 안전 승인 집계기(<code>aggregate_reviews</code>)를 작성합니다.</p>
-      <div class="code-block-header"><span>Python · 일정 승인 집계기 (셀 22)</span></div>
-<pre data-cell="1a1839d2d9e1"><code># 1) 3명의 필수 검토자가 누락 없이 모두 통과했을 때만 일정 확정을 승인하는 Fail-Closed 집계기를 정의합니다
-def aggregate_reviews(
-    reviews: dict[str, ReviewResult],
-    required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,
-    unresolved_failures: dict[str, str] | None = None,
-) -&gt; dict:
-    expected_ids = set(required_ids)
-    received_ids = set(reviews.keys())
-    missing_ids = sorted(expected_ids - received_ids)
-    unexpected_ids = sorted(received_ids - expected_ids)
-
-    unresolved_list = [f"{k}: {v}" for k, v in (unresolved_failures or {}).items()]
-
-    # Fail-Closed 게이트: 필수 검토 ID 집합 정확 일치 + 미해결 실패 0건 + 모든 검토 passed
-    publish_approved = (
-        len(expected_ids) &gt; 0
-        and received_ids == expected_ids
-        and len(unresolved_list) == 0
-        and all(rv.passed for rv in reviews.values())
-    )
-    all_issues = collect_issues(reviews, missing_ids, unexpected_ids, unresolved_list)
-    return {
-        "publish_approved": publish_approved,
-        "missing_reviewers": missing_ids,
-        "unresolved_failures": unresolved_list,
-        "total_issues": len(all_issues),
-        "issues": all_issues,
-        "suggestions": {reviewer_id: rv.suggestion for reviewer_id, rv in reviews.items()},
-    }</code></pre>
-      <p>앞서 부분 재시도로 복구한 세 검토 결과를 <code>aggregate_reviews</code>에 넣어 최종 보류 사유가 어떻게 취합되는지 확인해 봅시다.</p>
-      <div class="code-block-header"><span>Python · 통합 검수 결과 (셀 23)</span></div>
-<pre data-cell="56302134"><code># 부분 재시도로 복구된 실제 검토 결과를 Fail-Closed 게이트에 넣어 최종 판정합니다
-summary = aggregate_reviews(recovery_report["final_reviews"], unresolved_failures=recovery_report["unresolved_failures"])
-print("=== [최종 여행 일정 통합 검수 리포트] ===")
-print("일정 공유 승인 여부:", "✅ 승인" if summary["publish_approved"] else "🚫 보류 (수정 필요)")
-print(f"총 발견 이슈       : {summary['total_issues']}건")
-for item in summary["issues"]:
-    print("  -", item)</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 23 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="56302134"><code>=== [최종 여행 일정 통합 검수 리포트] ===
-일정 공유 승인 여부: 🚫 보류 (수정 필요)
-총 발견 이슈       : 9건
-  - [route_time_check] 서울역→경주역 KTX 이동 시간이 40분으로 설정되어 있어 최소 2시간 10분 미만입니다.
-  - [route_time_check] 불국사 관람 시간이 0시간으로 설정되어 있어 최소 1시간 미만입니다.
-  - [route_time_check] 불국사→황리단길 이동 시간이 0시간으로 설정되어 있어 최소 30분 미만입니다.
-  - [route_time_check] 총예산이 240,000원 초과로 설정되어 있습니다.
-  - [companion_readability_check] 실내 찻집 휴식 시간이 없음
-  - [companion_readability_check] 금지 표현 '대박', '무조건 강행군' 포함
-  - [companion_readability_check] 연속 느낌표 '!!' 사용됨
-  - [budget_discount_check] 총예산이 240,000원을 초과했습니다.
-  - [budget_discount_check] 사전 예매 10% 할인 언급이 없습니다.
-</code></pre>
-      </div>
-      <div class="output-note">호출은 복구됐지만 내용에는 이슈 9건이 있습니다. 보류 판정과 검토자별 이슈를 함께 읽으세요.</div>
-      <p>빈 결과, 일부 성공, 전부 통과한 결과를 고정 데이터로 검증합니다.</p>
-      <div class="code-block-header"><span>Python · 승인 조건 회귀 검사 (셀 24)</span></div>
-<pre data-cell="3db66c3a"><code># Fail-Closed 집계 회귀 테스트 (LLM 호출 0회 → 결정론적이므로 assert 사용 OK)
-_pass = {rv_id: ReviewResult(reviewer=rv_id, passed=True, issues=[], suggestion="없음") for rv_id in REQUIRED_REVIEW_IDS}
-
-# ① 전체 실패(빈 결과) → 반드시 보류 (all([]) == True 함정 차단)
-assert aggregate_reviews({})["publish_approved"] is False
-assert len(aggregate_reviews({})["missing_reviewers"]) == 3
-
-# ② 부분 성공(2종만 성공, budget_discount_check 영구 실패) → 반드시 보류
-partial = aggregate_reviews({rv_id: rv for rv_id, rv in _pass.items() if rv_id != "budget_discount_check"},
-                            unresolved_failures={"budget_discount_check": "RuntimeError: Budget-Check API 일시 과부하 (429)"})
-assert partial["publish_approved"] is False and partial["missing_reviewers"] == ["budget_discount_check"]
-
-# ③ 3종 모두 성공 &amp; passed=True &amp; 미해결 실패 0건 → 승인
-assert aggregate_reviews(_pass, unresolved_failures={})["publish_approved"] is True
-print("✅ Fail-Closed 집계 회귀 테스트 통과: ① 빈 결과(보류) ② 부분 성공(보류) ③ 3종 통과(승인)")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 24 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="3db66c3a"><code>✅ Fail-Closed 집계 회귀 테스트 통과: ① 빈 결과(보류) ② 부분 성공(보류) ③ 3종 통과(승인)
-</code></pre>
-      </div>
-      <div class="output-note">앞의 두 사례는 보류되고 필수 세 검토가 모두 통과한 세 번째만 승인돼야 마지막 문구가 나옵니다.</div>
-      <p>세 검토가 첫 호출과 재시도에서 모두 실패하도록 실행합니다.</p>
-      <div class="code-block-header"><span>Python · 영구 실패 재현 (셀 25)</span></div>
-<pre data-cell="1268e23e"><code># ④ 실제 파이프라인에서 3종 모두 영구 실패(재시도도 실패)하면 → 결과 0건 + 보류여야 합니다
-perm_fail_report = await run_parallel_review_with_partial_retry(DRAFT_TO_REVIEW, fail_once=REQUIRED_REVIEW_IDS, fail_all_on_retry=True)</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 25 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="1268e23e"><code>--- [1차 3중 병렬 실행 결과] ---
-  ❌ route_time_check: 실패 (RuntimeError: 시뮬레이션 장애: Route-Time API 일시 타임아웃 (504))
-  ❌ budget_discount_check: 실패 (RuntimeError: 시뮬레이션 장애: Budget-Check API 일시 과부하 (429))
-  ❌ companion_readability_check: 실패 (RuntimeError: 시뮬레이션 장애: Companion-Style API 일시 연결 오류 (503))
-
---- [2차 부분 재시도: ['route_time_check', 'budget_discount_check', 'companion_readability_check']만 지수 백오프(0.176s) 후 재호출] ---
-  ❌ route_time_check: 재시도 실패 (RuntimeError: 시뮬레이션 장애: Route-Time API 일시 타임아웃 (504))
-  ❌ budget_discount_check: 재시도 실패 (RuntimeError: 시뮬레이션 장애: Budget-Check API 일시 과부하 (429))
-  ❌ companion_readability_check: 재시도 실패 (RuntimeError: 시뮬레이션 장애: Companion-Style API 일시 연결 오류 (503))
-</code></pre>
-      </div>
-      <div class="output-note">두 번째 시도에서도 세 실패 기록이 남습니다. 이어서 승인할 근거가 남았는지 검사합니다.</div>
-
-      <p>최종 검토가 비어 있는 상황에서 집계 결과와 호출 횟수를 검사합니다.</p>
-      <div class="code-block-header"><span>Python · 영구 실패의 승인 판정 (셀 26)</span></div>
-<pre data-cell="6ecad4f5acb0"><code>perm_summary = aggregate_reviews(perm_fail_report["final_reviews"], unresolved_failures=perm_fail_report["unresolved_failures"])
-print("\n호출 횟수:", perm_fail_report["call_counts"], "| 승인 여부:", perm_summary["publish_approved"])
-_ = soft_check(perm_fail_report["final_reviews"] == {} and perm_summary["publish_approved"] is False, "영구 실패 → 보류(Fail-Closed)", label="영구 실패")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 26 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="6ecad4f5acb0"><code>
-호출 횟수: {'route_time_check': 2, 'budget_discount_check': 2, 'companion_readability_check': 2} | 승인 여부: False
-✅ [통과] 영구 실패: 영구 실패 → 보류(Fail-Closed)
-</code></pre>
-      </div>
-      <div class="output-note">모든 검토자가 두 번씩 호출되어도 최종 결과가 비면 승인 여부는 False입니다.</div>
-      <p>
-        <strong>🔍 출력 결과 읽기:</strong> 위쪽 리포트에서는 부분 재시도로 복구된 3개 검토의 지적 사항 9건이 출처 태그와 함께 합쳐져 <code>🚫 보류</code> 판정을 내렸습니다. 이어서 확인한 전체 영구 실패 테스트(504 + 429 + 503 오류가 재시도에서도 계속 실패한 상황)에서는 <code>final_reviews == {}</code>가 되었지만, <code>received_ids == expected_ids</code> 검사 덕분에 <code>all([]) == True</code> 함정에 빠지지 않고 안전하게 보류(<code>publish_approved=False</code>)로 막아냈습니다!
-      </p>
-
-      <p>휴식과 비용 조건을 고친 초안에서 동선 검토만 첫 호출에 실패시킵니다.</p>
-      <div class="code-block-header"><span>Python · 보완 일정 검토 (셀 27)</span></div>
-<pre data-cell="cad3083c"><code># [직접 실험] 동선·예산·동행자 휴식을 모두 보완한 CLEAN_DRAFT에서 1차 장애 복구 후 최종 승인(True)을 확인합니다
-CLEAN_DRAFT = """
-[주말 경주 당일치기 가족 나들이 일정 안내]
-- 오전 08:00 서울역 KTX 출발 → 10:30 경주역 도착(2시간 30분 소요) 후 차량(40분 이동)으로 11:10~12:30(1시간 20분 관람) 불국사를 여유롭게 둘러봅니다.
-- 12:30 불국사에서 차량으로 45분 이동해 13:15 황리단길 한정식 점심 식사를 하고, 부모님 휴식을 위해 15:00~16:00 한옥 전통 찻집에서 60분간 실내 다과 시간을 갖습니다.
-- 4인 총예산은 220,000원이며, KTX 동반석 및 시티투어 사전 예매 10% 할인 혜택을 적용해 준비했습니다.
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 하이브리드 재택근무 정책안 3관점 병렬 검토 &amp; 종합</div>
+        <p>
+          본문의 체크카드 기획안과 완전히 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 설계 실습이므로, 여러분만의 관점 프롬프트와 편집장 보고서 양식을 직접 짜 보고 강사의 풀이 예시와 비교해 보세요!
+        </p>
+        <ol>
+          <li>안건: <strong>“전 직원 주 2회 재택근무(하이브리드 근무제) 도입 초안”</strong> (개인 노트북 접속 허용, 출퇴근 체크 생략 등 일부 허점을 섞어 두면 더 재미있습니다!)</li>
+          <li>3가지 독립 관점(예: <strong>경영진·생산성</strong> / <strong>직원·워라밸</strong> / <strong>보안·IT 운영</strong>)을 정의하고 <code>asyncio.gather()</code>로 동시에 분석하세요.</li>
+          <li>3개 관점 결과를 편집장(Synthesizer) 호출로 종합해 찬반 균형과 보완 대책이 담긴 최종 제안서를 출력하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">프롬프트와 워크플로 설계에는 정해진 단일 정답이 없습니다. 여러분이 직접 짠 코드와 강사의 풀이 예시를 비교하며 어떤 관점 프롬프트가 더 날카로운 피드백을 이끌어 내는지 점검해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>policy_draft = """
+[사내 하이브리드 근무제 도입 초안]
+- 모든 정규직 직원은 매주 화·목요일 재택근무를 선택할 수 있다.
+- 개인 노트북으로도 사내 메신저와 고객 데이터 대시보드에 접속할 수 있도록 허용한다.
+- 재택근무일에는 별도 출퇴근 체크 없이 자유롭게 업무를 진행한다.
 """.strip()
 
-clean_report = await run_parallel_review_with_partial_retry(CLEAN_DRAFT, fail_once=("route_time_check",))</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 27 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="cad3083c"><code>--- [1차 3중 병렬 실행 결과] ---
-  ❌ route_time_check: 실패 (RuntimeError: 시뮬레이션 장애: Route-Time API 일시 타임아웃 (504))
-  ✅ budget_discount_check: 성공 → 결과 보존! (이슈 0건)
-  ✅ companion_readability_check: 성공 → 결과 보존! (이슈 0건)
+policy_perspectives = [
+    {"id": "mgmt", "label": "경영진·생산성", "instruction": "경영진 관점에서 협업 효율과 성과 관리 이슈를 2줄로 분석해."},
+    {"id": "staff", "label": "직원·워라밸", "instruction": "직원 관점에서 장점과 팀 간 형평성·소통 고민을 2줄로 분석해."},
+    {"id": "security", "label": "보안·IT 운영", "instruction": "정보보안 담당자 관점에서 개인 노트북 접속과 고객 데이터 유출 위험을 2줄로 지적해."},
+]
 
---- [2차 부분 재시도: ['route_time_check']만 지수 백오프(0.197s) 후 재호출] ---
-  ✅ route_time_check: 부분 재시도 복구 성공! (이슈 0건)
-</code></pre>
+policy_result = await run_multi_perspective_pipeline(policy_draft, policy_perspectives)
+print(f"✅ 하이브리드 근무제 다관점 종합 완료 (총 {policy_result['total_ms']} ms)\n")
+for a in policy_result["analyses"]:
+    print(f"- [{a['label']}] {a['analysis']}")
+print("\n=== [최종 종합 제안서] ===\n" + policy_result["final_report"])</code></pre>
+          </div>
+        </details>
       </div>
-      <div class="output-note">이번 재시도 이름은 route_time_check입니다. 예산 검토 장애 사례와 비교해 보세요.</div>
 
-      <p>복구 결과를 집계해 승인 여부와 미해결 이슈를 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 보완 일정 승인 검사 (셀 28)</span></div>
-<pre data-cell="4fabc996fa8d"><code>clean_summary = aggregate_reviews(clean_report["final_reviews"], unresolved_failures=clean_report["unresolved_failures"])
-print("\n호출 횟수:", clean_report["call_counts"])
-print("일정 공유 승인 여부:", "✅ 승인" if clean_summary["publish_approved"] else "🚫 보류")
-print("발견 이슈:", clean_summary["issues"])
-_ = soft_check(clean_summary["publish_approved"] is True, "보완된 일정은 승인", label="CLEAN_DRAFT")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 28 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="4fabc996fa8d"><code>
-호출 횟수: {'route_time_check': 2, 'budget_discount_check': 1, 'companion_readability_check': 1}
-일정 공유 승인 여부: ✅ 승인
-발견 이슈: []
-✅ [통과] CLEAN_DRAFT: 보완된 일정은 승인
-</code></pre>
-      </div>
-      <div class="output-note">동선 검토만 두 번이고 발견 이슈는 빈 목록입니다. 두 조건이 승인 판정과 어떻게 이어지는지 확인하세요.</div>
-      <div class="callout callout-pitfall">
-        <div class="callout-title">⚠️ 초보자 단골 실수 — <code>return_exceptions=True</code> &amp; Fail-Open 집계 함정</div>
-        <ul>
-          <li><strong><code>all(r.passed for r in reviews.values())</code>만 믿는 Fail-Open 집계</strong>: <span class="hl-red">모든 워커가 영구 실패해 <code>reviews == {}</code>일 때 Python <code>all([])</code>은 <code>True</code>를 반환합니다!</span> 반드시 <code>set(reviews.keys()) == set(required_ids)</code>와 <code>len(unresolved_failures) == 0</code>을 함께 확인하세요.</li>
-          <li><strong>예외 객체에 <code>res.passed</code>를 바로 접근</strong>: <span class="hl-red"><code>return_exceptions=True</code>를 켜면 실패 항목이 <code>Exception</code> 객체로 리스트에 들어오므로, <code>isinstance(res, Exception)</code> 검사를 빼먹으면 <code>AttributeError</code>가 터집니다.</span></li>
-          <li><strong>부분 재시도 시 이미 끝난 코루틴 객체를 재사용</strong>: Python 코루틴 객체는 한 번 <code>await</code>하면 재사용할 수 없습니다. 반드시 <code>workers[n](...)</code>처럼 <strong>새 코루틴을 만들어 주는 함수</strong>를 다시 호출해 재시도하세요!</li>
-        </ul>
+      <div class="callout callout-key">
+        <div class="callout-title">🛡️ 다음 심화 강좌 예고 — 3개 중 1개 호출이 429 오류로 실패한다면?</div>
+        <p>
+          지금까지 만든 기본 <code>asyncio.gather()</code>는 3개가 모두 성공할 때 완벽하게 동작합니다.
+          하지만 실무에서 1개 워커만 일시 API 과부하(<code>429</code>)로 실패했을 때 성공한 나머지 2개의 결과와 토큰을 지키면서 실패한 1개만 재시도하려면 어떻게 해야 할까요?
+          바로 다음 <a href="./06b-partial-retry-and-fail-closed.html"><strong>06b강 [심화] 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed →</strong></a>에서 실전 장애 복구 패턴을 배웁니다!
+        </p>
       </div>
 
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-04/06_parallelization_and_partial_retry.ipynb</code>의 <strong>직접 값을 바꿔 실험해 보기</strong>의 셀 27~28에서 보완된 경주 여행 일정안(<code>CLEAN_DRAFT</code>) 실험을 확인한 뒤 다음을 시도해 보세요.
+          학생용 노트북 <code>notebooks-student/unit-04/06_parallelization_and_partial_retry.ipynb</code>의 <code># TODO</code> 빈칸을 직접 채워 실행해 보고, 실험 셀의 <code>TEST_PROPOSAL</code>에 나만의 아이디어를 넣어 3관점 병렬 검토와 편집장 종합 보고서를 확인해 보세요!
         </p>
-        <ol>
-          <li><code>CLEAN_DRAFT</code>에서 15:00~16:00 한옥 전통 찻집 휴식 줄만 지웠을 때 3명 중 정확히 <code>companion_readability_check</code> 워커만 <code>passed=False</code>로 바뀌어 전체 승인이 보류되는지 확인해 보세요.</li>
-          <li><code>compute_backoff_delay(attempt)</code>의 <code>attempt</code>를 <code>0, 1, 2</code>로 늘렸을 때 대기 시간이 2배씩 커지는지 직접 출력해 확인해 보세요.</li>
-        </ol>
       </div>
 
-      <div class="output-note">참고: 부분 재시도는 이미 끝난 코루틴 객체를 재사용하지 않고 <code>workers[n](...)</code> 함수를 다시 호출해 새 코루틴을 만듭니다. 또한 이번 예제는 원리 이해를 위해 모든 예외를 똑같이 1회 재시도하지만, 실제 운영 서비스에서는 API 키 오류(<code>401</code>) 같은 영구 오류와 일시 과부하(<code>429</code>/<code>503</code>)를 구분해 일시 오류만 재시도하도록 설계해야 합니다.</div>
-    <footer class="lesson-footer" id="lesson-footer"></footer>
+      <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>
 

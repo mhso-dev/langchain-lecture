@@ -591,6 +591,61 @@ print(f"max_size={LAB_MAX_SIZE}, 동시 요청={LAB_CONCURRENCY}건 -&gt; 소요
       <div class="output-note"><code>max_size=2</code>일 때는 6건의 요청이 연결 2개를 세 번씩 번갈아 써서 약 0.14초가 걸렸고, 끝난 뒤 2개 모두 대기석(<code>가용=2</code>)으로 돌아왔습니다. <code>1</code>로 줄였을 때와 <code>4</code>로 늘렸을 때 시간이 어떻게 변하는지 확인해 보세요!</div>
       <!--nb:22:end-->
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — `AsyncConnectionPool` + `@asynccontextmanager` 안전 대여·반납 &amp; 동시 질의 설계</div>
+        <p>FastAPI 서버에서 동시에 들어오는 비동기 DB 요청을 안전하게 처리하기 위해 <code>AsyncConnectionPool</code>과 <code>@asynccontextmanager</code> 대여/반납 헬퍼를 백지에서 설계해 보세요.</p>
+        <ol>
+          <li><code>AsyncConnectionPool(conninfo=..., min_size=1, max_size=3, open=False)</code>로 커넥션 풀을 열고 종료 시 반드시 닫히도록 <code>async with</code>로 수명 주기를 관리하세요.</li>
+          <li><code>@asynccontextmanager async def borrow_dict_conn(pool)</code> 헬퍼를 작성해 <code>dict_row</code> 팩토리를 적용하고, 예외가 발생해도 연결이 누수 없이 풀에 반납되도록 설계하세요.</li>
+          <li><code>asyncio.gather(...)</code>로 5개의 비동기 조회(<code>SELECT pg_sleep(0.05), %s AS worker_id</code>)를 동시에 던져 <code>max_size=3</code> 풀이 연결을 안전하게 재사용·대기열 회전하는 흐름을 구성하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">비동기 풀 설정(<code>min_size</code>, <code>max_size</code>, <code>timeout</code>)과 헬퍼 구조는 서비스 동시 접속량에 맞춰 조정합니다. 내 구현에서 ① <code>open=False</code> 후 명시적 <code>await pool.open()</code>(또는 <code>async with pool:</code>), ② <code>dict_row</code> 설정, ③ 예외 발생 시에도 연결 반납이 보장되는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import asyncio
+from contextlib import asynccontextmanager
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+from langchain_lecture.post_mid_db import get_postgres_uri
+
+
+@asynccontextmanager
+async def borrow_dict_conn(pool: AsyncConnectionPool):
+    &quot;&quot;&quot;커넥션 풀에서 dict_row 연결을 빌려주고 블록 종료·예외 시 자동 반납합니다.&quot;&quot;&quot;
+    async with pool.connection() as conn:
+        conn.row_factory = dict_row
+        yield conn
+
+
+async def run_worker_query(pool: AsyncConnectionPool, worker_id: int) -&gt; dict:
+    async with borrow_dict_conn(pool) as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(&quot;SELECT pg_sleep(0.05), %s AS worker_id;&quot;, (worker_id,))
+            return await cur.fetchone()
+
+
+async def demo_async_pool():
+    pool = AsyncConnectionPool(
+        conninfo=get_postgres_uri(),
+        min_size=1,
+        max_size=3,
+        timeout=5.0,
+        open=False,
+    )
+    async with pool:
+        results = await asyncio.gather(*(run_worker_query(pool, i) for i in range(1, 6)))
+        print(&quot;동시 5건 처리 결과:&quot;, [r[&quot;worker_id&quot;] for r in results])
+        print(&quot;풀 상태 요약:&quot;, pool.get_stats())
+
+
+# 주피터 노트북에서 실행:
+# await demo_async_pool()</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

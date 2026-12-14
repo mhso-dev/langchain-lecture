@@ -630,6 +630,71 @@ print(f"[최종 안내] {lab_res['messages'][-1].content}")</code></pre>
         </ol>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — `PostgresSaver` · `PostgresStore` 재연결 복원 &amp; HITL 영속 아키텍처 설계</div>
+        <p>서버 프로세스가 재시작되어 메모리(<code>InMemorySaver</code>)가 모두 날아가더라도, ① 사용자 장기 선호도(<code>PostgresStore</code>)와 ② 사람 승인 대기 중인 에이전트 상태(<code>PostgresSaver</code>)가 새 커넥션에서 끊김 없이 이어지는 팩토리 구조를 설계해 보세요.</p>
+        <ol>
+          <li>PostgreSQL URI를 받아 <code>PostgresSaver.from_conn_string(...)</code>과 <code>PostgresStore.from_conn_string(...)</code>를 열고 최초 1회 <code>.setup()</code>을 호출하는 팩토리/컨텍스트 패턴을 작성하세요.</li>
+          <li>1차 연결에서 <code>store.put((&#x27;prefs&#x27;, user_id), &#x27;tone&#x27;, {&#x27;style&#x27;: &#x27;간결&#x27;})</code>을 기록하고 쓰기 도구에서 <code>HumanInTheLoopMiddleware</code> 일시 정지가 걸린 뒤 연결을 닫고, 2차 새 연결에서 동일 <code>thread_id</code>로 <code>Command(resume=...)</code>를 재개하는 흐름을 설계하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">영속 체크포인터/스토어 설계에서는 <code>setup()</code> 호출 시점(앱 시작 <code>lifespan</code> 1회)과 동일 <code>thread_id</code> 일관성이 핵심입니다. 내 코드에서 ① 연결 종료 후에도 상태가 DB에 남도록 <code>InMemorySaver</code>가 완전히 제거됐는지, ② 체크포인터와 스토어가 모두 <code>create_agent</code>에 전달됐는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from contextlib import contextmanager
+from langchain.agents import create_agent
+from langchain.agents.middleware import HumanInTheLoopMiddleware, InterruptOnConfig
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.store.postgres import PostgresStore
+from langgraph.types import Command
+
+
+@tool
+def issue_voucher(user_id: str, amount: int) -&gt; str:
+    &quot;&quot;&quot;고객에게 보상 바우처를 발급합니다 (승인 필요).&quot;&quot;&quot;
+    return f&quot;{user_id}님께 {amount:,}원 바우처 발급 완료&quot;
+
+
+@contextmanager
+def open_persistent_agent(db_uri: str, run_setup: bool = False):
+    &quot;&quot;&quot;프로세스 재시작을 견디는 PostgresSaver + PostgresStore 기반 에이전트를 엽니다.&quot;&quot;&quot;
+    with PostgresSaver.from_conn_string(db_uri) as checkpointer, \
+         PostgresStore.from_conn_string(db_uri) as store:
+        if run_setup:
+            checkpointer.setup()
+            store.setup()
+        agent = create_agent(
+            model=ChatOpenAI(model=&quot;gpt-6-luna&quot;, temperature=0),
+            tools=[issue_voucher],
+            checkpointer=checkpointer,
+            store=store,
+            middleware=[
+                HumanInTheLoopMiddleware(
+                    interrupt_on={
+                        &quot;issue_voucher&quot;: InterruptOnConfig(allowed_decisions=[&quot;approve&quot;, &quot;reject&quot;])
+                    }
+                )
+            ],
+        )
+        yield agent, store
+
+
+# 재연결 복원 흐름 예시:
+# cfg = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;voucher-th-01&quot;}}
+# with open_persistent_agent(DB_URI, run_setup=True) as (agent1, store1):
+#     store1.put((&quot;prefs&quot;, &quot;user_01&quot;), &quot;tone&quot;, {&quot;style&quot;: &quot;간결&quot;})
+#     paused = agent1.invoke({&quot;messages&quot;: [(&quot;human&quot;, &quot;user_01에게 10000원 바우처 발급해 줘&quot;)]}, config=cfg)
+# # 서버 재시작 시뮬레이션(새 연결) -&gt; 동일 thread_id로 재개
+# with open_persistent_agent(DB_URI) as (agent2, store2):
+#     pref = store2.get((&quot;prefs&quot;, &quot;user_01&quot;), &quot;tone&quot;)
+#     resumed = agent2.invoke(Command(resume={&quot;decisions&quot;: [{&quot;type&quot;: &quot;approve&quot;}]}), config=cfg)</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

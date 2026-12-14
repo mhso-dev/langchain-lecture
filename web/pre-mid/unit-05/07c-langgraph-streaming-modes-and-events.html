@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07c. LangGraph 스트리밍 완전 정복 (5대 모드 · stream_writer · astream_events) — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css" />
+</head>
+<body data-page="/pre-mid/unit-05/07c-langgraph-streaming-modes-and-events.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · 12일차</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/07c_langgraph_streaming_modes_and_events.ipynb</span>
+      </div>
+
+      <h1>07c. LangGraph 스트리밍 완전 정복 (5대 모드 · <code>stream_writer</code> · <code>astream_events</code>)</h1>
+      <p class="lesson-lead">
+        그래프 노드가 4~5개 이어지면 <code>invoke()</code>만 호출했을 때 사용자는 5~10초 동안 멈춘 화면을 바라봐야 합니다.
+        <mark class="hl-yellow">LangGraph의 5대 스트리밍 모드, <code>get_stream_writer()</code> 실시간 진행률, <code>tags</code> 토큰 필터링, 비동기 <code>astream_events(version="v2")</code></mark>까지 한 번에 정복해 실전급 반응형 UI 기반을 완성합시다!
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 배달 앱의 "실시간 조리 현황 + 라이더 위치 + 도착 알림"</div>
+        <p style="margin-bottom:0;">
+          음식을 주문하고 30분 동안 아무 소식도 없다가 갑자기 문 앞에 놓이면 불안합니다.
+          대신 <strong>"① 주문 접수 → ② 조리 중(진행률) → ③ 배달 출발(단계 완료) → ④ 기사님 실시간 메시지(토큰)"</strong>가 차례대로 뜨면 체감 대기 시간이 절반 이하로 줄어듭니다!
+          LangGraph 스트리밍은 <span class="hl-green">단 1번의 실행에서 5가지 방송 채널(<code>stream_mode</code>)을 선택·조합</span>해 UI에 실시간 생중계하는 엔진입니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u05-07c-streaming-modes.svg" alt="LangGraph 5대 스트리밍 모드(values, updates, messages, custom, debug)와 다중 모드 UI 수신 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">🧭 <strong>LangGraph 5대 스트리밍 채널</strong> — <code>stream_mode=["updates", "messages", "custom"]</code> 조합으로 진행률 배지·단계 완료·타자기 토큰을 한 스트림에서 동시 수신합니다.</figcaption>
+      </figure>
+
+      <h2>1. 5대 <code>stream_mode</code> 완전 해부 (<code>values</code> · <code>updates</code> · <code>messages</code> · <code>custom</code> · <code>debug</code>)</h2>
+      <p>
+        먼저 API 비용이 $0인 2-노드 그래프(<code>retrieve → compose</code>) 안에 <span class="hl-blue"><code>get_stream_writer()</code></span>를 심어 두고, 4가지 모드가 각각 어떤 데이터를 흘려보내는지 직접 대조해 봅시다.
+      </p>
+
+      <div class="code-block-header"><span>Python · get_stream_writer() + 4대 모드 출력 형태 대조 ($0 실증 · 셀 3)</span></div>
+<pre><code>from typing_extensions import TypedDict
+from langgraph.graph import StateGraph, START, END
+from langgraph.config import get_stream_writer
+
+class SearchFlowState(TypedDict, total=False):
+    query: str
+    docs: list[str]
+    answer: str
+
+def retrieve_step(state: SearchFlowState) -&gt; dict:
+    <span class="code-hl" data-tip="get_stream_writer()는 현재 실행 중인 그래프의 custom 스트림 채널에 임의의 딕셔너리나 문자열을 즉시 방출하는 함수를 돌려줍니다.">writer = get_stream_writer()</span>
+    <span class="code-hl" data-tip="노드가 아직 return하기 전이라도 writer(...)를 호출하는 즉시 클라이언트가 실시간으로 진행률 이벤트를 받습니다!">writer({"stage": "1/3", "msg": f"'{state['query']}' 키워드로 약관 DB 검색 중..."})</span>
+    docs = ["[P100 v2.0] 미사용 상품은 수령 14일 이내 반품 가능", "[P100 v2.0] 6시간 이상 상온 방치 해동 시 유상 회수 6,000원"]
+    writer({"stage": "2/3", "msg": f"관련 근거 문서 {len(docs)}건 확보 완료!"})
+    return {"docs": docs}
+
+def compose_step(state: SearchFlowState) -&gt; dict:
+    writer = get_stream_writer()
+    writer({"stage": "3/3", "msg": "근거 기반 요약 답변 작성 중..."})
+    return {"answer": f"검색 근거 {len(state['docs'])}건 요약: {state['docs'][0]}"}
+
+demo_graph = (
+    StateGraph(SearchFlowState)
+    .add_node("retrieve", retrieve_step)
+    .add_node("compose", compose_step)
+    .add_edge(START, "retrieve").add_edge("retrieve", "compose").add_edge("compose", END)
+    .compile()
+)
+
+for mode in ("values", "updates", "custom", "debug"):
+    events = list(<span class="code-hl" data-tip="단일 문자열로 stream_mode를 지정하면 해당 채널의 이벤트 객체가 그대로 흘러나옵니다.">demo_graph.stream({"query": "P100 반품 기한"}, stream_mode=mode)</span>)
+    print(f"=== [stream_mode='{mode}'] 총 {len(events)}건 ===")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+<pre class="nb-output-pre"><code>=== [stream_mode='values'] ===
+총 이벤트 수: 3건
+  #1: {'query': 'P100 반품 기한'}
+  #2: {'query': 'P100 반품 기한', 'docs': ['[P100 v2.0] 미사용 상품은 수령 14일 이내 반품 가능', ...]}
+  #3: {'query': 'P100 반품 기한', 'docs': [...], 'answer': '검색 근거 2건 요약: ...'}
+
+=== [stream_mode='updates'] ===
+총 이벤트 수: 2건
+  #1: {'retrieve': {'docs': ['[P100 v2.0] 미사용 상품은 수령 14일 이내 반품 가능', ...]}}
+  #2: {'compose': {'answer': '검색 근거 2건 요약: [P100 v2.0] 미사용 상품은 수령 14일 이내 반품 가능'}}
+
+=== [stream_mode='custom'] ===
+총 이벤트 수: 3건
+  #1: {'stage': '1/3', 'msg': "'P100 반품 기한' 키워드로 약관 DB 검색 중..."}
+  #2: {'stage': '2/3', 'msg': '관련 근거 문서 2건 확보 완료!'}
+  #3: {'stage': '3/3', 'msg': '근거 기반 요약 답변 작성 중...'}
+
+=== [stream_mode='debug'] ===
+총 이벤트 수: 4건
+  #1: {'step': 1, 'timestamp': '2026-12-14T08:53:40...', 'type': 'task', 'payload': {...}}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 같은 2-노드 그래프를 돌렸는데도 <code>values</code>는 초기 상태 포함 <strong>3건</strong>(전체 스냅샷), <code>updates</code>는 노드별 변경분 <strong>2건</strong>, <code>custom</code>은 우리가 쏜 진행률 <strong>3건</strong>, <code>debug</code>는 태스크 시작·결과 타임스탬프 <strong>4건</strong>을 각각 내보냅니다!
+      </div>
+
+      <h2>2. 다중 모드 조합(<code>["updates", "messages", "custom"]</code>) + <code>tags</code> 토큰 필터링</h2>
+      <p>
+        실전 그래프에는 보통 <strong>① 내부 분류/채점 LLM 노드</strong>와 <strong>② 최종 고객 답변 LLM 노드</strong>가 공존합니다.
+        그냥 <code>stream_mode="messages"</code>를 켜면 내부 분류 노드가 뱉는 <code>"반품"</code> 같은 내부 분류 토큰까지 채팅창에 새어 나올 수 있습니다!
+        해결책은 아주 간단합니다: <mark class="hl-yellow">최종 답변용 LLM에만 <code>.with_config(tags=["final_ui"])</code></mark>를 달아 두고, <code>messages</code> 청크를 받을 때 <code>"final_ui" in meta.get("tags", [])</code>인 토큰만 화면에 출력하면 됩니다!
+      </p>
+
+      <div class="code-block-header"><span>Python · 다중 모드 2-튜플 언패킹 &amp; tags=["final_ui"] 토큰 필터링 (셀 5)</span></div>
+<pre><code>from langchain_openai import ChatOpenAI
+
+<span class="code-hl" data-tip="내부 분류·채점용 LLM에는 별도 태그를 달아 UI 토큰 스트림에서 쉽게 걸러낼 수 있게 구분합니다.">llm_internal = ChatOpenAI(model="gpt-6-luna").with_config(tags=["internal_classifier"])</span>
+<span class="code-hl" data-tip="사용자에게 실시간 타자기 출력할 최종 답변 LLM에만 'final_ui' 태그를 부여합니다.">llm_final = ChatOpenAI(model="gpt-6-luna").with_config(tags=["final_ui"])</span>
+
+streamed_tokens, hidden_tokens = [], 0
+
+for <span class="code-hl" data-tip="stream_mode에 리스트를 넘기면 반드시 (mode, chunk) 2-튜플로 방출됩니다. mode 이름으로 분기해 UI의 진행 바·단계 배지·채팅 말풍선을 동시에 갱신하세요!">mode, chunk in chat_stream_graph.stream(</span>
+    {"question": "P100 새벽배송 반품 기한이 며칠인가요?"},
+    <span class="code-hl" data-tip="실전 챗봇의 황금 조합입니다: updates(단계 완료 배지) + messages(실시간 LLM 토큰) + custom(get_stream_writer 진행률).">stream_mode=["updates", "messages", "custom"],</span>
+):
+    if mode == "custom":
+        print(f"  ⏳ [진행률 {chunk['stage']}] {chunk['msg']}")
+    elif mode == "updates":
+        print(f"  ✅ [노드 완료] {next(iter(chunk.keys()))}")
+    elif mode == "messages":
+        <span class="code-hl" data-tip="messages 모드의 chunk는 (AIMessageChunk, metadata) 2-튜플입니다. metadata 안의 tags나 langgraph_node로 출력 대상을 정밀 필터링합니다.">msg_chunk, meta = chunk</span>
+        if "final_ui" in meta.get("tags", []) and msg_chunk.content:
+            streamed_tokens.append(msg_chunk.content)
+        elif msg_chunk.content:
+            hidden_tokens += 1</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+<pre class="nb-output-pre"><code>=== [다중 모드: updates + custom + messages(tags='final_ui' 필터)] ===
+  ⏳ [진행률 1/2] 질문 유형을 내부 분류 중입니다...
+  ✅ [노드 완료] classify
+  ⏳ [진행률 2/2] [반품] 담당 규정을 바탕으로 답변을 생성합니다...
+  ✅ [노드 완료] answer
+
+[필터링 검증]
+숨긴 내부 분류 토큰 청크 수: 2
+UI로 실시간 전송한 최종 토큰 청크 수: 55
+조합된 최종 응답: P100 새벽배송 상품은 수령일로부터 7일 이내에 반품 신청하실 수 있어요. 다만 신선식품은 상품 하자나 오배송 등 사유에 따라 반품 기준이 달라질 수 있습니다.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>classify</code> 노드가 생성한 내부 토큰 <code>2개</code>는 채팅창에 전혀 새어 나가지 않도록 완벽히 숨겼고, <code>answer</code> 노드의 <code>final_ui</code> 태그 토큰 <strong>55조각</strong>만 실시간으로 조립되었습니다!
+      </div>
+
+      <h2>3. 비동기 <code>async def</code> 노드 · <code>astream()</code> · <code>astream_events(version="v2")</code></h2>
+      <p>
+        FastAPI 백엔드나 MCP 서버(Unit 07)처럼 동시에 수백 명의 요청을 처리하는 비동기 환경에서는 노드를 <code>async def</code>로 작성합니다.
+        <span class="hl-red"><code>async def</code> 노드가 단 하나라도 들어 있는 그래프에 동기 <code>.invoke()</code>를 부르면 즉시 <code>TypeError</code>가 발생</span>하므로 반드시 <code>await graph.ainvoke(...)</code>, <code>async for ... in graph.astream(...)</code>, 또는 <code>astream_events(version="v2")</code>를 사용하세요.
+      </p>
+
+      <div class="code-block-header"><span>Python · async def 노드 + astream() &amp; astream_events(version="v2") 해독 (셀 7·9)</span></div>
+<pre><code>import asyncio
+
+async def async_prepare(state: AsyncNoteState) -&gt; dict:
+    get_stream_writer()({"stage": "async-1", "msg": "비동기 외부 데이터 준비 중..."})
+    <span class="code-hl" data-tip="time.sleep() 대신 await asyncio.sleep()을 쓰면 대기 중에도 다른 사용자의 요청을 멈추지 않고 처리(논블로킹)할 수 있습니다.">await asyncio.sleep(0.05)</span>
+    return {"topic": state["topic"].strip()}
+
+async def async_generate(state: AsyncNoteState) -&gt; dict:
+    get_stream_writer()({"stage": "async-2", "msg": "비동기 LLM 응답 생성 중..."})
+    <span class="code-hl" data-tip="비동기 노드 안에서는 LLM도 동기 .invoke() 대신 await .ainvoke()로 호출해야 이벤트 루프 블로킹을 막습니다.">resp = await llm_final.ainvoke(f"'{state['topic']}'에 대해 한 문장으로 설명해 주세요.")</span>
+    return {"draft": resp.content.strip()}
+
+# 1) 동기 invoke() 호출 시 TypeError 발생 확인
+try:
+    async_graph.invoke({"topic": "LangGraph"})
+except TypeError as err:
+    print("예상된 TypeError 포착:", str(err)[:65])
+
+# 2) astream_events(version="v2"): 모든 수명주기 이벤트를 표준 dict로 수신
+v2_tokens = []
+async for ev in <span class="code-hl" data-tip="astream_events(version='v2')는 on_chain_start / on_chat_model_stream / on_chain_end 등 세밀한 표준 이벤트를 딕셔너리로 방출해 FastAPI SSE 중계에 최적화되어 있습니다.">async_graph.astream_events({"topic": "비동기 이벤트 스트림"}, version="v2")</span>:
+    if ev["event"] == "on_chat_model_stream" and "final_ui" in ev.get("tags", []):
+        token = ev["data"]["chunk"].content
+        if token:
+            v2_tokens.append(token)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7·9 · stdout)</span></div>
+<pre class="nb-output-pre"><code>예상된 TypeError 포착: No synchronous function provided to "prepare".
+
+=== [astream_events(version='v2') 이벤트 종류별 횟수] ===
+  on_chain_end            : 3회
+  on_chain_start          : 3회
+  on_chain_stream         : 4회
+  on_chat_model_end       : 1회
+  on_chat_model_start     : 1회
+  on_chat_model_stream    : 41회
+
+추출된 최종 토큰 합본: 비동기 이벤트 스트림은 이벤트가 발생할 때마다 기다리지 않고 순차적으로 전달되어, 수신자가 이를 별도로 처리할 수 있는 데이터 흐름입니다.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>astream_events(version="v2")</code>는 체인 시작/종료(<code>on_chain_start/end</code>)와 LLM 토큰 조각(<code>on_chat_model_stream</code> 41회)을 일관된 스키마로 내보내 주므로, 프론트엔드 SSE·WebSocket 서버에서 이벤트 타입별로 라우팅하기 매우 편리합니다.
+      </div>
+
+      <h2>4. 5대 <code>stream_mode</code> 및 <code>astream_events</code> 실무 선택 표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>모드 / API</th>
+              <th>방출 데이터 형태</th>
+              <th>핵심 용도 · 추천 상황</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>"values"</code></td>
+              <td>전체 <code>State</code> 딕셔너리 스냅샷</td>
+              <td>초기~최종 상태 전체 변화 확인, 마지막 스냅샷 확보</td>
+            </tr>
+            <tr>
+              <td><code>"updates"</code></td>
+              <td><code>{노드명: 반환_델타}</code></td>
+              <td><span class="hl-green">단계 완료 배지 표시 · 노드별 디버깅</span></td>
+            </tr>
+            <tr>
+              <td><code>"messages"</code></td>
+              <td><code>(AIMessageChunk, metadata)</code></td>
+              <td><span class="hl-blue">실시간 타자기 토큰 출력</span> (<code>tags</code> / <code>langgraph_node</code> 필터링 필수!)</td>
+            </tr>
+            <tr>
+              <td><code>"custom"</code></td>
+              <td><code>get_stream_writer()</code>로 쏜 임의 객체</td>
+              <td>노드·도구 내부 실시간 진행률(<code>"검색 1/3단계..."</code>) 표시</td>
+            </tr>
+            <tr>
+              <td><code>"debug"</code></td>
+              <td>태스크·체크포인트 상세 로그</td>
+              <td>장애 원인 추적, 실행 타이밍·슈퍼스텝 정밀 감사</td>
+            </tr>
+            <tr>
+              <td><code>astream_events(v2)</code></td>
+              <td>표준 이벤트 <code>dict</code> (<code>event</code>, <code>tags</code>, <code>data</code>)</td>
+              <td>FastAPI SSE/WebSocket 서버 및 세밀한 콜백 계측</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 3가지</div>
+        <ul>
+          <li><span class="hl-red"><code>stream_mode="messages"</code>를 필터 없이 그대로 화면에 찍기</span>: 내부 분류기·채점기 LLM이 뱉는 JSON 문자열이 고객 채팅창에 노출됩니다. 반드시 <code>tags</code>나 <code>langgraph_node</code>로 거르세요.</li>
+          <li><span class="hl-red"><code>async def</code> 노드에 <code>.invoke()</code> 호출하거나 안에서 <code>time.sleep()</code> 쓰기</span>: <code>TypeError</code>가 나거나 전체 비동기 서버가 멈춥니다. <code>await .ainvoke()</code>와 <code>await asyncio.sleep()</code>을 사용하세요.</li>
+          <li><span class="hl-red">단일 모드 vs 다중 모드 반환 형태 혼동하기</span>: <code>stream_mode="custom"</code>은 <code>chunk</code> 1개만 주지만, <code>stream_mode=["custom", "updates"]</code>는 <code>(mode, chunk)</code> 2-튜플을 줍니다!</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">📝 백지 훈련 코딩 — 독립 시나리오: "3단계 여행 일정 생성기 실시간 진행률 + 토큰 스트림"</div>
+        <p>
+          사용자의 여행지(<code>city</code>)를 입력받아 실시간 진행률과 최종 일정 토큰을 동시에 흘려보내는 2-노드 그래프를 백지에서 작성해 보세요!
+        </p>
+        <ul>
+          <li><strong>노드 1 (<code>fetch_spots</code>)</strong>: <code>get_stream_writer()</code>로 <code>{"step": "1/2", "msg": "추천 명소 조회 중..."}</code>를 쏘고 명소 2곳을 상태에 저장</li>
+          <li><strong>노드 2 (<code>write_plan</code>)</strong>: <code>tags=["travel_ui"]</code>가 붙은 LLM으로 2문장 일정을 작성 (내부 준비 단계 진행률 <code>"2/2"</code> 포함)</li>
+          <li><strong>실행</strong>: <code>stream_mode=["custom", "messages"]</code>로 받아 진행률과 <code>travel_ui</code> 태그 토큰만 구분해 출력해 보세요.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 펼쳐 보기 (내 설계와 비교)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> <code>tags</code> 이름이나 진행률 딕셔너리 키는 자유롭게 정해도 됩니다. ① <code>get_stream_writer()</code>로 커스텀 진행률 발행, ② <code>.with_config(tags=[...])</code>로 UI 대상 LLM 구분, ③ <code>for mode, chunk in ...</code> 2-튜플 언패킹이 들어가면 완벽합니다!</p>
+            <div class="code-block-header"><span>Python · 강사 예시 풀이</span></div>
+<pre><code>from typing_extensions import TypedDict
+from langchain_openai import ChatOpenAI
+from langgraph.graph import StateGraph, START, END
+from langgraph.config import get_stream_writer
+
+ui_llm = ChatOpenAI(model="gpt-6-luna").with_config(tags=["travel_ui"])
+
+class TravelState(TypedDict, total=False):
+    city: str
+    spots: list[str]
+    plan: str
+
+def fetch_spots(state: TravelState) -&gt; dict:
+    get_stream_writer()({"step": "1/2", "msg": f"{state['city']} 대표 명소 조회 중..."})
+    return {"spots": ["해운대 해수욕장", "광안리 카페거리"]}
+
+def write_plan(state: TravelState) -&gt; dict:
+    get_stream_writer()({"step": "2/2", "msg": "맞춤 당일치기 일정 작성 중..."})
+    res = ui_llm.invoke(f"{state['city']} 명소({', '.join(state['spots'])})로 2문장 일정을 짜줘.")
+    return {"plan": res.content}
+
+travel_graph = (
+    StateGraph(TravelState)
+    .add_node("fetch_spots", fetch_spots).add_node("write_plan", write_plan)
+    .add_edge(START, "fetch_spots").add_edge("fetch_spots", "write_plan").add_edge("write_plan", END)
+    .compile()
+)
+
+for mode, chunk in travel_graph.stream({"city": "부산"}, stream_mode=["custom", "messages"]):
+    if mode == "custom":
+        print(f"\n⏳ [{chunk['step']}] {chunk['msg']}")
+    elif mode == "messages":
+        msg, meta = chunk
+        if "travel_ui" in meta.get("tags", []) and msg.content:
+            print(msg.content, end="", flush=True)</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/07c_langgraph_streaming_modes_and_events.ipynb</code>의 마지막 셀에서 <code>WATCH_TAG</code>를 <code>"final_ui"</code>에서 <code>"internal_classifier"</code>로 바꿔 실행해 보면서, 태그 하나로 스트리밍 대상 노드를 얼마나 깔끔하게 바꿀 수 있는지 체감해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

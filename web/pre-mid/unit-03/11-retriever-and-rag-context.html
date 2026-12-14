@@ -538,6 +538,64 @@ print("\n답변:", exp_out["answer"])</code></pre>
         </p>
       </div>
 
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 검색 1회로 근거와 답변을 함께 반환하는 사내 IT 지원 LCEL RAG 체인</div>
+        <p>본문 프레시마켓 예제와 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 설계 실습이므로, 요구 조건만 보고 MMR 검색기와 <code>RunnableParallel</code> + <code>.assign()</code> 체인을 직접 구현한 뒤 강사의 풀이 예시와 비교해 보세요.</p>
+        <ol>
+          <li>사내 IT 지원 정책 4건(VPN 접속, 비밀번호 초기화, 법인 노트북 수리, 보안 USB 신청)을 <code>Document</code>(메타데이터: <code>source_file</code>, <code>category</code>, <code>page_num</code>)로 만들고 임시 Chroma 컬렉션에 색인하세요.</li>
+          <li><code>as_retriever(search_type='mmr', search_kwargs={'k': 2, 'fetch_k': 4, 'lambda_mult': 0.5})</code>로 다양성 검색기를 만드세요.</li>
+          <li><code>RunnableParallel(docs=..., question=RunnablePassthrough()).assign(context=...).assign(answer=...)</code> 패턴으로 벡터 검색 1회 만에 <code>{'docs', 'question', 'context', 'answer'}</code>를 모두 반환하는 체인을 완성하고 질문 1건을 실행하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">프롬프트 문구와 문맥 조립 포맷에는 하나의 정답만 있지 않습니다. 검색을 1회만 수행하면서도 <code>result['docs']</code>와 <code>result['answer']</code>를 동시에 확보했는지, 출처 메타데이터가 <code>{context}</code> 문자열 앞머리에 빠짐없이 포함되었는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from langchain_core.documents import Document
+from langchain_chroma import Chroma
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableParallel, RunnablePassthrough
+
+it_docs = [
+    Document(page_content=&quot;사내 VPN은 글로벌프로텍트 앱에서 사번과 OTP로 로그인하며, 해외 출장 시 사전 보안 승인이 필요합니다.&quot;, metadata={&quot;source_file&quot;: &quot;it_security_v2.pdf&quot;, &quot;category&quot;: &quot;network&quot;, &quot;page_num&quot;: 1}),
+    Document(page_content=&quot;사내 비밀번호 분실 시 IT 포털 [계정 관리 &gt; 비밀번호 재설정]에서 본인 휴대폰 인증 후 즉시 초기화할 수 있습니다.&quot;, metadata={&quot;source_file&quot;: &quot;it_security_v2.pdf&quot;, &quot;category&quot;: &quot;account&quot;, &quot;page_num&quot;: 2}),
+    Document(page_content=&quot;법인 노트북 파손·고장은 3층 IT 데스크에 접수하며, 수리 기간(평균 3영업일) 동안 대여 장비를 무료 지급합니다.&quot;, metadata={&quot;source_file&quot;: &quot;it_asset_v1.pdf&quot;, &quot;category&quot;: &quot;hardware&quot;, &quot;page_num&quot;: 1}),
+    Document(page_content=&quot;보안 USB 반출은 팀장 결재 후 정보보안팀에서 암호화 매체를 수령해야 하며 7일 이내 반납이 원칙입니다.&quot;, metadata={&quot;source_file&quot;: &quot;it_security_v2.pdf&quot;, &quot;category&quot;: &quot;security&quot;, &quot;page_num&quot;: 4}),
+]
+
+it_vs = Chroma.from_documents(it_docs, embedding=embeddings, collection_name=&quot;it_helpdesk_drill&quot;)
+it_retriever = it_vs.as_retriever(
+    search_type=&quot;mmr&quot;,
+    search_kwargs={&quot;k&quot;: 2, &quot;fetch_k&quot;: 4, &quot;lambda_mult&quot;: 0.5},
+)
+
+def format_it_docs(docs: list[Document]) -&gt; str:
+    return &quot;\n\n&quot;.join(
+        f&quot;[{d.metadata[&#x27;source_file&#x27;]} | {d.metadata[&#x27;category&#x27;]} | {d.metadata[&#x27;page_num&#x27;]}쪽]\n{d.page_content}&quot;
+        for d in docs
+    )
+
+it_prompt = ChatPromptTemplate.from_messages([
+    (&quot;system&quot;, &quot;사내 IT 헬프데스크 담당자입니다. 아래 [참고 근거]의 사실만 사용해 간결히 답하고 마지막에 [파일명 | 카테고리 | N쪽] 출처를 적으세요.\n\n[참고 근거]\n{context}&quot;),
+    (&quot;human&quot;, &quot;{question}&quot;),
+])
+
+it_rag_chain = (
+    RunnableParallel(docs=it_retriever, question=RunnablePassthrough())
+    .assign(context=lambda x: format_it_docs(x[&quot;docs&quot;]))
+    .assign(answer=it_prompt | llm | StrOutputParser())
+)
+
+out = it_rag_chain.invoke(&quot;노트북이 고장 나면 어디에 접수하고 대여 장비도 받을 수 있나요?&quot;)
+print(&quot;반환 키:&quot;, list(out.keys()))
+print(&quot;답변:&quot;, out[&quot;answer&quot;])
+print(&quot;사용 문서:&quot;, [(d.metadata[&quot;source_file&quot;], d.metadata[&quot;page_num&quot;]) for d in out[&quot;docs&quot;]])</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

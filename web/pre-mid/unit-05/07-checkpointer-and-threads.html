@@ -774,7 +774,56 @@ else:
         <strong>🔍 출력 결과 읽기:</strong> 셀 19의 대기 호출 ID와 체크포인트에 저장된 거절 ID(<code>['call_kvlESRHY6ToD0j0dZf6NtAvx']</code>)가 정확히 일치하고, <strong>결제 실행 증가량이 <code>0</code></strong>인 채로 모델이 거절 안내를 마치고 종료(<code>not final.next</code>)되었습니다. 스레드가 멈춘 채 방치되지 않는 안전한 거절 패턴입니다.
       </div>
 
-      <h2>5. 진짜 타임 트래블(Time Travel Replay): 과거 <code>checkpoint_id</code>부터 다시 실행하기</h2>
+            <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 미니 미션 — InMemorySaver + interrupt_before + update_state 발송 승인기</div>
+        <p>LLM 호출 없이($0) <code>InMemorySaver</code>와 <code>interrupt_before=['publish']</code>, <code>update_state()</code>, <code>invoke(None, cfg)</code> 재개 흐름을 직접 조립하는 결정론적 HITL 기초 실습입니다.</p>
+        <ol>
+          <li><code>PostState(TypedDict)</code>(<code>title: str</code>, <code>published: bool</code>)와 <code>prepare</code> → <code>publish</code> 2-노드 그래프를 <code>interrupt_before=['publish']</code>로 컴파일하세요.</li>
+          <li>1차 <code>invoke</code> 직후 <code>get_state(cfg).next == ('publish',)</code>이고 <code>published is False</code>인지 확인하세요.</li>
+          <li><code>update_state(cfg, {'title': '[검수완료] ...'})</code>로 제목을 고친 뒤 <code>invoke(None, cfg)</code>로 재개해 수정된 제목이 최종 반영되었는지 <code>assert</code>로 확인하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">결정론적 정적 HITL 상태 전이 문제이므로 아래 <code>assert</code>가 모두 통과하는지, 재개 입력으로 <code>None</code>을 정확히 전달했는지 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from typing_extensions import TypedDict
+from langgraph.graph import StateGraph, START, END
+from langgraph.checkpoint.memory import InMemorySaver
+
+class PostState(TypedDict):
+    title: str
+    published: bool
+
+def prepare(state: PostState) -&gt; dict:
+    return {&quot;title&quot;: &quot;[초안] 사내 공지&quot;, &quot;published&quot;: False}
+
+def publish(state: PostState) -&gt; dict:
+    return {&quot;published&quot;: True}
+
+g = StateGraph(PostState)
+g.add_node(&quot;prepare&quot;, prepare)
+g.add_node(&quot;publish&quot;, publish)
+g.add_edge(START, &quot;prepare&quot;)
+g.add_edge(&quot;prepare&quot;, &quot;publish&quot;)
+g.add_edge(&quot;publish&quot;, END)
+app = g.compile(checkpointer=InMemorySaver(), interrupt_before=[&quot;publish&quot;])
+
+cfg = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;post-hitl-1&quot;}}
+app.invoke({&quot;title&quot;: &quot;&quot;, &quot;published&quot;: False}, cfg)
+snap = app.get_state(cfg)
+assert snap.next == (&quot;publish&quot;,) and snap.values[&quot;published&quot;] is False
+
+app.update_state(cfg, {&quot;title&quot;: &quot;[검수완료] 사내 공지&quot;})
+final = app.invoke(None, cfg)
+assert final[&quot;published&quot;] is True and final[&quot;title&quot;] == &quot;[검수완료] 사내 공지&quot;
+assert app.get_state(cfg).next == ()
+print(&quot;✅ 정적 HITL 중단 → 수정 → 재개 검증 통과:&quot;, final)</code></pre>
+          </div>
+        </details>
+      </div>
+
+<h2>5. 진짜 타임 트래블(Time Travel Replay): 과거 <code>checkpoint_id</code>부터 다시 실행하기</h2>
       <p>
         <code>get_state_history(config)</code>로 저장된 체크포인트 목록을 최신순(역순)으로 조회한 뒤, 원하는 과거 시점 스냅샷(<code>to_replay</code>)을 골라 <mark class="hl-yellow"><code>hitl_graph.stream(None, to_replay.config, stream_mode="values")</code></mark>를 호출하면 그 과거 시점부터 그래프 실행을 실제로 재개(새 실행 분기 생성)할 수 있습니다!
       </p>
@@ -973,6 +1022,55 @@ print(f"[정적 HITL 실험] APPROVE_DEPOSIT_TOOL={APPROVE_DEPOSIT_TOOL} | 현�
         <p style="margin-bottom:0;">
           오늘 배운 <code>InMemorySaver</code> + <code>thread_id</code> + <code>invoke(None, cfg)</code> 3종 세트는 노드·간선 없이 <strong>평범한 함수</strong>에도 붙일 수 있습니다. 이어지는 <a href="./07b-functional-api-entrypoint-and-task.html">07b</a>에서는 <code>@task</code> · <code>@entrypoint</code> 데코레이터로 공지 발송 워크플로를 짜고, 발송 단계에 장애를 낸 뒤 같은 <code>thread_id</code>로 재개해 <strong>이미 끝난 비싼 LLM 초안 단계는 다시 실행되지 않는</strong> 내구 실행(Durable Execution)을 확인합니다.
         </p>
+      </div>
+
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 스레드별 멀티턴 기억 격리 & Time Travel 과거 체크포인트 Replay</div>
+        <p>본문의 성수동 브런치·한강 러닝 비서와 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 체크포인터 설계 실습이므로, <strong>스터디 멘토 챗봇</strong>에서 두 사용자(<code>thread-minsu</code>, <code>thread-jihye</code>)의 대화를 교차 실행해 기억 격리를 확인하고 <code>get_state_history()</code>에서 과거 <code>checkpoint_id</code>를 골라 타임 트래블 재실행(Replay)을 수행한 뒤 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li><code>InMemorySaver()</code> 체크포인터를 연결한 <code>MessagesState</code> 단일 어시스턴트 그래프를 컴파일하세요.</li>
+          <li><code>thread-minsu</code>(목표: 파이썬 코딩테스트)와 <code>thread-jihye</code>(목표: SQL 데이터 분석)를 번갈아 2턴씩 호출해 두 스레드의 기억이 섞이지 않음을 확인하세요.</li>
+          <li><code>get_state_history(cfg_minsu)</code>로 체크포인트 목록을 조회한 뒤 1턴 직후 시점의 <code>config</code>로 <code>invoke(None, past_cfg)</code> 타임 트래블을 실행해 체크포인트 개수 증가를 확인하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">시스템 프롬프트와 체크포인트 선택 조건에는 하나의 정답만 있지 않습니다. ① 각 호출마다 <code>{'configurable': {'thread_id': ...}}</code>를 정확히 분리해 전달했는지, ② <code>get_state_history()</code>는 최신→과거 순으로 반환되므로 원하는 과거 스냅샷의 <code>snap.config</code>를 그대로 넘겼는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from langchain_core.messages import SystemMessage, HumanMessage
+from langgraph.graph import StateGraph, START, END, MessagesState
+from langgraph.checkpoint.memory import InMemorySaver
+
+MENTOR_SYS = SystemMessage(content=&quot;친절한 스터디 학습 멘토입니다. 이전 대화에서 학생이 말한 이름과 학습 목표를 기억해 1~2문장으로 답하세요.&quot;)
+
+def mentor_node(state: MessagesState) -&gt; dict:
+    return {&quot;messages&quot;: [llm.invoke([MENTOR_SYS] + state[&quot;messages&quot;])]}
+
+mg = StateGraph(MessagesState)
+mg.add_node(&quot;mentor&quot;, mentor_node)
+mg.add_edge(START, &quot;mentor&quot;)
+mg.add_edge(&quot;mentor&quot;, END)
+mentor_app = mg.compile(checkpointer=InMemorySaver())
+
+cfg_minsu = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;thread-minsu&quot;}}
+cfg_jihye = {&quot;configurable&quot;: {&quot;thread_id&quot;: &quot;thread-jihye&quot;}}
+
+mentor_app.invoke({&quot;messages&quot;: [HumanMessage(content=&quot;안녕하세요, 민수입니다. 이번 달 목표는 파이썬 코딩테스트입니다.&quot;)]}, cfg_minsu)
+mentor_app.invoke({&quot;messages&quot;: [HumanMessage(content=&quot;안녕하세요, 지혜입니다. 이번 달 목표는 SQL 데이터 분석입니다.&quot;)]}, cfg_jihye)
+
+r_minsu = mentor_app.invoke({&quot;messages&quot;: [HumanMessage(content=&quot;제 이름과 이번 달 목표를 한 줄로 되짚어 주세요.&quot;)]}, cfg_minsu)
+r_jihye = mentor_app.invoke({&quot;messages&quot;: [HumanMessage(content=&quot;제 이름과 이번 달 목표를 한 줄로 되짚어 주세요.&quot;)]}, cfg_jihye)
+print(&quot;[민수 2턴]&quot;, r_minsu[&quot;messages&quot;][-1].content)
+print(&quot;[지혜 2턴]&quot;, r_jihye[&quot;messages&quot;][-1].content)
+
+hist_before = list(mentor_app.get_state_history(cfg_minsu))
+past_snap = next(s for s in hist_before if len(s.values.get(&quot;messages&quot;, [])) == 1 and s.next == (&quot;mentor&quot;,))
+replayed = mentor_app.invoke(None, past_snap.config)
+hist_after = list(mentor_app.get_state_history(cfg_minsu))
+print(f&quot;[Time Travel] 체크포인트 {len(hist_before)}개 -&gt; {len(hist_after)}개 | 재실행 응답: {replayed[&#x27;messages&#x27;][-1].content}&quot;)</code></pre>
+          </div>
+        </details>
       </div>
 
       <footer class="lesson-footer" id="lesson-footer"></footer>

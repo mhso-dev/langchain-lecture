@@ -588,7 +588,104 @@ assert sg_calls == {"prepare": 1, "call_api": 3}</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> <code>call_api</code>가 1·2번째 시도에서 <code>ConnectionError</code>를 냈지만 <code>RetryPolicy</code>가 해당 노드만 자동 재시도해 3번째에 성공했고, 앞선 <code>prepare</code> 노드는 단 <code>1회</code>만 실행되었습니다(<code>{'prepare': 1, 'call_api': 3}</code>, <code>assert</code> 통과).
       </div>
 
-      <h2>7. 🧪 직접 실험: 자동 재시도로 끝날까, 수동 재개가 필요할까?</h2>
+      <h2>7. <code>previous</code> 파라미터 · <code>entrypoint.final(value, save)</code> · <code>durability</code> 3대 모드</h2>
+      <p>
+        레퍼런스 <code>01-Functional-API</code>와 <code>04-Durable-Execution</code>의 핵심 고급 기능 3가지를 익혀 봅시다.
+        같은 <code>thread_id</code>로 워크플로를 여러 번 호출할 때 <mark class="hl-yellow"><code>previous</code> 파라미터</mark>를 선언하면 체크포인터가 직전 턴의 저장값을 자동으로 건네줍니다.
+        여기에 <span class="hl-blue"><code>entrypoint.final(value=..., save=...)</code></span>를 쓰면 <strong>호출자(UI)에게 돌려줄 간결한 응답(<code>value</code>)</strong>과 <strong>체크포인터에 보관해 다음 턴 <code>previous</code>로 넘길 내부 누적 상태(<code>save</code>)</strong>를 깔끔하게 분리할 수 있습니다!
+      </p>
+
+      <div class="code-block-header"><span>Python · previous + entrypoint.final(value=..., save=...)로 응답값과 저장값 분리</span></div>
+<pre><code>from langgraph.func import entrypoint, task
+from langgraph.checkpoint.memory import InMemorySaver
+
+cart_saver = InMemorySaver()
+
+@task
+def normalize_item(raw_name: str) -&gt; str:
+    return raw_name.strip().upper()
+
+@entrypoint(checkpointer=cart_saver)
+def shopping_cart_flow(new_item: str, *, <span class="code-hl" data-tip="체크포인터가 직전 실행에서 저장한 값을 자동으로 주입해 주는 예약 키워드 인자입니다. 첫 호출에는 None이 들어옵니다.">previous: list[str] | None = None</span>):
+    cleaned = normalize_item(new_item).result()
+    updated_cart = list(previous or []) + [cleaned]
+    return <span class="code-hl" data-tip="value는 호출자에게 즉시 반환할 요약 응답이고, save는 체크포인터에 저장해 다음 호출의 previous로 전달할 내부 상태입니다.">entrypoint.final(</span>
+        value={"added": cleaned, "total_count": len(updated_cart)},
+        save=updated_cart,
+    )
+
+cart_cfg = {"configurable": {"thread_id": "cart-user-01"}}
+r1 = shopping_cart_flow.invoke("  fresh milk ", config=cart_cfg)
+r2 = shopping_cart_flow.invoke(" organic egg ", config=cart_cfg)
+r3 = shopping_cart_flow.invoke(" greek yogurt ", config=cart_cfg)
+print("1턴 호출 반환값(value):", r1)
+print("2턴 호출 반환값(value):", r2)
+print("3턴 호출 반환값(value):", r3)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>1턴 호출 반환값(value): {'added': 'FRESH MILK', 'total_count': 1}
+2턴 호출 반환값(value): {'added': 'ORGANIC EGG', 'total_count': 2}
+3턴 호출 반환값(value): {'added': 'GREEK YOGURT', 'total_count': 3}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 호출자는 매번 2개 키짜리 가벼운 요약 딕셔너리(<code>value</code>)만 받았지만, 내부 <code>save=updated_cart</code> 덕분에 3턴째에는 <code>total_count: 3</code>으로 정확히 누적되었습니다. 민감한 중간 토큰이나 긴 원본 이력은 <code>save</code>에 숨기고 화면에는 <code>value</code>만 돌려주는 실무 패턴입니다!
+      </div>
+
+      <h3>7-2. 내구 실행 속도 vs 안전성 조절 스위치: <code>durability</code> 3대 모드</h3>
+      <p>
+        실무에서는 "결제처럼 매 단계 저장 완료를 확인해야 하는 업무"와 "속도가 최우선인 가벼운 요약 업무"가 공존합니다.
+        <code>invoke(..., durability=...)</code> 옵션으로 체크포인트 저장 시점을 3가지 모드 중 고를 수 있습니다.
+      </p>
+      <div class="code-block-header"><span>Python · durability="exit" / "async" / "sync" 3대 모드 실증 비교</span></div>
+<pre><code>for mode in ("exit", "async", "sync"):
+    cfg_m = {"configurable": {"thread_id": f"dur-{mode}"}}
+    <span class="code-hl" data-tip="durability는 체크포인터 기록 시점을 제어합니다: 'exit'(종료 시 1회), 'async'(백그라운드 비동기 저장), 'sync'(매 스텝 동기 저장 완료 대기).">out = payment_flow.invoke(f"ORD-{mode.upper()}", config=cfg_m, durability=mode)</span>
+    history_len = len(list(payment_flow.get_state_history(cfg_m)))
+    print(f"durability={mode:5s} | 결과={out:28s} | 저장 스냅샷={history_len}개")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>durability=exit  | 결과=settled(fetched:ORD-EXIT)    | 저장 스냅샷=1개 | 4.07ms
+durability=async | 결과=settled(fetched:ORD-ASYNC)   | 저장 스냅샷=2개 | 3.81ms
+durability=sync  | 결과=settled(fetched:ORD-SYNC)    | 저장 스냅샷=2개 | 2.63ms</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>durability="exit"</code>는 실행 종료 시점에 최종 스냅샷 <strong>1개</strong>만 남기는 반면, <code>"async"</code>와 <code>"sync"</code>는 중간 스텝까지 포함해 <strong>2개</strong> 스냅샷을 저장하여 중간 장애 시 재개가 가능합니다.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th><code>durability</code> 모드</th>
+              <th>체크포인트 저장 시점</th>
+              <th>장점 · 단점</th>
+              <th>추천 실무 시나리오</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>"exit"</code></td>
+              <td>워크플로 완료·중단 시 1회</td>
+              <td>가장 낮은 저장 오버헤드 / 중간 크래시 시 재개 불가</td>
+              <td>단기 챗봇·재실행 비용이 낮은 빠른 조회 API</td>
+            </tr>
+            <tr>
+              <td><code>"async"</code> <span class="hl-green">(기본 권장)</span></td>
+              <td>다음 단계 실행 중 백그라운드 저장</td>
+              <td>속도와 내구성의 균형 / 극소수 순간 종료 시 최신 1스텝 유실 가능</td>
+              <td>대부분의 멀티스텝 RAG·문서 분석·에이전트 서비스</td>
+            </tr>
+            <tr>
+              <td><code>"sync"</code> <span class="hl-blue">(최고 안전)</span></td>
+              <td>매 스텝 저장 완료 확인 후 다음 단계 진입</td>
+              <td>최고 수준의 장애 복구 보장 / 원격 DB 저장 시 약간의 지연 증가</td>
+              <td>결제·환불·주문 확정·법무 승인 등 유실 불허 업무</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>8. 🧪 직접 실험: 자동 재시도로 끝날까, 수동 재개가 필요할까?</h2>
       <p>
         먼저 연속 실패 횟수(<code>MY_FAILURES = 3</code>)와 자동 재시도 상한(<code>MY_MAX_ATTEMPTS = 2</code>)을 설정하고 실험용 <code>lab_draft</code>·<code>lab_send</code>·<code>lab_flow</code>를 정의합니다. 두 숫자를 바꾼 뒤 이 셀과 다음 실행 셀을 차례로 실행해 보세요.
       </p>
@@ -653,6 +750,46 @@ draft 실행 1회 · send 실행 4회 · 수동 재개 1회
         </ul>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">📝 백지 훈련 코딩 — 독립 시나리오: "결제 승인 내구 워크플로 + 누적 영수증 이력"</div>
+        <p>
+          <code>@entrypoint</code> · <code>@task</code> · <code>RetryPolicy</code> · <code>previous</code> · <code>entrypoint.final</code>을 조합해 다음 워크플로를 백지에서 작성해 보세요!
+        </p>
+        <ul>
+          <li><strong>시나리오</strong>: 주문 금액(<code>amount: int</code>)을 받아 ① <code>@task(retry_policy=RetryPolicy(max_attempts=2))</code> 결제 승인 태스크를 실행하고, ② 같은 <code>thread_id</code>의 이전 결제 이력(<code>previous</code>)에 이번 금액을 누적 저장(<code>save</code>)하되, 호출자에게는 <code>{"approved": amount, "cumulative_total": sum(...)}</code>만 <code>value</code>로 반환하세요.</li>
+          <li><strong>실행 조건</strong>: <code>durability="sync"</code>로 2회 연속 호출해 누적 합계가 맞는지 확인해 보세요.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 펼쳐 보기 (내 설계와 비교)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 반환 딕셔너리 구조나 태스크 이름은 달라도 괜찮습니다. ① <code>@task</code> 안에 외부 호출 격리, ② <code>previous</code>로 이전 이력 수신, ③ <code>entrypoint.final(value=..., save=...)</code> 분리, ④ <code>durability="sync"</code> 실행이 들어가면 핵심 원리를 정확히 익힌 것입니다!</p>
+            <div class="code-block-header"><span>Python · 강사 예시 풀이</span></div>
+<pre><code>from langgraph.func import entrypoint, task
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import RetryPolicy
+
+saver = InMemorySaver()
+
+@task(retry_policy=RetryPolicy(max_attempts=2, initial_interval=0.05))
+def approve_payment(amount: int) -&gt; int:
+    return amount
+
+@entrypoint(checkpointer=saver)
+def billing_flow(amount: int, *, previous: list[int] | None = None):
+    ok_amt = approve_payment(amount).result()
+    ledger = list(previous or []) + [ok_amt]
+    return entrypoint.final(
+        value={"approved": ok_amt, "cumulative_total": sum(ledger)},
+        save=ledger,
+    )
+
+cfg = {"configurable": {"thread_id": "billing-01"}}
+print(billing_flow.invoke(12000, config=cfg, durability="sync"))
+print(billing_flow.invoke(8500, config=cfg, durability="sync"))</code></pre>
+          </div>
+        </details>
+      </div>
+
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
@@ -664,7 +801,7 @@ draft 실행 1회 · send 실행 4회 · 수동 재개 1회
       <div class="callout callout-primer">
         <div class="callout-title">🔭 다음 강 예고</div>
         <p style="margin-bottom:0;">
-          08강부터는 Part 2로 넘어가 Unit 03 Retriever를 노드로 꽂은 프레시마켓 자기교정 RAG 그래프를 만듭니다. 오늘 배운 Functional API는 <strong>Unit 07-13</strong>에서 동적 <code>interrupt()</code> · <code>Command(resume=...)</code>와 결합해 "사람 승인 대기 → 재개" 흐름으로 다시 만납니다.
+          바로 다음 <a href="./07c-langgraph-streaming-modes-and-events.html"><strong>07c강(LangGraph 스트리밍 완전 정복)</strong></a>에서는 5대 <code>stream_mode</code> · <code>get_stream_writer()</code> · <code>tags</code> 토큰 필터링 · <code>astream_events(version="v2")</code>를 완주한 뒤, 08강부터 Part 2 프레시마켓 자기교정 RAG 그래프로 진입합니다!
         </p>
       </div>
 

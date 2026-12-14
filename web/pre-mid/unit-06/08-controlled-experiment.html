@@ -645,6 +645,63 @@ for qid in ["Q02", "Q03"]:
         <strong>🔍 출력 결과 읽기:</strong> 문항마다 <code>정답 순위</code> → <code>검색 출처</code> → <code>파싱 인용</code> 순서로 읽으세요. <code>Q03</code>은 <code>p3@1, p2@4</code>로, 필요한 2쪽이 <code>k=4</code>에서 정확히 4번째 자리에 들어왔습니다. <code>TEST_K</code>를 <code>3</code>으로 낮추면 2쪽이 빠질 것이라 예상할 수 있습니다. 그런데 <code>파싱 인용</code>의 <code>pages</code>는 두 문항 모두 한 쪽뿐입니다(<code>[1]</code>, <code>[3]</code>). 2쪽을 검색하고도 답변에는 적지 않았다는 뜻입니다. 검색을 넓히는 것과 인용을 빠짐없이 적는 것은 별개의 문제이며, 이 문제는 09~10강에서 다시 다룹니다. 입력 토큰은 <code>in=1246</code>, <code>in=1467</code>로 <code>k=2</code>와 <code>k=5</code>의 중간쯤입니다(지연 <code>1.616s</code>·<code>2.192s</code>는 실행마다 달라지는 값입니다).
       </div>
 
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 단일 변수 통제 공장 함수(make_target) & Summary Evaluator SLA 점검기</div>
+        <p>본문의 <code>k=2</code> vs <code>k=5</code> 대결과 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 통제 실험 설계 실습이므로, <strong>프롬프트·모델은 고정하고 오직 <code>max_bullets</code>(또는 <code>temperature</code>) 변수 1개만 바꾸는 공장 함수</strong>와 실험 전체를 집계하는 <code>summary_evaluator</code>(p95 지연 + 평균 토큰 예산)를 직접 설계해 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li>단일 변수(<code>temperature</code>: <code>0.0</code> 대조군 vs <code>0.7</code> 실험군)만 바꾸고 나머지를 100% 고정하는 클로저 공장 함수 <code>make_summary_target(temp)</code>를 작성하세요.</li>
+          <li>LangSmith <code>summary_evaluators</code> 규격(<code>(runs, examples) -&gt; {'results': [...]}</code>)에 맞춰 p95 지연 시간(3.0초 이내)과 평균 토큰(500토큰 이내)을 판정하는 <code>eval_cost_sla(runs, examples)</code>를 구현하세요.</li>
+          <li>두 설정으로 미니 입력 3건을 실행해 각각의 요약 출력과 <code>eval_cost_sla</code> 집계 결과를 비교 출력하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">통제 변수 선택과 SLA 임계값 설정에는 하나의 정답만 있지 않습니다. ① 클로저 공장 함수로 '한 번에 변수 딱 1개만 변경'하는 원칙을 코드 구조로 강제했는지, ② <code>summary_evaluator</code>가 개별 문항이 아닌 전체 <code>runs</code> 배열의 p95·평균을 한 번에 집계하는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import time
+from types import SimpleNamespace
+import pandas as pd
+
+FIXED_INSTR = &quot;주어진 문장을 핵심 사실이 빠지지 않게 한국어 1문장으로 간결하게 요약하세요.&quot;
+
+def make_summary_target(temperature: float):
+    bound_llm = ChatOpenAI(model=&quot;gpt-6-luna&quot;, reasoning_effort=&quot;none&quot;, temperature=temperature)
+    def _target(text: str) -&gt; dict:
+        t0 = time.perf_counter()
+        msg = bound_llm.invoke([(&quot;system&quot;, FIXED_INSTR), (&quot;human&quot;, text)])
+        return {
+            &quot;summary&quot;: msg.content.strip(),
+            &quot;latency_sec&quot;: round(time.perf_counter() - t0, 3),
+            &quot;total_tokens&quot;: (msg.usage_metadata or {}).get(&quot;total_tokens&quot;, 0),
+        }
+    return _target
+
+def eval_cost_sla(runs, examples) -&gt; dict:
+    lats = [r.outputs[&quot;latency_sec&quot;] for r in runs]
+    toks = [r.outputs[&quot;total_tokens&quot;] for r in runs]
+    p95 = float(pd.Series(lats).quantile(0.95))
+    avg_tok = sum(toks) / max(len(toks), 1)
+    return {
+        &quot;results&quot;: [
+            {&quot;key&quot;: &quot;sla_p95_ok&quot;, &quot;score&quot;: 1.0 if p95 &lt;= 3.0 else 0.0, &quot;comment&quot;: f&quot;p95={p95:.2f}s&quot;},
+            {&quot;key&quot;: &quot;sla_tok_ok&quot;, &quot;score&quot;: 1.0 if avg_tok &lt;= 500 else 0.0, &quot;comment&quot;: f&quot;avg_tok={avg_tok:.1f}&quot;},
+        ]
+    }
+
+texts = [
+    &quot;LangSmith는 실행 트리를 수집해 검색 누락과 생성 오독을 분리 진단할 수 있게 돕는다.&quot;,
+    &quot;단일 변수 통제 실험은 프롬프트·색인·모델을 고정하고 k 값 등 한 변수만 바꿀 때 인과를 해석할 수 있다.&quot;,
+]
+for temp in (0.0, 0.7):
+    fn = make_summary_target(temp)
+    runs = [SimpleNamespace(outputs=fn(t)) for t in texts]
+    sla = eval_cost_sla(runs, [])
+    print(f&quot;[temperature={temp}] SLA={sla[&#x27;results&#x27;]} | 첫 요약: {runs[0].outputs[&#x27;summary&#x27;]}&quot;)</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

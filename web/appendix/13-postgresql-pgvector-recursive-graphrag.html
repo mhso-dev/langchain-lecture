@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A-13. GraphRAG ③ (2단계: PostgreSQL) pgvector + WITH RECURSIVE 실무 그래프 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/appendix/13-postgresql-pgvector-recursive-graphrag.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">부록 A-13 · GraphRAG 실전 ③ (2단계: PostgreSQL)</span>
+        <span class="badge badge-time">선택 심화 · pgvector · WITH RECURSIVE · 하이브리드 GraphRAG</span>
+        <span class="badge badge-nb">appendix/notebooks/13_postgresql_pgvector_recursive_graphrag.ipynb</span>
+      </div>
+
+      <h1>A-13. GraphRAG ③ (2단계: PostgreSQL) <code>pgvector</code> + <code>WITH RECURSIVE</code> 실무 그래프</h1>
+      <p class="lesson-lead">
+        앞선 <code>A-11 · A-12</code>(1단계)에서는 파이썬 딕셔너리 기반 인메모리 그래프로 GraphRAG의 원리를 손쉽게 익혔습니다. 이제 데이터를 디스크에 영구 저장하고 여러 사용자가 동시에 조회하는 실무 단계로 올라설 차례입니다. 그런데 현업에서 곧바로 별도의 그래프 DB 서버부터 새로 들이는 경우는 의외로 드뭅니다. 이번 장(2단계)에서는 <mark class="hl-yellow">정규 수업(<code>Unit 08~11</code>)에서 이미 띄워 둔 Docker <code>PostgreSQL (pgvector:pg16)</code> 컨테이너 하나 그대로</mark> <span class="hl-blue">관계형 지식 그래프(<code>graph_nodes</code> · <code>graph_edges</code>)</span>와 <span class="hl-green">순환 방지 <code>WITH RECURSIVE</code> 다중 홉 탐색 + <code>pgvector</code> 하이브리드 GraphRAG</span>를 완성합니다.
+      </p>
+
+      <div class="callout callout-primer" style="border-left-color:#059669;">
+        <div class="callout-title">🧭 [3단계 GraphRAG 로드맵 &amp; 무중단 듀얼 실행 안내]</div>
+        <p>
+          부록 GraphRAG 트랙은 <strong>1단계 파이썬 인메모리(<code>A-11 · A-12</code>) → 2단계 기존 PostgreSQL 컨테이너(<code>A-13</code>, 현재 장) → 3단계 로컬 Docker Neo4j 컨테이너(<code>A-14</code>)</strong> 순서로 실무 성숙도를 단계별로 밟아 갑니다.
+          이 노트북은 로컬 Docker <code>hk-toss-pgvector</code>(포트 <code>15432</code>)가 켜져 있으면 <strong>실제 <code>psycopg</code> + <code>pgvector</code>(격리 스키마 <code>appendix_pg_graphrag</code>)</strong>로 동작하고, 컨테이너가 꺼진 스터디 환경에서도 <strong>표준 SQL <code>WITH RECURSIVE</code>와 코사인 유사도 벡터 시드 검색이 100% 동일하게 돌아가는 내장 <code>sqlite3</code> 호환 엔진</strong>으로 자동 전환되어 에러 0건으로 완주할 수 있습니다.
+        </p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 왜 현업(특히 핀테크·금융·일반 기업 90%)은 기존 PostgreSQL 하나로 GraphRAG를 먼저 시작할까요?</div>
+        <p>
+          새 데이터베이스를 운영 서버에 하나 더 얹는 일은 백업·보안 심사·모니터링·장애 대응 인력을 한 세트 더 늘리는 일입니다. 특히 금융권(은행·핀테크)이나 사내 업무 시스템은 이미 고객·상품·계약 원장과 <code>pgvector</code> 임베딩이 <strong>PostgreSQL</strong>에 들어 있는 경우가 대부분입니다.
+        </p>
+        <ul>
+          <li><strong>추가 컨테이너·인프라 0개</strong>: 이미 돌아가고 있는 <code>pgvector/pgvector:pg16</code>에 <code>graph_nodes</code>와 <code>graph_edges</code> 테이블 딱 2개만 추가하면 바로 영속 지식 그래프가 완성됩니다.</li>
+          <li><strong>RDB 원장과의 ACID 트랜잭션 &amp; 권한(ACL) 통합</strong>: 상품 계약 테이블이 수정되는 순간 같은 트랜잭션 안에서 그래프 엣지도 함께 갱신하고, <code>A-03</code>에서 배운 문서 열람 권한(<code>WHERE acl_role = ANY(...)</code>)도 그대로 붙일 수 있습니다.</li>
+          <li><strong>익숙한 SQL 생태계 그대로 활용</strong>: 팀원 전체가 이미 읽을 줄 아는 SQL(<code>ON CONFLICT</code>, <code>WITH RECURSIVE</code>, <code>pgvector &lt;=&gt;</code>)만으로 1~3홉 공급망·약관·조직도 GraphRAG를 운영할 수 있습니다.</li>
+        </ul>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../assets/images/anim-app-13-pgvector-recursive-graphrag.svg" alt="기존 Docker PostgreSQL(pgvector:pg16) 컨테이너의 graph_nodes 벡터 테이블과 graph_edges 관계 테이블을 바탕으로, pgvector 시드 탐색 -> WITH RECURSIVE 순환 차단 다중 홉 확장 -> 서브그래프 근거 조립 -> LangGraph 근거 답변으로 이어지는 2단계 하이브리드 GraphRAG 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 A-13 · 추가 그래프 DB 서버 없이 기존 <code>hk-toss-pgvector(:15432)</code> 컨테이너 하나로 구현하는 2단계 하이브리드 GraphRAG 흐름. <code>pgvector</code>가 출발점을 찾고, <code>WITH RECURSIVE</code>가 순환 루프(<code>RECYCLES_TO</code>)를 막으며 1~3홉 연결 경로와 근거 문서를 한 번에 끌어옵니다.</figcaption>
+      </figure>
+
+      <h2>1. 기존 수업용 Docker <code>hk-toss-pgvector</code> 그대로 연결하기 (추가 설치 0개)</h2>
+      <p>
+        정규 과정 <code>Unit 08~11</code>에서 이미 띄워 둔 <code>hk-toss-pgvector</code> 컨테이너를 그대로 재사용합니다. 접속 주소는 <code>appendix_lab.get_postgres_uri()</code>가 <code>COURSE_POSTGRES_URI</code> 환경변수(기본값 <code>postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm</code>)에서 자동으로 읽어 오며, 기존 수업 테이블을 건드리지 않도록 전용 격리 스키마 <code>appendix_pg_graphrag</code> 안에 테이블을 만듭니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">🐘 기본 실행 · 기존 Docker PostgreSQL (LIVE)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>컨테이너</strong>: <code>hk-toss-pgvector</code> (<code>pgvector/pgvector:pg16</code>)</li>
+              <li><strong>접속 주소</strong>: <code>127.0.0.1:15432</code> · DB <code>tossbank_llm</code></li>
+              <li><strong>격리 스키마</strong>: <code>"appendix_pg_graphrag"</code> (다른 유닛 테이블과 완전 분리)</li>
+              <li><strong>엔진 기능</strong>: 실제 <code>vector(1536)</code> HNSW 인덱스 + <code>ARRAY</code> 기반 <code>WITH RECURSIVE</code></li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">🛟 자동 폴백 · 내장 SQLite3 호환 엔진</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>동작 조건</strong>: Docker가 꺼져 있거나 포트 연결이 안 될 때 자동 전환</li>
+              <li><strong>추가 설치</strong>: 불필요 (Python 표준 라이브러리 <code>sqlite3</code> + <code>numpy</code>)</li>
+              <li><strong>동일한 SQL 계약</strong>: <code>ON CONFLICT DO UPDATE</code> 멱등 적재 + 표준 SQL <code>WITH RECURSIVE</code></li>
+              <li><strong>교차 검증</strong>: 노트북 셀 4에서 두 엔진의 탐색 경로가 100% 일치함을 직접 확인</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. 관계형 지식 그래프 스키마(<code>graph_nodes</code> · <code>graph_edges</code>) &amp; 멱등 적재</h2>
+      <p>
+        그래프의 <strong>점(노드)</strong>과 <strong>선(관계)</strong>을 관계형 테이블 2개로 옮기는 설계는 놀랄 만큼 단순합니다.
+        <code>graph_nodes</code>에는 노드 이름(<code>UNIQUE</code>)·요약 설명·<strong><code>vector(1536)</code> 임베딩 컬럼</strong>을 함께 두고,
+        <code>graph_edges</code>에는 출발 노드 FK(<code>src_id</code>)·관계 타입(<code>rel_type</code>)·도착 노드 FK(<code>dst_id</code>)·근거 문서 ID(<code>source_doc</code>)를 둡니다.
+      </p>
+      <p>
+        다음 장(<code>A-14</code> Neo4j)과 코드 길이를 1:1로 비교할 수 있도록 동일한 전기차 공급망 시나리오(<strong>네오소재 → 양극재 분말 → 고밀도 배터리셀 → EV-Pro 2027</strong>)를 적재합니다. 여기에 일부러 <span class="hl-red">폐배터리 리사이클링 순환(Cycle) 엣지(<code>고밀도 배터리셀 -[:RECYCLES_TO]-&gt; 양극재 분말</code>)</span>까지 넣어 두어, 순환 그래프에서도 재귀 SQL이 무한 루프에 빠지지 않는지 검증합니다!
+      </p>
+
+      <div class="code-block-header"><span>SQL · 관계형 지식 그래프 2테이블 스키마 &amp; ON CONFLICT 멱등 적재 (셀 2~3)</span></div>
+<pre><code>-- ① 노드 테이블: 고유 이름(UNIQUE)과 pgvector 1,536차원 임베딩을 한 테이블에 통합
+CREATE TABLE IF NOT EXISTS "appendix_pg_graphrag".graph_nodes (
+    id SERIAL PRIMARY KEY,
+    node_type TEXT NOT NULL,
+    <span class="code-hl" data-tip="같은 이름의 기업·부품·제품 노드가 중복 생성되는 것을 DB 제약조건으로 원천 차단합니다. 다음 장(A-14) Neo4j의 `CREATE CONSTRAINT ... IS UNIQUE`와 똑같은 역할입니다.">name TEXT UNIQUE NOT NULL,</span>
+    summary TEXT NOT NULL,
+    <span class="code-hl" data-tip="각 노드의 설명 문장을 OpenAI `text-embedding-3-small` 1,536차원 벡터로 저장합니다. 질문에서 노드 이름을 정확히 말하지 않아도 의미상 가까운 출발점을 찾을 수 있게 해 줍니다.">embedding vector(1536) NOT NULL</span>
+);
+
+-- ② 엣지 테이블: 출발 FK + 관계 타입 + 도착 FK + 근거 문서 출처
+CREATE TABLE IF NOT EXISTS "appendix_pg_graphrag".graph_edges (
+    id SERIAL PRIMARY KEY,
+    <span class="code-hl" data-tip="외래 키(FOREIGN KEY)로 존재하지 않는 노드를 가리키는 유령 엣지를 막고, 노드가 삭제되면 연결 엣지도 함께 정리(`ON DELETE CASCADE`)합니다.">src_id INT NOT NULL REFERENCES "appendix_pg_graphrag".graph_nodes(id) ON DELETE CASCADE,</span>
+    rel_type TEXT NOT NULL,
+    dst_id INT NOT NULL REFERENCES "appendix_pg_graphrag".graph_nodes(id) ON DELETE CASCADE,
+    source_doc TEXT NOT NULL,
+    <span class="code-hl" data-tip="동일한 `(출발, 관계, 도착)` 화살표가 두 번 적재되지 않도록 복합 UNIQUE 제약을 겁니다. 재실행 시 `ON CONFLICT DO UPDATE`의 기준 키가 됩니다.">UNIQUE (src_id, rel_type, dst_id)</span>
+);
+
+-- ③ 멱등(Idempotent) 업서트: 배치 파이프라인을 여러 번 재실행해도 중복 행 0건!
+INSERT INTO "appendix_pg_graphrag".graph_nodes (node_type, name, summary, embedding)
+VALUES (%s, %s, %s, %s)
+<span class="code-hl" data-tip="Neo4j의 `MERGE`에 해당하는 PostgreSQL 표준 멱등 적재 문법입니다. 이미 같은 `name`이 있으면 새로 쌓지 않고 요약과 임베딩만 최신 값으로 덮어씁니다.">ON CONFLICT (name) DO UPDATE</span>
+SET node_type = EXCLUDED.node_type, summary = EXCLUDED.summary, embedding = EXCLUDED.embedding;</code></pre>
+
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 2~3 · LIVE PostgreSQL 연결 &amp; 2회 반복 멱등 적재 검증)</span></div>
+<pre class="nb-output-pre"><code>연결된 GraphRAG 저장소 모드: LIVE_POSTGRES_PGVECTOR (appendix_pg_graphrag)
+1차 적재 후 (노드, 엣지): (9, 10)
+2차 재적재 후 (노드, 엣지): (9, 10)
+[✅ PASS] ON CONFLICT DO UPDATE 멱등 적재 확인</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 노드 9개와 엣지 10개(공급망·계약 9개 + 순환 테스트 <code>RECYCLES_TO</code> 1개)를 두 번 연속 적재해도 <code>ON CONFLICT DO UPDATE</code> 덕분에 행 수가 정확히 <code>(9, 10)</code>으로 유지됩니다.
+      </div>
+
+      <h2>3. <code>WITH RECURSIVE</code> 다중 홉 탐색 + 순환 루프(Cycle) 차단 완전 해독</h2>
+      <p>
+        SQL 입문자가 <code>WITH RECURSIVE</code>를 처음 보면 낯설고 어렵게 느껴지기 쉽습니다. 하지만 원리는 <strong>지하철 노선도에서 환승역을 한 정거장씩 넓혀 찾는 놀이</strong>와 똑같습니다. 딱 두 덩어리로만 나눠서 읽으면 100% 이해됩니다!
+      </p>
+      <ul>
+        <li><strong>① 출발점 찍기 (Anchor 절)</strong>: <em>"지금 서 있는 역(예: <code>네오소재</code>)을 <code>depth = 0</code>으로 적고, 내가 밟은 역 목록(<code>visited_ids</code>)에 출발역 ID를 기록한다."</em></li>
+        <li><strong>② <code>UNION ALL</code> → 한 걸음씩 넓히기 (Recursive 절)</strong>: <em>"직전에 도착한 역에서 연결된 다음 이웃 역(<code>dst</code>)으로 한 걸음(<code>depth + 1</code>) 이동한다. 단, <strong>① 최대 걸음 수(<code>depth &lt; 3</code>) 미만이고, ② 이미 밟은 발자국 명단(<code>visited_ids</code>)에 없는 역만</strong> 새로 밟는다!"</em></li>
+      </ul>
+      <p>
+        바로 이 <strong>발자국 명단 체크(<code>NOT (dst.id = ANY(t.visited_ids))</code>)</strong> 한 줄이 없으면 <code>양극재 분말 → 고밀도 배터리셀 → 양극재 분말 → ...</code> 순환 고리에서 쿼리가 영원히 맴돌게 됩니다. 아래 코드의 형광펜 줄에 마우스를 올려 각 줄의 역할을 천천히 확인해 보세요.
+      </p>
+
+      <div class="code-block-header"><span>SQL · PostgreSQL WITH RECURSIVE 순환 차단 다중 홉 쿼리 줄별 해독 (셀 2 · 4)</span></div>
+<pre><code><span class="code-hl" data-tip="재귀 공통 테이블 표현식(Recursive CTE)을 선언합니다. `traverse`라는 임시 작업표가 출발점에서 시작해 이웃 노드를 단계별로 계속 이어 붙입니다.">WITH RECURSIVE traverse AS (</span>
+    -- ① 출발점 찍기 (Anchor): 시작 노드와 발자국 명단 초기화
+    SELECT
+        n.id AS curr_id,
+        n.name AS curr_name,
+        n.node_type AS curr_type,
+        <span class="code-hl" data-tip="출발 노드는 아직 한 걸음도 움직이지 않았으므로 홉 깊이(`depth`)를 `0`으로 시작합니다.">0 AS depth,</span>
+        <span class="code-hl" data-tip="지금까지 밟은 노드 ID를 PostgreSQL 배열(`ARRAY[n.id]`)로 기록하는 '발자국 명단'입니다. 순환 루프(Cycle) 차단의 핵심 무기입니다.">ARRAY[n.id] AS visited_ids,</span>
+        ARRAY[n.name] AS path_names,
+        ARRAY[]::TEXT[] AS path_rels,
+        ARRAY[]::TEXT[] AS source_docs
+    FROM "appendix_pg_graphrag".graph_nodes n
+    <span class="code-hl" data-tip="앞단계 `pgvector` 벡터 검색이 골라 준 출발 노드 이름 배열(`%(seeds)s`)에 해당하는 행들만 출발점으로 잡습니다.">WHERE n.name = ANY(%(seeds)s)</span>
+
+    <span class="code-hl" data-tip="위쪽 출발점(Anchor) 결과와 아래쪽 한 걸음 확장(Recursive) 결과를 합칩니다. `UNION` 대신 `UNION ALL`을 써야 매 스텝 중복 정렬 비용 없이 빠르게 확장됩니다.">UNION ALL</span>
+
+    -- ② 한 걸음씩 넓히기 (Recursive): 직전 결과 `traverse`에 엣지·도착 노드를 조인
+    SELECT
+        dst.id AS curr_id,
+        dst.name AS curr_name,
+        dst.node_type AS curr_type,
+        <span class="code-hl" data-tip="한 간선(엣지)을 건널 때마다 걸음 수(`depth`)를 1씩 증가시켜 1홉·2홉·3홉을 구분합니다.">t.depth + 1 AS depth,</span>
+        <span class="code-hl" data-tip="PostgreSQL 배열 이어붙이기 연산자(`||`)로 새로 도착한 노드 ID를 발자국 명단 끝에 추가합니다.">t.visited_ids || dst.id,</span>
+        t.path_names || dst.name,
+        t.path_rels || e.rel_type,
+        t.source_docs || e.source_doc
+    FROM traverse t
+    <span class="code-hl" data-tip="현재 서 있는 노드(`t.curr_id`)에서 뻗어 나가는 모든 방향 엣지(`e.src_id = t.curr_id`)를 찾아 다음 이웃(`dst`)으로 건너갑니다.">JOIN "appendix_pg_graphrag".graph_edges e ON e.src_id = t.curr_id</span>
+    JOIN "appendix_pg_graphrag".graph_nodes dst ON dst.id = e.dst_id
+    <span class="code-hl" data-tip="홉 깊이 상한(`max_hops`, 보통 2~3)을 걸어 탐색 폭발을 막는 첫 번째 안전장치입니다.">WHERE t.depth &lt; %(max_hops)s</span>
+      <span class="code-hl" data-tip="순환 루프(Cycle) 차단 안전장치! 도착 노드 `dst.id`가 이미 발자국 명단(`t.visited_ids`)에 들어 있으면 아예 밟지 않고 건너뜁니다.">AND NOT (dst.id = ANY(t.visited_ids))</span>
+      AND (%(rel_types)s::TEXT[] IS NULL OR e.rel_type = ANY(%(rel_types)s))
+)
+SELECT curr_name, curr_type, depth, path_names, path_rels, source_docs
+FROM traverse
+WHERE depth &gt;= 1
+ORDER BY depth, path_names;</code></pre>
+
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 4 · 3홉 공급망 추적 + 순환 엣지 차단 + SQLite3 폴백 일치 검증)</span></div>
+<pre class="nb-output-pre"><code>=== [실험 1] 네오소재 출발 1~3홉 공급망 경로 ===
+  1홉 | 네오소재 -&gt; 양극재 분말 | 관계=['SUPPLIES'] | 근거=['DOC-SC-01']
+  2홉 | 네오소재 -&gt; 양극재 분말 -&gt; 고밀도 배터리셀 | 관계=['SUPPLIES', 'USED_IN'] | 근거=['DOC-SC-01', 'DOC-SC-02']
+  3홉 | 네오소재 -&gt; 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; EV-Pro 2027 | 관계=['SUPPLIES', 'USED_IN', 'USED_IN'] | 근거=['DOC-SC-01', 'DOC-SC-02', 'DOC-SC-03']
+
+=== [실험 2] 순환 엣지 포함(양극재 분말 &lt;-&gt; 고밀도 배터리셀) max_hops=5 안전 탐색 ===
+  1홉 | 양극재 분말 -&gt; 고밀도 배터리셀 | 관계=['USED_IN']
+  2홉 | 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; EV-Pro 2027 | 관계=['USED_IN', 'USED_IN']
+[✅ PASS] 순환 그래프에서도 중복 방문 0건 &amp; 무한 루프 차단
+[✅ PASS] PostgreSQL vs SQLite3 폴백 WITH RECURSIVE 경로 100% 일치 (경로 3건 동일)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 실험 1에서 <code>네오소재 → 양극재 분말 → 고밀도 배터리셀 → EV-Pro 2027</code> 3홉 경로와 근거 문서 3건(<code>DOC-SC-01~03</code>)이 단 한 번의 SQL로 조회되었습니다. 실험 2에서는 <code>고밀도 배터리셀 -[:RECYCLES_TO]-&gt; 양극재 분말</code> 순환 고리를 열어 둔 채 <code>max_hops=5</code>로 탐색했지만, <code>visited_ids</code> 차단 덕분에 <code>양극재 분말</code>을 다시 밟지 않고 2홉에서 깔끔하게 멈췄습니다!
+      </div>
+
+      <h2>4. 하이브리드 GraphRAG: <code>pgvector</code> 의미 시드 탐색 → <code>WITH RECURSIVE</code> → LangGraph 근거 답변</h2>
+      <p>
+        실제 사용자 질문에는 항상 DB에 저장된 정확한 노드 이름이 들어 있지 않습니다. 사용자가 <em>"2차 협력사 원재료 공급이 멈추면?"</em> 또는 <em>"폐배터리 리사이클링 회수 경로는?"</em>처럼 자연어로 물으면,
+        ① 먼저 <strong><code>pgvector</code> 코사인 유사도 검색(<code>embedding &lt;=&gt; query_vec</code>)</strong>으로 의미가 가장 가까운 출발 노드(Top-2)를 찾아내고,
+        ② 그 출발 노드를 곧바로 <strong><code>WITH RECURSIVE</code> 다중 홉 탐색</strong>에 넘겨 1~3홉 서브그래프와 근거 문서 원문을 끌어온 뒤,
+        ③ <strong>LangGraph 3노드 파이프라인</strong>이 경로 화살표와 문서 출처(<code>[DOC-...]</code>)를 함께 인용해 답변합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · pgvector 벡터 시드 + WITH RECURSIVE 확장 + LangGraph 3노드 결합 (셀 2 · 5)</span></div>
+<pre><code># 1) pgvector 코사인 유사도 시드 검색 (HNSW 인덱스 활용)
+sql_seed = f"""
+    SELECT name, node_type, summary,
+           <span class="code-hl" data-tip="pgvector의 `<=>` 연산자는 코사인 거리(0에 가까울수록 유사)를 계산합니다. `1 - 거리`로 바꾸면 직관적인 코사인 유사도(1에 가까울수록 유사)가 됩니다.">ROUND((1 - (embedding &lt;=&gt; %(qv)s::vector))::numeric, 4) AS similarity</span>
+    FROM "{SCHEMA}".graph_nodes
+    <span class="code-hl" data-tip="미리 만들어 둔 HNSW 인덱스(`vector_cosine_ops`)를 타려면 반드시 `ORDER BY embedding <=> %(qv)s::vector` 형태로 정렬해야 합니다.">ORDER BY embedding &lt;=&gt; %(qv)s::vector</span>
+    LIMIT %(k)s
+"""
+
+# 2) LangGraph 3노드 파이프라인: 벡터 시드 -> 재귀 그래프 확장 -> 근거 답변
+def seed_vector_search_node(state: PgGraphRAGState) -&gt; dict:
+    q_vec = embeddings.embed_query(state["question"])
+    <span class="code-hl" data-tip="자연어 질문을 임베딩해 가장 의미가 가까운 Top-2 노드를 그래프 탐색의 출발점(`seed_nodes`)으로 선정합니다.">return {"seed_nodes": graph_store.vector_seed_search(q_vec, top_k=2)}</span>
+
+def expand_recursive_graph_node(state: PgGraphRAGState) -&gt; dict:
+    seed_names = [s["name"] for s in state["seed_nodes"]]
+    <span class="code-hl" data-tip="선정된 시드 노드에서 1~3홉 연결 경로와 각 엣지의 출처 문서(`source_docs`)를 SQL 한 번으로 조회합니다.">paths = graph_store.recursive_multihop(seed_names=seed_names, max_hops=state["max_hops"])</span>
+    seen_doc_ids = list(dict.fromkeys(did for p in paths for did in p["source_docs"]))
+    return {"graph_paths": paths, "evidence_lines": [EVIDENCE_DOCS[d] for d in seen_doc_ids if d in EVIDENCE_DOCS]}</code></pre>
+
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 6 · 3대 실전 시나리오: 3홉 공급망 · 계약 조항 결합 · 순환 리사이클링)</span></div>
+<pre class="nb-output-pre"><code>====================================================================
+질문: 2차 협력사 네오소재의 원재료 공급이 멈추면 어떤 최종 완제품 생산에 연쇄 차질이 생기나요?
+  [1단계 pgvector 시드] 네오소재(0.6017), 양극재 분말(0.4457)
+  [2단계 WITH RECURSIVE] 확장 경로 5건 | 근거 문서 3건
+  [3단계 최종 답변]
+네오소재의 양극재 분말 공급이 멈추면, 단독 공급 차질이 고밀도 배터리셀 생산으로 이어질 수 있습니다 [DOC-SC-01][DOC-SC-02].
+연쇄 경로: 네오소재 -&gt; 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; 토스모빌리티 플래그십 SUV EV-Pro 2027 [DOC-SC-01][DOC-SC-02][DOC-SC-03].
+따라서 최종 완제품 중 생산 차질이 예상되는 것은 EV-Pro 2027입니다.
+
+====================================================================
+질문: 한빛전자가 납품하는 부품이 들어가는 전기차 모델과 납품 차질 시 지켜야 할 계약 조항을 알려주세요.
+  [1단계 pgvector 시드] 한빛전자(0.5015), 제14조 공급중단 통지의무(0.435)
+  [2단계 WITH RECURSIVE] 확장 경로 6건 | 근거 문서 6건
+  [3단계 최종 답변]
+한빛전자는 차량용 제어칩(MCU)을 공급하며 City-Mini EV에 사용됩니다: 한빛전자 -&gt; 차량용 제어칩 -&gt; City-Mini EV ([DOC-SC-05], [DOC-SC-06]).
+또한 고밀도 배터리셀을 공급하며 EV-Pro 2027에 탑재됩니다: 한빛전자 -&gt; 고밀도 배터리셀 -&gt; EV-Pro 2027 ([DOC-SC-04], [DOC-SC-03]).
+납품 차질이 발생하면 제14조에 따라 최소 30일 전에 서면으로 통지해야 합니다 ([DOC-CL-14]).
+
+====================================================================
+질문: 폐기된 고밀도 배터리셀은 리사이클링 공정으로 어떤 원재료로 회수되며 근거 문서는 무엇인가요?
+  [1단계 pgvector 시드] 양극재 분말(0.645), 고밀도 배터리셀(0.5241)
+  [2단계 WITH RECURSIVE] 확장 경로 4건 | 근거 문서 3건
+  [3단계 최종 답변]
+폐기된 고밀도 배터리셀은 리사이클링 공정을 거쳐 양극재 분말로 회수됩니다.
+연쇄 경로: 고밀도 배터리셀 -&gt; 양극재 분말 (RECYCLES_TO)
+근거 문서: [DOC-RC-01]</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 별도의 그래프 DB 없이 기존 <code>PostgreSQL (pgvector:pg16)</code> 컨테이너 하나만으로 ① 의미 시드 탐색, ② 3홉 연쇄 영향 추적, ③ 계약 조항 결합, ④ 순환(Cycle) 관계 안전 탐색까지 전부 해결되었습니다!
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — PostgreSQL <code>WITH RECURSIVE</code> GraphRAG 운영 시 주의할 3가지</div>
+        <ul>
+          <li><strong>순환 차단(<code>NOT (dst.id = ANY(t.visited_ids))</code>)과 <code>depth &lt; max_hops</code> 중 하나라도 빼먹기</strong>: <span class="hl-red">순환 엣지가 단 1개라도 들어오는 순간 쿼리가 무한 루프에 빠져 DB CPU와 메모리를 고갈시킵니다.</span> 두 안전장치는 반드시 쌍으로 넣으세요.</li>
+          <li><strong><code>graph_edges(src_id)</code> 인덱스를 안 만들기</strong>: 엣지가 수십만 건으로 늘었을 때 <code>src_id</code> B-Tree 인덱스가 없으면 재귀 스텝마다 전체 테이블 스캔(Seq Scan)이 반복되어 응답 시간이 급격히 느려집니다.</li>
+          <li><strong>4홉 이상·양방향 최단 경로까지 억지로 SQL 재귀로 풀기</strong>: PostgreSQL <code>WITH RECURSIVE</code>는 <strong>1~3홉 탐색·RDB 트랜잭션 결합</strong>에 최강이지만, 4홉 이상 복잡한 다중 경로 패턴 매칭이나 그래프 시각화(<code>:7474</code>)가 핵심이라면 다음 장(<code>A-14</code>)의 <strong>네이티브 그래프 DB(Neo4j)</strong>로 넘어갈 시점입니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 부록 전용 주피터 노트북 실습 미션</div>
+        <p>
+          <code>appendix/.venv</code> 커널로 <code>appendix/notebooks/13_postgresql_pgvector_recursive_graphrag.ipynb</code>(또는 학생용 <code>appendix/notebooks-student/13_postgresql_pgvector_recursive_graphrag.ipynb</code>)를 실행해 보세요.
+          마지막 셀의 <code>MY_MAX_HOPS</code>를 <code>1</code>, <code>2</code>, <code>3</code>으로 바꿔 보며 홉 깊이 제한에 따라 최종 완제품(<code>EV-Pro 2027</code>)이 검색에 잡히고 빠지는 차이를 직접 확인한 뒤, 다음 장 <a href="./14-neo4j-cypher-and-text2cypher-graphrag.html"><strong>A-14 (3단계: Neo4j 컨테이너) →</strong></a>에서 이 15줄짜리 SQL이 Cypher 2줄로 어떻게 바뀌는지 비교해 보세요!
+        </p>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 스터디 백지 훈련 코딩 — 독립 시나리오: 사내 결재선·부서 위임 순환 방지 <code>WITH RECURSIVE</code> 설계</div>
+        <p>
+          교재를 덮고 빈 SQL / 파이썬 파일에 아래 2가지 설계 미션을 스스로 작성해 보세요. (정답 변수명이나 별칭이 달라도 핵심 조건만 맞으면 통과입니다!)
+        </p>
+        <ul>
+          <li><strong>미션 ① (관계형 그래프 스키마 &amp; 멱등 적재)</strong>: 금융권 사내 규정 문서에서 부서·결재권자 간 <code>DELEGATES_TO</code>(위임) 관계를 저장하는 <code>approval_nodes</code>, <code>approval_edges</code> 테이블 DDL과 중복 적재를 막는 <code>UNIQUE</code> / <code>ON CONFLICT</code> 전략을 설계하세요.</li>
+          <li><strong>미션 ② (순환 방지 재귀 쿼리)</strong>: 팀장 A → 본부장 B → 센터장 C → (실수로 등록된 순환 위임) → 팀장 A 구조에서 <code>depth &lt; 3</code> 제한과 <code>visited_ids</code> 발자국 명단으로 무한 루프를 막으며 최종 결재 경로를 조회하는 PostgreSQL <code>WITH RECURSIVE</code> 쿼리를 작성하세요.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 및 설계 비교 보기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">컬럼명이나 CTE 이름은 자유롭게 지어도 괜찮습니다. ① <code>UNIQUE</code> 제약으로 중복 엣지를 막았는지, ② <code>depth &lt; 3</code>과 <code>NOT (dst.id = ANY(t.visited_ids))</code> 두 가지 안전장치가 모두 들어갔는지 비교해 보세요.</p>
+<pre><code>-- 미션 ① 예시 DDL (중복 방지 UNIQUE + FK CASCADE)
+CREATE TABLE approval_nodes (
+    id SERIAL PRIMARY KEY,
+    name TEXT UNIQUE NOT NULL,
+    role TEXT NOT NULL,
+    embedding vector(1536) NOT NULL
+);
+
+CREATE TABLE approval_edges (
+    id SERIAL PRIMARY KEY,
+    src_id INT NOT NULL REFERENCES approval_nodes(id) ON DELETE CASCADE,
+    rel_type TEXT NOT NULL,
+    dst_id INT NOT NULL REFERENCES approval_nodes(id) ON DELETE CASCADE,
+    source_doc TEXT NOT NULL,
+    UNIQUE (src_id, rel_type, dst_id)
+);
+
+-- 미션 ② 예시 순환 방지 WITH RECURSIVE 쿼리
+WITH RECURSIVE chain AS (
+    SELECT id AS curr_id, name AS curr_name, 0 AS depth,
+           ARRAY[id] AS visited_ids, ARRAY[name] AS path_names
+    FROM approval_nodes
+    WHERE name = '팀장 A'
+
+    UNION ALL
+
+    SELECT dst.id, dst.name, c.depth + 1,
+           c.visited_ids || dst.id, c.path_names || dst.name
+    FROM chain c
+    JOIN approval_edges e ON e.src_id = c.curr_id AND e.rel_type = 'DELEGATES_TO'
+    JOIN approval_nodes dst ON dst.id = e.dst_id
+    WHERE c.depth &lt; 3
+      AND NOT (dst.id = ANY(c.visited_ids))
+)
+SELECT curr_name, depth, path_names
+FROM chain
+WHERE depth &gt;= 1
+ORDER BY depth;</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../assets/js/app.js?v=v22"></script>
+</body>
+</html>

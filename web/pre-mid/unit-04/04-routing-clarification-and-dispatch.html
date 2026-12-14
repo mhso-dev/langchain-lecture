@@ -684,6 +684,74 @@ print("\n✅ 불완전 입력(이메일만 누락) → 보완 입력 경로 전�
       </div>
 
       <div class="output-note">참고: 이번 실습의 예약 변경·문자 알림·영수증 재발급 응답은 실제 외부 시스템과 연결되지 않은 절차 안내용 예시입니다. 알레르기 문의 역시 실제 메뉴 DB와 연결되어 있지 않으므로 성분이나 안전성을 단정하지 않고 매장 직원에게 재료·교차접촉 여부를 확인하도록 안내해야 안전합니다.</div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — Python 결정론적 누락 계산 + 재질문 분기 vs 핸들러 디스패치 엔진</div>
+        <p>본문의 레스토랑 라우팅과 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 라우팅·분배 설계 실습이므로, <strong>사내 IT 헬프데스크 티켓 접수기</strong>(계정 잠금 해제 · 소프트웨어 설치 · 일반 FAQ)에 대해 Python 누락 계산과 재질문 분기를 직접 설계해 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li><code>TicketRoute</code> 스키마(<code>category: Literal['unlock_account', 'install_software', 'general_faq']</code>, <code>confidence</code>, <code>employee_id</code>, <code>software_name</code>, <code>os_type</code>)와 분류 함수를 작성하세요.</li>
+          <li>카테고리별 필수 필드를 딕셔너리로 선언하고, Python 함수 <code>missing_ticket_fields(ext)</code>가 누락 항목을 결정론적으로 계산하게 하세요.</li>
+          <li>누락이 있거나 <code>confidence &lt; 0.6</code>이면 이미 확인된 정보를 다시 묻지 않는 <strong>재질문 분기</strong>로, 모두 채워졌으면 <strong>핸들러 딕셔너리</strong>로 분배해 2가지 입력(불완전 vs 보완 완료)의 경로 전환을 확인하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">핸들러 구조와 재질문 문구에는 하나의 정답만 있지 않습니다. ① 필수 항목 누락 판단을 LLM에 맡기지 않고 Python 코드로 결정론적 계산했는지, ② 재질문 프롬프트에 '이미 확인된 정보는 재질문 금지' 규칙을 넣었는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from typing import Literal, Optional, List
+from pydantic import BaseModel, Field
+
+class TicketRoute(BaseModel):
+    category: Literal[&quot;unlock_account&quot;, &quot;install_software&quot;, &quot;general_faq&quot;]
+    confidence: float = Field(ge=0.0, le=1.0)
+    employee_id: Optional[str] = None
+    software_name: Optional[str] = None
+    os_type: Optional[str] = None
+
+TICKET_REQUIRED = {
+    &quot;unlock_account&quot;: [(&quot;employee_id&quot;, &quot;사번&quot;)],
+    &quot;install_software&quot;: [(&quot;employee_id&quot;, &quot;사번&quot;), (&quot;software_name&quot;, &quot;설치 프로그램명&quot;), (&quot;os_type&quot;, &quot;운영체제(Mac/Windows)&quot;)],
+}
+
+def missing_ticket_fields(ext: TicketRoute) -&gt; List[str]:
+    return [label for key, label in TICKET_REQUIRED.get(ext.category, []) if not _has_value(getattr(ext, key))]
+
+def route_it_ticket(message: str) -&gt; dict:
+    ext = client.responses.parse(
+        model=MODEL,
+        instructions=&quot;IT 헬프데스크 분류기야. 본문에 있는 정보만 추출하고 없는 값은 None으로 비워 둬.&quot;,
+        input=message,
+        text_format=TicketRoute,
+        reasoning={&quot;effort&quot;: &quot;none&quot;},
+        temperature=0.0,
+    ).output_parsed
+    missing = missing_ticket_fields(ext)
+    if missing or ext.confidence &lt; 0.6:
+        reply = client.responses.create(
+            model=MODEL,
+            instructions=&quot;친절한 IT 데스크 담당자야. 이미 확인된 정보는 다시 묻지 말고 누락된 항목만 2문장으로 요청해.&quot;,
+            input=f&quot;문의: {message}\n누락 항목: {&#x27;, &#x27;.join(missing or [&#x27;구체적 요청 내용&#x27;])}&quot;,
+            reasoning={&quot;effort&quot;: &quot;none&quot;},
+            temperature=0.2,
+        ).output_text.strip()
+        return {&quot;path&quot;: &quot;clarification_branch&quot;, &quot;missing&quot;: missing, &quot;reply&quot;: reply}
+    handlers = {
+        &quot;unlock_account&quot;: lambda m: f&quot;[계정 잠금 해제 접수 안내] 사번 {ext.employee_id} 확인 절차로 안내합니다.&quot;,
+        &quot;install_software&quot;: lambda m: f&quot;[소프트웨어 설치 안내] {ext.os_type}용 {ext.software_name} 배포 가이드를 전달합니다.&quot;,
+        &quot;general_faq&quot;: lambda m: &quot;[일반 IT FAQ 안내] IT 포털의 자주 묻는 질문 문서를 참고해 주세요.&quot;,
+    }
+    return {&quot;path&quot;: f&quot;handler:{ext.category}&quot;, &quot;missing&quot;: [], &quot;reply&quot;: handlers[ext.category](message)}
+
+for q in [
+    &quot;맥북에 Docker Desktop 설치하고 싶어요.&quot;,
+    &quot;사번 E2045입니다. 맥북(Mac)에 Docker Desktop 설치 신청합니다.&quot;,
+]:
+    out = route_it_ticket(q)
+    print(f&quot;Q: {q}\n  -&gt; path={out[&#x27;path&#x27;]} | missing={out[&#x27;missing&#x27;]}\n  -&gt; {out[&#x27;reply&#x27;]}\n&quot;)</code></pre>
+          </div>
+        </details>
+      </div>
+
     <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

@@ -861,6 +861,76 @@ print(f"[최종 안내 문구] {exp_out['response_text']}")</code></pre>
         </p>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — FastAPI SSE(`text/event-stream`) 스트리밍 + 중복 승인 `409` 방어 `/resume` 엔드포인트</div>
+        <p>실시간 토큰 스트리밍과 HITL 승인 재개를 결합한 미니 FastAPI 백엔드를 백지에서 설계해 보세요.</p>
+        <ol>
+          <li>SSE 표준 프레임 포맷(<code>event: &lt;type&gt;\ndata: &lt;json&gt;\n\n</code>) 생성 헬퍼 <code>sse_frame(event: str, data: dict) -&gt; str</code>를 작성하고, <code>POST /chat/stream</code>에서 <code>StreamingResponse(..., media_type=&#x27;text/event-stream&#x27;)</code>으로 <code>token</code> → <code>interrupt</code>(또는 <code>done</code>) 이벤트를 순차 송출하세요.</li>
+          <li><code>POST /chat/resume</code> 엔드포인트에서 ① 이미 처리된 스레드(더블클릭 중복 승인)에는 HTTP <code>409 Conflict</code>를 반환하고, ② 허용되지 않은 결정(<code>allowed_decisions</code> 위반)에는 HTTP <code>400 Bad Request</code>를 반환하도록 상태 전이 가드를 설계하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">SSE 엔드포인트 설계에서는 이벤트 경계(<code>\n\n</code>)와 프록시 버퍼링 방지 헤더(<code>Cache-Control: no-cache</code>), 그리고 <code>/resume</code>의 멱등성(<code>409</code>) 방어가 실무 장애를 가릅니다. 내 설계와 강사 풀이의 에러 상태 코드(<code>400</code> vs <code>409</code>) 분기를 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import asyncio
+import json
+from typing import Literal
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+app = FastAPI(title=&quot;Mini SSE + HITL API&quot;)
+
+# 스레드별 승인 대기 상태 저장소 (실무에서는 PostgresSaver + DB 락 사용)
+PENDING_HITL: dict[str, dict] = {}
+
+
+def sse_frame(event: str, data: dict) -&gt; str:
+    return f&quot;event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n&quot;
+
+
+class StreamReq(BaseModel):
+    thread_id: str
+    message: str
+
+
+class ResumeReq(BaseModel):
+    thread_id: str
+    decision: Literal[&quot;approve&quot;, &quot;edit&quot;, &quot;reject&quot;]
+
+
+@app.post(&quot;/chat/stream&quot;)
+async def chat_stream(req: StreamReq):
+    async def event_gen():
+        for chunk in (&quot;요청을 &quot;, &quot;검토하고 &quot;, &quot;있습니다...&quot;):
+            yield sse_frame(&quot;token&quot;, {&quot;text&quot;: chunk})
+            await asyncio.sleep(0.02)
+        if &quot;승인&quot; in req.message or &quot;환불&quot; in req.message:
+            PENDING_HITL[req.thread_id] = {&quot;allowed_decisions&quot;: [&quot;approve&quot;, &quot;reject&quot;], &quot;status&quot;: &quot;PENDING&quot;}
+            yield sse_frame(&quot;interrupt&quot;, {&quot;thread_id&quot;: req.thread_id, &quot;allowed_decisions&quot;: [&quot;approve&quot;, &quot;reject&quot;]})
+        yield sse_frame(&quot;done&quot;, {&quot;thread_id&quot;: req.thread_id})
+
+    return StreamingResponse(
+        event_gen(),
+        media_type=&quot;text/event-stream&quot;,
+        headers={&quot;Cache-Control&quot;: &quot;no-cache&quot;, &quot;X-Accel-Buffering&quot;: &quot;no&quot;},
+    )
+
+
+@app.post(&quot;/chat/resume&quot;)
+async def chat_resume(req: ResumeReq):
+    pending = PENDING_HITL.get(req.thread_id)
+    if not pending or pending[&quot;status&quot;] != &quot;PENDING&quot;:
+        raise HTTPException(status_code=409, detail=&quot;이미 처리되었거나 대기 중인 승인 요청이 없습니다.&quot;)
+    if req.decision not in pending[&quot;allowed_decisions&quot;]:
+        raise HTTPException(status_code=400, detail=f&quot;허용되지 않은 결정입니다: {req.decision}&quot;)
+    pending[&quot;status&quot;] = &quot;RESOLVED&quot;
+    return {&quot;thread_id&quot;: req.thread_id, &quot;decision&quot;: req.decision, &quot;status&quot;: &quot;RESUMED&quot;}</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

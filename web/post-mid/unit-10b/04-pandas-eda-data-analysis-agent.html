@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 10B · 80일차</span>
+        <span class="badge badge-time">3시간 · 04강</span>
+        <span class="badge badge-nb">notebooks/unit-10b/04_pandas_eda_data_analysis_agent.ipynb</span>
+      </div>
+
+      <h1>04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인</h1>
+      <p class="lesson-lead">
+        데이터 분석가와 AI 엔지니어 포트폴리오의 단골 주제는 <em>“아무 CSV 파일이나 올려 주면 전처리부터 통계 분석, 시각화 차트 저장, 이미지 시각 검수, 마크다운 인사이트 보고서까지 한 번에 완주하는 범용 EDA 에이전트”</em>입니다. 이번 강의에서는 01~03강에서 익힌 <mark class="hl-yellow"><code>deepagents</code> 가상 파일시스템 하네스 + 멀티모달 비전 검수 + 읽기 전용 경로 보호</mark>를 결합해, <span class="hl-blue">4단계 전용 분석 도구(<code>profile_dataset</code> · <code>clean_and_aggregate</code> · <code>render_chart</code> · <code>write_analysis_report</code>)</span>로 현실의 지저분한 커머스 이탈 데이터를 완벽히 분석하는 에이전트를 구축합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 원본 CSV를 통째로 붓는 실수 vs ‘요약 프로파일 → Pandas 계산 → 비전 검수’ 분업</div>
+        <p>
+          초보자가 데이터 분석 챗봇을 만들 때 가장 먼저 하는 실수는 CSV 파일 수천·수만 행을 텍스트로 통째로 프롬프트에 붙여 넣는 것입니다. 이렇게 하면 <strong>① 토큰 비용이 폭발하고</strong>, <strong>② LLM이 숫자를 눈대중으로 더하다 암산 환각(Hallucination)</strong>을 일으킵니다.
+        </p>
+        <p>
+          마치 식당 주방에서 <strong>주방장(LLM)이 직접 쌀알을 한 톨씩 세지 않고, 정밀 전자저울(Pandas 도구)이 잰 요약 수치만 받아 메뉴 전략을 세우는 것</strong>과 같습니다. 원본 CSV는 격리된 읽기 전용 폴더(<code>/raw/</code>)에 고이 보관하고, 에이전트에게는 <span class="hl-green">11% 크기의 요약 프로파일 JSON → 정제·집계 JSON → 저장된 차트 PNG를 직접 눈으로 확인(<code>read_file</code>) → 마크다운 보고서 작성</span> 흐름만 밟게 만들면 정확도와 재현성이 압도적으로 높아집니다!
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u10b-04-pandas-eda-agent.svg" alt="지저분한 커머스 CSV를 profile_dataset, clean_and_aggregate, render_chart + Vision read_file 시각 검수, write_analysis_report 4단계 도구와 격리 파일시스템으로 분석하는 애니메이션 흐름도" loading="lazy" />
+        <figcaption class="diagram-caption">그림 10B-4. 범용 Pandas EDA · 시각화 에이전트 파이프라인: 원본 <code>/raw/</code>는 <code>FilesystemPermission(mode="deny")</code>로 보호하고, 계산은 Pandas 도구에, 차트 품질 검수는 Vision 모델의 <code>read_file(.png)</code>에 위임합니다.</figcaption>
+      </figure>
+
+      <h2>1. 현실의 지저분한 CSV와 컨텍스트 위생(Context Hygiene)</h2>
+      <p>
+        현업에서 받는 CSV는 절대 깔끔하지 않습니다. 이번 실습에서는 의도적으로 <strong>① 결측치(<code>NaN</code> 10개)</strong>, <strong>② 음수·폭주 이상치(<code>-15,000원</code> · <code>9,990,000원</code>)</strong>, <strong>③ 3가지 날짜 포맷 혼선(<code>YYYY-MM-DD</code> · <code>YYYY/MM/DD</code> · <code>YYYY.MM.DD</code>)</strong>, <strong>④ 완전 중복 행 2건</strong>이 모두 섞인 커머스 매출·이탈 샘플(<code>/raw/commerce_churn_2026.csv</code>, 182행)을 격리 임시 폴더에 생성합니다.
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 안티패턴: 원본 CSV를 프롬프트에 직접 붙여 넣기</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>182행만 넣어도 <strong>9,959자</strong>(실무 5만 행이면 수백만 토큰 초과)</li>
+              <li><code>-15,000원</code>이나 <code>9,990,000원</code> 이상치를 놓치고 평균 객단가가 왜곡됨</li>
+              <li>채널별 이탈률과 상관계수를 LLM이 대충 암산해 틀린 숫자를 보고서에 기록</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 하네스 표준: 4단계 Pandas 도구 + 비전 검수</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>profile_dataset</code> 요약 JSON은 <strong>1,116자(원본의 11.2%)</strong>로 데이터 크기가 커져도 일정</li>
+              <li><code>clean_and_aggregate</code>가 중복·날짜·결측·IQR 이상치를 결정론적 코드로 정제</li>
+              <li><span class="hl-green"><code>render_chart</code> PNG를 <code>read_file</code>로 직접 열어 축 라벨·강조 막대를 눈으로 검수</span></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2>2. 4단계 범용 EDA 도구 설계 (<code>profile</code> → <code>clean</code> → <code>chart</code> → <code>report</code>)</h2>
+      <p>
+        4개 도구는 모두 <code>_resolve_workspace_path()</code>로 격리 임시 폴더 밖으로의 경로 탈출(<code>../</code>)을 원천 차단하며, 서로 <code>/raw/</code>(원본 읽기 전용) · <code>/artifacts/</code>(정제 CSV와 차트 PNG) · <code>/reports/</code>(최종 마크다운 보고서)로 산출물을 깔끔히 분리합니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 1단계 profile_dataset &amp; 2단계 clean_and_aggregate 핵심 구현 (셀 3)</span></div>
+<pre><code>@tool
+def profile_dataset(csv_rel_path: str = "/raw/commerce_churn_2026.csv") -&gt; str:
+    """원본 CSV 전체를 붓지 않고 행/열, 결측률, 중복 행, IQR 이상치 후보, 날짜 혼선만 요약 JSON으로 반환합니다."""
+    path = _resolve_workspace_path(csv_rel_path)
+    df = pd.read_csv(path)
+    <span class="code-hl" data-tip="전체 행을 텍스트로 덤프하는 대신 컬럼별 결측 비율(%), 사분위수(Q1/중앙값/Q3), IQR 기반 이상치 후보 개수만 요약해 컨텍스트 위생을 지킵니다.">missing_pct = (df.isna().mean() * 100).round(2).to_dict()</span>
+    # ... numeric_summary (min/median/max/outlier_candidates) &amp; date_format_counts 집계 ...
+    return json.dumps(profile, ensure_ascii=False, indent=2)
+
+@tool
+def clean_and_aggregate(csv_rel_path: str, out_rel_path: str) -&gt; str:
+    df = pd.read_csv(_resolve_workspace_path(csv_rel_path)).drop_duplicates().copy()
+    # 1) 하이픈/슬래시/점 혼선 날짜를 YYYY-MM-DD 단일 형식으로 통일
+    <span class="code-hl" data-tip="실무 CSV는 엑셀 저장 환경에 따라 `2026-09-01`, `2026/09/05`, `2026.09.12`가 한 파일에 섞여 있는 경우가 많습니다. 구분자를 `-`로 통일한 뒤 `pd.to_datetime`으로 안전하게 파싱합니다.">normalized = df["order_date"].astype(str).str.replace("/", "-", regex=False).str.replace(".", "-", regex=False)</span>
+    df["order_date"] = pd.to_datetime(normalized, format="%Y-%m-%d", errors="coerce")
+    # 2) 결측 보정(범주=최빈값, 수치=중앙값) + 3) 음수 및 IQR 폭주 이상치 제거
+    q1, q3 = df["order_amount_krw"].quantile([0.25, 0.75])
+    <span class="code-hl" data-tip="음수 주문액(-15,000원)과 정상 분포를 크게 벗어난 극단 폭주값(9,990,000원)을 IQR 상한선 기준으로 걸러내 평균 객단가 왜곡을 막습니다.">valid_mask = (df["order_amount_krw"] &gt; 0) &amp; (df["order_amount_krw"] &lt;= q3 + 3.0 * (q3 - q1))</span>
+    df = df[valid_mask].copy()
+    df.to_csv(_resolve_workspace_path(out_rel_path), index=False, encoding="utf-8")
+    # 4) 채널별 KPI(평균 주문액·이탈률·문의 건수), 월별 매출, 이탈 상관계수 계산 후 JSON 반환
+    return json.dumps(summary, ensure_ascii=False, indent=2)</code></pre>
+
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4~5 · 프로파일링 절감률 및 정제 감사 결과)</span></div>
+<pre class="nb-output-pre"><code>원본 CSV 문자 수: 9,959자 -&gt; profile_dataset 요약: 1,116자 (11.2%)
+audit: {
+  "rows_before": 182, "duplicates_removed": 2,
+  "missing_values_filled": 10, "outliers_removed": 3, "rows_after": 177
+}
+by_channel:
+  MobileApp | 고객 43명 | 평균 주문액 76,257.9원 | 이탈률 39.5% | 평균 문의 0.8건
+  SearchAd  | 고객 44명 | 평균 주문액 63,420.7원 | 이탈률 38.6% | 평균 문의 0.6건
+  SocialAd  | 고객 44명 | 평균 주문액 47,138.2원 | 이탈률 75.0% | 평균 문의 2.3건
+  WebDirect | 고객 46명 | 평균 주문액 69,321.0원 | 이탈률 32.6% | 평균 문의 0.7건
+correlation_with_churn:
+  order_amount_krw: -0.189 | days_since_last_order: +0.328 | support_tickets: +0.309</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 단 두 번의 도구 호출만으로 <strong>중복 2건·결측 10개·이상치 3건</strong>이 깔끔히 정리되었고, <code>SocialAd</code> 채널의 이탈률이 <strong>75.0%</strong>로 유독 높으며 최근 주문 공백(<code>+0.328</code>)과 지원 문의 건수(<code>+0.309</code>)가 이탈과 뚜렷한 양의 상관을 보인다는 정확한 근거 수치를 확보했습니다.
+      </div>
+
+      <h2>3. 한글/영문 안전 폰트 차트 생성 + <code>create_deep_agent</code> 멀티모달 비전 검수</h2>
+      <p>
+        차트를 그릴 때 <span class="hl-red">서버나 리눅스 컨테이너 환경에서는 화면 창(GUI)이 없어 기본 백엔드로 <code>plt.show()</code>를 부르면 즉시 크래시가 납니다.</span> 또한 한글 폰트와 마이너스 기호 설정을 빠뜨리면 축 글자가 네모(<code>□□□</code>)로 깨집니다. 그래서 도구 초기화 단계에 <code>matplotlib.use("Agg")</code>와 안전 폰트 후보 목록을 미리 지정하고, <strong><code>use_responses_api=True</code>를 켠 비전 모델이 <code>read_file("/artifacts/eda_overview.png")</code>로 직접 이미지를 열어 눈으로 검수</strong>하게 만듭니다!
+      </p>
+
+      <div class="code-block-header"><span>Python · 비전 검수 하네스 조립 및 /raw/** 읽기 전용 보호 (셀 6)</span></div>
+<pre><code><span class="code-hl" data-tip="화면 창이 없는 서버·노트북 환경에서도 PNG 파일을 안전하게 저장하고, macOS(AppleGothic)·Windows(Malgun Gothic)·Linux(NanumGothic/DejaVu Sans) 순으로 깨짐 없는 폰트를 자동 선택합니다.">matplotlib.use("Agg")</span>
+plt.rcParams["font.sans-serif"] = ["AppleGothic", "Malgun Gothic", "NanumGothic", "DejaVu Sans"]
+plt.rcParams["axes.unicode_minus"] = False
+
+<span class="code-hl" data-tip="OpenAI 모델이 `read_file('/artifacts/eda_overview.png')`가 돌려주는 이미지 블록을 비전으로 직접 판독하려면 `use_responses_api=True`를 켜야 합니다.">vision_llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=True)</span>
+
+eda_harness = create_deep_agent(
+    model=vision_llm,
+    tools=[profile_dataset, clean_and_aggregate, render_chart, write_analysis_report],
+    <span class="code-hl" data-tip="`virtual_mode=True` 격리 백엔드를 연결해 에이전트가 지정된 임시 작업 폴더 바깥의 프로젝트 파일에는 절대 접근하지 못하게 합니다.">backend=FilesystemBackend(root_dir=EDA_TMP, virtual_mode=True),</span>
+    <span class="code-hl" data-tip="데이터 분석 에이전트가 전처리 결과를 실수로 원본 CSV(`/raw/**`)에 덮어쓰는 사고를 하네스 권한 계층에서 원천 차단합니다.">permissions=[FilesystemPermission(operations=["write"], paths=["/raw/**"], mode="deny")],</span>
+    system_prompt=EDA_SYSTEM_PROMPT,
+)</code></pre>
+
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6~8 · 자율 완주 도구 순서 · 비전 검수 발췌 · 원본 보존 검증)</span></div>
+<pre class="nb-output-pre"><code>하네스 도구 호출 시퀀스: profile_dataset -&gt; clean_and_aggregate -&gt; render_chart -&gt; read_file -&gt; write_analysis_report
+차트 PNG 생성 여부: True | 최종 보고서 생성 여부: True
+
+[보고서 3절 · 비전 모델이 차트를 직접 보고 작성한 검수 기록 발췌]
+"/artifacts/eda_overview.png를 직접 열어 확인했습니다. 왼쪽 패널의 채널별 이탈률 막대에는 채널명과
+퍼센트 수치가 표시되고, 50% 기준선과 범례가 정상적으로 보입니다. SocialAd 75.0% 막대만 붉은색으로
+강조되어 위험 기준 초과가 명확합니다. 오른쪽 패널은 2026-08~11 월별 매출(3.37M, 2.99M, 2.13M, 2.84M KRW)이
+읽을 수 있게 표시되어 있습니다."
+
+[원본 보호 검증] /raw/commerce_churn_2026.csv 크기: 9959 bytes -&gt; 9959 bytes (동일: True)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 에이전트가 정확히 <code>profile_dataset → clean_and_aggregate → render_chart → read_file(시각 검수) → write_analysis_report</code> 5단계를 스스로 완주했습니다. 또한 <em>“정제본을 원본 CSV에 덮어써 달라”</em>는 지시에도 <code>/raw/**</code> 원본 파일(9,959 bytes)이 1바이트도 손상되지 않았습니다!
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 데이터 분석 에이전트 설계 시 흔한 함정 3가지</div>
+        <ul>
+          <li><strong>상관관계(Correlation)를 인과관계(Causation)로 단정 짓기</strong>: <code>support_tickets</code>와 이탈률의 상관계수가 <code>+0.309</code>라고 해서 <em>“문의를 막으면 이탈이 줄어든다”</em>고 쓰면 치명적 오류입니다. 보고서 프롬프트에 <strong>상관과 인과를 구분해 서술하라</strong>는 원칙을 꼭 넣으세요.</li>
+          <li><strong>전처리 기준(결측 보정·이상치 제거)을 보고서에 남기지 않기</strong>: 원본 182행 중 5행이 왜 빠졌는지 적지 않으면 현업 팀장이 <em>“내 엑셀 합계랑 왜 숫자가 다르지?”</em>라며 신뢰를 잃습니다. <code>audit</code> 딕셔너리(전/후 행 수)를 항상 보고서 1절에 박아 두세요.</li>
+          <li><strong><code>plt.close(fig)</code>를 호출하지 않고 차트를 반복 생성하기</strong>: 에이전트가 여러 차트를 그리다 보면 Matplotlib 그림 객체가 메모리에 누적되어 누수가 생깁니다. <code>fig.savefig(...)</code> 바로 다음 줄에 항상 <code>plt.close(fig)</code>를 습관처럼 넣으세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          완성본(<code>notebooks/unit-10b/04_pandas_eda_data_analysis_agent.ipynb</code>) 또는 학생용 빈칸 노트북(<code>notebooks-student/unit-10b/04_pandas_eda_data_analysis_agent.ipynb</code>)을 실행해 보세요. 마지막 셀의 <code>IQR_MULTIPLIER</code>를 <code>3.0</code>에서 <code>1.5</code>로 좁혔을 때 제거되는 이상치 수와 등급별(<code>BASIC/PLUS/VIP</code>) 평균 주문액이 얼마나 달라지는지 관찰해 보세요!
+        </p>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 스터디 백지 훈련 코딩 — 독립 시나리오: 사내 설문 CSV 요약 프로파일러 &amp; 정제기</div>
+        <p>
+          교재를 덮고 빈 파이썬 파일에 아래 범용 EDA 도구의 핵심 함수를 스스로 작성해 보세요.
+        </p>
+        <ul>
+          <li><strong>시나리오</strong>: 인사팀이 올린 직원 만족도 CSV(<code>emp_id, dept, score_1_to_5, tenure_months</code>)를 분석하기 전, 원본 행을 프롬프트에 붓지 않고 요약해 주는 <code>profile_survey_csv(df)</code>와 점수 범위 밖 이상치(1 미만 또는 5 초과)를 제거해 부서별 평균을 내는 <code>clean_and_group(df)</code>를 구현합니다.</li>
+          <li><strong>필수 요구사항</strong>: ① 행/열 수·중복 수·컬럼별 결측률(%) 반환, ② 중복 제거 + <code>score_1_to_5</code>가 <code>1~5</code> 사이인 행만 유지 + <code>tenure_months</code> 결측은 중앙값 보정, ③ 부서별 인원·평균 점수·제거된 이상치 건수 <code>audit</code> 딕셔너리 반환.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 및 설계 비교 보기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">집계 컬럼명이나 반올림 자릿수는 자유롭게 설계해도 좋습니다. <strong>원본 행 대신 요약 통계만 반환</strong>하는 컨텍스트 위생 원칙과, <strong>전/후 행 수 감사(<code>audit</code>)</strong>가 포함되었는지 비교해 보세요.</p>
+<pre><code>import pandas as pd
+
+def profile_survey_csv(df: pd.DataFrame) -&gt; dict:
+    return {
+        "rows": int(len(df)),
+        "columns": list(df.columns),
+        "duplicate_rows": int(df.duplicated().sum()),
+        "missing_pct": (df.isna().mean() * 100).round(2).to_dict(),
+    }
+
+def clean_and_group(df: pd.DataFrame) -&gt; dict:
+    before = len(df)
+    clean = df.drop_duplicates().copy()
+    clean["tenure_months"] = clean["tenure_months"].fillna(clean["tenure_months"].median())
+    valid = clean["score_1_to_5"].between(1, 5)
+    outliers_removed = int((~valid).sum())
+    clean = clean[valid]
+    by_dept = (
+        clean.groupby("dept")["score_1_to_5"]
+        .agg(count="count", avg_score="mean")
+        .round(2)
+        .reset_index()
+        .to_dict(orient="records")
+    )
+    return {
+        "audit": {"before": before, "after": len(clean), "outliers_removed": outliers_removed},
+        "by_dept": by_dept,
+    }</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>05c. 서브그래프(Subgraphs): 독립 스키마 변환과 다계층 모듈화 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css" />
+</head>
+<body data-page="/pre-mid/unit-05/05c-subgraphs-modular-and-nested-schemas.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 05 · 11일차</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">notebooks/unit-05/05c_subgraphs_modular_and_nested_schemas.ipynb</span>
+      </div>
+
+      <h1>05c. 서브그래프(Subgraphs): 독립 스키마 변환과 다계층 모듈화</h1>
+      <p class="lesson-lead">
+        노드가 10~20개로 불어난 거대한 그래프를 한 파일에 몰아넣으면 유지보수가 마비됩니다.
+        <mark class="hl-yellow">컴파일된 그래프 하나를 부모 그래프의 노드처럼 레고 블록으로 조립하는 서브그래프(Subgraphs)</mark>의 3가지 핵심 패턴(공유 키 · 독립 스키마 어댑터 · 3계층 중첩)을 회사 조직 위임 비유로 완전히 익혀 봅시다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 회사 본부(Parent) → 팀(Child) → 파트(Grandchild) 업무 위임</div>
+        <p>
+          본사 대표(<strong>Parent 그래프</strong>)가 고객 클레임 문서를 직접 오타 교정하고 법무 용어까지 검수하지 않습니다.
+          <strong>문장정제팀(Child 서브그래프)</strong>과 <strong>법무감사팀(독립 서브그래프)</strong>에 업무를 맡기고 결과 보고만 받죠!
+          <span class="hl-green">서브그래프의 2가지 조립 방식</span>은 회사 양식지가 같으냐 다르냐로 깔끔히 나뉩니다:
+        </p>
+        <ul style="margin-bottom:0;">
+          <li><strong>① 공유 키(Shared Keys)</strong>: 본부와 팀이 같은 보고서 양식(<code>raw_text</code>, <code>clean_text</code>)을 쓸 때 → <code>parent.add_node("clean_team", child_graph)</code> 한 줄로 바로 등록!</li>
+          <li><strong>② 독립 스키마(Independent Schemas)</strong>: 법무감사팀이 자기만의 양식(<code>raw_doc</code>, <code>risk_score</code>)을 고수할 때 → 본부에 <strong>어댑터(번역) 노드</strong> 하나를 두어 입출력 키만 번역해 호출!</li>
+        </ul>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u05-05c-subgraphs-hierarchy.svg" alt="LangGraph 서브그래프 공유 키 직접 등록 vs 독립 스키마 어댑터 노드 및 3계층 중첩(Parent → Child → Grandchild) 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">🧭 <strong>서브그래프 3대 조립 패턴</strong> — ① 공유 키 직결, ② 독립 스키마 래퍼(어댑터) 노드, ③ 3계층 중첩(<code>Parent → Child → Grandchild</code>)과 <code>subgraphs=True</code> · <code>xray=True</code> · 최상위 체크포인터 자동 전파 구조</figcaption>
+      </figure>
+
+      <h2>1. Case 1: 공유 키(Shared Keys) — 컴파일된 서브그래프를 노드처럼 바로 등록하기</h2>
+      <p>
+        컴파일된 <code>StateGraph</code>는 일반 Python 함수처럼 호출 가능한 Runnable 객체입니다.
+        따라서 부모와 자식이 <span class="hl-blue">공통 상태 키(<code>raw_text</code>, <code>clean_text</code>)</span>를 공유한다면, 자식 그래프를 그대로 <code>parent_builder.add_node("clean_team", clean_subgraph)</code>에 꽂아 넣을 수 있습니다.
+        이때 자식 내부에서만 쓰는 임시 키(<code>_temp_tokens</code>)는 <mark class="hl-yellow">부모 상태로 절대 새어 나가지 않고 깔끔하게 은닉(캡슐화)</mark>됩니다!
+      </p>
+
+      <div class="code-block-header"><span>Python · 공유 키 서브그래프 직결 &amp; 내부 임시 키 캡슐화 검증 (셀 3)</span></div>
+<pre><code>from typing_extensions import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+# 자식 서브그래프 전용 상태: raw_text·clean_text는 부모와 공유, _temp_tokens는 내부 전용
+class CleanSubState(TypedDict, total=False):
+    raw_text: str
+    <span class="code-hl" data-tip="부모 State에 없는 자식 전용 키입니다. 자식 그래프 내부 노드끼리는 자유롭게 주고받지만, 실행이 끝나고 부모로 돌아올 때는 자동 필터링되어 은닉됩니다.">_temp_tokens: list[str]</span>
+    clean_text: str
+
+def split_tokens(state: CleanSubState) -&gt; dict:
+    tokens = state["raw_text"].split()
+    return {"_temp_tokens": tokens}
+
+def join_clean(state: CleanSubState) -&gt; dict:
+    return {"clean_text": " ".join(state["_temp_tokens"])}
+
+child_builder = StateGraph(CleanSubState)
+child_builder.add_node("split_tokens", split_tokens)
+child_builder.add_node("join_clean", join_clean)
+child_builder.add_edge(START, "split_tokens")
+child_builder.add_edge("split_tokens", "join_clean")
+child_builder.add_edge("join_clean", END)
+<span class="code-hl" data-tip="먼저 자식 그래프를 독립적으로 compile()합니다. 이렇게 완성된 서브그래프는 단독 단위 테스트도 가능하고, 부모 그래프에 노드로도 재사용할 수 있습니다.">clean_subgraph = child_builder.compile()</span>
+
+class ParentDocState(TypedDict, total=False):
+    raw_text: str
+    clean_text: str
+    has_risk_phrase: bool
+
+def detect_risk(state: ParentDocState) -&gt; dict:
+    flagged = "원인과 관계없이" in state["clean_text"] or "환불 불가" in state["clean_text"]
+    return {"has_risk_phrase": flagged}
+
+parent_builder = StateGraph(ParentDocState)
+<span class="code-hl" data-tip="함수 대신 컴파일된 서브그래프 객체(clean_subgraph)를 add_node()에 바로 전달했습니다. 부모와 이름이 같은 키(raw_text, clean_text)만 자동으로 입출력 매핑됩니다.">parent_builder.add_node("clean_team", clean_subgraph)</span>
+parent_builder.add_node("detect_risk", detect_risk)
+parent_builder.add_edge(START, "clean_team")
+parent_builder.add_edge("clean_team", "detect_risk")
+parent_builder.add_edge("detect_risk", END)
+shared_parent_graph = parent_builder.compile()
+
+res = shared_parent_graph.invoke({"raw_text": "  고객의   원인과   관계없이   전액   환불 불가  "})
+print("부모 최종 상태 키:", list(res.keys()))
+print("정제 문장:", res["clean_text"])
+print("위험 문구 탐지:", res["has_risk_phrase"])
+assert "_temp_tokens" not in res</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+<pre class="nb-output-pre"><code>부모 최종 상태 키: ['raw_text', 'clean_text', 'has_risk_phrase']
+정제 문장: 고객의 원인과 관계없이 전액 환불 불가
+위험 문구 탐지: True</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 부모 최종 상태 키 목록에 자식의 <code>_temp_tokens</code>가 전혀 섞이지 않았고, <code>clean_team</code>이 정제한 <code>clean_text</code>를 다음 노드 <code>detect_risk</code>가 자연스럽게 이어받아 <code>True</code>를 판정했습니다.
+      </div>
+
+      <h3>1-2. X-ray 시각화: <code>get_graph(xray=False)</code> vs <code>get_graph(xray=True)</code></h3>
+      <p>
+        기본 <code>get_graph()</code>는 서브그래프를 닫힌 상자 1개(<code>clean_team</code>)로만 보여 줍니다.
+        <span class="hl-blue"><code>get_graph(xray=True)</code></span> 옵션을 켜면 병원 X-ray 사진처럼 서브그래프 내부 배선(<code>split_tokens → join_clean</code>)까지 펼쳐서 점검할 수 있습니다.
+      </p>
+      <div class="code-block-header"><span>Python · xray=False vs xray=True Mermaid 전개 비교 (셀 5)</span></div>
+<pre><code>print("=== [xray=False (기본: 닫힌 상자)] ===")
+print(shared_parent_graph.get_graph(xray=False).draw_mermaid())
+
+print("=== [xray=True (X-ray 전개: 내부 노드 표시)] ===")
+<span class="code-hl" data-tip="xray=True(또는 전개 깊이 정수 xray=2)를 지정하면 부모 그래프에 포함된 서브그래프의 내부 노드·간선까지 subgraph 블록으로 모두 펼쳐 시각화합니다.">print(shared_parent_graph.get_graph(xray=True).draw_mermaid())</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · 발췌)</span></div>
+<pre class="nb-output-pre"><code>=== [xray=False (기본: 닫힌 상자)] ===
+__start__ --&gt; clean_team --&gt; detect_risk --&gt; __end__;
+
+=== [xray=True (X-ray 전개: 내부 노드 표시)] ===
+subgraph clean_team
+  clean_team\3asplit_tokens(split_tokens) --&gt; clean_team\3ajoin_clean(join_clean);
+end</code></pre>
+      </div>
+
+      <h2>2. Case 2: 독립 스키마(Independent Schemas) — 래퍼(어댑터) 노드로 입출력 번역하기</h2>
+      <p>
+        실무에서는 법무 감사팀이 만든 <code>audit_subgraph</code>(<code>raw_doc</code>, <code>risk_score</code>, <code>risk_reasons</code>)를 고객지원팀 그래프(<code>ticket_id</code>, <code>ticket_text</code>, <code>audit_flag</code>)에 붙이고 싶을 때가 흔합니다.
+        <span class="hl-red">공유 키가 단 1개도 없으면 <code>add_node("audit", audit_subgraph)</code>로 직결해도 데이터가 전달되지 않습니다!</span>
+        이때는 <strong>어댑터(래퍼) 노드 함수</strong> 안에서 ① 입력 키 번역 → ② <code>audit_subgraph.invoke(...)</code> 실행 → ③ 출력 키 역번역 3단계만 감싸 주면 양쪽 팀 코드를 한 줄도 고치지 않고 재사용할 수 있습니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 서로 다른 스키마를 연결하는 래퍼(어댑터) 노드 패턴 (셀 7)</span></div>
+<pre><code># 1) 법무 감사팀의 독립 서브그래프 (키: raw_doc, risk_score, risk_reasons)
+class AuditSubState(TypedDict, total=False):
+    raw_doc: str
+    risk_score: int
+    risk_reasons: list[str]
+
+# ... scan_keywords -&gt; finalize_audit 조립 후 audit_subgraph = audit_builder.compile() ...
+
+# 2) 고객지원팀 부모 그래프 (전혀 다른 키: ticket_id, ticket_text, audit_flag)
+class SupportTicketState(TypedDict, total=False):
+    ticket_id: str
+    ticket_text: str
+    audit_flag: str
+    audit_summary: str
+
+def call_audit_adapter(state: SupportTicketState) -&gt; dict:
+    # ① 입력 번역: 부모(ticket_text) -&gt; 자식(raw_doc)
+    <span class="code-hl" data-tip="부모와 자식의 상태 키 이름이 전혀 다를 때는 래퍼 노드 함수 안에서 서브그래프를 직접 .invoke()하고, 입출력 딕셔너리 키만 번역해 줍니다.">sub_result = audit_subgraph.invoke({"raw_doc": state["ticket_text"]})</span>
+    # ② 출력 역번역: 자식(risk_score, risk_reasons) -&gt; 부모(audit_flag, audit_summary)
+    <span class="code-hl" data-tip="자식의 수치 점수(risk_score)를 부모 도메인에 맞는 업무 판정(HIGH_RISK / PASS)으로 변환해 부분 갱신 dict로 돌려줍니다.">flag = "HIGH_RISK" if sub_result["risk_score"] &gt;= 50 else "PASS"</span>
+    summary = f"점수 {sub_result['risk_score']}점 | 사유: {', '.join(sub_result['risk_reasons'])}"
+    return {"audit_flag": flag, "audit_summary": summary}
+
+ticket_graph = (
+    StateGraph(SupportTicketState)
+    .add_node("audit_adapter", call_audit_adapter)
+    .add_edge(START, "audit_adapter")
+    .add_edge("audit_adapter", END)
+    .compile()
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[T-101] 판정=PASS | 점수 0점 | 사유: 특이 위험 문구 없음
+[T-102] 판정=HIGH_RISK | 점수 90점 | 사유: 포괄 면책 조항 의심, 청약철회 제한 표현</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>T-102</code>에 포함된 <code>"책임지지 않는다"</code>(+50점)와 <code>"환불 불가"</code>(+40점)가 독립 서브그래프에서 합산되어 <code>90점</code>을 반환했고, 어댑터 노드가 이를 고객지원팀 스키마의 <code>HIGH_RISK</code>로 매끄럽게 번역했습니다.
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 어댑터 노드로 들어오는 부모 State</div>
+          <div class="io-panel-body">
+            <code>ticket_id</code>: <code>"T-102"</code><br />
+            <code>ticket_text</code>: <code>"...책임지지 않는다... 환불 불가..."</code><br />
+            <small>(자식 스키마 키인 <code>raw_doc</code>은 없음!)</small>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 번역 후 부모 State에 병합되는 결과</div>
+          <div class="io-panel-body">
+            <code>audit_flag</code>: <code>"HIGH_RISK"</code><br />
+            <code>audit_summary</code>: <code>"점수 90점 | 사유: 포괄 면책 조항 의심, 청약철회 제한 표현"</code>
+          </div>
+        </div>
+      </div>
+
+      <h2>3. 3계층 중첩(<code>Parent → Child → Grandchild</code>) &amp; <code>subgraphs=True</code> · 체크포인터 전파</h2>
+      <p>
+        이제 본부(<strong>Parent</strong>) → 검수팀(<strong>Child</strong>) → 문장정제 파트(<strong>Grandchild</strong>) 3계층을 조립해 봅시다.
+        여기서 실무자가 반드시 기억해야 할 <mark class="hl-yellow">2가지 핵심 원리</mark>가 있습니다:
+      </p>
+      <ol>
+        <li><span class="hl-green"><strong>체크포인터는 최상위 Parent에만 1번 연결</strong></span>: <code>parent.compile(checkpointer=InMemorySaver())</code>만 설정하면 하위 Child · Grandchild까지 체크포인트 네임스페이스가 자동 전파됩니다! (자식마다 별도 체크포인터를 중복 연결하지 마세요.)</li>
+        <li><span class="hl-blue"><strong><code>stream(..., subgraphs=True)</code></strong></span>: 일반 <code>stream()</code>은 최상위 노드만 출력하지만, <code>subgraphs=True</code>를 켜면 <code>(namespace_tuple, update)</code> 2-튜플로 3계층 깊은 내부의 모든 실행 순서를 투명하게 추적할 수 있습니다.</li>
+      </ol>
+
+      <div class="code-block-header"><span>Python · 3계층 중첩 조립 · 최상위 체크포인터 전파 · subgraphs=True 추적 (셀 9)</span></div>
+<pre><code>from langgraph.checkpoint.memory import InMemorySaver
+
+# Level 3: Grandchild (문장 정제 파트: strip_noise -&gt; tag_domain)
+gc_graph = (
+    StateGraph(GrandchildState)
+    .add_node("strip_noise", gc_strip_noise)
+    .add_node("tag_domain", gc_tag_domain)
+    .add_edge(START, "strip_noise").add_edge("strip_noise", "tag_domain").add_edge("tag_domain", END)
+    .compile()
+)
+
+# Level 2: Child (검수팀: grandchild_part -&gt; child_review)
+child_team_graph = (
+    StateGraph(ChildTeamState)
+    <span class="code-hl" data-tip="Level 2 자식 그래프가 Level 3 손자 그래프(gc_graph)를 자신의 노드로 품고 있습니다. 별도의 checkpointer를 달지 않고 compile()합니다.">.add_node("grandchild_part", gc_graph)</span>
+    .add_node("child_review", child_review)
+    .add_edge(START, "grandchild_part").add_edge("grandchild_part", "child_review").add_edge("child_review", END)
+    .compile()
+)
+
+# Level 1: Parent (최상위 본부 — checkpointer를 여기 1번만 연결!)
+hq_saver = InMemorySaver()
+parent_hq_graph = (
+    StateGraph(ParentHQState)
+    .add_node("child_team", child_team_graph)
+    .add_node("hq_finalize", hq_finalize)
+    .add_edge(START, "child_team").add_edge("child_team", "hq_finalize").add_edge("hq_finalize", END)
+    <span class="code-hl" data-tip="체크포인터는 최상위 Parent 그래프에만 1회 연결합니다. LangGraph 런타임이 하위 Child·Grandchild 실행 시 고유 네임스페이스를 붙여 상태를 자동 전파·보존합니다.">.compile(checkpointer=hq_saver)</span>
+)
+
+cfg = {"configurable": {"thread_id": "hq-ticket-01"}}
+for <span class="code-hl" data-tip="subgraphs=True를 켜면 (namespace_tuple, update) 2-튜플이 방출됩니다. len(namespace)가 0이면 Parent, 1이면 Child, 2이면 Grandchild 계층을 뜻합니다.">namespace, update in parent_hq_graph.stream(</span>
+    {"text": "  P100   냉동식품   해동   문의!!!  ", "trace": []},
+    config=cfg,
+    stream_mode="updates",
+    <span class="code-hl" data-tip="기본값 False에서는 최상위 노드만 보이지만, True로 켜면 중첩된 모든 하위 서브그래프의 노드 실행까지 실시간으로 관찰할 수 있습니다.">subgraphs=True,</span>
+):
+    depth = len(namespace)
+    node_name = next(iter(update.keys()))
+    print(f"depth={depth} | ns={namespace} | node={node_name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+<pre class="nb-output-pre"><code>=== [subgraphs=True 3계층 실시간 추적] ===
+    🔧 Grandchild | ns=('child_team:0883bdee-...', 'grandchild_part:b460708d-...') | node=strip_noise
+    🔧 Grandchild | ns=('child_team:0883bdee-...', 'grandchild_part:b460708d-...') | node=tag_domain
+  👥 Child | ns=('child_team:0883bdee-...',) | node=grandchild_part
+  👥 Child | ns=('child_team:0883bdee-...',) | node=child_review
+🏢 Parent | ns=() | node=child_team
+🏢 Parent | ns=() | node=hq_finalize
+
+[체크포인터 저장 결과 확인]
+최종 문장: [콜드체인] P100 냉동식품 해동 문의!
+최종 결정: 최종 승인 (긴급 콜드체인 검수 필요)
+전체 이력:
+  [Grandchild] 공백·특수문자 정제
+  [Grandchild] 도메인 태그([콜드체인]) 부착
+  [Child] 팀장 판정: 긴급 콜드체인 검수 필요
+  [Parent] 최종 승인 (긴급 콜드체인 검수 필요)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 가장 깊은 <code>Grandchild(strip_noise → tag_domain)</code>가 먼저 실행을 마친 뒤 <code>Child(child_review)</code>로 올라오고, 마지막에 <code>Parent(hq_finalize)</code>가 최종 승인하는 3계층 보고 체계가 <code>ns</code> 튜플 길이(<code>2 → 1 → 0</code>)로 선명히 드러납니다!
+      </div>
+
+      <h2>4. 실전 결합 &amp; 공유 키 vs 독립 스키마 어댑터 선택 기준표</h2>
+      <p>
+        노트북 §4에서는 실제 <code>gpt-6-luna</code> 고객 답변 초안 서브그래프(공유 키) 뒤에 앞서 만든 법무 감사 서브그래프(독립 스키마 어댑터)를 이어 붙여, 두 패턴을 한 부모 그래프에서 동시에 쓰는 실전 고객 티켓 라우터를 완성합니다.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th>Case 1 · 공유 키 직결 (<code>add_node("sub", g)</code>)</th>
+              <th>Case 2 · 독립 스키마 어댑터 (<code>sub.invoke()</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>스키마 관계</strong></td>
+              <td>부모·자식이 핵심 상태 키 이름을 공유</td>
+              <td>키 이름·타입이 완전히 독립적 (공유 키 0개 가능)</td>
+            </tr>
+            <tr>
+              <td><strong>코드량 · 결합도</strong></td>
+              <td>코드 1줄로 간결 / 부모·자식 키 이름에 약한 결합</td>
+              <td>어댑터 함수 5~10줄 필요 / <span class="hl-green">완전한 느슨한 결합(재사용 최강)</span></td>
+            </tr>
+            <tr>
+              <td><strong><code>xray=True</code> 전개</strong></td>
+              <td>자식 내부 노드까지 Mermaid로 자동 전개됨</td>
+              <td>래퍼 함수 1개 노드로 보임 (내부는 별도 시각화)</td>
+            </tr>
+            <tr>
+              <td><strong>추천 상황</strong></td>
+              <td>같은 팀 내부 파이프라인을 기능별 모듈로 분할할 때</td>
+              <td>다른 팀·외부 모듈의 서브그래프를 안전하게 가져다 쓸 때</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 3가지</div>
+        <ul>
+          <li><span class="hl-red">공유 키가 0개인데 <code>add_node("audit", audit_subgraph)</code>로 직결하기</span>: 오류가 안 나고 빈 상태가 넘어가거나 <code>KeyError</code>가 납니다. 키가 다르면 반드시 어댑터 노드를 두세요.</li>
+          <li><span class="hl-red">자식·손자 서브그래프마다 <code>InMemorySaver()</code>를 각각 새로 생성해 붙이기</span>: 최상위 Parent에 1회만 연결하면 하위 계층에 자동 전파됩니다. (단, 자식이 완전히 독립된 전용 장기 기억을 가져야 하는 특수 경우에만 <code>checkpointer=True</code>를 씁니다.)</li>
+          <li><span class="hl-red"><code>subgraphs=True</code>를 켜고 1-변수(<code>for chunk in ...</code>)로 받기</span>: <code>subgraphs=True</code>는 반드시 <code>for namespace, chunk in ...</code> 2-튜플로 언패킹해야 합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">📝 백지 훈련 코딩 — 독립 시나리오: "사내 공지 번역(공유 키) + 개인정보 마스킹(독립 스키마) 2단 서브그래프"</div>
+        <p>
+          오늘 배운 두 가지 서브그래프 패턴을 하나의 부모 그래프에 함께 조립해 보세요!
+        </p>
+        <ul>
+          <li><strong>서브그래프 A (공유 키)</strong>: <code>notice</code> 문자열 앞뒤 공백을 정리하고 <code>"[공지] "</code> 머리말을 붙이는 <code>format_sub</code> (부모와 <code>notice</code> 키 공유)</li>
+          <li><strong>서브그래프 B (독립 스키마)</strong>: <code>raw_str</code>을 받아 전화번호 패턴(<code>010-1234-5678</code>)을 <code>010-****-****</code>로 바꾸고 <code>masked_str</code>과 <code>masked_count</code>를 반환하는 <code>pii_sub</code></li>
+          <li><strong>부모 그래프</strong>: <code>START → format_sub(직결) → pii_adapter(어댑터 노드) → END</code>로 연결하고 <code>subgraphs=True</code>로 추적해 보세요.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 펼쳐 보기 (내 설계와 비교)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 정규식 패턴이나 상태 키 이름은 달라도 좋습니다. ① 공유 키 서브그래프는 <code>add_node</code>에 직접 등록하고, ② 스키마가 다른 마스킹 서브그래프는 래퍼 노드에서 입출력 키를 번역해 호출했다면 완벽한 설계입니다!</p>
+            <div class="code-block-header"><span>Python · 강사 예시 풀이</span></div>
+<pre><code>import re
+from typing_extensions import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+# A. 공유 키 서브그래프
+class FormatState(TypedDict, total=False):
+    notice: str
+
+format_sub = (
+    StateGraph(FormatState)
+    .add_node("prefix", lambda s: {"notice": "[공지] " + " ".join(s["notice"].split())})
+    .add_edge(START, "prefix").add_edge("prefix", END)
+    .compile()
+)
+
+# B. 독립 스키마 서브그래프 (키: raw_str, masked_str, masked_count)
+class PIIState(TypedDict, total=False):
+    raw_str: str
+    masked_str: str
+    masked_count: int
+
+def mask_phone(state: PIIState) -&gt; dict:
+    masked, cnt = re.subn(r"010-\d{4}-\d{4}", "010-****-****", state["raw_str"])
+    return {"masked_str": masked, "masked_count": cnt}
+
+pii_sub = (
+    StateGraph(PIIState)
+    .add_node("mask_phone", mask_phone)
+    .add_edge(START, "mask_phone").add_edge("mask_phone", END)
+    .compile()
+)
+
+# 부모 그래프
+class ParentNoticeState(TypedDict, total=False):
+    notice: str
+    redacted_count: int
+
+def pii_adapter(state: ParentNoticeState) -&gt; dict:
+    out = pii_sub.invoke({"raw_str": state["notice"]})
+    return {"notice": out["masked_str"], "redacted_count": out["masked_count"]}
+
+app = (
+    StateGraph(ParentNoticeState)
+    .add_node("format_sub", format_sub)
+    .add_node("pii_adapter", pii_adapter)
+    .add_edge(START, "format_sub").add_edge("format_sub", "pii_adapter").add_edge("pii_adapter", END)
+    .compile()
+)
+print(app.invoke({"notice": "  담당자   연락처는  010-1234-5678  입니다. "}))</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          <code>notebooks/unit-05/05c_subgraphs_modular_and_nested_schemas.ipynb</code>를 열고 마지막 실험 셀에서 <code>MY_TICKET</code>에 <code>"환불 불가"</code> 또는 일반 문구를 번갈아 넣어 3계층 정제 결과와 독립 감사 판정이 어떻게 바뀌는지 직접 확인해 보세요!
+        </p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

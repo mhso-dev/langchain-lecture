@@ -819,6 +819,54 @@ assert after_recovery == baseline_fp</code></pre>
       </div>
 
             <p class="appendix-jump-note" data-appendix-jump="v15" style="margin-top:24px; padding:10px 14px; border-radius:10px; background:var(--bg-subtle, #f8fafc); border:1px solid var(--border-color, #e2e8f0); font-size:0.93rem;">📌 <strong>[선택 심화 부록]</strong> 본선 완주 후 상용 수준 확장이 필요하다면 <a href="../../appendix/06-alembic-migrations-tls-docker-and-sast-gate.html"><strong>A-06. Alembic 무중단 스키마 마이그레이션(Expand-and-Contract) →</strong></a>를 참고하세요(초보자는 건너뛰어도 됩니다).</p>
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 전자결재 DB + HITL 체크포인트 무결성 백업·별도 스키마 복원 절차 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. 사내 전자결재 서비스가 부모 테이블 <code>approval_docs</code>, 자식 테이블 <code>approval_lines(line_id SERIAL)</code>, 그리고 LangGraph <code>checkpoints</code> 테이블을 함께 운영 중입니다. 시점 일관성 백업과 별도 스키마 리허설 복원·시퀀스 동기화 절차를 직접 설계해 본 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li>백업 트랜잭션 도중 다른 세션이 데이터를 수정해 테이블 간 시점이 어긋나지 않도록 어떤 SQL 격리 수준을 선언해야 하는지 명시하세요.</li>
+          <li>복원 시 <code>TRUNCATE</code> 순서(자식 → 부모)와 <code>COPY</code> 적재 순서(부모 → 자식)를 외래키(FK) 제약에 맞게 설계하세요.</li>
+          <li>복원 직후 <code>approval_lines</code>에 새 행을 INSERT할 때 기본키 중복 충돌이 나지 않도록 <code>setval(...)</code> 시퀀스 동기화 SQL을 포함하세요.</li>
+          <li>운영 스키마에 바로 덮어쓰지 않고 별도 복구 스키마(<code>approval_recovery</code>)에서 체크섬과 대기 중인 <code>interrupt_id</code>를 먼저 검증하는 안전 절차를 서술하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">복원 스크립트 구조나 매니페스트 형식은 팀 운영 표준에 따라 달라질 수 있습니다. <strong>① REPEATABLE READ READ ONLY 스냅샷 ② FK 역순 삭제·정순 적재 ③ setval 시퀀스 재동기화 ④ 격리 스키마 리허설 후 COMMIT</strong>이 빠지지 않았는지 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python & SQL · 강사 설계 예시</span></div>
+<pre><code># 강사 설계 예시: 전자결재 + 체크포인트 안전 복원 절차 핵심 골격
+BACKUP_ISOLATION_SQL = &quot;SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;&quot;
+
+FK_LOAD_ORDER = [
+    &quot;approval_docs&quot;,      # 부모 테이블 먼저
+    &quot;approval_lines&quot;,     # 자식 테이블 나중
+    &quot;checkpoints&quot;,
+    &quot;checkpoint_blobs&quot;,
+    &quot;checkpoint_writes&quot;,
+]
+
+TRUNCATE_SQL = (
+    &quot;TRUNCATE TABLE approval_lines, approval_docs, &quot;
+    &quot;checkpoint_writes, checkpoint_blobs, checkpoints RESTART IDENTITY;&quot;
+)
+
+SEQUENCE_SYNC_SQL = &quot;&quot;&quot;
+SELECT setval(
+    pg_get_serial_sequence(&#x27;approval_lines&#x27;, &#x27;line_id&#x27;),
+    COALESCE((SELECT MAX(line_id) FROM approval_lines), 1)
+);
+&quot;&quot;&quot;.strip()
+
+RECOVERY_RUNBOOK_STEPS = [
+    &quot;1) REPEATABLE READ READ ONLY 트랜잭션에서 FK_LOAD_ORDER 테이블 + SHA-256 지문 동시 덤프&quot;,
+    &quot;2) 운영 스키마 대신 격리 스키마(approval_recovery)를 초기화하고 단일 트랜잭션으로 TRUNCATE -&gt; COPY 적재&quot;,
+    &quot;3) SEQUENCE_SYNC_SQL로 SERIAL 시퀀스를 MAX(line_id)에 동기화&quot;,
+    &quot;4) 복원 직후 지문(행 수 + 금액/건수 + SHA-256)과 pending interrupt_id 일치 확인 후 COMMIT&quot;,
+    &quot;5) 리허설 스키마에서 Command(resume) 통과를 확인한 뒤에만 운영 스키마 전환/복구 수행&quot;,
+]</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

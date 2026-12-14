@@ -487,88 +487,12 @@ print("한줄 요약:", llm_final["summary"])</code></pre>
         <strong>💡 주의할 점:</strong> 파이썬의 <code>dict.update()</code>는 새 값으로 기존 값을 덮어쓰므로, 이 그래프처럼 모든 필드가 기본 덮어쓰기일 때만 간편하게 쓸 수 있습니다. 다음 03강에서 배울 <strong>누적 리듀서(리스트 이어 붙이기 등)</strong>가 있는 그래프에서 최종 상태를 스트림으로 받으려면 <code>stream_mode="values"</code>의 마지막 스냅샷(또는 07강 체크포인터 저장 상태)을 확인하세요.
       </div>
 
-      <h3>3-2. 멀티모드 스트리밍(<code>custom</code> · <code>messages</code> · <code>updates</code>)과 비동기 <code>async def</code> 노드 ($0 실증)</h3>
-      <p>
-        실제 채팅 UI에서는 <strong>노드 진행 상태(<code>custom</code> · <code>updates</code>)</strong>와 <strong>LLM 답변 토큰(<code>messages</code>)</strong>을 한 스트림에서 동시에 받아야 합니다.
-        <code>stream_mode=["custom", "messages", "updates"]</code>처럼 리스트로 넘기면 <code>(mode, payload)</code> 2-튜플이 흘러나오며, <code>messages</code>에서는 <code>payload[1]["langgraph_node"]</code>로 특정 노드의 토큰만 골라 화면에 흘릴 수 있습니다. 아래 셀은 <code>get_stream_writer()</code>와 <code>FakeListChatModel</code>로 API 비용 0원으로 멀티모드 스트리밍을 실증합니다.
-      </p>
-      <div class="code-block-header"><span>Python · stream_mode=['custom', 'messages', 'updates'] 멀티모드 $0 실증 (셀 14)</span></div>
-<pre data-cell="g01-multimode-stream-code"><code>from langgraph.config import get_stream_writer
-from langchain_core.language_models.fake_chat_models import FakeListChatModel
-
-class StreamDemoState(TypedDict):
-    raw_text: str; cleaned_text: str; answer: str
-fake_llm = FakeListChatModel(responses=["작은 습관이 복리처럼 쌓인다."])
-
-def norm_stream_node(state: StreamDemoState) -&gt; dict:
-    <span class="code-hl" data-tip="`get_stream_writer()`는 노드 내부 실행 도중에 원하는 진행률·상태 배지 딕셔너리를 실시간으로 `stream_mode='custom'` 채널에 방출합니다.">get_stream_writer()({"progress": "1/2 공백 정규화 중..."})</span>
-    return {"cleaned_text": " ".join(state["raw_text"].split())}
-
-def answer_stream_node(state: StreamDemoState) -&gt; dict:
-    get_stream_writer()({"progress": "2/2 요약 토큰 생성 중..."})
-    return {"answer": fake_llm.invoke(state["cleaned_text"]).content}
-
-msb = StateGraph(StreamDemoState)
-msb.add_node("normalize", norm_stream_node); msb.add_node("answer", answer_stream_node)
-msb.add_edge(START, "normalize"); msb.add_edge("normalize", "answer"); msb.add_edge("answer", END)
-tokens = []
-<span class="code-hl" data-tip="여러 스트림 모드를 리스트로 결합하면 `(mode, payload)` 2-튜플로 방출됩니다. `messages` 모드의 `payload`는 `(AIMessageChunk, metadata)` 2-튜플이며 `metadata['langgraph_node']`로 특정 노드 토큰만 필터링합니다.">for mode, payload in msb.compile().stream(</span>
-    {"raw_text": "  작은 습관이   복리처럼 쌓인다. ", "cleaned_text": "", "answer": ""},
-    stream_mode=["custom", "messages", "updates"],
-):
-    if mode == "custom":
-        print(f"  [custom ] {payload}")
-    elif mode == "messages" and payload[1].get("langgraph_node") == "answer" and payload[0].content:
-        tokens.append(payload[0].content)
-    elif mode == "updates":
-        print(f"  [updates] {payload}")
-print(f"  [messages(answer)] 토큰 {len(tokens)}조각 -&gt; {''.join(tokens)}")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="g01-multimode-stream-code"><code>  [custom ] {'progress': '1/2 공백 정규화 중...'}
-  [updates] {'normalize': {'cleaned_text': '작은 습관이 복리처럼 쌓인다.'}}
-  [custom ] {'progress': '2/2 요약 토큰 생성 중...'}
-  [updates] {'answer': {'answer': '작은 습관이 복리처럼 쌓인다.'}}
-  [messages(answer)] 토큰 16조각 -&gt; 작은 습관이 복리처럼 쌓인다.
-</code></pre>
-      </div>
-      <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 단 1회의 <code>stream()</code> 순회 안에서 <code>[custom]</code> 진행 배지, <code>[updates]</code> 노드별 상태 변경분, <code>[messages(answer)]</code> 16개 토큰 조각이 한꺼번에 수신되었습니다.
-      </div>
-
-      <p>
-        한편 FastAPI 백엔드나 대규모 비동기 I/O 환경에서는 노드를 <code>async def</code>로 작성합니다. 이때 <span class="hl-red"><code>async def</code> 노드가 들어 있는 그래프에 동기 <code>.invoke()</code>를 호출하면 <code>TypeError</code>가 발생</span>하므로 반드시 <code>await graph.ainvoke(...)</code>(또는 <code>async for ... in graph.astream(...)</code>)를 써야 합니다.
-      </p>
-      <div class="code-block-header"><span>Python · async def 노드 + await ainvoke() 및 동기 .invoke() TypeError 방어 (셀 15)</span></div>
-<pre data-cell="g03-async-node-code"><code>import asyncio
-
-class AsyncNoteState(TypedDict):
-    raw_text: str; cleaned_text: str
-
-<span class="code-hl" data-tip="비동기 I/O(`await`)를 쓰는 `async def` 노드가 하나라도 포함된 그래프는 동기 `.invoke()`로 실행할 수 없으며 `await .ainvoke()` 또는 `async for ... in .astream()`으로 호출해야 합니다.">async def async_normalize(state: AsyncNoteState) -&gt; dict:</span>
-    await asyncio.sleep(0.01)
-    return {"cleaned_text": " ".join(state["raw_text"].split())}
-
-ab = StateGraph(AsyncNoteState)
-ab.add_node("async_normalize", async_normalize)
-ab.add_edge(START, "async_normalize"); ab.add_edge("async_normalize", END)
-async_prep = ab.compile()
-
-try:
-    async_prep.invoke({"raw_text": "  비동기   메모 ", "cleaned_text": ""})
-except TypeError as err:
-    print("동기 .invoke() 호출 시:", type(err).__name__, "-&gt;", str(err).splitlines()[0])
-
-async_res = await async_prep.ainvoke({"raw_text": "  비동기   메모 ", "cleaned_text": ""})
-print("비동기 await .ainvoke() 성공:", async_res)</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="g03-async-node-code"><code>동기 .invoke() 호출 시: TypeError -&gt; No synchronous function provided to "async_normalize".
-비동기 await .ainvoke() 성공: {'raw_text': '  비동기   메모 ', 'cleaned_text': '비동기 메모'}
-</code></pre>
-      </div>
-      <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 동기 <code>.invoke()</code>는 <code>TypeError: No synchronous function provided to "async_normalize"</code>로 즉시 차단되었고, <code>await async_prep.ainvoke(...)</code>는 정상 완료되었습니다. 일반 <code>.py</code> 파일에서는 <code>asyncio.run(async_prep.ainvoke(...))</code>로 실행합니다.
+      <div class="callout callout-primer">
+        <div class="callout-title">🧭 다음 단계 안내 — 멀티모드 스트리밍과 비동기 <code>async def</code>는 07c강으로!</div>
+        <p style="margin-bottom:0;">
+          첫 그래프 단계에서는 가장 중요한 뼈대인 <mark class="hl-yellow"><code>State → Node → Edge → compile() → invoke()</code></mark>와 기본 스트리밍(<code>updates</code> · <code>values</code>)에 집중합니다.
+          노드 내부 진행률을 쏘는 <code>get_stream_writer()</code>(<code>custom</code> 모드), 다중 모드 2-튜플 언패킹, 그리고 <code>async def</code> / <code>ainvoke()</code> / <code>astream_events(version="v2")</code>는 <a href="./07c-langgraph-streaming-modes-and-events.html"><strong>07c강(LangGraph 스트리밍 완전 정복)</strong></a>에서 전담으로 차근차근 배웁니다.
+        </p>
       </div>
 
       <p>
@@ -629,13 +553,12 @@ print("요약 글자 수 :", exp_out["summary_length"], "자")</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> 앞선 셀 9~10에서 정의한 <code>normalize_text</code>와 <code>summarize_text</code> 함수를 수정 없이 재사용해 뒤에 <code>measure_summary</code>만 이어 붙였는데도 3개 노드의 반환값이 깔끔하게 합쳐져 <code>요약 글자 수 : 54 자</code>까지 계산되었습니다. 그래프를 노드 단위로 쪼개 두면 이처럼 확장과 재사용이 매우 쉬워집니다.
       </div>
 
-      <h2>4. 그래프 실행 메서드(<code>invoke</code> · <code>stream_mode</code> 5종) 및 동기 ↔ 비동기 비교</h2>
+      <h2>4. 첫 그래프 실행 3가지 핵심 메서드 한눈에 비교 (<code>invoke</code> · <code>updates</code> · <code>values</code>)</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>동기 실행 방식</th>
-              <th>비동기 1:1 대응</th>
+              <th>실행 방식</th>
               <th>반환 형태</th>
               <th>언제 가장 유용한가요?</th>
             </tr>
@@ -643,52 +566,78 @@ print("요약 글자 수 :", exp_out["summary_length"], "자")</code></pre>
           <tbody>
             <tr>
               <td><code>graph.invoke(state)</code></td>
-              <td><code>await graph.ainvoke(state)</code></td>
               <td>최종 병합된 <code>dict</code> 1개</td>
               <td>최종 결과만 필요한 일반 API 응답·배치 처리</td>
             </tr>
             <tr>
               <td><code>graph.stream(state, stream_mode="updates")</code></td>
-              <td><code>async for c in graph.astream(..., stream_mode="updates")</code></td>
               <td>매 스텝 <code>{노드명: 반환_델타}</code> 순차 스트림</td>
               <td><span class="hl-green">어느 노드가 어떤 필드만 고쳤는지 정밀 디버깅할 때 (가장 추천!)</span></td>
             </tr>
             <tr>
               <td><code>graph.stream(state, stream_mode="values")</code></td>
-              <td><code>async for s in graph.astream(..., stream_mode="values")</code></td>
               <td>매 스텝 직후의 <strong>전체 State 스냅샷</strong></td>
               <td>초기 상태(Snapshot 0)부터 최종 상태까지 화이트보드 전체 변화를 확인할 때</td>
-            </tr>
-            <tr>
-              <td><code>graph.stream(state, stream_mode="messages")</code></td>
-              <td><code>async for m in graph.astream(..., stream_mode="messages")</code></td>
-              <td><code>(AIMessageChunk, metadata)</code> 2-튜플</td>
-              <td><span class="hl-blue">LLM 토큰 실시간 스트리밍</span> (<code>metadata["langgraph_node"]</code>로 특정 노드 토큰만 필터링)</td>
-            </tr>
-            <tr>
-              <td><code>graph.stream(state, stream_mode="custom")</code></td>
-              <td><code>async for e in graph.astream(..., stream_mode="custom")</code></td>
-              <td>노드가 <code>get_stream_writer()</code>로 보낸 임의 객체</td>
-              <td>노드 내부 커스텀 진행률·상태 배지를 실시간으로 UI에 방출할 때</td>
-            </tr>
-            <tr>
-              <td><code>graph.stream(state, stream_mode=["updates", "messages"])</code></td>
-              <td><code>async for mode, p in graph.astream(..., stream_mode=[...])</code></td>
-              <td><code>(mode, payload)</code> 2-튜플 멀티모드 스트림</td>
-              <td><span class="hl-green">노드 진행 배지와 답변 토큰을 한 스트림에서 동시 수신</span>하는 실전 채팅 UI</td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p>
+        실시간 토큰 출력(<code>messages</code>), 진행률 배지(<code>custom</code> · <code>get_stream_writer</code>), 상세 디버그 로그(<code>debug</code>), 그리고 비동기 <code>astream()</code> / <code>astream_events()</code>는 <a href="./07c-langgraph-streaming-modes-and-events.html"><strong>07c강</strong></a>에서 5대 모드로 확장해 다룹니다.
+      </p>
 
       <div class="callout callout-pitfall">
-        <div class="callout-title">⚠️ 초보자 단골 실수 4가지</div>
+        <div class="callout-title">⚠️ 초보자 단골 실수 3가지</div>
         <ul>
           <li><span class="hl-red"><code>START</code> 간선을 빼먹거나 <code>builder.compile()</code> 없이 <code>builder.invoke()</code> 호출하기</span>: <code>StateGraph</code> 빌더는 설계도일 뿐이므로 반드시 <code>compile()</code> 결과를 실행하세요.</li>
           <li><span class="hl-red"><code>add_node("normalize", normalize_node())</code>처럼 괄호를 붙여 함수를 미리 실행해 버리기</span>: 노드 등록 시에는 함수 객체 자체(<code>normalize_node</code>)를 넘겨야 합니다.</li>
           <li><span class="hl-red">노드 함수에서 <code>return</code>을 빼먹어 <code>None</code> 반환하기</span>: 아무것도 반환하지 않으면 변경 내용이 상태에 반영되지 않습니다.</li>
-          <li><span class="hl-red"><code>async def</code> 노드가 들어 있는 그래프에 동기 <code>.invoke()</code> 호출하기</span>: <code>TypeError: No synchronous function provided...</code>로 즉시 중단되므로 반드시 <code>await graph.ainvoke(...)</code> 또는 <code>async for ... in graph.astream(...)</code>을 사용하세요.</li>
         </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">📝 백지 훈련 코딩 — 독립 시나리오: "카페 주문 메모 정제 &amp; 태그 부착 2-노드 그래프"</div>
+        <p>
+          오늘 배운 5단계 공식(<code>State → Node → Edge → compile() → invoke()</code>)을 참고 없이 빈 파일에 직접 조립해 보세요!
+        </p>
+        <ul>
+          <li><strong>시나리오</strong>: <code>raw_order</code> 문자열(예: <code>"   아이스  아메리카노   샷추가  "</code>)을 받아 ① <code>clean_order</code> 노드가 연속 공백을 정리하고, ② <code>tag_drink</code> 노드가 <code>"아이스"</code> 포함 여부에 따라 <code>badge</code>(<code>"[ICE]"</code> 또는 <code>"[HOT]"</code>)를 붙이는 2-노드 직렬 그래프를 만드세요.</li>
+          <li><strong>확인 포인트</strong>: <code>stream(..., stream_mode="updates")</code>로 각 노드가 자기 담당 키만 부분 갱신하는지 출력해 보세요.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 펼쳐 보기 (내 설계와 비교)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 그래프 설계에는 단 하나의 정답만 있지 않습니다. 상태 키 이름이나 노드 함수 분리가 달라도 ① <code>TypedDict</code> 정의, ② 부분 갱신(<code>dict</code>) 반환, ③ <code>START → 노드1 → 노드2 → END</code> 배선, ④ <code>compile()</code> 후 <code>invoke/stream</code> 실행이 정확히 동작하면 훌륭한 설계입니다!</p>
+            <div class="code-block-header"><span>Python · 강사 예시 풀이</span></div>
+<pre><code>from typing_extensions import TypedDict
+from langgraph.graph import StateGraph, START, END
+
+class CafeOrderState(TypedDict, total=False):
+    raw_order: str
+    cleaned_order: str
+    badge: str
+
+def clean_order(state: CafeOrderState) -&gt; dict:
+    return {"cleaned_order": " ".join(state["raw_order"].split())}
+
+def tag_drink(state: CafeOrderState) -&gt; dict:
+    badge = "[ICE]" if "아이스" in state["cleaned_order"] else "[HOT]"
+    return {"badge": f"{badge} {state['cleaned_order']}"}
+
+cafe_graph = (
+    StateGraph(CafeOrderState)
+    .add_node("clean_order", clean_order)
+    .add_node("tag_drink", tag_drink)
+    .add_edge(START, "clean_order")
+    .add_edge("clean_order", "tag_drink")
+    .add_edge("tag_drink", END)
+    .compile()
+)
+
+for step in cafe_graph.stream({"raw_order": "   아이스  아메리카노   샷추가  "}, stream_mode="updates"):
+    print(step)</code></pre>
+          </div>
+        </details>
       </div>
 
       <div class="callout callout-lab">

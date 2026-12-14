@@ -532,6 +532,65 @@ print("제외 목록:", [(t.task_id, priority_badge(t.priority), t.role) for t i
       </div>
 
       <div class="output-note">참고: 앞선 중간 난이도(<code>medium</code>) 실험에서 프롬프트에는 2~3개를 제안하라고 적었지만 모델이 4개 과제를 생성했습니다. 이처럼 모델은 프롬프트의 숫자 지시를 종종 어길 수 있으므로 Python의 <code>MAX_WORKERS</code> 상한 제한이 꼭 필요합니다. 또한 이 상한은 실행할 워커 개수만 제한하므로 계획 수립·최종 취합·재시도까지 합친 전체 토큰 예산은 다음 강의처럼 함께 측정해 관리해야 합니다.</div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 신제품 런칭 캠페인 동적 작업 분해(Orchestrator) & 상한 절단기(clamp)</div>
+        <p>본문의 여행 플래너와 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 오케스트레이터 계획 설계 실습이므로, <strong>신제품 스마트워치 런칭 캠페인</strong>의 복잡도에 따라 하위 과제를 동적으로 분해하고 Python 상한(<code>max_tasks=3</code>)으로 실행·보류 목록을 분리하는 구조를 직접 작성해 강사 풀이와 비교해 보세요.</p>
+        <ol>
+          <li><code>CampaignTask</code>(<code>task_id</code>, <code>channel</code>, <code>priority</code>, <code>brief</code>)와 <code>CampaignPlan</code>(<code>complexity</code>, <code>tasks</code>) Pydantic 스키마를 정의하세요.</li>
+          <li><code>client.responses.parse(..., text_format=CampaignPlan)</code>으로 단순 요청(슬로건 1개)과 복합 요청(보도자료·인스타·유튜브·이메일·팝업스토어 5개)을 각각 분해하세요.</li>
+          <li>우선순위(<code>priority</code>, <code>task_id</code>) 순으로 정렬해 상위 <code>max_tasks=3</code>개만 채택하고 나머지는 보류(<code>deferred</code>)로 기록하는 Python 상한 절단 함수를 연결해 감사 로그를 출력하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">하위 과제 분해 기준과 우선순위 정의에는 하나의 정답만 있지 않습니다. ① 프롬프트에만 '3개 이하로 만들어 줘'라고 부탁하지 않고 Python 코드로 실행 상한을 강제했는지, ② 동점 우선순위에서 결정적 정렬 키(<code>(t.priority, t.task_id)</code>)와 보류 사유 로그를 남겼는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>from typing import List, Literal
+from pydantic import BaseModel, Field
+
+class CampaignTask(BaseModel):
+    task_id: str = Field(description=&quot;작업 ID (예: C1, C2)&quot;)
+    channel: str = Field(description=&quot;담당 채널/역할 (예: 보도자료, 인스타그램, 이메일)&quot;)
+    priority: int = Field(ge=1, le=10, description=&quot;우선순위 (1=최우선)&quot;)
+    brief: str = Field(description=&quot;독립 실행 가능한 하위 지시문&quot;)
+
+class CampaignPlan(BaseModel):
+    complexity: Literal[&quot;simple&quot;, &quot;medium&quot;, &quot;complex&quot;]
+    rationale: str
+    tasks: List[CampaignTask]
+
+def plan_campaign(goal: str) -&gt; CampaignPlan:
+    return client.responses.parse(
+        model=MODEL,
+        instructions=&quot;마케팅 캠페인 총괄 기획자야. 최종 문구를 쓰지 말고 목표 복잡도에 맞춰 독립 병렬 하위 과제만 분해해.&quot;,
+        input=goal,
+        text_format=CampaignPlan,
+        reasoning={&quot;effort&quot;: &quot;none&quot;},
+        temperature=0.1,
+    ).output_parsed
+
+def clamp_campaign(plan: CampaignPlan, max_tasks: int = 3) -&gt; dict:
+    ordered = sorted(plan.tasks, key=lambda t: (t.priority, t.task_id))
+    return {
+        &quot;proposed&quot;: len(ordered),
+        &quot;selected&quot;: ordered[:max_tasks],
+        &quot;deferred&quot;: ordered[max_tasks:],
+    }
+
+for label, goal in [
+    (&quot;단순&quot;, &quot;신제품 스마트워치 S5 한 줄 슬로건만 만들어 줘.&quot;),
+    (&quot;복합&quot;, &quot;스마트워치 S5 런칭을 위해 보도자료, 인스타 릴스 스크립트, 유튜브 쇼츠 기획, VIP 이메일, 오프라인 팝업스토어 안내 5가지를 모두 준비해 줘.&quot;),
+]:
+    p = plan_campaign(goal)
+    c = clamp_campaign(p, max_tasks=3)
+    print(f&quot;[{label}] complexity={p.complexity} | 제안 {c[&#x27;proposed&#x27;]}개 -&gt; 실행 {len(c[&#x27;selected&#x27;])}개 / 보류 {len(c[&#x27;deferred&#x27;])}개&quot;)
+    print(&quot;  실행:&quot;, [(t.task_id, t.priority, t.channel) for t in c[&quot;selected&quot;]])
+    print(&quot;  보류:&quot;, [(t.task_id, t.priority, t.channel) for t in c[&quot;deferred&quot;]])</code></pre>
+          </div>
+        </details>
+      </div>
+
     <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

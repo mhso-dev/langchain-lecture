@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MP-07. 자동 코드·블로그 리뷰어 &amp; 맞춤 여행 플래너 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/pre-mid/unit-04/mp07-code-blog-reviewer-and-travel-planner.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-mp">🚀 미니 프로젝트 07 · Unit 04 후반</span>
+        <span class="badge badge-time">권장 3시간 · 32일차</span>
+        <span class="badge badge-nb">notebooks/unit-04/mp07_code_blog_reviewer_and_travel_planner.ipynb</span>
+        <span class="badge badge-nb-student">notebooks-student/unit-04/mp07_code_blog_reviewer_and_travel_planner.ipynb</span>
+      </div>
+
+      <h1>🚀 [미니 프로젝트 07] 자동 코드·블로그 리뷰어 &amp; 맞춤 여행 플래너</h1>
+      <p class="lesson-lead">
+        Unit 04 후반부(<code>07~11강</code>)의 핵심 패턴인 <mark class="hl-yellow">Orchestrator-Workers(동적 계획 · MAX_WORKERS 상한)</mark>와 <mark class="hl-yellow">Evaluator-Optimizer(하이브리드 채점 · 3대 종료 가드레일 · StepRecord 트레이스)</mark>를 하나로 결합해 <strong>맞춤 효도 여행 플래너</strong>와 <strong>Python 코드·기술 블로그 자동 리뷰어</strong> 2종 시나리오를 모두 처리하는 복합 워크플로를 완성합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">🎯 시나리오 브리프 — 동적으로 분해해 병렬 조사하고, 스스로 채점·개선하되 안전하게 멈춰라!</div>
+        <p>실무의 복잡한 요청은 단 한 번의 프롬프트로 해결되지 않습니다. ① <em>"부모님(60대 후반, 무릎 약하심) 모시고 2박 3일 제주 동부 효도 여행, 예산 120만 원, 우천 대안 포함"</em>처럼 여러 조건이 얽힌 계획이나, ② 하드코딩 API 키·가변 기본값(<code>history=[]</code>)·<code>timeout</code> 누락·HTTP 평문 전송 같은 결함이 숨어 있는 <em>기술 블로그·Python 코드 초안</em>은 <strong>전문 워커들이 분담 조사·검토한 뒤, 깐깐한 평가자가 하드 규칙과 품질 점수로 피드백을 돌려 고치는 복합 워크플로</strong>가 필요합니다.</p><p><strong>당신의 임무:</strong> Orchestrator-Workers + Evaluator-Optimizer + <code>MAX_WORKERS=4</code> + 3대 종료 가드레일(<code>PASS</code>/<code>MAX_ITERS</code>/<code>NO_IMPROVEMENT</code> + <code>TOKEN_BUDGET</code>) + <code>StepRecord</code> 실행 로그를 하나의 재사용 엔진으로 구축하세요!</p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-mp07-orchestrator-optimizer-planner.svg" alt="MP-07 Orchestrator-Workers(동적 계획 · MAX_WORKERS=4) + Evaluator-Optimizer(하드 규칙 · 3대 종료 가드레일 · StepRecord) 복합 워크플로 아키텍처" loading="lazy" />
+        <figcaption class="diagram-caption">그림 MP-07. Orchestrator 동적 과제 분해 및 MAX_WORKERS=4 상한 통제 → 병렬 워커·Synthesizer 1차 초안 → Python 하드 규칙 + LLM Evaluator ↔ Optimizer 루프 → 4대 가드레일 안전 종료 및 StepRecord 트레이스.</figcaption>
+      </figure>
+
+      <h2>📋 프로젝트 요구사항 명세표</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>단계</th>
+              <th>핵심 구현 부품</th>
+              <th>입출력 약속 (Contract)</th>
+              <th>자가 점검 기준 (열린 검증)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Step 1</strong></td>
+              <td><code>OrchestratorPlan</code> + <code>MAX_WORKERS=4</code></td>
+              <td>입력: 여행/코드 리뷰 요청 → 출력: 상한 통제된 하위 과제 + <code>StepRecord</code></td>
+              <td>초과 과제 <code>dropped</code> 기록, 독립 병렬 과제 분해</td>
+            </tr>
+            <tr>
+              <td><strong>Step 2</strong></td>
+              <td>병렬 Workers + Synthesizer <code>draft_v1</code></td>
+              <td>입력: 하위 과제 리스트 → 출력: 1차 초안 + 워커별 <code>StepRecord</code></td>
+              <td><code>return_exceptions=True</code> 실패 격리, 지연·토큰 기록</td>
+            </tr>
+            <tr>
+              <td><strong>Step 3</strong></td>
+              <td><code>hard_rule_check</code> + LLM <code>DraftEvaluation</code></td>
+              <td>입력: 초안 + 시나리오 제약 → 출력: <code>(final_pass, score, feedback)</code></td>
+              <td>예산 초과·시크릿 잔존 시 LLM 고득점이라도 합격 거부</td>
+            </tr>
+            <tr>
+              <td><strong>Step 4</strong></td>
+              <td>Optimizer 루프 + 3대 종료 가드레일 + 트레이스 표</td>
+              <td>입력: 시나리오 + 예산/반복 상한 → 출력: <code>best_draft</code> + 전체 로그 표</td>
+              <td><code>PASS/MAX_ITERS/NO_IMPROVEMENT/TOKEN_BUDGET</code> 안전 종료</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Step 1. 동적 계획 Orchestrator + MAX_WORKERS=4 Python 상한 통제</h2>
+      <p><strong>입출력 약속:</strong> 여행 조건(<em>"부모님 모시고 2박 3일 제주 동부 효도 여행, 예산 120만 원"</em>) 또는 <em>기술 블로그·Python 코드 리뷰 초안</em>을 입력받으면, <code>OrchestratorPlan</code>이 서로 독립된 하위 과제(<code>WorkSubTask</code>)를 동적으로 분해합니다. 프롬프트에만 맡기지 않고 <strong>Python 슬라이싱(<code>plan.tasks[:MAX_WORKERS]</code>)</strong>으로 최대 4개 상한을 강제하며 <code>StepRecord</code>를 기록합니다.</p>
+<div class="callout callout-pitfall"><div class="callout-title">⚠️ 동적 계획의 최대 위험 — 워커 폭주(Task Explosion)</div><p>프롬프트에 "4개 이하로 나누세요"라고만 적어 두면 복잡한 여행·코드 요청에서 모델이 7~8개 과제를 쏟아내 API 호출 수와 비용이 폭증합니다. <strong><code>kept = plan.tasks[:max_workers]</code> Python 상한 통제와 <code>dropped</code> 기록</strong>이 필수 안전장치입니다.</p></div>
+
+      <details class="blank-solution">
+        <summary>💡 Step 1 강사 레퍼런스 구현 &amp; 실행 결과 펼쳐 보기 (내 설계와 비교하기)</summary>
+        <div class="blank-solution-body">
+          <p class="blank-compare-note">Orchestrator가 만드는 하위 과제 ID와 문구는 실행마다 달라집니다. <strong>① 각 과제가 서로 기다리지 않고 병렬 실행 가능한지, ② 상한 초과 시 안전하게 절단되는지</strong> 확인하세요.</p>
+          <div class="code-block-header"><span>Python · OrchestratorPlan 동적 분해 및 MAX_WORKERS 상한 통제 (셀 5)</span></div>
+<pre><code>class WorkSubTask(BaseModel):
+    task_id: str = Field(description=&quot;짧은 영문 ID (예: route_plan, budget_plan, rain_backup)&quot;)
+    role_title: str = Field(description=&quot;담당 워커 역할명&quot;)
+    focus_instruction: str = Field(description=&quot;이 워커가 조사·검토할 구체적 지시&quot;)
+
+
+class OrchestratorPlan(BaseModel):
+    goal_summary: str = Field(description=&quot;전체 목표 1줄 요약&quot;)
+    <span class="code-hl" data-tip="요청의 성격(여행 vs 코드 리뷰)에 따라 하위 과제의 이름과 지시가 실행 시점에 동적으로 결정됩니다.">tasks: list[WorkSubTask] = Field(description=&quot;동적으로 분해한 하위 과제 목록 (권장 2~4개)&quot;)</span>
+
+
+def plan_and_clamp_tasks(
+    request_prompt: str,
+    mode: str,
+    max_workers: int = MAX_WORKERS,
+) -&gt; tuple[list[WorkSubTask], list[WorkSubTask], StepRecord]:
+    &quot;&quot;&quot;Orchestrator가 하위 과제를 동적 분해하고, Python 코드로 max_workers 상한을 강제 통제합니다.&quot;&quot;&quot;
+    t0 = time.perf_counter()
+    resp = sync_client.responses.parse(
+        model=MODEL,
+        reasoning=REASONING_NONE,
+        instructions=(
+            &quot;당신은 복합 워크플로의 총괄 오케스트레이터(Orchestrator)입니다. &quot;
+            &quot;요청을 서로 독립적으로 병렬 조사/검토할 수 있는 하위 과제 3~4개로 분해하세요. &quot;
+            &quot;여행 요청이면 동선·예산·우천 대안·식사/휴식 관점으로, 코드/블로그 리뷰 요청이면 &quot;
+            &quot;보안 취약점·파이썬 버그·예외처리/안정성·블로그 가독성 관점으로 나누세요.&quot;
+        ),
+        input=f&quot;[모드: {mode}]\n{request_prompt}&quot;,
+        text_format=OrchestratorPlan,
+    )
+    plan: OrchestratorPlan = resp.output_parsed
+    usage = extract_usage(resp)
+
+    <span class="code-hl" data-tip="모델이 상한을 넘겨 계획을 짜더라도 Python 코드에서 4개 이내로 안전하게 잘라냅니다.">kept = plan.tasks[:max_workers]</span>
+    dropped = plan.tasks[max_workers:]
+    <span class="code-hl" data-tip="소요 시간(ms), 입출력 토큰, 채택/제외 과제 ID를 표준 `StepRecord`로 남겨 디버깅 추적성을 확보합니다.">record = StepRecord(</span>
+        step_no=1,
+        step_name=f&quot;orchestrator_plan({mode})&quot;,
+        status=&quot;ok&quot; if not dropped else &quot;warn&quot;,
+        input_preview=request_prompt[:60],
+        output_text=f&quot;목표: {plan.goal_summary} | 채택 {len(kept)}개 / 제외 {len(dropped)}개&quot;,
+        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        input_tokens=usage[&quot;input_tokens&quot;],
+        output_tokens=usage[&quot;output_tokens&quot;],
+        meta={&quot;kept_ids&quot;: &quot;,&quot;.join(t.task_id for t in kept), &quot;dropped&quot;: str(len(dropped))},
+    )
+    return kept, dropped, record
+
+
+kept_travel, dropped_travel, rec_plan = plan_and_clamp_tasks(TRAVEL_REQUEST[&quot;prompt&quot;], TRAVEL_REQUEST[&quot;mode&quot;])
+print(f&quot;[Step 1] {rec_plan.step_name} | {rec_plan.duration_ms}ms | {rec_plan.output_text}&quot;)
+for t in kept_travel:
+    print(f&quot;  - ({t.task_id}) {t.role_title}: {t.focus_instruction[:68]}...&quot;)</code></pre>
+          <div class="nb-output">
+            <div class="nb-output-header"><span>▶ 노트북 실행 결과 (mp07_code_blog_reviewer_and_travel_planner.ipynb · 셀 5 stdout)</span></div>
+<pre class="nb-output-pre"><code>[Step 1] orchestrator_plan(travel_planner) | 4311.2ms | 목표: 60대 후반 부모님의 무릎 부담을 줄이고 차량 이동을 최소화하는 2박 3일 제주 동부 여행을 총 120만 원 이내로 계획하며, 우천 시 실내 대안도 마련합니다. | 채택 4개 / 제외 0개
+  - (route_plan) 동선·접근성 설계자: 제주 동부에 숙소를 한 곳 정하고 이동 시간을 짧게 유지하는 2박 3일 일정을 조사·구성하세요. 무릎이 약한 여행자를 위해...
+  - (budget_plan) 예산 검토자: 항공·렌터카·숙박·식사·입장료를 포함해 총 120만 원 이내로 가능한 예산안을 검토하세요. 출발지·인원 등 미정 조건은 명...
+  - (rain_backup) 우천 대안 조사자: 제주 동부에서 비가 올 때 방문할 수 있는 실내 명소를 추려 대체 일정을 구성하세요. 주차·실내 이동거리·계단 여부와 기존...
+  - (comfort_meals) 휴식·식사 담당자: 부모님의 무릎 부담을 낮출 휴식 간격, 화장실·주차 접근성, 편안하게 식사할 수 있는 식당 선택 기준을 제안하세요. 장시간...
+</code></pre>
+          </div>
+          <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 제주 효도 여행 요청이 <code>route_plan</code>(동선), <code>budget_plan</code>(예산), <code>rain_backup</code>(우천 대안), <code>comfort_meals</code>(휴식·식사) 4개 독립 과제로 깔끔하게 분해되었습니다.</div>
+        </div>
+      </details>
+
+      <h2>Step 2. 병렬 Workers 실행(asyncio.gather) + Synthesizer 1차 초안 취합</h2>
+      <p><strong>입출력 약속:</strong> 배정된 워커들을 <code>asyncio.gather(..., return_exceptions=True)</code>로 병렬 실행해 각 워커의 지연·토큰·성공 여부를 <code>StepRecord</code>에 담고, 편집장(Synthesizer)이 1차 통합 초안(<code>draft_v1</code>)을 작성합니다. 실패한 워커가 있다면 누락 사실을 숨기지 않고 명시합니다.</p>
+      <details class="blank-solution">
+        <summary>💡 Step 2 강사 레퍼런스 구현 &amp; 실행 결과 펼쳐 보기 (내 설계와 비교하기)</summary>
+        <div class="blank-solution-body">
+          <p class="blank-compare-note">초안 형식(표/목록)은 자유롭게 설계할 수 있습니다. <strong>각 워커와 Synthesizer마다 독립된 <code>StepRecord</code>가 남아 지연과 토큰을 구분할 수 있는지</strong> 확인하세요.</p>
+          <div class="code-block-header"><span>Python · 병렬 워커 실행 및 Synthesizer 1차 초안 취합 (셀 7)</span></div>
+<pre><code>async def run_worker_task(task: WorkSubTask, request_prompt: str, step_no: int) -&gt; tuple[dict, StepRecord]:
+    &quot;&quot;&quot;단일 워커가 배정된 하위 과제를 독립적으로 수행하고 StepRecord를 반환합니다.&quot;&quot;&quot;
+    t0 = time.perf_counter()
+    resp = await asyncio.wait_for(
+        async_client.responses.create(
+            model=MODEL,
+            reasoning=REASONING_NONE,
+            instructions=(
+                f&quot;당신은 &#x27;{task.role_title}&#x27; 전담 워커입니다. 배정된 세부 과제에 집중해 &quot;
+                &quot;구체적 수치·근거·실행 항목을 4~6줄의 간결한 한국어 불릿으로 작성하세요.&quot;
+            ),
+            input=f&quot;[전체 요청]\n{request_prompt}\n\n[배정 과제]\n{task.focus_instruction}&quot;,
+            temperature=0.2,
+        ),
+        timeout=25.0,
+    )
+    text = resp.output_text.strip()
+    usage = extract_usage(resp)
+    rec = StepRecord(
+        step_no=step_no,
+        step_name=f&quot;worker:{task.task_id}&quot;,
+        status=&quot;ok&quot;,
+        input_preview=task.role_title,
+        output_text=text[:140],
+        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        input_tokens=usage[&quot;input_tokens&quot;],
+        output_tokens=usage[&quot;output_tokens&quot;],
+    )
+    return {&quot;task_id&quot;: task.task_id, &quot;role&quot;: task.role_title, &quot;result&quot;: text, &quot;status&quot;: &quot;ok&quot;}, rec
+
+
+async def execute_workers_and_synthesize(
+    tasks: list[WorkSubTask],
+    request_prompt: str,
+    mode: str,
+    start_step_no: int = 2,
+) -&gt; tuple[str, list[StepRecord]]:
+    &quot;&quot;&quot;배정된 워커들을 병렬 실행(return_exceptions=True)한 뒤 Synthesizer가 1차 초안으로 취합합니다.&quot;&quot;&quot;
+    <span class="code-hl" data-tip="동적으로 배정된 N개 워커(N≤4)를 병렬 실행해 전체 대기 시간을 `max(t_worker)`로 줄입니다.">raw = await asyncio.gather(</span>
+        *(run_worker_task(t, request_prompt, start_step_no + i) for i, t in enumerate(tasks)),
+        return_exceptions=True,
+    )
+    worker_outputs: list[dict] = []
+    records: list[StepRecord] = []
+    for i, (task, item) in enumerate(zip(tasks, raw)):
+        <span class="code-hl" data-tip="일부 워커가 타임아웃·오류로 실패해도 전체 워크플로가 죽지 않고 실패 상태를 투명하게 기록합니다.">if isinstance(item, Exception):</span>
+            worker_outputs.append({
+                &quot;task_id&quot;: task.task_id,
+                &quot;role&quot;: task.role_title,
+                &quot;result&quot;: f&quot;[워커 실패: {type(item).__name__}] 해당 항목은 수동 확인이 필요합니다.&quot;,
+                &quot;status&quot;: &quot;fail&quot;,
+            })
+            records.append(
+                StepRecord(
+                    step_no=start_step_no + i,
+                    step_name=f&quot;worker:{task.task_id}&quot;,
+                    status=&quot;fail&quot;,
+                    input_preview=task.role_title,
+                    output_text=str(item),
+                )
+            )
+        else:
+            out_dict, rec = item
+            worker_outputs.append(out_dict)
+            records.append(rec)
+
+    t_syn = time.perf_counter()
+    joined = &quot;\n\n&quot;.join(f&quot;## [{w[&#x27;role&#x27;]} · {w[&#x27;status&#x27;]}]\n{w[&#x27;result&#x27;]}&quot; for w in worker_outputs)
+    synth_hint = (
+        &quot;2박 3일 일정표, 항목별 총 예산 합계(숫자+만 원 표기, 120만 원 이하 준수), 우천 실내 대안을 명확히 정리하세요.&quot;
+        if mode == &quot;travel_planner&quot;
+        else &quot;보안 취약점(하드코딩 API 키 제거·환경변수·HTTPS), 파이썬 버그(가변 기본값 `history=None`, `timeout` 설정), 개선된 전체 Python 코드와 수정 블로그 문안을 포함하세요.&quot;
+    )
+    resp = await async_client.responses.create(
+        model=MODEL,
+        reasoning=REASONING_NONE,
+        instructions=(
+            &quot;당신은 여러 워커의 산출물을 하나로 통합하는 편집장(Synthesizer)입니다. &quot;
+            &quot;실패한 워커가 있다면 누락 사실을 솔직히 밝히고, 모든 필수 요구사항이 빠짐없이 들어가게 초안을 작성하세요. &quot;
+            + synth_hint
+        ),
+        input=f&quot;[원본 요청]\n{request_prompt}\n\n[워커별 산출물]\n{joined}&quot;,
+        temperature=0.2,
+    )
+    draft = resp.output_text.strip()
+    usage = extract_usage(resp)
+    records.append(
+        StepRecord(
+            step_no=start_step_no + len(tasks),
+            <span class="code-hl" data-tip="워커 산출물들을 하나의 일관된 일정표(또는 코드 리뷰 수정본)로 통합하는 1차 초안 단계입니다.">step_name=&quot;synthesizer_draft_v1&quot;,</span>
+            status=&quot;ok&quot;,
+            input_preview=f&quot;워커 {len(tasks)}건 취합&quot;,
+            output_text=draft[:140],
+            duration_ms=round((time.perf_counter() - t_syn) * 1000, 1),
+            input_tokens=usage[&quot;input_tokens&quot;],
+            output_tokens=usage[&quot;output_tokens&quot;],
+        )
+    )
+    return draft, records
+
+
+draft_v1, worker_recs = await execute_workers_and_synthesize(kept_travel, TRAVEL_REQUEST[&quot;prompt&quot;], TRAVEL_REQUEST[&quot;mode&quot;])
+for r in worker_recs:
+    print(f&quot;  Step {r.step_no:2d} | {r.step_name:24s} | {r.status:4s} | {r.duration_ms:6.1f}ms | tok={r.input_tokens + r.output_tokens}&quot;)
+print(&quot;\n[1차 초안 미리보기]\n&quot; + draft_v1[:500] + &quot;...&quot;)</code></pre>
+          <div class="nb-output">
+            <div class="nb-output-header"><span>▶ 노트북 실행 결과 (mp07_code_blog_reviewer_and_travel_planner.ipynb · 셀 7 stdout)</span></div>
+<pre class="nb-output-pre"><code>  Step  2 | worker:route_plan        | ok   | 5527.1ms | tok=755
+  Step  3 | worker:budget_plan       | ok   | 4612.1ms | tok=635
+  Step  4 | worker:rain_backup       | ok   | 4441.8ms | tok=619
+  Step  5 | worker:comfort_meals     | ok   | 4182.8ms | tok=607
+  Step  6 | synthesizer_draft_v1     | ok   | 7877.6ms | tok=3145
+
+[1차 초안 미리보기]
+# 제주 동부 2박 3일 효도 여행
+
+**성인 3명(부모님 두 분·보호자 1명), 평일 비수기 기준**으로 짠 일정입니다. 성산읍 성산일출봉 입구 인근 숙소에서 2박하며, 하루 핵심 방문지는 한 곳으로 제한했습니다. 항공·숙박·렌터카 요금은 날짜와 예약 조건에 따라 달라지므로 아래 예산은 **예약 전 확인할 목표 금액**입니다.
+
+## 2박 3일 일정표
+
+| 날짜 | 일정 | 이동·휴식 |
+|---|---|---|
+| **1일 차** | 제주공항 도착 → 렌터카 수령 → 성산읍 숙소 이동·체크인 → 휴식 → 컨디션이 괜찮으면 **광치기해변** 짧게 둘러보기 | 공항에서 숙소까지 약 **1시간 10분~1시간 30분**. 해변은 모래·자갈 구간을 피하고 평탄한 곳만 짧게 이용합니다. 바람이 강하거나 피곤하면 외출하지 않고 숙소에서 쉽니다. |
+| **2일 차** | 오전 **섭지코지** 입구 주변만 짧게 관람 → 점심 → 숙소에서 충분히 휴식 | 숙소에서 차로 약 **10~15분**. ...
+</code></pre>
+          </div>
+          <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 4개 워커가 각각 4.1~5.5초에 병렬 완료된 뒤 Synthesizer가 성산읍 숙소 기반 2박 3일 1차 초안을 생성했습니다.</div>
+        </div>
+      </details>
+
+      <h2>Step 3. Python 하드 규칙 검사(hard_rule_check) + LLM Evaluator 하이브리드 채점</h2>
+      <p><strong>입출력 약속:</strong> LLM 채점(<code>DraftEvaluation</code>, 1~10점)만 믿지 않고, 먼저 <strong>Python 결정론적 규칙(<code>hard_rule_check</code>)</strong>으로 필수 키워드 누락, 금지 표현(예: 하드코딩 시크릿 <code>sk-live-987654321-hardcoded</code>) 잔존, 총 예산 상한(<code>120만 원</code>) 초과 여부를 검사합니다. <strong>하드 규칙을 하나라도 어기면 LLM이 9점을 주더라도 최종 합격(<code>final_pass</code>)을 거부합니다!</strong></p>
+<div class="callout callout-pitfall"><div class="callout-title">⚠️ 왜 LLM Evaluator 단독 채점만으로는 위험할까요?</div><p>실제 실행 결과(아래 펼쳐 보기)를 보세요! LLM은 1차 초안에 <strong>9/10점</strong>을 주었지만, Python 하드 규칙 검사가 <code>"명시적 '총 예산/합계 N만 원' 표기 누락"</code>을 잡아내어 <code>final_pass=False</code>로 정확히 교정했습니다. 수치·금지어·형식 제약은 반드시 Python 코드가 1차 관문을 지켜야 합니다!</p></div>
+
+      <details class="blank-solution">
+        <summary>💡 Step 3 강사 레퍼런스 구현 &amp; 실행 결과 펼쳐 보기 (내 설계와 비교하기)</summary>
+        <div class="blank-solution-body">
+          <p class="blank-compare-note">정규식 패턴이나 합격 기준 점수(8점 vs 9점)는 도메인 난이도에 따라 조정할 수 있습니다. <strong>하드 규칙 위반 목록이 <code>feedback</code> 앞에 합쳐져 Optimizer에게 전달되는지</strong> 확인하세요.</p>
+          <div class="code-block-header"><span>Python · 하드 규칙 검사 + LLM 구조화 채점 하이브리드 Evaluator (셀 9)</span></div>
+<pre><code>class DraftEvaluation(BaseModel):
+    score: int = Field(ge=1, le=10, description=&quot;품질 종합 점수 (1~10점)&quot;)
+    passed_llm: bool = Field(description=&quot;9점 이상이거나 실전 배포·사용 가능한 수준이면 True&quot;)
+    missing_items: list[str] = Field(default_factory=list, description=&quot;누락되거나 미흡한 요구사항&quot;)
+    actionable_feedback: str = Field(description=&quot;다음 수정 회차에서 바로 고칠 구체적 피드백 2~3줄&quot;)
+
+
+def hard_rule_check(draft: str, scenario: dict) -&gt; tuple[bool, list[str]]:
+    &quot;&quot;&quot;LLM 채점 전 Python 결정론적 규칙으로 필수 키워드·금지어·예산 상한을 먼저 검사합니다.&quot;&quot;&quot;
+    violations: list[str] = []
+    for kw in scenario[&quot;required_keywords&quot;]:
+        if kw.lower() not in draft.lower():
+            violations.append(f&quot;필수 키워드 누락: &#x27;{kw}&#x27;&quot;)
+    <span class="code-hl" data-tip="하드코딩된 API 키나 금지 코스가 초안에 남아 있는지 정규식·문자열 검사로 100% 결정론적으로 잡아냅니다.">for bad in scenario[&quot;forbidden_keywords&quot;]:</span>
+        if bad.lower() in draft.lower():
+            violations.append(f&quot;금지 표현 잔존: &#x27;{bad}&#x27;&quot;)
+
+    budget_limit = scenario.get(&quot;budget_limit_manwon&quot;)
+    if budget_limit is not None:
+        # &quot;총 예산 ... 115만 원&quot; 또는 &quot;합계: 135만원&quot; 등 숫자 추출 점검
+        totals = [
+            int(m.group(1).replace(&quot;,&quot;, &quot;&quot;))
+            for m in re.finditer(r&quot;(?:총\s*예산|총액|합계)[^\n\d]{0,18}(\d{2,4})\s*만\s*원&quot;, draft)
+        ]
+        if not totals:
+            violations.append(&quot;명시적 &#x27;총 예산/합계 N만 원&#x27; 표기 누락&quot;)
+        <span class="code-hl" data-tip="LLM이 산수 실수로 120만 원을 넘기는 예산표를 써도 Python 정규식이 즉시 위반으로 판정합니다.">elif max(totals) &gt; budget_limit:</span>
+            violations.append(f&quot;예산 상한 초과 감지: {max(totals)}만 원 &gt; {budget_limit}만 원&quot;)
+
+    return len(violations) == 0, violations
+
+
+async def evaluate_draft_hybrid(
+    draft: str,
+    scenario: dict,
+    step_no: int,
+) -&gt; tuple[bool, int, str, StepRecord]:
+    &quot;&quot;&quot;Python 하드 규칙 검사 + LLM Evaluator 구조화 채점을 결합합니다.&quot;&quot;&quot;
+    t0 = time.perf_counter()
+    hard_ok, violations = hard_rule_check(draft, scenario)
+
+    resp = await async_client.responses.parse(
+        model=MODEL,
+        reasoning=REASONING_NONE,
+        instructions=(
+            &quot;당신은 깐깐한 품질 평가자(Evaluator)입니다. 원본 요구사항 대비 초안의 완성도를 1~10점으로 채점하세요. &quot;
+            &quot;8점 이상이고 치명적 누락이 없을 때만 passed_llm=True를 주고, 아니면 구체적인 개선 지시를 작성하세요.&quot;
+        ),
+        input=f&quot;[원본 요구사항]\n{scenario[&#x27;prompt&#x27;]}\n\n[하드 규칙 검사 결과]\n위반={violations}\n\n[평가 대상 초안]\n{draft}&quot;,
+        text_format=DraftEvaluation,
+    )
+    ev: DraftEvaluation = resp.output_parsed
+    usage = extract_usage(resp)
+
+    # Python 하드 규칙을 하나라도 어기면 LLM이 True를 줘도 최종 합격 불가!
+    <span class="code-hl" data-tip="Python 하드 규칙 통과(`hard_ok`)와 LLM 품질 점수(8점↑)를 모두 만족할 때만 최종 합격시킵니다.">final_pass = hard_ok and ev.passed_llm and ev.score &gt;= 8</span>
+    feedback = ev.actionable_feedback
+    if violations:
+        feedback = f&quot;[필수 하드 규칙 위반 수정] {&#x27;; &#x27;.join(violations)} / &quot; + feedback
+
+    rec = StepRecord(
+        step_no=step_no,
+        step_name=&quot;evaluator_hybrid&quot;,
+        status=&quot;ok&quot; if final_pass else &quot;warn&quot;,
+        input_preview=f&quot;hard_ok={hard_ok}, score={ev.score}/10&quot;,
+        output_text=feedback[:150],
+        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        input_tokens=usage[&quot;input_tokens&quot;],
+        output_tokens=usage[&quot;output_tokens&quot;],
+        policy_warnings=violations,
+    )
+    return final_pass, ev.score, feedback, rec
+
+
+ok_v1, score_v1, fb_v1, eval_rec_v1 = await evaluate_draft_hybrid(draft_v1, TRAVEL_REQUEST, step_no=len(worker_recs) + 2)
+print(f&quot;[Step 3 평가] final_pass={ok_v1} | score={score_v1}/10 | violations={eval_rec_v1.policy_warnings}&quot;)
+print(&quot;피드백:&quot;, fb_v1)</code></pre>
+          <div class="nb-output">
+            <div class="nb-output-header"><span>▶ 노트북 실행 결과 (mp07_code_blog_reviewer_and_travel_planner.ipynb · 셀 9 stdout)</span></div>
+<pre class="nb-output-pre"><code>[Step 3 평가] final_pass=False | score=9/10 | violations=[&quot;명시적 &#x27;총 예산/합계 N만 원&#x27; 표기 누락&quot;]
+피드백: [필수 하드 규칙 위반 수정] 명시적 &#x27;총 예산/합계 N만 원&#x27; 표기 누락 / 예산은 총합 120만 원으로 명시했지만, 항목별 목표액과 실제 비용 차이가 날 수 있으니 항공·숙박·차량의 예약 전 확인 기준을 더 구체화하세요.
+우천 대안은 잘 제시했으나 아쿠아플라넷 입장료가 3인 기준 9만 원에 맞는지 확인하고, 예산 초과 시 대체 선택지를 보완하세요.
+</code></pre>
+          </div>
+          <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> LLM 점수는 <code>9/10</code>이었지만 <code>hard_rule_check</code>가 총 예산 합계 표기 누락을 포착해 <code>final_pass=False</code>와 구체적 수정 피드백을 생성했습니다!</div>
+        </div>
+      </details>
+
+      <h2>Step 4. Evaluator-Optimizer 루프 + 3대 종료 가드레일 & StepRecord 트레이스 표</h2>
+      <p><strong>입출력 약속:</strong> 1차 초안 생성 후 <code>for iteration in range(1, max_iters + 1)</code> 루프 안에서 평가와 피드백 재작성(<code>optimize_draft</code>)을 반복하되, <strong>4대 안전 종료 가드레일(<code>PASS</code> / <code>MAX_ITERS</code> / <code>NO_IMPROVEMENT</code> / <code>TOKEN_BUDGET</code>)</strong>과 <code>best_draft</code> 상시 보존을 적용합니다. 최종적으로 <strong>시나리오 A(제주 효도 여행)</strong>와 <strong>시나리오 B(Python 코드·기술 블로그 리뷰)</strong> 2종을 End-to-End 실행하고 전 단계 <code>StepRecord</code> 표를 출력합니다.</p>
+      <details class="blank-solution">
+        <summary>💡 Step 4 강사 레퍼런스 구현 &amp; 실행 결과 펼쳐 보기 (내 설계와 비교하기)</summary>
+        <div class="blank-solution-body">
+          <p class="blank-compare-note">실행마다 점수와 종료 사유(<code>PASS</code> vs <code>NO_IMPROVEMENT</code>)는 달라질 수 있습니다. <strong>무한 루프 없이 안전한 종료 사유로 끝나고, 코드 리뷰 최종본에서 <code>sk-live-...</code> 시크릿이 제거되었는지</strong> 확인해 보세요.</p>
+          <div class="code-block-header"><span>Python · 복합 워크플로 + 3대 종료 가드레일 &amp; StepRecord 트레이스 출력 (셀 11)</span></div>
+<pre><code>async def optimize_draft(draft: str, feedback: str, scenario: dict, step_no: int) -&gt; tuple[str, StepRecord]:
+    &quot;&quot;&quot;평가자 피드백을 반영해 초안을 개선하는 Optimizer 호출.&quot;&quot;&quot;
+    t0 = time.perf_counter()
+    resp = await async_client.responses.create(
+        model=MODEL,
+        reasoning=REASONING_NONE,
+        instructions=(
+            &quot;당신은 평가자 피드백을 100% 반영해 문서를 업그레이드하는 최적화 작성자(Optimizer)입니다. &quot;
+            &quot;지적된 하드 규칙 위반과 누락 항목을 빠짐없이 고쳐 완성본 전체를 출력하세요.&quot;
+        ),
+        input=f&quot;[원본 요구사항]\n{scenario[&#x27;prompt&#x27;]}\n\n[이전 초안]\n{draft}\n\n[평가자 피드백]\n{feedback}&quot;,
+        temperature=0.2,
+    )
+    revised = resp.output_text.strip()
+    usage = extract_usage(resp)
+    rec = StepRecord(
+        step_no=step_no,
+        step_name=&quot;optimizer_revise&quot;,
+        status=&quot;ok&quot;,
+        input_preview=feedback[:60],
+        output_text=revised[:140],
+        duration_ms=round((time.perf_counter() - t0) * 1000, 1),
+        input_tokens=usage[&quot;input_tokens&quot;],
+        output_tokens=usage[&quot;output_tokens&quot;],
+    )
+    return revised, rec
+
+
+async def run_orchestrator_optimizer_workflow(
+    scenario: dict,
+    max_workers: int = MAX_WORKERS,
+    max_iters: int = 3,
+    token_budget: int = 12000,
+) -&gt; dict:
+    &quot;&quot;&quot;Orchestrator-Workers + Evaluator-Optimizer + 3대 종료 가드레일(PASS / MAX_ITERS / NO_IMPROVEMENT + TOKEN_BUDGET).&quot;&quot;&quot;
+    trace: list[StepRecord] = []
+
+    # 1) Orchestrator 동적 계획 + MAX_WORKERS 상한 통제
+    kept_tasks, dropped_tasks, plan_rec = plan_and_clamp_tasks(scenario[&quot;prompt&quot;], scenario[&quot;mode&quot;], max_workers=max_workers)
+    trace.append(plan_rec)
+
+    # 2) 병렬 Workers 실행 + 1차 초안 취합
+    current_draft, w_recs = await execute_workers_and_synthesize(kept_tasks, scenario[&quot;prompt&quot;], scenario[&quot;mode&quot;], start_step_no=2)
+    trace.extend(w_recs)
+
+    # 3) Evaluator-Optimizer 자가 개선 루프 + 3대 종료 가드레일
+    stop_reason = &quot;MAX_ITERS&quot;
+    best_score = -1
+    best_draft = current_draft
+    prev_score = -1
+    stagnant_rounds = 0
+
+    for iteration in range(1, max_iters + 1):
+        used_tokens = sum(r.input_tokens + r.output_tokens for r in trace)
+        <span class="code-hl" data-tip="루프가 길어져 누적 토큰이 예산을 넘기기 전에 즉시 `TOKEN_BUDGET`으로 안전 종료합니다.">if used_tokens &gt;= token_budget:</span>
+            stop_reason = &quot;TOKEN_BUDGET&quot;
+            break
+
+        passed, score, feedback, eval_rec = await evaluate_draft_hybrid(current_draft, scenario, step_no=len(trace) + 1)
+        eval_rec.meta[&quot;iter&quot;] = str(iteration)
+        trace.append(eval_rec)
+
+        <span class="code-hl" data-tip="다음 회차 재작성에서 오히려 점수가 떨어질 수 있으므로 역대 최고 점수의 `best_draft`를 항상 별도로 보존합니다.">if score &gt; best_score:</span>
+            best_score = score
+            best_draft = current_draft
+
+        if passed:
+            stop_reason = &quot;PASS&quot;
+            break
+
+        <span class="code-hl" data-tip="점수가 오르지 않고 정체·하락하면 무의미한 반복 과금을 막기 위해 `NO_IMPROVEMENT`로 조기 탈출합니다.">if prev_score != -1 and score &lt;= prev_score:</span>
+            stagnant_rounds += 1
+            if stagnant_rounds &gt;= 1:
+                stop_reason = &quot;NO_IMPROVEMENT&quot;
+                break
+        else:
+            stagnant_rounds = 0
+        prev_score = score
+
+        if iteration == max_iters:
+            stop_reason = &quot;MAX_ITERS&quot;
+            break
+
+        # 피드백 반영 재작성 (Optimizer)
+        current_draft, opt_rec = await optimize_draft(current_draft, feedback, scenario, step_no=len(trace) + 1)
+        opt_rec.meta[&quot;iter&quot;] = str(iteration)
+        trace.append(opt_rec)
+
+    total_tokens = sum(r.input_tokens + r.output_tokens for r in trace)
+    total_ms = round(sum(r.duration_ms for r in trace), 1)
+    return {
+        &quot;mode&quot;: scenario[&quot;mode&quot;],
+        &quot;stop_reason&quot;: stop_reason,
+        &quot;best_score&quot;: best_score,
+        &quot;total_tokens&quot;: total_tokens,
+        &quot;total_ms&quot;: total_ms,
+        &quot;dropped_workers&quot;: len(dropped_tasks),
+        &quot;trace&quot;: trace,
+        &quot;final_draft&quot;: best_draft,
+    }
+
+
+def print_trace_table(res: dict) -&gt; None:
+    print(f&quot;\n================ [{res[&#x27;mode&#x27;].upper()}] 종료={res[&#x27;stop_reason&#x27;]} | 최고점={res[&#x27;best_score&#x27;]}/10 | 총 토큰={res[&#x27;total_tokens&#x27;]} | 합계={res[&#x27;total_ms&#x27;]}ms ================&quot;)
+    print(f&quot;{&#x27;Step&#x27;:&gt;4s} | {&#x27;단계명&#x27;:28s} | {&#x27;상태&#x27;:4s} | {&#x27;지연(ms)&#x27;:&gt;8s} | {&#x27;토큰&#x27;:&gt;6s} | 요약&quot;)
+    print(&quot;-&quot; * 105)
+    for r in res[&quot;trace&quot;]:
+        tok = r.input_tokens + r.output_tokens
+        summary = (r.output_text or &quot;&quot;).replace(&quot;\n&quot;, &quot; &quot;)[:42]
+        print(f&quot;{r.step_no:4d} | {r.step_name:28s} | {r.status:4s} | {r.duration_ms:8.1f} | {tok:6d} | {summary}&quot;)
+
+
+# 시나리오 A: 제주 2박 3일 부모님 효도 여행 플래너 실행
+res_travel = await run_orchestrator_optimizer_workflow(TRAVEL_REQUEST, max_workers=4, max_iters=3, token_budget=15000)
+print_trace_table(res_travel)
+print(&quot;\n[최종 제주 효도 여행안 일부]\n&quot; + res_travel[&quot;final_draft&quot;][:700] + &quot;\n...&quot;)
+
+# 시나리오 B: Python 코드 &amp; 기술 블로그 자동 리뷰어 실행
+res_code = await run_orchestrator_optimizer_workflow(CODE_BLOG_REVIEW_REQUEST, max_workers=4, max_iters=3, token_budget=15000)
+print_trace_table(res_code)
+print(&quot;\n[최종 코드·블로그 리뷰 결과 일부]\n&quot; + res_code[&quot;final_draft&quot;][:700] + &quot;\n...&quot;)
+
+# 열린 설계 자가 점검 (assert 대신 soft_check)
+<span class="code-hl" data-tip="종료 사유 유효성, 코드 리뷰에서 하드코딩 API 키 제거 여부, `StepRecord` 트레이스 기록을 `soft_check`로 검증합니다.">soft_check(&quot;여행 플래너가 안전한 종료 사유(PASS/MAX_ITERS/NO_IMPROVEMENT/TOKEN_BUDGET)로 종료됨&quot;, res_travel[&quot;stop_reason&quot;] in {&quot;PASS&quot;, &quot;MAX_ITERS&quot;, &quot;NO_IMPROVEMENT&quot;, &quot;TOKEN_BUDGET&quot;})</span>
+<span class="code-hl" data-tip="종료 사유 유효성, 코드 리뷰에서 하드코딩 API 키 제거 여부, `StepRecord` 트레이스 기록을 `soft_check`로 검증합니다.">soft_check(&quot;코드 리뷰 최종본에서 하드코딩 시크릿(sk-live-987654321-hardcoded)이 제거됨&quot;, &quot;sk-live-987654321-hardcoded&quot; not in res_code[&quot;final_draft&quot;])</span>
+<span class="code-hl" data-tip="종료 사유 유효성, 코드 리뷰에서 하드코딩 API 키 제거 여부, `StepRecord` 트레이스 기록을 `soft_check`로 검증합니다.">soft_check(&quot;모든 단계에 StepRecord 트레이스가 남음&quot;, len(res_travel[&quot;trace&quot;]) &gt;= 4 and len(res_code[&quot;trace&quot;]) &gt;= 4)</span></code></pre>
+          <div class="nb-output">
+            <div class="nb-output-header"><span>▶ 노트북 실행 결과 (mp07_code_blog_reviewer_and_travel_planner.ipynb · 셀 11 stdout)</span></div>
+<pre class="nb-output-pre"><code>================ [TRAVEL_PLANNER] 종료=NO_IMPROVEMENT | 최고점=7/10 | 총 토큰=14745 | 합계=53861.2ms ================
+Step | 단계명                          | 상태   |   지연(ms) |     토큰 | 요약
+---------------------------------------------------------------------------------------------------------
+   1 | orchestrator_plan(travel_planner) | ok   |   3863.6 |    901 | 목표: 60대 후반 부모님의 무릎 부담을 줄이고 차량 이동을 최소화하면서, 
+   2 | worker:route_plan            | ok   |   4901.0 |    635 | - **숙소는 성산읍·표선 사이에 2박 고정**하세요. 동부 명소를 남쪽(표
+   3 | worker:budget_plan           | ok   |   4556.4 |    614 | - **총예산 목표: 약 105만~118만 원(3인 기준)** — 항공료는 
+   4 | worker:rain_backup           | ok   |   5273.8 |    624 | - **성산·구좌권:** 비자림 대신 **아쿠아플라넷 제주**(성산읍, 실내
+   5 | worker:meal_rest             | ok   |   4476.1 |    580 | - **식사 장소:** 숙소·주요 방문지에서 차로 10~15분 이내, 주차장
+   6 | synthesizer_draft_v1         | ok   |   9615.8 |   3235 | ## 제주 동부 2박 3일 효도 여행안  **기준:** 부모님 60대 후반,
+   7 | evaluator_hybrid             | warn |   3616.2 |   2157 | 예산표 상단에 항공료 포함 여부를 명확히 하고, 항공료 포함 120만 원이 
+   8 | optimizer_revise             | ok   |  14844.7 |   3483 | ## 제주 동부 2박 3일 효도 여행안  **여행 인원:** 부모님 포함 3
+   9 | evaluator_hybrid             | warn |   2713.6 |   2516 | 3인 왕복 항공료를 포함한 총액으로 예산표를 다시 작성하고, 120만 원 초
+
+[최종 제주 효도 여행안 일부]
+## 제주 동부 2박 3일 효도 여행안
+
+**기준:** 부모님 60대 후반, 무릎 부담을 줄이는 일정입니다. 숙소는 **성산읍·표선 사이에 2박 연박**해 짐 이동을 없애고, 하루 핵심 방문지는 2곳 이내로 잡았습니다. 이동 시간은 교통·날씨에 따라 달라질 수 있으니 출발 직전 내비게이션으로 확인하세요.
+
+### 1일 차 — 공항 → 표선 권역
+| 일정 | 내용 |
+|---|---|
+| 오전~점심 | 제주공항 도착, 렌터카 수령 후 표선으로 이동 (**약 1시간 10분~1시간 30분**) |
+| 점심 | 숙소나 제주민속촌 인근에서 의자 좌석·주차가 편한 식당 이용 |
+| 오후 | **제주민속촌** 관람. 실내 전시 위주로 짧게 보고, 야외 관람은 컨디션이 좋을 때만 선택 |
+| 이후 | **표선해변**은 날씨와 무릎 상태가 괜찮으면 가까운 곳에서 잠깐 감상. 걷기 힘들거나 비가 오면 생략 |
+| 저녁 | 숙소 근처에서 식사 후 휴식 |
+
+도착일은 이동 피로를 고려해 방문지를 한 곳 중심으로 운영합니다.
+
+### 2일 차 — 성산 권역
+| 일정 | 내용 |
+|---|---|
+| 오전 | 숙소에서 성산으로 이동 (**표선–성산 약 30~40분**). **성산일출봉은 정상 등반 없이** 주차장 인근이나 평지 구간만 짧게 둘러봅니다 |
+| 점심·휴식 | 성산 인근에서 일찍 점심을 먹고 앉아서 충분히 휴식 |
+| 오후 | **섭지코지**는 경
+...
+
+================ [CODE_BLOG_REVIEWER] 종료=PASS | 최고점=9/10 | 총 토큰=11885 | 합계=34158.8ms ================
+... (총 67줄 중 핵심 38줄 표시 — 전체 출력은 노트북 실행 결과 참조)
+</code></pre>
+          </div>
+          <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 제주 효도 여행은 점수 정체 시 <code>NO_IMPROVEMENT</code> 가드레일이 실제로 작동해 불필요한 반복 과금을 막았고, 코드·블로그 리뷰어는 하드코딩 API 키·가변 기본값·<code>timeout</code>·HTTPS 문제를 모두 수정하며 <code>StepRecord</code> 표와 <code>soft_check</code> 3건을 모두 통과했습니다!</div>
+        </div>
+      </details>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 확장 미션 (백지 설계 도전) — API 비용 0원 가드레일 4종 분기 단위 시뮬레이터</div>
+        <p>실제 LLM 호출로 <code>NO_IMPROVEMENT</code>나 <code>TOKEN_BUDGET</code>을 매번 재현하려면 시간과 비용이 듭니다. 점수 시퀀스(<code>[6, 7, 9]</code>, <code>[6, 6, 7]</code>, <code>[5, 6, 7, 8]</code> 등)를 입력받아 4가지 종료 사유(<code>PASS</code> / <code>NO_IMPROVEMENT</code> / <code>TOKEN_BUDGET</code> / <code>MAX_ITERS</code>)를 API 비용 0원으로 결정론적 검증하는 <code>simulate_guardrail_stop()</code> 함수를 설계해 보세요.</p>
+        <details class="blank-solution">
+          <summary>💡 확장 미션 강사 레퍼런스 구현 &amp; 실행 결과 펼쳐 보기 (내 설계와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">실무에서도 워크플로 제어 로직(상한·정체·예산 차단)은 LLM 호출과 분리된 순수 Python 함수로 빼서 단위 테스트하는 것이 정석입니다.</p>
+            <div class="code-block-header"><span>Python · API 비용 0원 4대 종료 가드레일 시뮬레이터 (셀 13)</span></div>
+<pre><code># -----------------------------------------------------------------------------
+# 확장 미션: NO_IMPROVEMENT(정체 탈출) &amp; TOKEN_BUDGET(예산 차단) 가드레일 단위 검증 시뮬레이터
+# -----------------------------------------------------------------------------
+def simulate_guardrail_stop(score_seq: list[int], token_per_iter: int, max_iters: int = 4, token_budget: int = 3000) -&gt; str:
+    &quot;&quot;&quot;API 비용 0원으로 종료 가드레일 분기 로직(PASS / NO_IMPROVEMENT / TOKEN_BUDGET / MAX_ITERS)을 검증합니다.&quot;&quot;&quot;
+    used = 0
+    prev = -1
+    for i, sc in enumerate(score_seq[:max_iters], start=1):
+        used += token_per_iter
+        <span class="code-hl" data-tip="예산 초과 차단이 점수 판정보다 먼저 작동해 비용 상한을 엄격히 지킵니다.">if used &gt; token_budget:</span>
+            return f&quot;TOKEN_BUDGET (iter={i}, used={used})&quot;
+        if sc &gt;= 8:
+            return f&quot;PASS (iter={i}, score={sc})&quot;
+        <span class="code-hl" data-tip="직전 회차 대비 점수 개선이 없으면 즉시 `NO_IMPROVEMENT`로 탈출합니다.">if prev != -1 and sc &lt;= prev:</span>
+            return f&quot;NO_IMPROVEMENT (iter={i}, {prev}-&gt;{sc})&quot;
+        prev = sc
+    return f&quot;MAX_ITERS (iters={min(len(score_seq), max_iters)})&quot;
+
+
+print(&quot;케이스 1 (정상 상승 합격):&quot;, simulate_guardrail_stop([6, 7, 9], token_per_iter=600))
+print(&quot;케이스 2 (점수 정체 탈출):&quot;, simulate_guardrail_stop([6, 6, 7], token_per_iter=600))
+print(&quot;케이스 3 (토큰 예산 차단):&quot;, simulate_guardrail_stop([5, 6, 7, 8], token_per_iter=1200, token_budget=2500))
+print(&quot;케이스 4 (최대 회수 종료):&quot;, simulate_guardrail_stop([4, 5, 6, 7], token_per_iter=500, max_iters=3))</code></pre>
+            <div class="nb-output">
+              <div class="nb-output-header"><span>▶ 노트북 실행 결과 (mp07_code_blog_reviewer_and_travel_planner.ipynb · 셀 13 stdout)</span></div>
+<pre class="nb-output-pre"><code>케이스 1 (정상 상승 합격): PASS (iter=3, score=9)
+케이스 2 (점수 정체 탈출): NO_IMPROVEMENT (iter=2, 6-&gt;6)
+케이스 3 (토큰 예산 차단): TOKEN_BUDGET (iter=3, used=3600)
+케이스 4 (최대 회수 종료): MAX_ITERS (iters=3)
+</code></pre>
+            </div>
+            <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 4개 테스트 시퀀스가 각각 <code>PASS</code>, <code>NO_IMPROVEMENT</code>, <code>TOKEN_BUDGET</code>, <code>MAX_ITERS</code>로 정확히 분기됨을 비용 0원으로 검증했습니다.</div>
+          </div>
+        </details>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 미니 프로젝트 완주 체크리스트 &amp; 실습 파일</div>
+        <p>1) 학생용 노트북 <code>notebooks-student/unit-04/mp07_code_blog_reviewer_and_travel_planner.ipynb</code>의 <code># TODO 1~12</code>를 먼저 설계·구현해 보세요.<br/>2) 완성 후 나만의 여행지나 실제 작성한 Python 함수를 입력해 <code>StepRecord</code> 표에서 어느 단계가 가장 많은 시간과 토큰을 쓰는지 직접 분석해 보세요!</p>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

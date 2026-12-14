@@ -964,6 +964,67 @@ try:
         <p>프롬프트 끝에 한 문장만 덧붙여도 <code>prompt_sha</code>가 <code>10545b6544b1 → 73fc6ce68c0a</code>으로 즉시 갱신되어 버전 이력이 깔끔하게 나뉩니다. 또한 <code>db_schema_version</code>이 비어 있는 매니페스트는 모델이나 DB를 부르기 전에 <code>ValueError</code>로 안전하게 차단됩니다.</p>
       </details>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 사규 Q&A API 사전 마스킹 @traceable & 5대 버전 매니페스트 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. 사내 <strong>사규 Q&amp;A API</strong>의 단일 루트 Trace를 설계할 때 직원 사번·휴대전화번호가 추적 저장소에 기록되기 전에 차단하고, 5대 버전 매니페스트를 루트 Trace에 각인하는 구조를 직접 설계한 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li>문자열·딕셔너리·리스트를 재귀 순회하며 휴대전화번호(<code>010-XXXX-XXXX</code>)와 이메일을 가리는 <code>mask_hr_pii()</code>를 작성하고, <code>@traceable(process_inputs=..., process_outputs=...)</code>에 연결하세요.</li>
+          <li><code>dataset_version</code>, <code>model_id</code>, <code>prompt_sha</code>(12자리 SHA-256), <code>index_version</code>, <code>db_schema_version</code> 5대 키를 조립·검증하는 함수를 설계하세요.</li>
+          <li>루트 요청 핸들러에서 <code>get_current_run_tree()</code>에 매니페스트 메타데이터와 검색 태그를 기록하는 흐름을 작성하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">마스킹 정규식 세부 패턴이나 태그 네이밍 규칙은 조직 표준에 따라 달라집니다. 강사 예시와 비교하며 <strong>① 사후 마스킹이 아닌 기록 직전(process_inputs/process_outputs) 차단인지 ② 프롬프트 변경을 감지할 SHA 해시가 포함되었는지</strong> 점검해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 설계 예시</span></div>
+<pre><code>import hashlib
+import re
+from langsmith import get_current_run_tree, traceable
+
+PHONE_RE = re.compile(r&quot;010-\d{4}-\d{4}&quot;)
+EMAIL_RE = re.compile(r&quot;[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}&quot;)
+
+
+def mask_hr_pii(obj):
+    if isinstance(obj, str):
+        s = PHONE_RE.sub(&quot;010-****-****&quot;, obj)
+        return EMAIL_RE.sub(&quot;&lt;MASKED_EMAIL&gt;&quot;, s)
+    if isinstance(obj, dict):
+        return {k: mask_hr_pii(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [mask_hr_pii(x) for x in obj]
+    return obj
+
+
+def make_hr_manifest(dataset_v: str, model_id: str, prompt: str, index_v: str, schema_v: str) -&gt; dict[str, str]:
+    manifest = {
+        &quot;dataset_version&quot;: dataset_v.strip(),
+        &quot;model_id&quot;: model_id.strip(),
+        &quot;prompt_sha&quot;: hashlib.sha256(prompt.strip().encode(&quot;utf-8&quot;)).hexdigest()[:12],
+        &quot;index_version&quot;: index_v.strip(),
+        &quot;db_schema_version&quot;: schema_v.strip(),
+    }
+    if any(not v for v in manifest.values()):
+        raise ValueError(&quot;5대 버전 매니페스트에 빈 값이 있습니다.&quot;)
+    return manifest
+
+
+@traceable(
+    name=&quot;hr_policy_qa_root&quot;,
+    run_type=&quot;chain&quot;,
+    process_inputs=mask_hr_pii,
+    process_outputs=mask_hr_pii,
+)
+def handle_hr_qa(request_id: str, question: str, manifest: dict[str, str]) -&gt; dict:
+    rt = get_current_run_tree()
+    if rt is not None:
+        rt.metadata.update({&quot;request_id&quot;: request_id, **manifest})
+        rt.tags.extend([f&quot;model:{manifest[&#x27;model_id&#x27;]}&quot;, f&quot;prompt:{manifest[&#x27;prompt_sha&#x27;]}&quot;])
+    return {&quot;request_id&quot;: request_id, &quot;answer&quot;: &quot;사규 제12조 기준 연차 이월은 최대 5일입니다.&quot;}</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

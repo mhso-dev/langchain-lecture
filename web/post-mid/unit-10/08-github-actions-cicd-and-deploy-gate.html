@@ -696,6 +696,70 @@ print(f"  -&gt; deploy-production 판정: {final_state} | 사유: {reason}")</co
         </ol>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 번역 에이전트 API용 GitHub Actions CI/CD 배포 차단 워크플로 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. 사내 <strong>번역 에이전트 API</strong> 저장소의 <code>.github/workflows/translator-ci.yml</code>을 직접 설계해 보세요. 테스트나 품질 게이트가 0이 아닌 종료 코드로 실패하면 운영 배포 잡이 절대 실행되지 않도록 구성한 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li><code>main</code> 브랜치 대상 <code>pull_request</code>와 <code>push</code> 이벤트 모두에서 검증 잡(<code>verify</code>)이 실행되도록 트리거를 작성하세요.</li>
+          <li><code>verify</code> 잡에 <code>pgvector/pgvector:pg16</code> 서비스 컨테이너(<code>pg_isready</code> 헬스체크 포함), <code>pytest</code> 실행, 보안/회귀 게이트 CLI, 커밋 SHA 태그(<code>:${{ github.sha }}</code>) Docker 빌드를 배치하세요.</li>
+          <li>후속 <code>deploy</code> 잡은 <code>needs: [verify]</code>와 <code>if: github.event_name == 'push' &amp;&amp; github.ref == 'refs/heads/main'</code> 조건을 동시에 걸어 PR 단계 오배포를 막으세요.</li>
+          <li>비밀키는 절대 평문으로 적지 말고 <code>${{ secrets.* }}</code> 참조만 사용하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">GitHub Actions 잡 이름, 캐시 전략, 배포 대상(SSH·ECS·Cloud Run 등)은 팀 인프라마다 다양합니다. <strong>① PR vs main push 분기 ② needs 선행 게이트 의존성 ③ 불변 커밋 SHA 이미지 태그 ④ 평문 시크릿 배제</strong> 4가지가 잘 설계되었는지 비교해 보세요.</p>
+            <div class="code-block-header"><span>YAML · 강사 설계 예시</span></div>
+<pre><code>name: translator-agent-ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ci_user
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: translator_ci
+        ports:
+          - 5432:5432
+        options: &gt;-
+          --health-cmd=&quot;pg_isready -U ci_user -d translator_ci&quot;
+          --health-interval=5s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Run smoke pytest &amp; deploy gate
+        env:
+          DATABASE_URL: postgresql://ci_user:ci_password@127.0.0.1:5432/translator_ci
+        run: |
+          uv run pytest tests/test_translator_smoke.py -v
+          uv run python scripts/check_translator_gate.py --commit-sha ${{ github.sha }}
+      - name: Build immutable SHA image
+        run: docker build -f deploy/Dockerfile -t translator-api:${{ github.sha }} .
+
+  deploy:
+    needs: [verify]
+    if: github.event_name == &#x27;push&#x27; &amp;&amp; github.ref == &#x27;refs/heads/main&#x27;
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rollout verified SHA image
+        env:
+          DEPLOY_TOKEN: ${{ secrets.PROD_DEPLOY_TOKEN }}
+        run: echo &quot;Deploying verified translator-api:${{ github.sha }}&quot;</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

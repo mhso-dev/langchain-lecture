@@ -767,6 +767,75 @@ run_pytest("test_my_first.py")</code></pre>
         </p>
       </div>
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 휴가 신청 API 권한 격리(401/403/200) & 중복 승인 차단 pytest 스위트</div>
+        <p>본문 예제와 독립된 시나리오입니다. 사내 <strong>휴가 신청 FastAPI 앱</strong>의 단건 조회(<code>GET /leaves/{leave_id}</code>)와 승인(<code>POST /leaves/{leave_id}/approve</code>) 엔드포인트를 대상으로, <code>httpx.AsyncClient(transport=ASGITransport(...))</code>를 사용하는 비동기 <code>pytest</code> 스모크 테스트 2개를 직접 작성해 보세요.</p>
+        <ol>
+          <li><code>test_leave_access_isolation</code>: 미인증 요청(헤더 없음) → <code>401</code>, 타인(<code>emp_bob</code>)이 <code>emp_alice</code>의 휴가 신청 조회 → <code>403</code>, 본인 조회 → <code>200</code>을 <code>assert</code>로 검증하세요.</li>
+          <li><code>test_leave_approve_idempotency</code>: 대기 중(<code>PENDING</code>) 휴가를 1차 승인하면 <code>200</code>(<code>APPROVED</code>)을 반환하고, 이미 승인된 건을 다시 승인 요청하면 <code>409 Conflict</code>를 반환하는지 검증하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">순수 pytest API 검증이므로 상태 코드와 응답 필드 <code>assert</code>가 명확히 작성되어야 합니다. 외부 포트 없이 <code>ASGITransport</code>로 인메모리 검증을 구성했는지, 인증(401)·인가(403)·중복 상태 전이(409) 경계를 모두 커버했는지 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python (pytest) · 강사 풀이 예시</span></div>
+<pre><code>import pytest
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+
+# 독립 시나리오용 미니 FastAPI 앱
+leave_app = FastAPI()
+LEAVES = {&quot;LV-001&quot;: {&quot;owner&quot;: &quot;emp_alice&quot;, &quot;status&quot;: &quot;PENDING&quot;}}
+
+
+@leave_app.get(&quot;/leaves/{leave_id}&quot;)
+async def get_leave(leave_id: str, x_user_id: str | None = Header(default=None)):
+    if not x_user_id:
+        raise HTTPException(status_code=401, detail=&quot;인증 헤더 누락&quot;)
+    item = LEAVES.get(leave_id)
+    if not item:
+        raise HTTPException(status_code=404, detail=&quot;미존재 휴가 신청&quot;)
+    if item[&quot;owner&quot;] != x_user_id:
+        raise HTTPException(status_code=403, detail=&quot;타인의 휴가 신청 열람 금지&quot;)
+    return {&quot;leave_id&quot;: leave_id, **item}
+
+
+@leave_app.post(&quot;/leaves/{leave_id}/approve&quot;)
+async def approve_leave(leave_id: str, x_role: str | None = Header(default=None)):
+    if x_role != &quot;manager&quot;:
+        raise HTTPException(status_code=403, detail=&quot;승인 권한 없음&quot;)
+    item = LEAVES.get(leave_id)
+    if not item:
+        raise HTTPException(status_code=404, detail=&quot;미존재 휴가 신청&quot;)
+    if item[&quot;status&quot;] != &quot;PENDING&quot;:
+        raise HTTPException(status_code=409, detail=&quot;이미 처리된 휴가 신청&quot;)
+    item[&quot;status&quot;] = &quot;APPROVED&quot;
+    return {&quot;leave_id&quot;: leave_id, &quot;status&quot;: item[&quot;status&quot;]}
+
+
+@pytest.mark.asyncio
+async def test_leave_access_isolation():
+    transport = httpx.ASGITransport(app=leave_app)
+    async with httpx.AsyncClient(transport=transport, base_url=&quot;http://test&quot;) as client:
+        r401 = await client.get(&quot;/leaves/LV-001&quot;)
+        r403 = await client.get(&quot;/leaves/LV-001&quot;, headers={&quot;X-User-Id&quot;: &quot;emp_bob&quot;})
+        r200 = await client.get(&quot;/leaves/LV-001&quot;, headers={&quot;X-User-Id&quot;: &quot;emp_alice&quot;})
+    assert (r401.status_code, r403.status_code, r200.status_code) == (401, 403, 200)
+
+
+@pytest.mark.asyncio
+async def test_leave_approve_idempotency():
+    LEAVES[&quot;LV-001&quot;][&quot;status&quot;] = &quot;PENDING&quot;
+    transport = httpx.ASGITransport(app=leave_app)
+    async with httpx.AsyncClient(transport=transport, base_url=&quot;http://test&quot;) as client:
+        r_first = await client.post(&quot;/leaves/LV-001/approve&quot;, headers={&quot;X-Role&quot;: &quot;manager&quot;})
+        r_second = await client.post(&quot;/leaves/LV-001/approve&quot;, headers={&quot;X-Role&quot;: &quot;manager&quot;})
+    assert r_first.status_code == 200 and r_first.json()[&quot;status&quot;] == &quot;APPROVED&quot;
+    assert r_second.status_code == 409</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

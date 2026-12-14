@@ -4,9 +4,9 @@
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
 - **스페셜 단원 · 3대 에이전트 실전 바이브코딩 & DayPilot 풀스택 (`Unit 12 · 13강`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html)
-- **선택 심화 부록 · 프로덕션 · 금융 규제 · 보안 · 취업 완결 핸드북 (`Appendix · 11p · 격리 appendix/ uv 워크스페이스`)**: `web/appendix/index.html` (`appendix/` 독립 실행: 노트북 10개 · SVG 4종 · 실행 앱 2개 추가 수록)
+- **선택 심화 부록 · 프로덕션 · 금융 규제 · 보안 · 3단계 GraphRAG(인메모리 → PostgreSQL → Neo4j) · 취업 완결 핸드북 (`Appendix · 15p · 격리 appendix/ uv 워크스페이스`)**: `web/appendix/index.html` (`appendix/` 독립 실행: 완성본 노트북 14개 · 학생용 TODO 노트북 14개 · 실행 앱 2개 추가 수록)
 
-전반부 일반 수업(`1~42일 · 336시간`, `Unit 01~06`), 후반부 일반 수업(`53~85일 · 264시간`, `Unit 07~11` · `80일차 Unit 10B deepagents` 포함 전 구간 완결), 그리고 중간·최종 프로젝트 킥오프 브리지 스페셜 단원(`Unit 12 · 43일차 기초 + 86~87일차 심화 워크숍`)을 아우르는 **초보자 맞춤형 인터랙티브 웹 교재(`web/`, 총 172페이지: 단원 169편 + 홈/가이드 3편)**, **전 셀 실행 검증 완료 Jupyter Notebook(`notebooks/`, 총 145개: 전반부 85 + 후반부 60)**, **한국어 SVG 개념·아키텍처 다이어그램(`web/assets/images/`, 총 26종: 전반부 13 + 후반부 정규 11 + Unit 12 2)** 및 **풀스택/실행형 애플리케이션·배포 구성(`apps/` · `deploy/` · `tests/`, 총 24개 실행 앱: Streamlit 19 · FastAPI·MCPServer·A2A 서버 4 · DayPilot 풀스택 1)** 통합 저장소입니다.
+전반부 일반 수업(`1~42일 · 336시간`, `Unit 01~06`), 후반부 일반 수업(`53~85일 · 264시간`, `Unit 07~11` · `80일차 Unit 10B deepagents` 포함 전 구간 완결), 주간 마일스톤 미니 프로젝트(`MP-01 ~ MP-14` · 14편), 그리고 중간·최종 프로젝트 킥오프 브리지 스페셜 단원(`Unit 12 · 43일차 기초 + 86~87일차 심화 워크숍`)을 아우르는 **초보자 맞춤형 인터랙티브 웹 교재(`web/`, 총 215페이지: 본선·미니PJT 200p + 심화 부록 15p, 전 강좌 `<details>` 접이식 백지 훈련 코딩 내장)**, **전 셀 실행 검증 완료 완성본 Jupyter Notebook(`notebooks/`, 173개 + `appendix/notebooks/`, 14개 = 총 187개)**, **수업 직접 타이핑용 학생용 `# TODO` Notebook(`notebooks-student/`, 173개 + `appendix/notebooks-student/`, 14개 = 총 187개 · `# TODO` 1,792개)**, **슬라이드 연계용 한국어 애니메이션·개념 SVG 다이어그램(`web/assets/images/`)** 및 **풀스택/실행형 애플리케이션·스타터 앱(`apps/` 28개 + `apps-student/mini-projects/` 학생용 스타터 4개)** 통합 저장소입니다.
 
 ## 주요 특징
 
@@ -44,9 +44,13 @@
 │       ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~11 + Unit 12 Special 매핑)
 │       ├── unit-07 ~ unit-11/        # 후반부 정규 단원별 웹 교재 레슨 (Unit 10B 포함 단원 개요 6 + 세분화 강의 59 = 65편)
 │       └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브코딩 & 에이전틱 공학 (3탭 동기화 13편)
-├── notebooks/                        # 전 셀 실행 검증 완료 Jupyter Notebook (총 145개 .ipynb + 단원별 streamlit-example/ 단계별 .py)
-│   ├── unit-01 ~ unit-06/            # 전반부 실습 노트북 (85개: U01 15 · U02 13 · U03 21 · U04 11 · U05 15 · U06 10) + unit-02~05/streamlit-example/
-│   └── unit-07 ~ unit-11/            # 후반부 실습 노트북 (60개: U07 23 · U08 6 · U09 10 · U10 8 · U10B 3 · U11 10) + unit-07/streamlit-example/
+├── notebooks/                        # 스터디·복습·CI 검증용 완성본 Jupyter Notebook (본선+미니PJT 173개 .ipynb, 실행 결과 및 백지 훈련 참고 풀이 포함)
+│   ├── unit-01 ~ unit-06/            # 전반부 완성본 노트북 (103개: 정규 94 + 마일스톤 미니PJT MP-01~09 9개) + unit-02~05/streamlit-example/
+│   └── unit-07 ~ unit-11/            # 후반부 완성본 노트북 (70개: 정규 65 + 마일스톤 미니PJT MP-10~14 5개) + unit-07/streamlit-example/
+├── notebooks-student/                # 수업 시간 직접 타이핑·과제용 학생용 # TODO 빈칸 Notebook (본선+미니PJT 173개 1:1 미러링, outputs 비움)
+│   ├── unit-01 ~ unit-06/            # 전반부 학생용 TODO 및 미니 프로젝트 스타터 노트북 (103개)
+│   └── unit-07 ~ unit-11/            # 후반부 학생용 TODO 및 미니 프로젝트 스타터 노트북 (70개)
+├── apps-student/mini-projects/       # UI·API 마일스톤 미니 프로젝트(MP-03·05·12·13) 학생용 # TODO 스타터 .py 앱 4종
 ├── apps/                             # 풀스택 및 실행형 실습 애플리케이션 (총 24개: Streamlit 19 · FastAPI·MCPServer·A2A 서버 4 · DayPilot 1)
 │   ├── unit-02 ~ unit-06/            # 전반부 단원별 Streamlit 기초·챗봇·RAG·워크플로·HITL·평가 게이트 앱 (11개 .py: U02 4 · U03 3(02_langextract_span_highlighter.py 포함) · U04 1 · U05 2 · U06 1)
 │   ├── unit-07/                      # Streamlit 도구·메모리 챗봇 · HITL 승인 챗봇(02_hitl_approval_chatbot.py) · TypeSafe Jev 의사결정 놀이터(03_jev_decision_playground.py) · 핸드오프 상담 데스크(04_handoff_desk_chatbot.py) + 로컬 MCP 서버(MCPServer) (mcp_care_server.py)

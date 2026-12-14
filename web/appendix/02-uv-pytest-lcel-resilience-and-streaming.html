@@ -729,6 +729,55 @@ print(f"총 {len(collected)}개 스트리밍 조각 수신 -&gt;", "".join(colle
       </div>
 
 
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — LCEL 장애 복원력(.with_retry · .with_fallbacks) & 서킷 브레이커 결합 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. 사내 <strong>실시간 영한 문서 번역 체인</strong>에서 주 모델이 503/Timeout 오류를 낼 때 제한된 재시도 후 예비 모델로 자동 전환하고, 연속 장애가 누적되면 <code>OPEN</code> 상태로 빠른 실패(Fail-Fast)하는 복원력 계층을 직접 설계한 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li>주 체인에는 일시적 네트워크 오류(<code>ConnectionError</code>, <code>TimeoutError</code>)에 한해 <code>with_retry(stop_after_attempt=2)</code>를 걸고, 실패 시 예비 체인으로 전환하는 <code>with_fallbacks([backup_chain])</code>를 연결하세요.</li>
+          <li>연속 실패 <code>fail_max</code>회 도달 시 <code>OPEN</code>으로 전환해 <code>cooldown_sec</code> 동안 외부 호출을 차단하고, 쿨다운 이후 <code>HALF_OPEN</code> 시험 호출을 허용하는 서킷 브레이커를 작성하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">재시도 횟수, 백오프 전략, 서킷 브레이커 쿨다운은 업스트림 SLA에 따라 달라집니다. 강사 예시와 비교하며 <strong>① 인증 오류(401) 등 비일시적 오류는 재시도하지 않도록 예외 타입을 좁혔는지 ② OPEN → HALF_OPEN → CLOSED 상태 전이가 명확한지</strong> 점검해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 설계 예시</span></div>
+<pre><code>import time
+from langchain_core.runnables import RunnableLambda
+
+
+class TranslationCircuitBreaker:
+    def __init__(self, fail_max: int = 3, cooldown_sec: float = 5.0) -&gt; None:
+        self.fail_max, self.cooldown_sec = fail_max, cooldown_sec
+        self.failures, self.opened_at, self.state = 0, 0.0, &quot;CLOSED&quot;
+
+    def run(self, fn, *args, **kwargs):
+        if self.state == &quot;OPEN&quot;:
+            if time.monotonic() - self.opened_at &lt; self.cooldown_sec:
+                raise RuntimeError(&quot;CIRCUIT_OPEN: 업스트림 과부하 보호를 위해 Fail-Fast&quot;)
+            self.state = &quot;HALF_OPEN&quot;
+        try:
+            res = fn(*args, **kwargs)
+            self.failures, self.state = 0, &quot;CLOSED&quot;
+            return res
+        except Exception:
+            self.failures += 1
+            if self.failures &gt;= self.fail_max:
+                self.state, self.opened_at = &quot;OPEN&quot;, time.monotonic()
+            raise
+
+
+def build_resilient_translator(primary_fn, backup_fn):
+    primary = RunnableLambda(primary_fn).with_retry(
+        retry_if_exception_type=(ConnectionError, TimeoutError),
+        stop_after_attempt=2,
+        wait_exponential_jitter=False,
+    )
+    backup = RunnableLambda(backup_fn)
+    return primary.with_fallbacks([backup])</code></pre>
+          </div>
+        </details>
+      </div>
+
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>
