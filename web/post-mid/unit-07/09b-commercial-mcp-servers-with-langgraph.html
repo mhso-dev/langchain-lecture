@@ -15,9 +15,10 @@
 
     <main class="content-wrap">
       <div class="lesson-meta">
-        <span class="badge badge-unit">Unit 07 · 21일차</span>
-        <span class="badge badge-time">2시간</span>
-        <span class="badge badge-nb">notebooks/unit-07/09b_commercial_mcp_servers_with_langgraph.ipynb</span>
+        <span class="badge badge-unit">Unit 07 · 59일차</span>
+        <span class="badge badge-time">2시간 (정규 핵심 1h + 스터디 심화 1h)</span>
+        <span class="badge badge-nb">📘 완성본: notebooks/unit-07/09b_commercial_mcp_servers_with_langgraph.ipynb</span>
+        <span class="badge badge-nb-student">✏️ 학생용 TODO: notebooks-student/unit-07/09b_commercial_mcp_servers_with_langgraph.ipynb</span>
       </div>
 
       <h1>09b. [축 ③ 표준 연결] 대표 상용·공식 MCP 4종(Context7·FS·웹·DB)과 LangGraph 연동</h1>
@@ -29,8 +30,8 @@
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 스마트폰 충전기를 직접 납땜하지 않고 USB-C 어댑터로 꽂아 쓰기</div>
         <p style="margin-bottom:0;">
-          사내 전용 수수료 계산기는 09강처럼 커스텀 MCP로 직접 만들지만, <strong>최신 라이브러리 공식 문서 조회(Context7) · 폴더 파일 읽기/저장(Filesystem) · 웹 페이지 수집(Fetch/Tavily) · SQL 조회(SQLite/PostgreSQL)</strong>까지 매 프로젝트마다 새로 짜는 것은 엄청난 낭비입니다.
-          MCP 생태계의 <span class="hl-green">검증된 상용·공식 MCP 서버 4종을 <code>MCPAdapter</code> 허브에 꽂아 LangGraph 각 단계(노드)에 최소 권한으로 배정</span>하는 것이 현업 에이전트 개발의 표준입니다!
+          사내 전용 수수료 계산기는 09강처럼 커스텀 MCP로 직접 만들지만, <strong>외부 라이브러리·SDK 최신 공식 문서 조회(Context7) · 사내 규정 파일 읽기 및 리포트 저장(Filesystem) · 웹 공지 수집(Fetch/Tavily) · SQL 조회(SQLite/PostgreSQL)</strong>까지 매 프로젝트마다 새로 짜는 것은 비효율적입니다.
+          MCP 생태계의 <span class="hl-green">검증된 상용·공식 MCP 서버 4종을 <code>MCPAdapter</code>로 연결해 LangGraph 각 노드에 최소 권한으로 배정</span>하고, 이어지는 <a href="./10-mcp-client-and-tool-exposure-control.html"><strong>10강</strong></a>에서 다중 클라이언트 예외 격리와 도구 노출 제어(Allowlist · <code>LLMToolSelectorMiddleware</code>)까지 확장하는 흐름으로 학습합니다.
         </p>
       </div>
 
@@ -79,93 +80,139 @@
         </table>
       </div>
 
-      <h2>2. 보안 가드레일이 내장된 4대 MCP 호환 서버 &amp; <code>MCPAdapter</code> 연결</h2>
+      <h2>2. 역할 분리 · 다층 방어(Defense in Depth)가 내장된 교육용 표준 호환 MCP 서버</h2>
       <p>
-        실습 노트북은 외부 API 키(<code>TAVILY_API_KEY</code>)나 Node(<code>npx</code>) 설치 유무에 막히지 않고도 <strong>실제 JSON-RPC MCP 프로토콜 통신</strong>을 100% 재현할 수 있도록, 위 4대 상용 서버와 동일한 인터페이스·보안 정책을 갖춘 Python <code>MCPServer</code>를 띄워 <code>MCPAdapter</code>로 로드합니다.
-        <span class="hl-blue">원격 상용 서버로 교체할 때는 아래 <code>StdioTransport</code> 한 줄만 <code>StreamableHttpTransport("https://mcp.context7.com/mcp")</code>로 바꾸면 LangGraph 코드는 1줄도 수정할 필요가 없습니다!</span>
+        실습 노트북은 외부 API 키(<code>TAVILY_API_KEY</code>)나 Node(<code>npx</code>) 설치 유무에 막히지 않으면서도 <strong>실제 JSON-RPC MCP 프로토콜 통신</strong>을 실습할 수 있도록, 4대 카테고리의 역할과 보안 정책을 구현한 <strong>로컬 교육용 표준 호환 Python <code>MCPServer</code></strong>를 띄워 <code>MCPAdapter</code>로 연결합니다.
       </p>
-
-      <div class="code-block-header"><span>Python · SQLite 읽기 전용 방어 &amp; Filesystem 샌드박스 경로 탈출 차단 검증 (셀 5·7)</span></div>
-<pre><code>@mcp.tool()
-def query_readonly_sql(sql: str) -&gt; dict:
-    """SQLite MCP 호환: 읽기 전용 SELECT 쿼리만 실행합니다 (쓰기/삭제 쿼리 차단)."""
-    cleaned = sql.strip()
-    <span class="code-hl" data-tip="DB MCP를 연결할 때 가장 먼저 넣어야 할 보안 가드레일입니다. SELECT 외의 DROP/DELETE/UPDATE/INSERT 구문을 서버 단에서 원천 차단합니다.">if not cleaned.upper().startswith("SELECT"):</span>
-        return {"ok": False, "error": "보안 정책 위반: SELECT 읽기 전용 쿼리만 허용됩니다."}
-    ...
-
-@mcp.tool()
-def write_sandbox_report(filename: str, markdown_body: str) -&gt; dict:
-    """Filesystem MCP 호환: 허용된 샌드박스 폴더 내부에만 마크다운 리포트를 저장합니다."""
-    <span class="code-hl" data-tip="Path.resolve()로 절대 경로를 정규화한 뒤 SANDBOX_DIR 접두사를 검사해 '../escape.md' 같은 경로 탈출 공격(Path Traversal)을 차단합니다.">target = (SANDBOX_DIR / filename).resolve()</span>
-    if not str(target).startswith(str(SANDBOX_DIR)):
-        return {"ok": False, "error": "보안 정책 위반: 샌드박스 폴더 바깥 경로(../) 쓰기 차단!"}
-    target.write_text(markdown_body, encoding="utf-8")
-    return {"ok": True, "saved_path": target.name}</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (보안 가드레일 사전 검증 · stdout)</span></div>
-<pre class="nb-output-pre"><code>MCPAdapter 로드 도구 목록: ['query_library_docs', 'fetch_external_notice', 'query_readonly_sql', 'write_sandbox_report', 'read_sandbox_file']
-보안 검증(SQL DROP): {"ok": false, "error": "보안 정책 위반: SELECT 읽기 전용 쿼리만 허용됩니다."}
-보안 검증(경로 탈출): {"ok": false, "error": "보안 정책 위반: 샌드박스 폴더 바깥 경로(../) 쓰기 차단!"}</code></pre>
+      <div class="callout callout-key">
+        <div class="callout-title">📌 역할 경계 &amp; 실상용 MCP 전환 시 주의점</div>
+        <ul style="margin-bottom:0;">
+          <li><strong><code>Context7</code> vs 사내 <code>Filesystem</code> 역할 구분</strong>: <code>Context7</code>은 <strong>외부 라이브러리·SDK(LangGraph, sqlite3 등)의 최신 공식 API 문서</strong>를 검색하는 MCP이며 사내 약관 서버가 아닙니다. <strong>사내 배송·지연 보상 규정(<code>shipping_delay_policy.md</code>)</strong>은 사내 <code>Filesystem</code> 문서 MCP(<code>read_sandbox_file</code>)에서 조회합니다.</li>
+          <li><strong>실상용 MCP 서버 전환 시 도구 스키마 매핑 확인</strong>: 전송 설정(<code>StdioTransport</code> ↔ <code>StreamableHttpTransport</code>)은 간편히 바꿀 수 있지만, 실제 상용 서버마다 노출하는 도구 이름과 인자 스키마가 다릅니다(예: Context7 실서버는 <code>resolve-library-id</code> · <code>query-docs</code>). 따라서 <strong>서버 연결 직후 반드시 <code>await adapter.list_tools()</code>로 실제 도구 이름 계약을 먼저 확인</strong>한 뒤 노드에 바인딩해야 합니다.</li>
+        </ul>
       </div>
 
-      <h2>3. LangGraph <code>StateGraph</code> 복합 워크플로 실전 결합 (<code>문서·웹 → DB 대조 → 리포트 저장</code>)</h2>
+      <div class="code-block-header"><span>Python · 다층 방어(Defense in Depth) 기반 SQLite 읽기 전용 &amp; Filesystem 경로 탈출 차단 (셀 5)</span></div>
+<pre><code>FORBIDDEN_SQL_RE = re.compile(
+    r"\b(DROP|DELETE|UPDATE|INSERT|ALTER|CREATE|REPLACE|TRUNCATE|PRAGMA|ATTACH|DETACH|VACUUM|REINDEX)\b",
+    re.IGNORECASE,
+)
+
+def _validate_readonly_sql(sql: str) -&gt; tuple[bool, str]:
+    <span class="code-hl" data-tip="1차 애플리케이션 계층: SQL 주석(--, /* */)을 제거하고 세미콜론(;) 다중 문장과 DML/DDL/PRAGMA 키워드를 정규식으로 차단합니다.">cleaned = re.sub(r"--[^\n]*", " ", sql)</span>
+    cleaned = re.sub(r"/\*.*?\*/", " ", cleaned, flags=re.DOTALL).strip()
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].strip()
+    if not cleaned or ";" in cleaned:
+        return False, "다층 방어 차단: 빈 쿼리이거나 세미콜론(;) 다중 문장이 포함되었습니다."
+    if not re.match(r"^(SELECT|WITH)\b", cleaned, flags=re.IGNORECASE):
+        return False, "다층 방어 차단: SELECT 또는 WITH 읽기 전용 쿼리만 허용됩니다."
+    bad = FORBIDDEN_SQL_RE.search(cleaned)
+    if bad:
+        return False, f"다층 방어 차단: 금지된 SQL 키워드({bad.group(1).upper()})가 감지되었습니다."
+    return True, cleaned
+
+@mcp.tool()
+def query_readonly_sql(sql: str) -&gt; dict:
+    ok, cleaned_or_err = _validate_readonly_sql(sql)
+    if not ok:
+        return {"ok": False, "error": cleaned_or_err}
+    <span class="code-hl" data-tip="2차 DB 엔진 계층: SQLite URI 모드(mode=ro)로 엔진 수준의 쓰기를 물리적으로 거부하고, fetchmany(51)로 행 수 상한까지 함께 적용합니다.">ro_uri = f"file:{DB_PATH}?mode=ro"</span>
+    with sqlite3.connect(ro_uri, uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        fetched = conn.execute(cleaned_or_err).fetchmany(MAX_ROWS + 1)
+    return {"ok": True, "row_count": min(len(fetched), MAX_ROWS), "truncated": len(fetched) &gt; MAX_ROWS, "rows": [dict(r) for r in fetched[:MAX_ROWS]]}
+
+def _resolve_sandbox_path(rel_path: str) -&gt; Path | None:
+    <span class="code-hl" data-tip="단순 문자열 startswith 검사는 인접 폴더(/tmp/sandbox_evil) 우회에 취약합니다. resolve() 후 Path.is_relative_to()로 안전한 경로 포함 여부를 검사합니다.">resolved = (SANDBOX_DIR / rel_path).resolve()</span>
+    return resolved if resolved.is_relative_to(SANDBOX_DIR) else None</code></pre>
+
+      <h2>3. LangGraph <code>StateGraph</code> 복합 워크플로 3단계 분리 조립</h2>
       <p>
-        4개 MCP 서버에서 불러온 도구를 하나의 거대한 에이전트에 전부 몰아넣으면 모델이 엉뚱한 시점에 파일을 덮어쓰거나 불필요한 SQL을 날릴 수 있습니다.
-        대신 <mark class="hl-yellow">LangGraph <code>StateGraph</code>의 3개 노드로 업무 흐름을 고정하고, 각 노드에는 자기 단계에 꼭 필요한 MCP 도구만 최소 권한으로 바인딩</mark>하는 것이 실무 베스트 프랙티스입니다!
+        4개 MCP 서버의 도구를 한 에이전트에 몰아넣지 않고, <strong>① 샌드박스·원장 준비 → ② <code>list_tools()</code> 계약·다층 방어 검증 → ③ 최소 권한 3노드 LangGraph 실행</strong> 3개 짧은 단계로 나누어 조립합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · MCPAdapter 다중 세션 + LangGraph StateGraph 3단계 파이프라인 조립 (셀 7)</span></div>
-<pre><code>async with <span class="code-hl" data-tip="여러 MCP 서버 세션을 async with 한 줄로 동시에 열어 두고, 각 서버의 도구를 MCPAdapter.list_tools()로 LangChain BaseTool 객체로 변환합니다.">MCPAdapter(Client(t1)) as ad1, MCPAdapter(Client(t2)) as ad2:</span>
+      <div class="code-block-header"><span>Python · 단계 3-1: 사내 약관 파일(Filesystem) · SQLite 시드 · MCP 전송 설정 (셀 7)</span></div>
+<pre><code>WORK_DIR = Path(tempfile.mkdtemp(prefix="mcp_09b_"))
+SANDBOX_DIR = WORK_DIR / "sandbox_reports"
+SANDBOX_DIR.mkdir()
+DB_PATH = WORK_DIR / "freshmarket_ops.db"
+
+# 사내 배송·지연 보상 규정은 Context7이 아니라 사내 Filesystem 폴더에 보관합니다.
+(SANDBOX_DIR / "shipping_delay_policy.md").write_text(
+    "# 프레시마켓 배송·지연 보상 사내 규정 (v2.0)\n"
+    "- 냉동 상품 배송 지연이 120분(2시간)을 초과하면 5,000원 배송지연 쿠폰 자동 지급 대상입니다.\n",
+    encoding="utf-8",
+)
+# ... SQLite orders 테이블 시딩 및 StdioTransport 2종 반환(make_mcp_transports) ...</code></pre>
+
+      <div class="code-block-header"><span>Python · 단계 3-2: 연결 직후 list_tools() 계약 확인 및 다층 보안 가드 사전 검증 (셀 8)</span></div>
+<pre><code>async def verify_mcp_contracts_and_guards():
+    t1, t2 = make_mcp_transports()
+    async with <span class="code-hl" data-tip="연결 직후 await adapter.list_tools()로 실제 노출된 도구 이름 계약을 먼저 점검합니다. 실상용 MCP 교체 시 스키마 불일치를 조기에 발견할 수 있습니다.">MCPAdapter(Client(t1)) as ad1, MCPAdapter(Client(t2)) as ad2:</span>
+        by_name = {t.name: t for t in (await ad1.list_tools()) + (await ad2.list_tools())}
+        expected = {"query_library_docs", "fetch_external_notice", "query_readonly_sql", "read_sandbox_file", "write_sandbox_report"}
+        assert expected.issubset(by_name.keys())
+        print("① list_tools() 계약 확인 완료:", list(by_name.keys()))
+
+        print("② 보안 검증(SQL DROP)    :", await by_name["query_readonly_sql"].ainvoke({"sql": "DROP TABLE orders"}))
+        print("③ 보안 검증(다중 문장 ;) :", await by_name["query_readonly_sql"].ainvoke({"sql": "SELECT * FROM orders; DELETE FROM orders"}))
+        print("④ 보안 검증(경로 탈출 ..):", await by_name["write_sandbox_report"].ainvoke({"filename": "../escape.md", "markdown_body": "x"}))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · list_tools() 계약 및 다층 방어 검증 · stdout)</span></div>
+<pre class="nb-output-pre"><code>① list_tools() 계약 확인 완료: ['query_library_docs', 'fetch_external_notice', 'query_readonly_sql', 'read_sandbox_file', 'write_sandbox_report']
+② 보안 검증(SQL DROP)    : {"ok": false, "error": "다층 방어 차단: SELECT 또는 WITH 읽기 전용 쿼리만 허용됩니다."}
+③ 보안 검증(다중 문장 ;) : {"ok": false, "error": "다층 방어 차단: 빈 쿼리이거나 세미콜론(;) 다중 문장이 포함되었습니다."}
+④ 보안 검증(경로 탈출 ..): {"ok": false, "error": "다층 방어 차단: 샌드박스 폴더 바깥 경로(../) 쓰기가 거부되었습니다."}</code></pre>
+      </div>
+
+      <div class="code-block-header"><span>Python · 단계 3-3: 최소 권한 3노드 LangGraph 파이프라인 조립 및 실행 (셀 9)</span></div>
+<pre><code>async with MCPAdapter(Client(t1)) as ad1, MCPAdapter(Client(t2)) as ad2:
     by_name = {t.name: t for t in (await ad1.list_tools()) + (await ad2.list_tools())}
 
-    # ① 문서·웹 조사 노드 전용 에이전트 (DB/파일 쓰기 권한 없음!)
+    # ① 조사 노드: Context7(LangGraph SDK 문서) + 사내 Filesystem(배송 보상 약관) + Fetch(외부 기상 공지)
     research_agent = create_agent(
         model=llm,
-        <span class="code-hl" data-tip="Step 1 조사 노드에는 Context7 문서 도구와 Fetch 웹 공지 도구 2개만 넘겨 DB나 파일 시스템에 접근하지 못하도록 격리합니다.">tools=[by_name["query_library_docs"], by_name["fetch_external_notice"]],</span>
-        system_prompt="핵심 규격과 외부 공지를 2문장으로 요약하세요.",
+        <span class="code-hl" data-tip="Context7은 외부 SDK 공식 문서를, 사내 Filesystem은 배송 지연 약관을, Fetch는 외부 한파 공지를 각각 역할에 맞게 담당합니다.">tools=[by_name["query_library_docs"], by_name["read_sandbox_file"], by_name["fetch_external_notice"]],</span>
+        system_prompt="LangGraph SDK 가이드, 사내 배송 지연 규정(shipping_delay_policy.md), 외부 한파 공지를 각각 조회해 3줄로 요약하세요.",
     )
-    # ② SQLite DB 대조 노드 전용 에이전트 (SELECT 읽기 전용 도구 1개만 보유!)
+    # ② SQLite DB 대조 노드 (읽기 전용 도구 1개만 바인딩)
     db_agent = create_agent(
         model=llm,
-        <span class="code-hl" data-tip="Step 2 원장 대조 노드에는 읽기 전용 SQL MCP 도구 1개만 바인딩해 정확히 120분 초과 지연 주문만 대조하게 합니다.">tools=[by_name["query_readonly_sql"]],</span>
+        <span class="code-hl" data-tip="Step 2 원장 대조 노드에는 다층 방어 SQL MCP 도구 1개만 바인딩해 120분 초과 지연 주문만 조회합니다.">tools=[by_name["query_readonly_sql"]],</span>
         system_prompt="orders 테이블에서 120분 초과 지연 주문 목록을 조회해 보고하세요.",
     )
-    # ③ Filesystem 리포트 저장 노드 전용 에이전트 (샌드박스 쓰기 도구 1개만 보유!)
+    # ③ Filesystem 리포트 저장 노드 (샌드박스 쓰기 도구 1개만 바인딩)
     report_agent = create_agent(
         model=llm,
-        <span class="code-hl" data-tip="Step 3 보고서 작성 노드에만 샌드박스 파일 저장 도구를 열어 주어 조사·대조가 끝난 뒤에만 안전하게 리포트를 기록합니다.">tools=[by_name["write_sandbox_report"]],</span>
-        system_prompt="조사·대조 결과를 daily_ops_report.md로 저장하세요.",
+        <span class="code-hl" data-tip="Step 3 보고서 작성 노드에만 샌드박스 파일 저장 도구를 열어 주어 조사·대조가 끝난 뒤에만 리포트를 기록합니다.">tools=[by_name["write_sandbox_report"]],</span>
+        system_prompt="조사 요약과 DB 대조 결과를 daily_ops_report.md로 저장하세요.",
     )
 
     ops_graph = (
         StateGraph(OpsPipelineState)
-        .add_node("research_mcp", research_node)
-        .add_node("db_verify_mcp", db_verify_node)
-        .add_node("report_mcp", report_node)
-        .add_edge(START, "research_mcp")
-        .add_edge("research_mcp", "db_verify_mcp")
-        .add_edge("db_verify_mcp", "report_mcp")
-        .add_edge("report_mcp", END)
+        .add_node("research_mcp", research_node).add_node("db_verify_mcp", db_verify_node).add_node("report_mcp", report_node)
+        .add_edge(START, "research_mcp").add_edge("research_mcp", "db_verify_mcp").add_edge("db_verify_mcp", "report_mcp").add_edge("report_mcp", END)
         .compile()
     )
-    <span class="code-hl" data-tip="MCP 도구는 비동기 전용이므로 MCPAdapter 컨텍스트가 열려 있는 블록 안에서 반드시 await ops_graph.ainvoke(...)로 실행해야 합니다!">result = await ops_graph.ainvoke({"brief": "한파 지연 보상 대상을 대조하고 리포트를 저장해줘."})</span></code></pre>
+    <span class="code-hl" data-tip="MCP 도구는 비동기 전용이므로 MCPAdapter 컨텍스트가 열려 있는 블록 안에서 반드시 await ops_graph.ainvoke(...)로 실행해야 합니다.">result = await ops_graph.ainvoke({"brief": "LangGraph SDK 가이드, 사내 배송 지연 규정, 외부 한파 공지를 확인해 120분 초과 주문을 대조하고 일일 운영 리포트를 저장해줘."})</span></code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (3단계 LangGraph × 4대 MCP 파이프라인 완주 · stdout)</span></div>
-<pre class="nb-output-pre"><code>=== [Step 1 · 문서/웹 MCP 요약] ===
-규격상 냉동 상품은 배송 지연이 2시간을 초과하면 5,000원 쿠폰 대상이며, 상온 방치로 6시간 내 해동된 경우 P100 회수비 6,000원이 적용됩니다. 외부 공지(2026-12)는 한파로 강남 일부 권역에 20분 지연 가능성을 알립니다.
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · 3단계 LangGraph × 4대 MCP 파이프라인 완주 · stdout)</span></div>
+<pre class="nb-output-pre"><code>=== [Step 1 · Context7(SDK) + 사내 FS(약관) + Fetch(공지) 요약] ===
+- LangGraph SDK: StateGraph는 노드별 최소 권한 도구 바인딩과 명시적 TypedDict 상태 전달을 권장하며, 비동기 MCP 도구는 세션 내부에서 ainvoke로 실행합니다.
+- 사내 규정·외부 공지: 냉동 상품 배송이 120분 초과하면 5,000원 쿠폰 대상입니다. 수도권 한파로 보냉백 결빙에 주의하고, 일부 강남 권역은 20분 지연 가능성이 있습니다.
 
 === [Step 2 · SQLite DB MCP 대조] ===
-조회 결과, **120분 초과 지연 주문은 1건**입니다.
-| 주문번호 | 등급 | 권역 | 지연 | 상태 |
-| ORD-701 | P100 | 강남 | 135분 | DELAYED |
+120분 초과 지연 주문은 1건입니다.
+| 주문번호 | 등급 | 권역 | 지연(분) | 상태 |
+| ORD-701 | P100 | 강남 | 135 | DELAYED |
+규정상 보상 대상은 냉동 상품의 120분 초과 배송입니다. 조회 결과만으로는 상품이 냉동인지 확인할 수 없어 쿠폰 대상 여부는 확정할 수 없습니다.
 
 === [Step 3 · Filesystem MCP 저장 확인] ===
-`daily_ops_report.md`에 보고서를 저장했습니다.
-저장된 파일 미리보기: "# 일일 운영 보고서\n\n## 요약\n- 원장 대조 결과, 120분 초과 지연 주문은 1건(ORD-701, 135분)..."</code></pre>
+일일 운영 리포트를 daily_ops_report.md에 저장했습니다.</code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> Step 1에서 Context7·Fetch MCP로 정책 기준(2시간 초과 지연)과 한파 공지를 수집하고, Step 2에서 SQLite MCP로 실제 DB에서 <code>ORD-701(135분 지연)</code>을 찾아낸 뒤, Step 3에서 Filesystem MCP가 샌드박스 폴더에 <code>daily_ops_report.md</code>를 깔끔하게 저장했습니다! 심지어 Step 2 에이전트가 DB 컬럼에 냉동/해동 여부가 없다는 한계까지 스스로 짚어 낸 점도 눈여겨보세요.
+        <strong>🔍 출력 결과 읽기:</strong> Step 1에서 <code>Context7</code>은 LangGraph 공식 SDK 가이드를, 사내 <code>Filesystem</code> MCP는 <code>shipping_delay_policy.md</code> 사내 규정을, <code>Fetch</code> MCP는 한파 공지를 각 역할에 맞게 정확히 조회했습니다. 이어 Step 2에서 다층 방어 SQLite MCP가 <code>ORD-701(135분 지연)</code>을 찾아내고, Step 3에서 <code>daily_ops_report.md</code>를 샌드박스 폴더에 안전하게 저장했습니다. 다음 <a href="./10-mcp-client-and-tool-exposure-control.html"><strong>10강</strong></a>에서는 여러 MCP 서버 중 일부가 장애를 일으킬 때의 예외 격리와 도구 스키마 과다 노출 제어를 이어서 다룹니다.
       </div>
 
       <div class="callout callout-pitfall">
@@ -188,7 +235,7 @@ def write_sandbox_report(filename: str, markdown_body: str) -&gt; dict:
         <details class="blank-solution">
           <summary>강사 예시 풀이 펼쳐 보기 (내 설계와 비교)</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 도구 필터링 방식이나 상태 키 이름은 자유롭게 달라도 좋습니다. ① <code>StreamableHttpTransport</code>(원격) vs <code>StdioTransport</code>(로컬) 선택, ② <code>async with MCPAdapter</code> 내부에서 <code>await graph.ainvoke()</code> 실행, ③ 노드별 최소 권한 도구 분리가 지켜지면 완벽합니다!</p>
+            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 도구 필터링 방식이나 상태 키 이름은 자유롭게 달라도 좋습니다. ① <code>StreamableHttpTransport</code>(원격) vs <code>StdioTransport</code>(로컬) 선택, ② 연결 직후 <code>list_tools()</code> 계약 확인, ③ <code>async with MCPAdapter</code> 내부에서 <code>await graph.ainvoke()</code> 실행 및 노드별 최소 권한 도구 분리가 지켜졌는지 점검해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 예시 풀이 (상용 HTTP + 로컬 stdio 결합 패턴)</span></div>
 <pre><code>from typing_extensions import TypedDict
 from fastmcp import Client
@@ -202,7 +249,7 @@ class AuditState(TypedDict, total=False):
     topic: str; doc_notes: str; db_notes: str
 
 async def run_hybrid_mcp(topic: str, sqlite_server_script: str):
-    llm = ChatOpenAI(model="gpt-6-luna")
+    llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
     c7_client = Client(StreamableHttpTransport("https://mcp.context7.com/mcp"))
     db_client = Client(StdioTransport(command="python", args=[sqlite_server_script]))
 

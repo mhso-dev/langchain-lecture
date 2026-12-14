@@ -37,7 +37,7 @@ ABSTAIN_MESSAGE = (
 # 근거가 없으면 ABSTAIN_MESSAGE로 보류하도록 HR_SYSTEM_PROMPT를 완성하세요.
 HR_SYSTEM_PROMPT = (
     "당신은 넥스트핀테크 HR 헬프데스크 챗봇입니다.\n"
-    "[참고 근거]\n{{context}}"
+    "[참고 근거]\n{context}"
 )
 
 HR_POLICY_SECTIONS: list[dict[str, str]] = [
@@ -50,6 +50,39 @@ HR_POLICY_SECTIONS: list[dict[str, str]] = [
         "text": (
             "제10조(원격근무 운영 · 2025 구판) 정규직 임직원은 부서장 사전 승인을 받아 주 1회 재택근무를 신청할 수 있다. "
             "코어타임은 오전 10시부터 오후 5시까지이며, 수습 3개월 미만 직원은 전원 오피스 출근을 원칙으로 한다."
+        ),
+    },
+    {
+        "parent_id": "HR_2025_ART14_2",
+        "source_file": "nextfintech_hr_policy_2025_v1.pdf",
+        "version": "2025 구판 (v1.0)",
+        "article": "제14조의2 (자기계발·도서비)",
+        "category": "복지",
+        "text": (
+            "제14조의2(자기계발 및 도서 구입비 지원 · 2025 구판) 임직원 1인당 연간 120만 원 한도 내에서 "
+            "직무 관련 강의 수강료와 전문 도서 구입비를 실비 정산한다. 영수증은 결제일로부터 30일 이내 제출한다."
+        ),
+    },
+    {
+        "parent_id": "HR_2025_HR305",
+        "source_file": "nextfintech_hr_policy_2025_v1.pdf",
+        "version": "2025 구판 (v1.0)",
+        "article": "HR-305 (경조사 휴가·축의금)",
+        "category": "휴가",
+        "text": (
+            "코드 HR-305 경조사 유급휴가 및 지원금 기준(2025 구판): 본인 결혼 유급휴가 5일 및 축의금 100만 원, "
+            "배우자 출산 휴가 10일, 직계존속 조의 휴가 5일을 부여한다. 휴가는 사유 발생일 포함 30일 이내 사용한다."
+        ),
+    },
+    {
+        "parent_id": "HR_2025_HR410",
+        "source_file": "nextfintech_hr_policy_2025_v1.pdf",
+        "version": "2025 구판 (v1.0)",
+        "article": "HR-410 (야간 교통비)",
+        "category": "경비",
+        "text": (
+            "코드 HR-410 야간 업무 택시비 지원(2025 구판): 평일 23시 이후 퇴근 시 법인카드로 최대 3만 원까지 지원한다. "
+            "심야 할증 영수증과 사내 메신저 야근 승인 기록을 함께 첨부해야 한다."
         ),
     },
     {
@@ -84,7 +117,43 @@ HR_POLICY_SECTIONS: list[dict[str, str]] = [
         "category": "휴가",
         "text": (
             "코드 HR-305 경조사 유급휴가 및 지원금 개정 기준(2027 개정판): 본인 결혼 유급휴가 7일 및 축의금 150만 원, "
-            "배우자 출산 휴가 20일(최대 3회 분할 사용 가능), 직계존속 조의 휴가 5일 및 조의금 100만 원을 지급한다."
+            "배우자 출산 휴가 20일(최대 3회 분할 사용 가능), 직계존속 조의 휴가 5일 및 조의금 100만 원을 지급한다. "
+            "결혼 휴가는 예식일 기준 90일 이내 분할 사용을 허용한다."
+        ),
+    },
+    {
+        "parent_id": "HR_2027_HR410",
+        "source_file": "nextfintech_hr_policy_2027_v2.pdf",
+        "version": "2027 개정판 (v2.0)",
+        "article": "HR-410 (야간 택시비·식대)",
+        "category": "경비",
+        "text": (
+            "코드 HR-410 야간 업무 택시비 및 석식 지원(2027 개정판): 평일 22시 이후 퇴근하거나 주말 긴급 장애 대응 시 "
+            "법인카드 실비로 심야 할증 포함 최대 5만 원까지 택시비를 지원한다. 평일 야근 석식대는 1인당 18,000원 한도이며 "
+            "주류 결제 금액은 정산에서 전액 제외된다."
+        ),
+    },
+    {
+        "parent_id": "HR_2027_W202",
+        "source_file": "nextfintech_hr_policy_2027_v2.pdf",
+        "version": "2027 개정판 (v2.0)",
+        "article": "W-202 (육아기 근로시간 단축)",
+        "category": "휴가",
+        "text": (
+            "코드 W-202 육아기 근로시간 단축 및 유연근무(2027 개정판): 만 12세 이하 자녀를 양육하는 임직원은 "
+            "주당 15시간~30시간 범위에서 최대 3년간 근로시간 단축을 신청할 수 있다. "
+            "단축 개시 14일 전 피플팀 포털에 가족관계증명서와 함께 신청서를 제출하면 승인된다."
+        ),
+    },
+    {
+        "parent_id": "HR_2027_MEAL",
+        "source_file": "nextfintech_hr_policy_2027_v2.pdf",
+        "version": "2027 개정판 (v2.0)",
+        "article": "제21조 (중식대 및 사내 카페)",
+        "category": "복지",
+        "text": (
+            "제21조(중식대 및 사내 라운지 복지 · 2027 개정판) 평일 오피스 출근 및 원격근무일 모두 식권 앱을 통해 "
+            "1일 15,000원의 중식 포인트를 자동 지급한다. 미사용 포인트는 당월 말일 자정에 소멸되며 현금 환급은 불가하다."
         ),
     },
 ]
@@ -162,16 +231,19 @@ def run_hr_rag_turn(
     engine: dict,
     question: str,
     version_choice: str = "전체 (2025 + 2027)",
+    search_mode: str = "Hybrid + FlashRank 2단 앙상블",
     top_k: int = 3,
-    min_rerank_score: float = 0.25,
+    min_vec_sim: float = 0.32,
 ) -> dict:
-    """TODO 5: Hybrid RRF → FlashRank 재정렬 → 점수 미달 시 보류(Abstain) 게이트를 구현하고,
-    TODO 6: ChatPromptTemplate | ChatOpenAI로 답변과 citations 리스트를 반환하세요.
+    """TODO 5: 활성 검색 모드(Vector 단독 vs Hybrid)에 맞는 보류(Abstain) 게이트 → RRF/FlashRank를 구현하고,
+    TODO 6: ChatPromptTemplate | ChatOpenAI로 답변을 생성한 뒤 retrieved_candidates와 cited_clauses를 분리해 반환하세요.
     """
     return {
         "answer": "아직 # TODO 1~6이 구현되지 않았습니다. 구현 후 다시 질문해 주세요!",
         "abstained": False,
         "reason": "스타터 템플릿",
+        "cited_clauses": [],
+        "retrieved_candidates": [],
         "citations": [],
         "usage": None,
     }
@@ -185,25 +257,57 @@ def main() -> None:
     with st.sidebar:
         st.title("⚙️ HR 검색 설정 (스타터)")
         version_choice = st.selectbox("취업규칙 판본 필터", ["전체 (2025 + 2027)", "2027 개정판 (v2.0)", "2025 구판 (v1.0)"])
-        top_k = st.slider("top_k", 1, 5, 3)
-        min_score = st.slider("보류 임계값", 0.05, 0.70, 0.25, 0.05)
+        search_mode = st.radio(
+            "검색 파이프라인 모드",
+            ["Hybrid + FlashRank 2단 앙상블", "Hybrid RRF (재정렬 없음)", "Vector 단독"],
+        )
+        top_k = st.slider("LLM 전달 근거 문단 수 (top_k)", 1, 5, 3)
+        min_sim = st.slider("보류(Abstain) 최소 벡터 유사도", 0.10, 0.70, 0.32, 0.02)
 
     st.title("📘 [스타터] 넥스트핀테크 취업규칙 하이브리드 RAG 챗봇")
     engine = build_hr_search_engine()
-    st.info(f"부모 조항 {len(engine['parent_store'])}개 / 자식 청크 {engine['child_count']}개 준비 완료")
+    st.info(
+        f"부모 조항 {len(engine['parent_store'])}개 / 자식 청크 {engine['child_count']}개 준비 완료 · "
+        f"현재 모드: **{search_mode}**"
+    )
 
     for msg in st.session_state["mp05_starter_messages"]:
         with st.chat_message(msg["role"]):
+            if msg["role"] == "assistant" and msg.get("abstained"):
+                st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
             st.markdown(msg["content"])
-            for c in msg.get("citations", []):
-                with st.expander(f"📄 {c['version']} · {c['article']} (Score={c['final_score']:.4f})"):
-                    st.write(c["text"])
+            if msg["role"] == "assistant":
+                cited_clauses = msg.get("cited_clauses", [])
+                retrieved_candidates = msg.get("retrieved_candidates", [])
+                st.markdown(f"**📌 답변이 실제 인용한 조항 (`cited_clauses`, {len(cited_clauses)}건)**")
+                for c in cited_clauses:
+                    with st.expander(f"✅ [실제 인용] {c['version']} · {c['article']}"):
+                        st.write(c["text"])
+                st.markdown(f"**🔎 검색된 후보 조항 (`retrieved_candidates`, {len(retrieved_candidates)}건)**")
+                for c in retrieved_candidates:
+                    with st.expander(f"📄 {c['version']} · {c['article']} (Score={c['final_score']:.4f})"):
+                        st.write(c["text"])
 
     if question := st.chat_input("취업규칙에 대해 질문해 보세요!"):
-        result = run_hr_rag_turn(engine, question, version_choice=version_choice, top_k=top_k, min_rerank_score=min_score)
+        result = run_hr_rag_turn(
+            engine,
+            question,
+            version_choice=version_choice,
+            search_mode=search_mode,
+            top_k=top_k,
+            min_vec_sim=min_sim,
+        )
         st.session_state["mp05_starter_messages"].append({"role": "user", "content": question})
         st.session_state["mp05_starter_messages"].append(
-            {"role": "assistant", "content": result["answer"], "citations": result["citations"]}
+            {
+                "role": "assistant",
+                "content": result["answer"],
+                "abstained": result["abstained"],
+                "reason": result["reason"],
+                "cited_clauses": result["cited_clauses"],
+                "retrieved_candidates": result["retrieved_candidates"],
+                "citations": result["citations"],
+            }
         )
         st.rerun()
 

@@ -17,7 +17,8 @@
       <div class="lesson-meta">
         <span class="badge badge-unit">부록 A-13 · GraphRAG 실전 ③ (2단계: PostgreSQL)</span>
         <span class="badge badge-time">선택 심화 · pgvector · WITH RECURSIVE · 하이브리드 GraphRAG</span>
-        <span class="badge badge-nb">appendix/notebooks/13_postgresql_pgvector_recursive_graphrag.ipynb</span>
+        <span class="badge badge-nb" title="스터디·복습용 전체 코드 및 실행 결과 포함 완성본 노트북">📘 완성본: appendix/notebooks/13_postgresql_pgvector_recursive_graphrag.ipynb</span>
+        <span class="badge badge-nb-student" title="수업 시간 강사 슬라이드를 보며 직접 타이핑하는 # TODO 및 백지 훈련 노트북">✏️ 학생용 TODO: appendix/notebooks-student/13_postgresql_pgvector_recursive_graphrag.ipynb</span>
       </div>
 
       <h1>A-13. GraphRAG ③ (2단계: PostgreSQL) <code>pgvector</code> + <code>WITH RECURSIVE</code> 실무 그래프</h1>
@@ -26,10 +27,10 @@
       </p>
 
       <div class="callout callout-primer" style="border-left-color:#059669;">
-        <div class="callout-title">🧭 [3단계 GraphRAG 로드맵 &amp; 무중단 듀얼 실행 안내]</div>
+        <div class="callout-title">🧭 [3단계 GraphRAG 로드맵 &amp; 듀얼 실행·폴백 범위 안내]</div>
         <p>
           부록 GraphRAG 트랙은 <strong>1단계 파이썬 인메모리(<code>A-11 · A-12</code>) → 2단계 기존 PostgreSQL 컨테이너(<code>A-13</code>, 현재 장) → 3단계 로컬 Docker Neo4j 컨테이너(<code>A-14</code>)</strong> 순서로 실무 성숙도를 단계별로 밟아 갑니다.
-          이 노트북은 로컬 Docker <code>hk-toss-pgvector</code>(포트 <code>15432</code>)가 켜져 있으면 <strong>실제 <code>psycopg</code> + <code>pgvector</code>(격리 스키마 <code>appendix_pg_graphrag</code>)</strong>로 동작하고, 컨테이너가 꺼진 스터디 환경에서도 <strong>표준 SQL <code>WITH RECURSIVE</code>와 코사인 유사도 벡터 시드 검색이 100% 동일하게 돌아가는 내장 <code>sqlite3</code> 호환 엔진</strong>으로 자동 전환되어 에러 0건으로 완주할 수 있습니다.
+          이 노트북은 로컬 Docker <code>hk-toss-pgvector</code>(포트 <code>15432</code>)가 켜져 있으면 <strong>실제 <code>psycopg</code> + <code>pgvector</code> HNSW 인덱스(격리 스키마 <code>appendix_pg_graphrag</code>)</strong>로 동작합니다. 컨테이너가 꺼진 환경에서는 <strong><code>WITH RECURSIVE</code> 재귀 탐색 원리를 컨테이너 없이 학습하기 위한 SQLite 호환 폴백 모드</strong>로 자동 전환되며(PostgreSQL 전용 <code>ARRAY</code> 타입과 HNSW 벡터 인덱스는 Docker PostgreSQL에서만 동작), 폴백 단독 실행 시 PG↔SQLite 엔진 일치 검사는 <code>SKIP (SQLite 폴백 단독 실행)</code>으로 투명하게 구분 표기합니다.
         </p>
       </div>
 
@@ -50,10 +51,18 @@
         <figcaption class="diagram-caption">그림 A-13 · 추가 그래프 DB 서버 없이 기존 <code>hk-toss-pgvector(:15432)</code> 컨테이너 하나로 구현하는 2단계 하이브리드 GraphRAG 흐름. <code>pgvector</code>가 출발점을 찾고, <code>WITH RECURSIVE</code>가 순환 루프(<code>RECYCLES_TO</code>)를 막으며 1~3홉 연결 경로와 근거 문서를 한 번에 끌어옵니다.</figcaption>
       </figure>
 
-      <h2>1. 기존 수업용 Docker <code>hk-toss-pgvector</code> 그대로 연결하기 (추가 설치 0개)</h2>
+      <h2>1. 기존 수업용 Docker <code>hk-toss-pgvector</code> 연결 &amp; 접속 URI 비밀번호 마스킹</h2>
       <p>
-        정규 과정 <code>Unit 08~11</code>에서 이미 띄워 둔 <code>hk-toss-pgvector</code> 컨테이너를 그대로 재사용합니다. 접속 주소는 <code>appendix_lab.get_postgres_uri()</code>가 <code>COURSE_POSTGRES_URI</code> 환경변수(기본값 <code>postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm</code>)에서 자동으로 읽어 오며, 기존 수업 테이블을 건드리지 않도록 전용 격리 스키마 <code>appendix_pg_graphrag</code> 안에 테이블을 만듭니다.
+        정규 과정 <code>Unit 08~11</code>에서 띄워 둔 <code>hk-toss-pgvector</code> 컨테이너를 그대로 재사용합니다. 접속 주소는 <code>appendix_lab.get_postgres_uri()</code>가 <code>COURSE_POSTGRES_URI</code>에서 읽어 오며, 로그에 비밀번호가 평문 노출되지 않도록 <code>mask_pg_uri()</code>로 비밀번호 구간을 <code>***</code> 처리합니다. 여러 사용자·세션이 공용 DB를 쓸 때는 <code>A13_SCHEMA</code> 환경변수로 격리 스키마를 안전하게 분리할 수 있습니다.
       </p>
+
+      <div class="code-block-header"><span>Python · 1단계(셀 2-1) 접속 URI 비밀번호 마스킹 &amp; 격리 스키마 설정</span></div>
+<pre><code><span class="code-hl" data-tip="연결 실패 안내 로그에 DB 비밀번호가 평문으로 출력되지 않도록 정규식으로 비밀번호 구간만 *** 처리합니다.">def mask_pg_uri(uri: str) -&gt; str:</span>
+    return re.sub(r"://([^:]+):[^@]+@", r"://\1:***@", uri)
+
+# 공용 PostgreSQL DB를 여러 사용자/세션이 공유할 때는 A13_SCHEMA 환경변수로 격리 스키마를 분리하세요.
+SCHEMA = re.sub(r"[^A-Za-z0-9_]", "_", os.getenv("A13_SCHEMA", "appendix_pg_graphrag"))
+print("마스킹된 PostgreSQL URI:", mask_pg_uri(PG_URI))</code></pre>
 
       <div class="io-grid">
         <div class="io-panel">
@@ -61,20 +70,20 @@
           <div class="io-panel-body">
             <ul>
               <li><strong>컨테이너</strong>: <code>hk-toss-pgvector</code> (<code>pgvector/pgvector:pg16</code>)</li>
-              <li><strong>접속 주소</strong>: <code>127.0.0.1:15432</code> · DB <code>tossbank_llm</code></li>
-              <li><strong>격리 스키마</strong>: <code>"appendix_pg_graphrag"</code> (다른 유닛 테이블과 완전 분리)</li>
+              <li><strong>접속 주소</strong>: <code>127.0.0.1:15432</code> · DB <code>tossbank_llm</code> (로그 출력 시 비밀번호 마스킹)</li>
+              <li><strong>격리 스키마</strong>: <code>"appendix_pg_graphrag"</code> (공용 DB 시 <code>A13_SCHEMA</code>로 사용자별 격리)</li>
               <li><strong>엔진 기능</strong>: 실제 <code>vector(1536)</code> HNSW 인덱스 + <code>ARRAY</code> 기반 <code>WITH RECURSIVE</code></li>
             </ul>
           </div>
         </div>
         <div class="io-panel">
-          <div class="io-panel-header output">🛟 자동 폴백 · 내장 SQLite3 호환 엔진</div>
+          <div class="io-panel-header output">🛟 학습용 호환 폴백 · 내장 SQLite3</div>
           <div class="io-panel-body">
             <ul>
-              <li><strong>동작 조건</strong>: Docker가 꺼져 있거나 포트 연결이 안 될 때 자동 전환</li>
-              <li><strong>추가 설치</strong>: 불필요 (Python 표준 라이브러리 <code>sqlite3</code> + <code>numpy</code>)</li>
-              <li><strong>동일한 SQL 계약</strong>: <code>ON CONFLICT DO UPDATE</code> 멱등 적재 + 표준 SQL <code>WITH RECURSIVE</code></li>
-              <li><strong>교차 검증</strong>: 노트북 셀 4에서 두 엔진의 탐색 경로가 100% 일치함을 직접 확인</li>
+              <li><strong>동작 조건</strong>: Docker 미기동 또는 포트 연결 불가 시 자동 전환</li>
+              <li><strong>학습 범위</strong>: <code>WITH RECURSIVE</code> 재귀 탐색 원리를 컨테이너 없이 실습하기 위한 호환 모드</li>
+              <li><strong>엔진 차이</strong>: <code>ARRAY</code> 타입과 <code>pgvector</code> HNSW 인덱스는 PostgreSQL 전용(폴백은 문자열·NumPy 사용)</li>
+              <li><strong>교차 검증</strong>: LIVE PG일 때만 두 엔진 경로를 비교하며, 폴백 단독 실행 시 <code>SKIP</code>으로 투명 표기</li>
             </ul>
           </div>
         </div>
@@ -90,7 +99,7 @@
         다음 장(<code>A-14</code> Neo4j)과 코드 길이를 1:1로 비교할 수 있도록 동일한 전기차 공급망 시나리오(<strong>네오소재 → 양극재 분말 → 고밀도 배터리셀 → EV-Pro 2027</strong>)를 적재합니다. 여기에 일부러 <span class="hl-red">폐배터리 리사이클링 순환(Cycle) 엣지(<code>고밀도 배터리셀 -[:RECYCLES_TO]-&gt; 양극재 분말</code>)</span>까지 넣어 두어, 순환 그래프에서도 재귀 SQL이 무한 루프에 빠지지 않는지 검증합니다!
       </p>
 
-      <div class="code-block-header"><span>SQL · 관계형 지식 그래프 2테이블 스키마 &amp; ON CONFLICT 멱등 적재 (셀 2~3)</span></div>
+      <div class="code-block-header"><span>SQL · 2단계(셀 2-2) 관계형 지식 그래프 2테이블 스키마 &amp; ON CONFLICT 멱등 적재</span></div>
 <pre><code>-- ① 노드 테이블: 고유 이름(UNIQUE)과 pgvector 1,536차원 임베딩을 한 테이블에 통합
 CREATE TABLE IF NOT EXISTS "appendix_pg_graphrag".graph_nodes (
     id SERIAL PRIMARY KEY,
@@ -139,7 +148,7 @@ SET node_type = EXCLUDED.node_type, summary = EXCLUDED.summary, embedding = EXCL
         바로 이 <strong>발자국 명단 체크(<code>NOT (dst.id = ANY(t.visited_ids))</code>)</strong> 한 줄이 없으면 <code>양극재 분말 → 고밀도 배터리셀 → 양극재 분말 → ...</code> 순환 고리에서 쿼리가 영원히 맴돌게 됩니다. 아래 코드의 형광펜 줄에 마우스를 올려 각 줄의 역할을 천천히 확인해 보세요.
       </p>
 
-      <div class="code-block-header"><span>SQL · PostgreSQL WITH RECURSIVE 순환 차단 다중 홉 쿼리 줄별 해독 (셀 2 · 4)</span></div>
+      <div class="code-block-header"><span>SQL · 3단계(셀 2-3) PostgreSQL WITH RECURSIVE 순환 차단 다중 홉 쿼리 줄별 해독</span></div>
 <pre><code><span class="code-hl" data-tip="재귀 공통 테이블 표현식(Recursive CTE)을 선언합니다. `traverse`라는 임시 작업표가 출발점에서 시작해 이웃 노드를 단계별로 계속 이어 붙입니다.">WITH RECURSIVE traverse AS (</span>
     -- ① 출발점 찍기 (Anchor): 시작 노드와 발자국 명단 초기화
     SELECT
@@ -179,7 +188,7 @@ WHERE depth &gt;= 1
 ORDER BY depth, path_names;</code></pre>
 
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 4 · 3홉 공급망 추적 + 순환 엣지 차단 + SQLite3 폴백 일치 검증)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 14 · 3홉 공급망 추적 + 순환 차단 + LIVE PG↔SQLite 교차 검증)</span></div>
 <pre class="nb-output-pre"><code>=== [실험 1] 네오소재 출발 1~3홉 공급망 경로 ===
   1홉 | 네오소재 -&gt; 양극재 분말 | 관계=['SUPPLIES'] | 근거=['DOC-SC-01']
   2홉 | 네오소재 -&gt; 양극재 분말 -&gt; 고밀도 배터리셀 | 관계=['SUPPLIES', 'USED_IN'] | 근거=['DOC-SC-01', 'DOC-SC-02']
@@ -189,7 +198,8 @@ ORDER BY depth, path_names;</code></pre>
   1홉 | 양극재 분말 -&gt; 고밀도 배터리셀 | 관계=['USED_IN']
   2홉 | 양극재 분말 -&gt; 고밀도 배터리셀 -&gt; EV-Pro 2027 | 관계=['USED_IN', 'USED_IN']
 [✅ PASS] 순환 그래프에서도 중복 방문 0건 &amp; 무한 루프 차단
-[✅ PASS] PostgreSQL vs SQLite3 폴백 WITH RECURSIVE 경로 100% 일치 (경로 3건 동일)</code></pre>
+[✅ PASS] LIVE PostgreSQL vs SQLite3 폴백 WITH RECURSIVE 경로 일치 (경로 3건 일치)
+# (※ Docker PostgreSQL 미기동 환경에서는 위 줄 대신 "[SKIP] PG &lt;-&gt; SQLite 엔진 일치 검사: SKIP (SQLite 폴백 단독 실행)" 출력)</code></pre>
       </div>
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> 실험 1에서 <code>네오소재 → 양극재 분말 → 고밀도 배터리셀 → EV-Pro 2027</code> 3홉 경로와 근거 문서 3건(<code>DOC-SC-01~03</code>)이 단 한 번의 SQL로 조회되었습니다. 실험 2에서는 <code>고밀도 배터리셀 -[:RECYCLES_TO]-&gt; 양극재 분말</code> 순환 고리를 열어 둔 채 <code>max_hops=5</code>로 탐색했지만, <code>visited_ids</code> 차단 덕분에 <code>양극재 분말</code>을 다시 밟지 않고 2홉에서 깔끔하게 멈췄습니다!
@@ -203,7 +213,7 @@ ORDER BY depth, path_names;</code></pre>
         ③ <strong>LangGraph 3노드 파이프라인</strong>이 경로 화살표와 문서 출처(<code>[DOC-...]</code>)를 함께 인용해 답변합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · pgvector 벡터 시드 + WITH RECURSIVE 확장 + LangGraph 3노드 결합 (셀 2 · 5)</span></div>
+      <div class="code-block-header"><span>Python · 4단계(셀 2-4 &amp; 5) pgvector 벡터 시드 + WITH RECURSIVE 확장 + LangGraph 3노드 결합</span></div>
 <pre><code># 1) pgvector 코사인 유사도 시드 검색 (HNSW 인덱스 활용)
 sql_seed = f"""
     SELECT name, node_type, summary,

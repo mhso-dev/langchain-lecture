@@ -15,9 +15,10 @@
 
     <main class="content-wrap">
       <div class="lesson-meta">
-        <span class="badge badge-unit">Unit 07 · 22일차</span>
-        <span class="badge badge-time">2시간</span>
-        <span class="badge badge-nb">notebooks/unit-07/12d_supervisor_and_hierarchical_agent_teams.ipynb</span>
+        <span class="badge badge-unit">Unit 07 · 61일차</span>
+        <span class="badge badge-time">2시간 (정규 핵심 1h + 스터디 심화 1h)</span>
+        <span class="badge badge-nb">📘 완성본: notebooks/unit-07/12d_supervisor_and_hierarchical_agent_teams.ipynb</span>
+        <span class="badge badge-nb-student">✏️ 학생용 TODO: notebooks-student/unit-07/12d_supervisor_and_hierarchical_agent_teams.ipynb</span>
       </div>
 
       <h1>12d. [조합 워크플로] <code>Supervisor</code> 패턴과 2팀 계층형(<code>Hierarchical</code>) 멀티에이전트</h1>
@@ -47,6 +48,14 @@
         <strong>대등 협업(Peer Collaboration)</strong>은 에이전트 A가 끝나면 규칙에 따라 곧장 에이전트 B로 넘어가는 릴레이 방식인 반면,
         <mark class="hl-yellow"><strong>Supervisor 패턴</strong>은 모든 워커가 작업을 마치면 반드시 중앙 감독관에게 복귀해 다음 지시를 받는 허브-앤-스포크(Hub-and-Spoke) 구조</mark>입니다.
       </p>
+      <div class="callout callout-key">
+        <div class="callout-title">🔍 컨텍스트 격리 2계층 구분 — <code>output_mode="last_message"</code> vs 상위 래퍼 노드</div>
+        <ul style="margin-bottom:0;">
+          <li><strong>팀 내부 옵션(<code>output_mode="last_message"</code>)</strong>: 하위 워커가 수행한 세부 도구 호출 이력을 <strong>팀장(Supervisor) 대화 기록</strong>에 전부 남길지(<code>full_history</code>), 워커의 마지막 응답 메시지만 남길지(<code>last_message</code>) 정하는 팀 내부 설정입니다.</li>
+          <li><strong>상위 총괄 본부로의 컨텍스트 격리</strong>: 팀 호출 래퍼 노드(<code>call_research_team</code>, <code>call_resolution_team</code>)가 팀 서브그래프 실행 결과에서 팀장의 최종 보고(<code>out["messages"][-1]</code>)만 추출해 상위 <code>HierarchicalState</code>에 기록하는 설계가 담당합니다.</li>
+          <li><strong>버전 노트</strong>: <code>langgraph-supervisor 0.0.31</code>은 내부 호환 래퍼로 인해 컴파일 시 일부 LangGraph deprecation 경고를 출력할 수 있으나 실행 동작에는 영향이 없습니다.</li>
+        </ul>
+      </div>
 
       <div class="code-block-header"><span>Python · create_supervisor()로 조사팀 · 처리·작성팀 2개 서브그래프 컴파일 (셀 3·5)</span></div>
 <pre><code>from langchain.agents import create_agent
@@ -67,7 +76,7 @@ research_team_graph = <span class="code-hl" data-tip="공식 langgraph_superviso
     agents=[order_log_analyst, policy_researcher],
     model=llm,
     <span class="code-hl" data-tip="팀마다 고유한 supervisor_name(research_lead / resolution_lead)을 주면 추적 로그와 디버깅이 훨씬 선명해집니다.">supervisor_name="research_lead",</span>
-    <span class="code-hl" data-tip="output_mode='last_message'는 팀 내부의 수많은 도구 호출 잡음은 숨기고, 팀장이 정리한 최종 요약 보고서 1건만 상위 본부로 내보내는 핵심 컨텍스트 격리 옵션입니다!">output_mode="last_message",</span>
+    <span class="code-hl" data-tip="output_mode='last_message'는 팀 내부에서 하위 워커의 세부 도구 호출 이력을 팀장(Supervisor) 대화 기록에 쌓지 않고 워커의 마지막 응답만 남기는 팀 내부 옵션입니다. 상위 본부로의 격리는 2절의 래퍼 노드가 out['messages'][-1]만 추출해 담당합니다.">output_mode="last_message",</span>
     prompt="order_log_analyst → policy_researcher 순서로 조사한 뒤 핵심을 3줄로 요약 보고하세요.",
 ).compile()
 
@@ -90,24 +99,40 @@ resolution_team_graph = create_supervisor(
         <strong>🔍 출력 결과 읽기:</strong> 팀 단위로 서브그래프를 컴파일해 두면, 본부 전체를 돌리지 않고도 <strong>조사팀만 따로 떼어내 단위 테스트</strong>할 수 있습니다!
       </div>
 
-      <h2>2. 2팀 계층형(Hierarchical) 슈퍼그래프 조립: 최상위 총괄 감독관</h2>
+      <h2>2. 2팀 계층형(Hierarchical) 슈퍼그래프 조립: 최상위 총괄 감독관 &amp; 상태 전이 가드</h2>
       <p>
-        이제 05c강에서 배운 <strong>서브그래프 어댑터 노드</strong>와 <strong>구조화 출력(<code>TopRoute</code>) 총괄 감독관</strong>을 결합해 2계층 지휘 체계를 완성합니다.
-        최상위 총괄 감독관은 워커 4명의 세부 도구 스키마를 전혀 보지 않고 오직 <code>Literal["research_team", "resolution_team", "FINISH"]</code> 3가지 선택지 중 하나만 고르면 됩니다!
+        이제 05c강에서 배운 <strong>서브그래프 래퍼 노드</strong>와 <strong>구조화 출력(<code>TopRoute</code>) 총괄 감독관</strong>을 결합해 2계층 지휘 체계를 완성합니다.
+        최상위 총괄 감독관은 워커 4명의 세부 도구 스키마를 보지 않고 <code>Literal["research_team", "resolution_team", "FINISH"]</code> 3가지만 판단합니다. 여기에 <strong>선행 조사(<code>research_report</code>)가 비어 있으면 처리 팀이나 <code>FINISH</code>로 조기 점프하지 못하게 막는 상태 전이 가드</strong>와 <strong>최대 라우팅 상한(<code>MAX_TOP_ROUTES = 4</code>)</strong>을 코드로 보강해 안정성을 높입니다.
       </p>
 
-      <div class="code-block-header"><span>Python · 최상위 총괄 감독관 + 2개 팀 서브그래프 슈퍼그래프 조립 (셀 7)</span></div>
-<pre><code>class TopRoute(BaseModel):
-    <span class="code-hl" data-tip="최상위 총괄 감독관은 워커 4명이 아니라 단 2개의 팀 서브그래프와 FINISH 중에서만 고르므로 라우팅 오배정이 획기적으로 줄어듭니다.">next_team: Literal["research_team", "resolution_team", "FINISH"]</span>
+      <div class="code-block-header"><span>Python · 최상위 총괄 감독관(상태 전이 가드 포함) + 2개 팀 서브그래프 조립 (셀 7)</span></div>
+<pre><code>MAX_TOP_ROUTES = 4
+
+class TopRoute(BaseModel):
+    <span class="code-hl" data-tip="최상위 총괄 감독관은 워커 4명이 아니라 단 2개의 팀 서브그래프와 FINISH 중에서만 고르므로 라우팅 오배정이 줄어듭니다.">next_team: Literal["research_team", "resolution_team", "FINISH"]</span>
     reason: str
 
+def top_supervisor_node(state: HierarchicalState) -&gt; dict:
+    has_research = bool(state.get("research_report"))
+    has_reply = bool(state.get("final_customer_reply"))
+    steps = state.get("route_steps", 0) + 1
+    if steps &gt; MAX_TOP_ROUTES:
+        return {"next_team": "FINISH", "route_steps": steps, "dispatch_log": [f"[총괄 가드] 최대 라우팅 상한({MAX_TOP_ROUTES}회) 도달 -&gt; FINISH"]}
+    dec = top_router_llm.invoke(prompt)
+    chosen, reason = dec.next_team, dec.reason
+    <span class="code-hl" data-tip="LLM 라우터가 선행 조사 없이 처리 팀이나 FINISH로 조기 점프하는 실수를 코드 수준의 상태 전이 가드로 보정합니다.">if not has_research and chosen != "research_team":</span>
+        chosen, reason = "research_team", f"(상태 가드 보정: 선행 조사 미완료) {reason}"
+    elif has_research and not has_reply and chosen == "FINISH":
+        chosen, reason = "resolution_team", f"(상태 가드 보정: 안내문 미작성) {reason}"
+    return {"next_team": chosen, "route_steps": steps, "dispatch_log": [f"[총괄] -&gt; {chosen} ({reason})"]}
+
 def call_research_team(state: HierarchicalState) -&gt; dict:
-    <span class="code-hl" data-tip="조사팀 서브그래프를 호출해 팀장의 최종 요약 보고(research_report)만 깔끔하게 수령합니다.">out = research_team_graph.invoke({"messages": [("human", state["claim_request"])]})</span>
+    <span class="code-hl" data-tip="상위 총괄 본부로의 컨텍스트 격리 지점입니다. 팀 서브그래프 결과에서 팀장 최종 보고(out['messages'][-1])만 꺼내 상위 상태에 기록합니다.">out = research_team_graph.invoke({"messages": [("human", state["claim_request"])]})</span>
     return {"research_report": extract_text(out["messages"][-1]), "dispatch_log": ["[조사팀 완료] 주문 로그 + 약관 근거 확보"]}
 
 def call_resolution_team(state: HierarchicalState) -&gt; dict:
     brief = f"다음 조사팀 보고를 바탕으로 보상을 계산하고 고객 안내문을 작성하세요.\n\n[조사팀 보고]\n{state['research_report']}"
-    <span class="code-hl" data-tip="조사팀의 정제된 보고서만 처리·작성팀 서브그래프에 전달해 컨텍스트 오염 없이 정확한 보상액과 고객 안내문을 생성합니다.">out = resolution_team_graph.invoke({"messages": [("human", brief)]})</span>
+    <span class="code-hl" data-tip="조사팀의 정제된 보고서만 처리·작성팀에 넘기고, 최종 안내문 1건(out['messages'][-1])만 상위 상태로 회수합니다.">out = resolution_team_graph.invoke({"messages": [("human", brief)]})</span>
     return {"final_customer_reply": extract_text(out["messages"][-1]), "dispatch_log": ["[처리·작성팀 완료] 보상 계산 + 고객 안내문 작성"]}
 
 hierarchical_graph = (
@@ -186,7 +211,7 @@ hierarchical_graph = (
               <td><strong>② Subagent (<code>@tool</code>)</strong><br /><small>(11~12b강)</small></td>
               <td>메인 에이전트가 전문가를 도구처럼 호출</td>
               <td><span class="hl-green">높음</span> (요약만 반환)</td>
-              <td>긴 조사 잡음을 메인에서 완벽히 격리 / 병렬 조사 용이</td>
+              <td>긴 조사 잡음을 메인에서 효과적으로 격리 / 병렬 조사 용이</td>
               <td>주 에이전트는 1명이고, 무거운 검색·로그 분석만 위임할 때</td>
             </tr>
             <tr>
@@ -235,7 +260,7 @@ hierarchical_graph = (
         <details class="blank-solution">
           <summary>강사 예시 풀이 펼쳐 보기 (내 설계와 비교)</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 도구 내용이나 팀장 프롬프트 문구는 자유롭게 달라도 좋습니다. ① 워커마다 고유 <code>name</code> 부여, ② <code>create_supervisor(..., output_mode="last_message")</code>로 팀 서브그래프 컴파일, ③ 최상위 그래프에서 팀 서브그래프를 호출해 결과 요약만 받아 이어가는 구조면 완벽합니다!</p>
+            <p class="blank-compare-note">💡 <strong>비교 가이드:</strong> 도구 내용이나 팀장 프롬프트 문구는 자유롭게 달라도 좋습니다. ① 워커마다 고유 <code>name</code> 부여, ② 팀 내부 <code>create_supervisor(..., output_mode="last_message")</code> 컴파일, ③ 최상위 래퍼 노드에서 팀장의 마지막 메시지(<code>out["messages"][-1]</code>)만 추출해 이어가는 구조를 확인해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 예시 풀이</span></div>
 <pre><code>from typing_extensions import TypedDict
 from langchain_openai import ChatOpenAI
@@ -244,7 +269,7 @@ from langchain.agents import create_agent
 from langgraph_supervisor import create_supervisor
 from langgraph.graph import StateGraph, START, END
 
-llm = ChatOpenAI(model="gpt-6-luna")
+llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
 
 @tool
 def find_fact(topic: str) -&gt; str:

@@ -16,8 +16,9 @@
     <main class="content-wrap">
       <div class="lesson-meta">
         <span class="badge badge-unit">Unit 08 · 68일차</span>
-        <span class="badge badge-time">4시간 · 07강</span>
-        <span class="badge badge-nb">notebooks/unit-08/07_text_to_sql_agent_and_guardrails.ipynb</span>
+        <span class="badge badge-time">정규 2h + 스터디 심화 2h · 07강</span>
+        <span class="badge badge-nb">📘 완성본: notebooks/unit-08/07_text_to_sql_agent_and_guardrails.ipynb</span>
+        <span class="badge badge-nb-student">✏️ 학생용 TODO: notebooks-student/unit-08/07_text_to_sql_agent_and_guardrails.ipynb</span>
       </div>
 
       <h1>07. Text-to-SQL 에이전트: 스키마 탐색 · 쿼리 자가 교정 · 읽기 전용 안전장치</h1>
@@ -79,7 +80,7 @@
 
       <div class="code-block-header"><span>Python · SQLite mode=ro 엔진 잠금 &amp; PostgreSQL 운영 패턴 비교 (셀 3)</span></div>
 <pre><code>def open_readonly_sqlite(db_path: Path) -&gt; sqlite3.Connection:
-    """SQLite URI 모드(mode=ro)로 DB 엔진 수준에서 모든 쓰기를 원천 차단합니다."""
+    """SQLite URI 모드(mode=ro)로 DB 엔진 수준에서 모든 쓰기를 차단합니다."""
     <span class="code-hl" data-tip="파일 경로 뒤에 `?mode=ro`를 붙이고 `uri=True`로 연결하면, SQLite 엔진 자체가 INSERT/UPDATE/DELETE/DROP을 물리적으로 거부합니다. 애플리케이션 정규식을 우회하는 신종 공격이 들어와도 데이터가 절대 훼손되지 않는 최후의 방어선입니다.">uri = f"file:{db_path.resolve()}?mode=ro"</span>
     conn = sqlite3.connect(uri, uri=True)
     conn.row_factory = sqlite3.Row
@@ -101,7 +102,7 @@ with open_readonly_sqlite(DB_PATH) as ro_conn:
 DB 엔진 쓰기 차단 확인 -&gt; OperationalError : attempt to write a readonly database</code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>SELECT</code> 조회는 정상적으로 12건을 돌려주지만, <code>DELETE</code>를 시도하는 즉시 SQLite 엔진이 <code>OperationalError: attempt to write a readonly database</code>로 원천 차단합니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>SELECT</code> 조회는 정상적으로 12건을 돌려주지만, <code>DELETE</code>를 시도하는 즉시 SQLite 엔진이 <code>OperationalError: attempt to write a readonly database</code>로 쓰기를 거부합니다.
       </div>
 
       <h2>3. 1차 애플리케이션 안전 게이트: <code>validate_readonly_sql</code></h2>
@@ -187,9 +188,15 @@ def execute_readonly_sql(sql: str) -&gt; str:
         return safe_sql_or_err
     try:
         with open_readonly_sqlite(DB_PATH) as conn:
-            rows = [dict(r) for r in conn.execute(safe_sql_or_err).fetchall()]
-        return json.dumps({"executed_sql": safe_sql_or_err, "row_count": len(rows), "rows": rows}, ensure_ascii=False)
-    <span class="code-hl" data-tip="SQL 문법·컬럼 오류가 났을 때 Python 예외를 그대로 터뜨려 에이전트를 죽이지 않고, 에러 원인과 `describe_table` 재확인 힌트를 문자열로 돌려보냅니다. 그래야 LLM이 ToolMessage를 읽고 스스로 SQL을 고쳐 재시도합니다!">except sqlite3.OperationalError as exc:</span>
+            <span class="code-hl" data-tip="서브쿼리 안의 LIMIT 우회 가능성까지 막기 위해, SQL 문장 LIMIT 검증에 더해 커서에서 직접 51행만 읽어(fetchmany(51)) 50행 초과 시 잘라내기 안내를 붙이는 2중 행 수 상한을 적용합니다.">cursor = conn.execute(safe_sql_or_err)</span>
+            fetched = cursor.fetchmany(MAX_ROWS + 1)
+        truncated = len(fetched) &gt; MAX_ROWS
+        rows = [dict(r) for r in fetched[:MAX_ROWS]]
+        payload = {"executed_sql": safe_sql_or_err, "row_count": len(rows), "truncated": truncated, "rows": rows}
+        if truncated:
+            payload["notice"] = f"결과가 최대 {MAX_ROWS}행을 초과하여 상위 {MAX_ROWS}행만 잘라내 반환했습니다."
+        return json.dumps(payload, ensure_ascii=False)
+    <span class="code-hl" data-tip="SQL 문법·컬럼 오류가 났을 때 Python 예외를 그대로 터뜨려 에이전트를 죽이지 않고, 에러 원인과 `describe_table` 재확인 힌트를 문자열로 돌려보냅니다. 그래야 LLM이 ToolMessage를 읽고 스스로 SQL을 고쳐 재시도합니다.">except sqlite3.OperationalError as exc:</span>
         return (
             f"SQL_EXECUTION_ERROR ({type(exc).__name__}): {exc}. "
             "힌트: describe_table 도구로 정확한 테이블명과 컬럼명을 다시 확인한 뒤 SQL을 수정하세요."
@@ -255,7 +262,7 @@ VIP 등급의 총 결제 매출액이 227,000으로 가장 높습니다. PLUS는
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — Text-to-SQL 실무 도입 시 피해야 할 3가지</div>
         <ul>
-          <li><strong>프롬프트에만 “삭제하지 마세요”라고 적고 DB 권한은 쓰기 계정을 그대로 두기</strong>: <span class="hl-red">프롬프트 인젝션이나 모델 실수는 시스템 프롬프트만으로 100% 막을 수 없습니다.</span> 반드시 애플리케이션 정규식 검증 + DB 읽기 전용 계정(<code>mode=ro</code> / PostgreSQL <code>default_transaction_read_only=on</code>) 2중 잠금을 거세요.</li>
+          <li><strong>프롬프트에만 “삭제하지 마세요”라고 적고 DB 권한은 쓰기 계정을 그대로 두기</strong>: <span class="hl-red">프롬프트 인젝션이나 모델 실수는 시스템 프롬프트만으로 완전히 막기 어렵습니다.</span> 반드시 애플리케이션 정규식·<code>fetchmany(51)</code> 2중 상한 검증 + DB 읽기 전용 계정(<code>mode=ro</code> / PostgreSQL <code>default_transaction_read_only=on</code>) 다층 방어를 거세요.</li>
           <li><strong><code>describe_table</code>에 샘플 행을 빼고 컬럼 이름만 넘기기</strong>: 컬럼명이 <code>status</code>라도 실제 값이 <code>'DELIVERED'</code>인지 <code>'배송완료'</code>인지 모르면 LLM이 추측해서 <code>WHERE status = '배송완료'</code>로 0건을 조회합니다. 개인정보가 없는 샘플 3행 제공이 정확도를 크게 높입니다.</li>
           <li><strong>재시도 상한 없이 자가 교정 루프 열기</strong>: 해결할 수 없는 질문(DB에 없는 지표 요청)이 들어오면 무한 루프에 빠져 토큰 비용이 폭증합니다. <code>attempts &lt; 3</code>처럼 상한을 두고 초과 시 실패 원인을 투명하게 안내하세요.</li>
         </ul>

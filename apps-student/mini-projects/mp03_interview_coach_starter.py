@@ -1,6 +1,6 @@
 """Unit 02 · 미니 프로젝트 03 (학생용 스타터) — 페르소나 멀티턴 면접 코치 Streamlit 챗봇.
 
-# TODO 빈칸 8곳을 직접 채운 뒤 아래 명령으로 브라우저에서 실행해 보세요:
+# TODO 빈칸 9곳을 직접 채운 뒤 아래 명령으로 브라우저에서 실행해 보세요:
     uv run streamlit run apps-student/mini-projects/mp03_interview_coach_starter.py
 """
 
@@ -67,7 +67,7 @@ def build_api_input(messages: list[dict]) -> list[dict[str, str]]:
 
 
 # TODO 5: st.session_state에 messages, api_call_count, rerun_count, input_tokens, output_tokens,
-# final_report 키가 없을 때만 최초 1회 초기화하는 함수를 구현하세요.
+# final_report, last_scored_turn_count 키가 없을 때만 최초 1회 초기화하는 함수를 구현하세요.
 def init_session_state() -> None:
     for key, val in {
         "messages": [],
@@ -76,6 +76,7 @@ def init_session_state() -> None:
         "input_tokens": 0,
         "output_tokens": 0,
         "final_report": None,
+        "last_scored_turn_count": 0,
     }.items():
         if key not in st.session_state:
             st.session_state[key] = val
@@ -109,8 +110,8 @@ def main() -> None:
         )
         st.metric("예상 API 비용", f"${est_usd:.6f} (약 {est_krw:.2f}원)")
 
-        # TODO 7: '🔄 새 면접 시작' 버튼 클릭 시 messages, api_call_count, 토큰, final_report를 초기화하고
-        # st.rerun()을 호출하도록 완성하세요.
+        # TODO 7: '🔄 새 면접 시작' 버튼 클릭 시 messages, api_call_count, 토큰, final_report,
+        # last_scored_turn_count를 초기화하고 st.rerun()을 호출하도록 완성하세요.
         if st.button("🔄 새 면접 시작", key="btn_reset_interview", width="stretch"):
             st.info("TODO 7: 세션 상태 초기화 및 st.rerun()을 구현하세요.")
 
@@ -132,9 +133,28 @@ def main() -> None:
         except OpenAIError as error:
             st.error(f"API 오류: {type(error).__name__}")
 
+    user_turns = sum(1 for m in st.session_state["messages"] if m["role"] == "user" and not m.get("incomplete"))
+
+    # TODO 9 (필수): 사용자 답변이 1턴 이상일 때만 버튼을 활성화하고(disabled=(user_turns < 1)),
+    # 동일 대화 이력(final_report가 있고 last_scored_turn_count == user_turns)에서 버튼을 다시 누르면
+    # 기존 성적표를 재사용해 중복 API 과금을 막은 뒤, 새 답변이 추가된 경우에만
+    # client.responses.parse(..., text_format=FinalInterviewReport)를 호출해 성적표 카드를 렌더링하세요.
     st.divider()
-    if st.button("📊 면접 종료 및 종합 성적표 발행", key="btn_finish_interview", type="primary"):
-        st.info("TODO (확장): client.responses.parse(..., text_format=FinalInterviewReport) 호출 후 카드를 렌더링하세요.")
+    if st.button(
+        "📊 면접 종료 및 종합 성적표 발행",
+        key="btn_finish_interview",
+        type="primary",
+        disabled=(user_turns < 1),
+    ):
+        if (
+            st.session_state["final_report"] is not None
+            and st.session_state["last_scored_turn_count"] == user_turns
+        ):
+            st.info("이미 채점된 성적표를 재사용합니다. 새 답변을 추가한 뒤 다시 발행하세요.")
+        else:
+            st.info("TODO 9 (필수): client.responses.parse(..., text_format=FinalInterviewReport) 호출 후 카드를 렌더링하세요.")
+    if user_turns < 1:
+        st.caption("먼저 최소 1턴 이상 면접 답변을 주고받으면 성적표 발행 버튼이 활성화됩니다.")
 
 
 if __name__ == "__main__":

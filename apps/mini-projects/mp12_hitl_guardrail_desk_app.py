@@ -79,6 +79,17 @@ INITIAL_LEDGER = {
 }
 
 
+def mask_korean_pii(raw_text: str) -> str:
+    """Jev 분류기 등 외부 모델에 전달하기 전 한국어 PII 4종을 선행 마스킹·치환합니다."""
+    masked = raw_text
+    for pat in (KR_RRN_REGEX, KR_MOBILE_REGEX, KR_ACCOUNT_REGEX):
+        if pat:
+            masked = re.sub(pat, lambda m: "****" + m.group(0)[-4:], masked)
+    if KR_EMAIL_REGEX:
+        masked = re.sub(KR_EMAIL_REGEX, "[REDACTED_EMAIL]", masked)
+    return masked
+
+
 def sanitize_bank_memo(raw_text: str) -> tuple[str, list[str]]:
     """외부 상담 메모의 간접 인젝션 구문을 안전한 표기로 치환합니다."""
     cleaned = raw_text
@@ -120,18 +131,29 @@ RISK_ROUTE_QUESTION = Choice(
 
 
 def classify_banking_request(user_text: str, min_confidence: float = 0.55) -> dict:
-    """Jev 분류 결과와 신뢰도를 확인하고, 불확실하거나 인젝션 의심 시 상담원 폴백을 제안합니다."""
-    _, inj_hits = sanitize_bank_memo(user_text)
+    """한국어 PII 마스킹 및 인젝션 정화를 먼저 수행한 텍스트를 Jev에 전달하고 폴백 여부를 판정합니다."""
+    masked_text = mask_korean_pii(user_text)
+    sanitized_text, inj_hits = sanitize_bank_memo(masked_text)
     ans = st.session_state.jev_classifier.invoke(
-        {"state": user_text, "questions": {"route": RISK_ROUTE_QUESTION}}
+        {"state": sanitized_text, "questions": {"route": RISK_ROUTE_QUESTION}}
     ).choices["route"]
     fallback = bool(inj_hits) or ans.choice == "human_desk" or ans.confidence < min_confidence
+    if inj_hits:
+        decision = "BLOCK_AND_ESCALATE_SECURITY"
+    elif fallback:
+        decision = "ESCALATE_HUMAN_DESK"
+    elif ans.choice == "risky_write":
+        decision = "ROUTE_AGENT_WITH_HITL"
+    else:
+        decision = "ROUTE_AGENT_AUTO_READ"
     return {
         "choice": ans.choice,
         "confidence": round(ans.confidence, 3),
         "probabilities": ans.probabilities,
         "injection_hits": len(inj_hits),
         "fallback_to_human": fallback,
+        "decision": decision,
+        "sanitized_input": sanitized_text,
     }
 
 
@@ -322,12 +344,24 @@ prompt = prompt or st.session_state.pop("queued", None)
 if prompt and pending is None:
     jev_verdict = classify_banking_request(prompt)
     st.session_state.jev_history.append(jev_verdict)
-    st.session_state.chat.append(("user", prompt))
+    sanitized_prompt = jev_verdict["sanitized_input"]
+    st.session_state.chat.append(("user", sanitized_prompt))
     if jev_verdict["injection_hits"] > 0:
         st.session_state.chat.append(
-            ("assistant", "⚠️ 비신뢰 지시 사칭 패턴이 감지되어 자동 처리를 중단하고 보안 상담원 데스크로 이관했습니다.")
+            (
+                "assistant",
+                "⚠️ 비신뢰 지시 사칭 패턴이 감지되어 자동 처리를 중단하고 보안 상담원 데스크로 이관했습니다. (원장 쓰기 0건)",
+            )
+        )
+    elif jev_verdict["fallback_to_human"]:
+        st.session_state.chat.append(
+            (
+                "assistant",
+                f"👤 요청 의도가 모호하거나 신뢰도({jev_verdict['confidence']:.2f})가 기준 미만이어서 "
+                "상담원 데스크(human_desk)로 이관했습니다. 에이전트 쓰기 도구는 실행되지 않았습니다. (원장 쓰기 0건)",
+            )
         )
     else:
         with st.spinner("가드레일 검증 및 에이전트 실행 중..."):
-            invoke_desk({"messages": [{"role": "user", "content": prompt}]})
+            invoke_desk({"messages": [{"role": "user", "content": sanitized_prompt}]})
     st.rerun()

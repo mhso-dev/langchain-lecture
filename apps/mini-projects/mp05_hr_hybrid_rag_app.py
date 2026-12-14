@@ -41,7 +41,7 @@ HR_SYSTEM_PROMPT = (
     "2) 구판(2025 v1.0)과 개정판(2027 v2.0)을 절대 섞지 말고, 사용한 근거 끝에 "
     "`[출처: 파일명, 판본, 조항]` 형식으로 표기하세요.\n"
     f"3) 근거에 답이 없으면 추측하지 말고 정확히 \"{ABSTAIN_MESSAGE}\"라고만 답하세요.\n\n"
-    "[참고 근거]\n{{context}}"
+    "[참고 근거]\n{context}"
 )
 
 HR_POLICY_SECTIONS: list[dict[str, str]] = [
@@ -277,6 +277,60 @@ def rrf_fuse_to_parents(
     return [(parent_store[pid], round(sc, 5)) for pid, sc in ranked if pid in parent_store]
 
 
+def extract_cited_clauses(
+    answer_text: str,
+    retrieved_candidates: list[dict],
+    abstained: bool,
+) -> list[dict]:
+    """답변 내 [출처: ...] 인용 표기(또는 본문 조항 언급)와 일치하는 실제 인용 조항만 분리합니다."""
+    if abstained or not retrieved_candidates:
+        return []
+
+    citation_blocks = re.findall(r"\[출처\s*:([^\]]+)\]", answer_text)
+    if citation_blocks:
+        segments: list[str] = []
+        for block in citation_blocks:
+            segments.extend(part.strip() for part in re.split(r"[;\n]+", block) if part.strip())
+    else:
+        segments = [answer_text]
+
+    cited: list[dict] = []
+    seen_pids: set[str] = set()
+    for cand in retrieved_candidates:
+        pid = cand["parent_id"]
+        if pid in seen_pids:
+            continue
+        article_code = cand["article"].split("(")[0].strip()
+        art_pattern = rf"(?<![0-9A-Za-z가-힣]){re.escape(article_code)}(?![0-9A-Za-z의])"
+        cand_year = "2027" if "2027" in cand["version"] else "2025"
+        other_year = "2025" if cand_year == "2027" else "2027"
+
+        matched = False
+        for seg in segments:
+            has_article = bool(re.search(art_pattern, seg))
+            if not has_article:
+                continue
+            has_own_version = (
+                cand["source_file"] in seg
+                or cand_year in seg
+                or ("개정판" in seg and cand_year == "2027")
+                or ("구판" in seg and cand_year == "2025")
+            )
+            has_other_version = (
+                other_year in seg
+                or ("구판" in seg and cand_year == "2027")
+                or ("개정판" in seg and cand_year == "2025")
+            )
+            if has_own_version or not has_other_version:
+                matched = True
+                break
+
+        if matched:
+            seen_pids.add(pid)
+            cited.append(cand)
+    return cited
+
+
 def run_hr_rag_turn(
     engine: dict,
     question: str,
@@ -285,27 +339,39 @@ def run_hr_rag_turn(
     top_k: int = 3,
     min_vec_sim: float = 0.32,
 ) -> dict:
-    """하이브리드 검색 → 부모 문단 복원 → FlashRank 2단 앙상블 → 유사도 게이트 & 출처·보류 생성."""
+    """활성 검색 모드별 검색·보류 게이트 → 부모 문단 복원 → 출처·보류 생성 및 후보/실인용 분리."""
     version_filter = None if version_choice.startswith("전체") else version_choice
     filter_fn = (lambda d: d.metadata.get("version") == version_filter) if version_filter else None
 
     vec_scored = engine["vectorstore"].similarity_search_with_score(question, k=8, filter=filter_fn)
     best_vec_sim = round(float(vec_scored[0][1]), 4) if vec_scored else 0.0
     vec_children = [doc for doc, _ in vec_scored]
-    bm25_children = engine["bm25"].search(question, k=8, version_filter=version_filter)
 
-    if best_vec_sim < min_vec_sim and not bm25_children:
-        return {
-            "answer": ABSTAIN_MESSAGE,
-            "abstained": True,
-            "reason": f"최고 벡터 유사도({best_vec_sim:.4f}) < 기준({min_vec_sim}) 및 BM25 미적중",
-            "citations": [],
-            "usage": None,
-        }
-
+    # 활성 검색 모드에 맞춰 보류(Abstain) 게이트를 해당 모드의 활성 검색 결과만 기준으로 판정
     if search_mode == "Vector 단독":
+        if not vec_scored or best_vec_sim < min_vec_sim:
+            return {
+                "answer": ABSTAIN_MESSAGE,
+                "abstained": True,
+                "reason": f"[Vector 단독] 최고 벡터 유사도({best_vec_sim:.4f}) < 기준({min_vec_sim})",
+                "cited_clauses": [],
+                "retrieved_candidates": [],
+                "citations": [],
+                "usage": None,
+            }
         fused = rrf_fuse_to_parents(engine["parent_store"], [vec_children], top_k_parents=6)
     else:
+        bm25_children = engine["bm25"].search(question, k=8, version_filter=version_filter)
+        if (not vec_scored or best_vec_sim < min_vec_sim) and not bm25_children:
+            return {
+                "answer": ABSTAIN_MESSAGE,
+                "abstained": True,
+                "reason": f"[{search_mode}] 최고 벡터 유사도({best_vec_sim:.4f}) < 기준({min_vec_sim}) 및 Kiwi BM25 미적중",
+                "cited_clauses": [],
+                "retrieved_candidates": [],
+                "citations": [],
+                "usage": None,
+            }
         fused = rrf_fuse_to_parents(engine["parent_store"], [vec_children, bm25_children], top_k_parents=6)
 
     cand_docs = [doc for doc, _ in fused]
@@ -332,8 +398,9 @@ def run_hr_rag_turn(
     answer_text = str(message.content)
     abstained = ABSTAIN_MESSAGE[:20] in answer_text
 
-    citations = [
+    retrieved_candidates = [
         {
+            "parent_id": d.metadata["parent_id"],
             "source_file": d.metadata["source_file"],
             "version": d.metadata["version"],
             "article": d.metadata["article"],
@@ -343,11 +410,14 @@ def run_hr_rag_turn(
         }
         for d, sc in final_pairs
     ]
+    cited_clauses = extract_cited_clauses(answer_text, retrieved_candidates, abstained)
     return {
         "answer": answer_text,
         "abstained": abstained,
         "reason": "근거 부족 보류" if abstained else "근거 인용 완료",
-        "citations": citations,
+        "cited_clauses": cited_clauses,
+        "retrieved_candidates": retrieved_candidates,
+        "citations": cited_clauses,
         "usage": message.usage_metadata,
     }
 
@@ -392,12 +462,35 @@ def main() -> None:
             if msg["role"] == "assistant" and msg.get("abstained"):
                 st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
             st.markdown(msg["content"])
-            for c in msg.get("citations", []):
-                badge = "🟢 2027 개정판" if "2027" in c["version"] else "🟡 2025 구판"
-                with st.expander(
-                    f"{badge} · {c['article']} ({c['source_file']}) | RRF={c['rrf_score']:.4f} · Score={c['final_score']:.4f}"
-                ):
-                    st.write(c["text"])
+
+            if msg["role"] == "assistant":
+                cited_clauses = msg.get("cited_clauses", [])
+                retrieved_candidates = msg.get("retrieved_candidates", [])
+                cited_pids = {c["parent_id"] for c in cited_clauses}
+
+                st.markdown(f"**📌 답변이 실제 인용한 조항 (`cited_clauses`, {len(cited_clauses)}건)**")
+                if cited_clauses:
+                    for c in cited_clauses:
+                        badge = "🟢 2027 개정판" if "2027" in c["version"] else "🟡 2025 구판"
+                        with st.expander(
+                            f"✅ [실제 인용] {badge} · {c['article']} ({c['source_file']})"
+                        ):
+                            st.write(c["text"])
+                else:
+                    st.caption("실제 인용된 조항 없음 (근거 부족 보류 또는 출처 미표기)")
+
+                st.markdown(f"**🔎 검색된 후보 조항 (`retrieved_candidates`, {len(retrieved_candidates)}건)**")
+                if retrieved_candidates:
+                    for c in retrieved_candidates:
+                        badge = "🟢 2027 개정판" if "2027" in c["version"] else "🟡 2025 구판"
+                        tag = "✅ 인용됨" if c["parent_id"] in cited_pids else "참고 후보"
+                        with st.expander(
+                            f"[{tag}] {badge} · {c['article']} ({c['source_file']}) | "
+                            f"RRF={c['rrf_score']:.4f} · Score={c['final_score']:.4f}"
+                        ):
+                            st.write(c["text"])
+                else:
+                    st.caption("검색된 후보 조항 없음 (1차 보류 게이트 차단)")
 
     if question := st.chat_input("예: 2027년 제14조의2 자기계발비 한도는? / 사내 헬스장 무료 PT 횟수는?"):
         result = run_hr_rag_turn(
@@ -415,6 +508,8 @@ def main() -> None:
                 "content": result["answer"],
                 "abstained": result["abstained"],
                 "reason": result["reason"],
+                "cited_clauses": result["cited_clauses"],
+                "retrieved_candidates": result["retrieved_candidates"],
                 "citations": result["citations"],
             }
         )

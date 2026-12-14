@@ -110,6 +110,7 @@ def init_session_state() -> None:
         "input_tokens": 0,
         "output_tokens": 0,
         "final_report": None,
+        "last_scored_turn_count": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -123,6 +124,7 @@ def reset_interview_session() -> None:
     st.session_state["input_tokens"] = 0
     st.session_state["output_tokens"] = 0
     st.session_state["final_report"] = None
+    st.session_state["last_scored_turn_count"] = 0
 
 
 @st.cache_resource
@@ -314,11 +316,12 @@ def main() -> None:
         st.session_state["api_call_count"] += 1
         st.session_state["input_tokens"] += response.usage.input_tokens
         st.session_state["output_tokens"] += response.usage.output_tokens
-        # 새 대화가 추가되면 이전 성적표 캐시는 무효화합니다.
+        # 새 대화가 추가되면 이전 성적표 캐시와 채점 턴 기준을 무효화합니다.
         st.session_state["final_report"] = None
+        st.session_state["last_scored_turn_count"] = 0
         st.rerun()
 
-    # ④ 면접 종료 & 종합 성적표 발행 (responses.parse + session_state 캐싱)
+    # ④ 면접 종료 & 종합 성적표 발행 (responses.parse + session_state 캐싱 및 재클릭 중복 과금 차단)
     st.divider()
     col_btn, col_hint = st.columns([2, 3])
     with col_btn:
@@ -326,47 +329,57 @@ def main() -> None:
             "📊 면접 종료 및 종합 성적표 발행",
             key="btn_finish_interview",
             type="primary",
-            disabled=(user_turns == 0),
+            disabled=(user_turns < 1),
             width="stretch",
         )
     with col_hint:
-        if user_turns == 0:
+        if user_turns < 1:
             st.caption("먼저 최소 1턴 이상 면접 답변을 주고받으면 성적표 발행 버튼이 활성화됩니다.")
         elif user_turns < 3:
             st.caption(f"현재 {user_turns}턴 완료 · 지금도 발행할 수 있지만 3~5턴 진행 후 발행하면 더 정밀합니다.")
         else:
-            st.caption(f"현재 {user_turns}턴 완료 · 충분한 대화가 쌓였습니다. 버튼을 눌러 구조화 성적표를 발행하세요!")
+            st.caption(f"현재 {user_turns}턴 완료 · 충분한 대화가 쌓였습니다. 버튼을 눌러 구조화 성적표를 발행하세요.")
 
     if finish_clicked:
-        transcript = format_transcript(st.session_state["messages"])
-        eval_instructions = (
-            f"당신은 '{job_role}' 채용 위원회 수석 면접 평가관입니다. "
-            "후한 점수 편향(Lenient Bias)을 경계하세요. 추상적 미사여구만 있으면 2~3점, "
-            "구체적 수치·장애 대응·트레이드오프 근거가 명확하면 4~5점을 부여하세요. "
-            "반드시 아래 대화록에 실제로 등장한 내용만 근거로 평가하고 지어내지 마세요."
-        )
-        try:
-            with st.spinner("responses.parse()로 종합 성적표를 구조화 채점 중입니다..."):
-                parsed_resp = get_openai_client().responses.parse(
-                    model=model_name,
-                    instructions=eval_instructions,
-                    input=f"[지원 직무] {job_role}\n[면접관 페르소나] {persona_name}\n\n[면접 대화록]\n{transcript}",
-                    text_format=FinalInterviewReport,
-                    **build_sampling_kwargs(model_name, 0.0),
-                    max_output_tokens=700,
-                )
-        except OpenAIError as error:
-            st.error(f"성적표 생성 중 API 오류가 발생했습니다. ({type(error).__name__})")
-            st.stop()
-
-        if parsed_resp.status == "completed" and parsed_resp.output_parsed is not None:
-            st.session_state["final_report"] = parsed_resp.output_parsed
-            st.session_state["api_call_count"] += 1
-            st.session_state["input_tokens"] += parsed_resp.usage.input_tokens
-            st.session_state["output_tokens"] += parsed_resp.usage.output_tokens
-            st.rerun()
+        if (
+            st.session_state["final_report"] is not None
+            and st.session_state["last_scored_turn_count"] == user_turns
+        ):
+            st.info(
+                f"ℹ️ 현재 대화 이력({user_turns}턴)으로 이미 채점된 종합 성적표를 재사용합니다. "
+                "추가 답변을 입력한 뒤 다시 발행하면 새로 채점됩니다."
+            )
         else:
-            st.warning("성적표 구조화 파싱이 완료되지 않았습니다. 잠시 후 다시 시도해 주세요.")
+            transcript = format_transcript(st.session_state["messages"])
+            eval_instructions = (
+                f"당신은 '{job_role}' 채용 위원회 수석 면접 평가관입니다. "
+                "후한 점수 편향(Lenient Bias)을 경계하세요. 추상적 미사여구만 있으면 2~3점, "
+                "구체적 수치·장애 대응·트레이드오프 근거가 명확하면 4~5점을 부여하세요. "
+                "반드시 아래 대화록에 실제로 등장한 내용만 근거로 평가하고 지어내지 마세요."
+            )
+            try:
+                with st.spinner("responses.parse()로 종합 성적표를 구조화 채점 중입니다..."):
+                    parsed_resp = get_openai_client().responses.parse(
+                        model=model_name,
+                        instructions=eval_instructions,
+                        input=f"[지원 직무] {job_role}\n[면접관 페르소나] {persona_name}\n\n[면접 대화록]\n{transcript}",
+                        text_format=FinalInterviewReport,
+                        **build_sampling_kwargs(model_name, 0.0),
+                        max_output_tokens=700,
+                    )
+            except OpenAIError as error:
+                st.error(f"성적표 생성 중 API 오류가 발생했습니다. ({type(error).__name__})")
+                st.stop()
+
+            if parsed_resp.status == "completed" and parsed_resp.output_parsed is not None:
+                st.session_state["final_report"] = parsed_resp.output_parsed
+                st.session_state["last_scored_turn_count"] = user_turns
+                st.session_state["api_call_count"] += 1
+                st.session_state["input_tokens"] += parsed_resp.usage.input_tokens
+                st.session_state["output_tokens"] += parsed_resp.usage.output_tokens
+                st.rerun()
+            else:
+                st.warning("성적표 구조화 파싱이 완료되지 않았습니다. 잠시 후 다시 시도해 주세요.")
 
     if st.session_state["final_report"] is not None:
         render_scorecard(st.session_state["final_report"])

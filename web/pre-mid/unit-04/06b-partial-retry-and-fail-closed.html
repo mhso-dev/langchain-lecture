@@ -15,16 +15,16 @@
 
     <main class="content-wrap">
       <div class="lesson-meta">
-        <span class="badge badge-unit">Unit 04 · 27일차 [심화]</span>
-        <span class="badge badge-time">3시간 · 06b강</span>
-        <span class="badge badge-nb">notebooks/unit-04/06b_partial_retry_and_fail_closed.ipynb</span>
-        <span class="badge badge-nb-student">notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb</span>
+        <span class="badge badge-unit">Unit 04 · 27일차 선택 심화</span>
+        <span class="badge badge-time">[선택 심화 · 스터디 2시간] · 06b강</span>
+        <span class="badge badge-nb">📘 완성본: notebooks/unit-04/06b_partial_retry_and_fail_closed.ipynb</span>
+        <span class="badge badge-nb-student">✏️ 학생용 TODO: notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb</span>
       </div>
 
-      <h1>06b. [심화] 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed</h1>
+      <h1>06b. [선택 심화] 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 Fail-Closed</h1>
       <p class="lesson-lead">
-        06강에서 다관점 병렬 호출(<code>asyncio.gather</code>)의 속도와 종합 품질을 확인했습니다.
-        이제 상용 서비스의 현실로 한 걸음 더 들어가 봅시다. 3개의 LLM 호출 중 <strong>딱 1개만 일시 오류(<code>429</code>/<code>504</code>)나 타임아웃으로 실패</strong>했을 때, <mark class="hl-yellow"><code>return_exceptions=True</code>로 이미 성공한 2개의 결과는 보존하고 실패한 1개만 지수 백오프·지터로 부분 재시도하며, 끝내 누락·오류가 남으면 자동 보류하는 Fail-Closed 승인 게이트</mark>까지 완벽하게 구축합니다.
+        27일차 정규 수업(<code>04-05</code> 3시간 + <code>04-06</code> 3시간 + 개인 실습 2시간 = 8시간)에서 다관점 병렬 호출(<code>asyncio.gather</code>)의 속도와 종합 품질을 확인했습니다.
+        이 <strong>[선택 심화 · 스터디 2시간]</strong> 강좌는 정규 64시간 외 스터디 시간이나 여유가 있는 팀을 위해 준비한 상용 복원력 확장편입니다. 3개의 LLM 호출 중 <strong>딱 1개만 일시 오류(<code>429</code>/<code>504</code>)나 타임아웃으로 실패</strong>했을 때, <mark class="hl-yellow"><code>return_exceptions=True</code>로 이미 성공한 2개의 결과를 보존하고, 취소 예외(<code>CancelledError</code>)는 즉시 재전파하며, 실패한 1개만 지수 백오프·지터로 부분 재시도한 뒤 누락·오류가 남으면 자동 보류하는 Fail-Closed 승인 게이트</mark>를 단계별로 구축합니다.
       </p>
 
       <div class="callout callout-primer">
@@ -48,7 +48,7 @@
         기본값 <code>asyncio.gather(*coros)</code>(<code>return_exceptions=False</code>)는 워커 하나만 예외를 던져도 결과 리스트를 아예 돌려주지 않고 즉시 <code>except</code>로 빠져나갑니다. 게다가 나머지 정상 워커는 자동 취소되지 않고 백그라운드에서 계속 돌며 API 토큰만 태워 버립니다!
       </p>
 
-      <div class="code-block-header"><span>Python · (비용 0원) 기본 gather(return_exceptions=False)의 예외 전파 관찰</span></div>
+      <div class="code-block-header"><span>Python · 기본 gather(return_exceptions=False)에서 1개 실패 시 성공 결과가 어떻게 사라지는지 관찰하기</span></div>
 <pre><code>import asyncio, random, time
 
 completed_log: list[str] = []
@@ -63,7 +63,7 @@ async def mock_fail_task() -&gt; str:
     raise RuntimeError("API 429 일시 과부하")
 
 try:
-    <span class="code-hl" data-tip="기본값 `return_exceptions=False`에서는 하나의 코루틴만 예외를 내도 `gather` 자체가 즉시 예외를 던지므로, 정상 실행 중인 형제 워커의 성공 결과를 리스트로 회수할 수 없습니다.">res = await asyncio.gather(mock_ok_task(), mock_fail_task())</span>
+    <span class="code-hl" data-tip="return_exceptions=False(기본값)에서는 1개만 실패해도 즉시 예외가 던져져 정상 형제 워커의 결과를 회수할 수 없습니다.">res = await asyncio.gather(mock_ok_task(), mock_fail_task())</span>
 except RuntimeError as exc:
     print("❌ 기본 gather 예외 전파:", exc)
     print("   -&gt; 이 시점에 성공 결과를 돌려받지 못함! (completed_log:", completed_log, ")")
@@ -94,33 +94,43 @@ print("0.30초 뒤 completed_log:", completed_log, "&lt;- 백그라운드에서 
       <p>
         서버 과부하(<code>429</code>) 직후 0초 만에 다시 두드리면 똑같이 막히기 쉽습니다.
         시도 횟수(<code>attempt</code>)가 늘 때마다 대기 시간을 <strong>2배씩 늘리고(<code>2 ** attempt</code>)</strong> 작은 무작위 시간(<strong>지터, <code>jitter</code></strong>)을 더해 동시 재요청 몰림(Thundering Herd)을 흩어 줍니다.
-        또한 <span class="hl-red">한 번 <code>await</code>한 코루틴 객체는 일회용이라 재사용할 수 없으므로</span>, 반드시 <strong>새 코루틴을 만들어 주는 함수(<code>workers[n](...)</code>)</strong>를 다시 호출해야 합니다!
+        또한 <span class="hl-red">한 번 <code>await</code>한 코루틴 객체는 일회용이라 재사용할 수 없으므로</span>, 반드시 <strong>새 코루틴을 만들어 주는 함수(<code>workers[n](...)</code>)</strong>를 다시 호출해야 합니다.
       </p>
+      <p>
+        아래 코드는 길어 보이지만 사실 <strong>역할이 뚜렷한 세 부품</strong>으로 나뉩니다. 코드를 읽기 전에 각 부품이 맡은 일부터 머릿속에 그려 두세요.
+      </p>
+      <ul>
+        <li><strong>① <code>make_tracked()</code> — 함수마다 개인 출석부를 들려 보내기</strong>: 재시도할 때 각 검토자가 실제로 몇 번 호출되었는지 세려면(성공 2건은 1회, 실패 1건만 2회), 매번 인자를 주렁주렁 넘기는 대신 <code>reviewer</code> 이름과 공통 출석부(<code>call_counts</code>)를 미리 기억한 작은 작업 함수(클로저)를 만들어 둡니다. 덕분에 나중에 <code>workers[name](False)</code>만 호출하면 알아서 자기 출석부 숫자를 +1 하고 새 코루틴을 시작합니다.</li>
+        <li><strong>② <code>first_round()</code> — 1차 동시 실행 후 성공과 실패를 분리하는 분류대</strong>: <code>return_exceptions=True</code>로 3개 워커를 동시에 실행하면 성공 객체와 예외 객체가 한 리스트에 섞여 돌아옵니다. 이때 <strong>가장 먼저 <code>asyncio.CancelledError</code>인지 검사해 즉시 재전파(<code>raise res</code>)</strong>해야 합니다. Python 3.8부터 <code>CancelledError</code>는 <code>Exception</code>이 아니라 <code>BaseException</code>의 하위 클래스이므로, <code>isinstance(res, Exception)</code>만 검사하면 취소 신호가 성공 결과(<code>else</code>)로 잘못 흘러들어가는 버그가 생깁니다. 그다음 일반 <code>Exception</code>은 <code>failed</code> 목록으로, 정상 결과는 <code>saved</code> 딕셔너리에 안전하게 보관합니다.</li>
+        <li><strong>③ <code>retry_failed()</code> — 실패 목록만 골라 숨 고르고 재도전하기</strong>: <code>failed</code>가 비어 있으면 아무 일도 하지 않고 종료합니다. 실패 항목이 있을 때만 지수 백오프+지터만큼 <code>await asyncio.sleep()</code>으로 대기한 뒤, 전체가 아니라 <code>for n in failed</code>에 들어 있는 항목만 <code>workers[n](...)</code>로 다시 호출해 복구합니다. 끝내 실패한 항목은 <code>unresolved</code>에 사유를 남겨 다음 Fail-Closed 게이트로 넘깁니다.</li>
+      </ul>
 
-      <div class="code-block-header"><span>Python · 지수 백오프 + 클로저 추적 워커 + 1차 격리(first_round) + 2차 부분 재시도(retry_failed)</span></div>
+      <div class="code-block-header"><span>Python · 실패한 항목만 지수 백오프로 다시 호출하고 취소 예외는 즉시 되돌려 보내기</span></div>
 <pre><code># 1) 지수 백오프 + 지터 대기 시간 계산기
-<span class="code-hl" data-tip="재시도 횟수(`attempt`: 0, 1, 2...)가 늘어날수록 `2 ** attempt`로 대기 시간을 2배씩 넓히고, `random.uniform(0.0, max_jitter)` 무작위 지터를 더해 여러 클라이언트가 동시에 재시도하며 서버를 다시 마비시키는 현상을 완화합니다.">def compute_backoff_delay(attempt: int, base: float = 0.15, max_jitter: float = 0.05) -&gt; float:</span>
+<span class="code-hl" data-tip="재시도 횟수(attempt)마다 대기 시간을 2배씩 늘리고 무작위 지터를 더해 동시 재요청 몰림을 완화합니다.">def compute_backoff_delay(attempt: int, base: float = 0.15, max_jitter: float = 0.05) -&gt; float:</span>
     return round(base * (2 ** attempt) + random.uniform(0.0, max_jitter), 3)
 
-# 2) 클로저로 호출 횟수를 추적하는 워커 팩토리 (재시도마다 새 코루틴 생성!)
-<span class="code-hl" data-tip="바깥 함수의 `call_counts` 딕셔너리를 기억하는 클로저(Closure) 팩토리입니다. 재시도할 때 `workers[name](False)`처럼 함수를 다시 부르면 호출 횟수가 1 증가하면서 새 코루틴이 깔끔하게 생성됩니다.">def make_tracked(reviewer: str, draft: str, call_counts: dict):</span>
+# 2) 클로저로 호출 횟수를 추적하는 워커 팩토리 (함수마다 개인 출석부를 들려 보내기)
+<span class="code-hl" data-tip="call_counts 출석부를 기억하는 클로저 팩토리입니다. 재시도마다 호출 횟수를 +1 하며 새 코루틴을 생성합니다.">def make_tracked(reviewer: str, draft: str, call_counts: dict):</span>
     async def tracked(sim_fail: bool) -&gt; ReviewResult:
         call_counts[reviewer] += 1
         return await review(reviewer, draft, simulate_failure=sim_fail)
     return tracked
 
-# 3) 1차 병렬 실행: return_exceptions=True로 성공은 saved에 보존, 실패는 failed에 분리
+# 3) 1차 병렬 실행: CancelledError 최우선 재전파 후, 일반 Exception은 failed, 성공은 saved에 분리
 async def first_round(workers: dict, fail_flags: dict) -&gt; tuple[dict, list]:
     names = list(workers)
-    <span class="code-hl" data-tip="`return_exceptions=True`를 켜면 예외가 프로그램 밖으로 터지지 않고 결과 리스트의 자기 자리에 예외 객체로 담겨 돌아옵니다. 덕분에 이미 성공한 2개 검토 결과를 안전하게 회수할 수 있습니다.">raw = await asyncio.gather(*(workers[n](fail_flags[n]) for n in names), return_exceptions=True)</span>
+    <span class="code-hl" data-tip="return_exceptions=True를 켜면 예외가 밖으로 터지지 않고 결과 리스트에 담겨 돌아와 성공 2건을 회수할 수 있습니다.">raw = await asyncio.gather(*(workers[n](fail_flags[n]) for n in names), return_exceptions=True)</span>
     saved, failed = {}, []
     for name, res in zip(names, raw):
-        <span class="code-hl" data-tip="`return_exceptions=True` 결과 리스트에는 정상 객체(`ReviewResult`)와 예외 객체(`RuntimeError` 등)가 섞여 있으므로 반드시 `isinstance(res, Exception)`으로 먼저 구분해야 `AttributeError`를 막을 수 있습니다.">if isinstance(res, Exception):</span>
+        <span class="code-hl" data-tip="Python 3.8+에서 CancelledError는 Exception이 아닌 BaseException이므로 가장 먼저 검사해 재전파해야 취소가 누락되지 않습니다.">if isinstance(res, asyncio.CancelledError):</span>
+            raise res
+        <span class="code-hl" data-tip="취소가 아닌 일반 예외(RuntimeError·TimeoutError 등)만 failed 목록으로 분류해 부분 재시도 대상으로 넘깁니다.">if isinstance(res, Exception):</span>
             print(f"  ❌ {name}: 실패 ({type(res).__name__}: {res})")
             failed.append(name)
         else:
-            print(f"  ✅ {name}: 성공 -&gt; 결과 보존! (이슈 {len(res.issues)}건)")
-            <span class="code-hl" data-tip="1차에서 정상 완료된 검토 결과는 `saved` 딕셔너리에 즉시 보관해 2차 재시도 대상에서 완전히 제외합니다. 불필요한 API 토큰 재과금을 막는 핵심 줄입니다.">saved[name] = res</span>
+            print(f"  ✅ {name}: 성공 -&gt; 결과 보존 (이슈 {len(res.issues)}건)")
+            <span class="code-hl" data-tip="1차에서 정상 완료된 검토 결과는 saved에 즉시 보관해 2차 재시도 대상에서 제외하고 토큰 재과금을 막습니다.">saved[name] = res</span>
     return saved, failed
 
 # 4) 2차 부분 재시도: 실패한 항목(failed)만 지수 백오프 대기 후 새 코루틴으로 재호출
@@ -128,36 +138,51 @@ async def retry_failed(workers: dict, saved: dict, failed: list, fail_all_on_ret
     unresolved: dict[str, str] = {}
     if not failed:
         return unresolved
-    <span class="code-hl" data-tip="실패한 항목이 있을 때만 지수 백오프+지터 대기 시간을 계산해 `await asyncio.sleep(wait_s)`로 잠깐 숨을 고른 뒤 재시도합니다.">wait_s = compute_backoff_delay(attempt=0)</span>
+    <span class="code-hl" data-tip="실패 항목이 있을 때만 지수 백오프+지터 대기 시간을 계산해 asyncio.sleep()으로 잠시 숨을 고릅니다.">wait_s = compute_backoff_delay(attempt=0)</span>
     await asyncio.sleep(wait_s)
-    <span class="code-hl" data-tip="전체 `workers`가 아니라 오직 `for n in failed`만 골라 `workers[n](...)`을 다시 호출(새 코루틴 생성)합니다! 이미 성공한 워커는 1회 호출로 끝납니다.">retry_raw = await asyncio.gather(*(workers[n](fail_all_on_retry) for n in failed), return_exceptions=True)</span>
+    <span class="code-hl" data-tip="전체 workers가 아니라 failed에 담긴 항목만 workers[n](...)로 새 코루틴을 만들어 재호출합니다.">retry_raw = await asyncio.gather(*(workers[n](fail_all_on_retry) for n in failed), return_exceptions=True)</span>
     for name, res in zip(failed, retry_raw):
+        if isinstance(res, asyncio.CancelledError):
+            raise res
         if isinstance(res, Exception):
-            <span class="code-hl" data-tip="재시도에서도 끝내 실패한 오류는 절대 조용히 넘기지 말고 `unresolved` 딕셔너리에 사유를 기록해 다음 Fail-Closed 게이트로 전달합니다.">unresolved[name] = f"{type(res).__name__}: {res}"</span>
+            <span class="code-hl" data-tip="재시도에서도 끝내 실패한 오류는 unresolved에 사유를 기록해 다음 Fail-Closed 게이트로 전달합니다.">unresolved[name] = f"{type(res).__name__}: {res}"</span>
         else:
             saved[name] = res
-    return unresolved</code></pre>
+    return unresolved
+
+# 5) (비용 0원 단위 검증) CancelledError가 결과에 섞였을 때 성공으로 오인하지 않고 즉시 재전파되는지 확인
+async def _cancel_sim_worker(_sim_fail: bool):
+    raise asyncio.CancelledError("외부 작업 취소 신호")
+
+try:
+    await first_round({"cancel_check": _cancel_sim_worker}, {"cancel_check": False})
+    raise AssertionError("CancelledError가 반드시 재전파되어야 합니다.")
+except asyncio.CancelledError as err:
+    print(f"✅ [단위 검증] first_round CancelledError 재전파 확인: {type(err).__name__} ({err})")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_partial_retry_and_fail_closed.ipynb · 1차 장애 복구 실측)</span></div>
-<pre class="nb-output-pre"><code>attempt=0 -&gt; 대기 0.157초
-attempt=1 -&gt; 대기 0.321초
-attempt=2 -&gt; 대기 0.615초
-attempt=3 -&gt; 대기 1.2초
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_partial_retry_and_fail_closed.ipynb · 취소 전파 단위 검증 &amp; 1차 장애 복구 실측)</span></div>
+<pre class="nb-output-pre"><code>attempt=0 -&gt; 대기 0.172초
+attempt=1 -&gt; 대기 0.345초
+attempt=2 -&gt; 대기 0.629초
+attempt=3 -&gt; 대기 1.215초
 
 --- [1차 3중 병렬 실행 결과] ---
-  ✅ route_time_check: 성공 -&gt; 결과 보존! (이슈 3건)
-  ❌ budget_discount_check: 실패 (RuntimeError: 시뮬레이션 장애: Budget-Check API 일시 과부하 (429))
-  ✅ companion_readability_check: 성공 -&gt; 결과 보존! (이슈 4건)
+✅ [단위 검증] first_round CancelledError 재전파 확인: CancelledError ()
 
---- [2차 부분 재시도: ['budget_discount_check']만 지수 백오프(0.154s) 후 재호출] ---
-  ✅ budget_discount_check: 부분 재시도 복구 성공! (이슈 2건)
+--- [1차 3중 병렬 실행 결과] ---
+  ✅ route_time_check: 성공 -&gt; 결과 보존 (이슈 3건)
+  ❌ budget_discount_check: 실패 (RuntimeError: 시뮬레이션 장애: Budget-Check API 일시 과부하 (429))
+  ✅ companion_readability_check: 성공 -&gt; 결과 보존 (이슈 4건)
+
+--- [2차 부분 재시도: ['budget_discount_check']만 지수 백오프(0.19s) 후 재호출] ---
+  ✅ budget_discount_check: 부분 재시도 복구 성공 (이슈 2건)
 
 최종 호출 횟수: {'route_time_check': 1, 'budget_discount_check': 2, 'companion_readability_check': 1}
 ✅ [통과] 부분 재시도: 실패한 budget_discount_check만 재시도 후 복구
 ✅ [통과] 토큰 절감 검증: 성공 2건은 1회, 실패 1건만 2회 호출</code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>최종 호출 횟수</code>가 <code>route: 1, budget: 2, companion: 1</code>로 찍힌 것이 핵심 증거입니다! 1차에서 성공한 두 검토는 토큰을 다시 쓰지 않았고, 실패한 <code>budget_discount_check</code> 딱 1건만 지수 백오프(<code>0.154s</code>) 뒤 재호출되어 깔끔히 복구되었습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 먼저 비용 0원 단위 검증에서 <code>first_round()</code>가 <code>CancelledError</code>를 성공 객체로 착각하지 않고 즉시 재전파함을 확인했습니다. 이어 실제 API 호출에서는 <code>최종 호출 횟수</code>가 <code>route: 1, budget: 2, companion: 1</code>로 찍혀, 1차에 성공한 두 검토는 토큰을 다시 쓰지 않고 실패한 <code>budget_discount_check</code> 1건만 지수 백오프(<code>0.19s</code>) 뒤 재호출되어 복구되었습니다.
       </div>
 
       <h2>3. <code>Semaphore</code> + <code>asyncio.wait_for()</code> 타임아웃 격리와 <code>CancelledError</code> 재전파</h2>
@@ -166,7 +191,7 @@ attempt=3 -&gt; 대기 1.2초
         <span class="hl-blue"><code>asyncio.Semaphore(3)</code></span>으로 동시 소켓 수를 제어하고, 각 워커를 <span class="hl-blue"><code>asyncio.wait_for(coro, timeout=0.10)</code></span>으로 감싸면 멈춘 워커만 <code>TimeoutError</code>로 끊어내고 정상 형제 워커의 결과는 모두 살릴 수 있습니다.
       </p>
 
-      <div class="code-block-header"><span>Python · Semaphore 동시성 제어 + wait_for 개별 타임아웃 + CancelledError 재전파</span></div>
+      <div class="code-block-header"><span>Python · Semaphore로 동시 실행 수를 제한하고 wait_for 타임아웃 시 CancelledError를 재전파하기</span></div>
 <pre><code>sem = asyncio.Semaphore(3)
 cleanup_log: list[str] = []
 
@@ -175,12 +200,12 @@ async def guarded_worker(name: str, delay: float) -&gt; str:
         try:
             await asyncio.sleep(delay)
             return f"{name}:ok"
-        <span class="code-hl" data-tip="`asyncio.wait_for()`가 제한 시간(`0.10s`)을 초과하면 해당 코루틴 내부로 `asyncio.CancelledError`를 주입해 강제 중단합니다. Python 3.8+에서 `CancelledError`는 `Exception`이 아닌 `BaseException` 하위 클래스입니다.">except asyncio.CancelledError:</span>
+        <span class="code-hl" data-tip="wait_for()가 제한 시간을 넘기면 코루틴 내부로 CancelledError(BaseException 하위 클래스)를 주입해 중단합니다.">except asyncio.CancelledError:</span>
             cleanup_log.append(f"{name}:cancelled")
-            <span class="code-hl" data-tip="리소스 정리·로그 기록을 마친 뒤에는 반드시 `raise`로 `CancelledError`를 다시 던져 주어야 합니다! 만약 `return '기본값'`처럼 취소를 삼켜 버리면 타임아웃 취소가 깨지고 작업이 좀비 상태로 남을 수 있습니다.">raise  # ⚠️ 절대 삼키지 말고 반드시 재전파해야 취소가 깔끔하게 완료됩니다!</span>
+            <span class="code-hl" data-tip="정리·로그 기록 뒤에는 반드시 raise로 취소 예외를 재전파해야 타임아웃 취소가 정상 완료됩니다.">raise  # 취소를 삼키지 말고 반드시 재전파해야 합니다.</span>
 
 async def run_with_timeout(name: str, delay: float, limit: float = 0.10) -&gt; str:
-    <span class="code-hl" data-tip="개별 워커에 최대 대기 시간(`timeout=limit`)을 부여합니다. 제한 시간을 넘기면 워커를 취소하고 호출자에게 `TimeoutError`를 반환해 전체 `gather()`가 무한 대기에 빠지는 tail latency 폭발을 막습니다.">return await asyncio.wait_for(guarded_worker(name, delay), timeout=limit)</span>
+    <span class="code-hl" data-tip="개별 워커에 최대 대기 시간(limit)을 걸어 초과 시 TimeoutError를 반환해 전체 지연을 방어합니다.">return await asyncio.wait_for(guarded_worker(name, delay), timeout=limit)</span>
 
 jobs = [("route", 0.02), ("hung_budget", 1.0), ("companion", 0.03), ("weather", 0.02)]
 outcomes = await asyncio.gather(*(run_with_timeout(n, d) for n, d in jobs), return_exceptions=True)
@@ -201,13 +226,13 @@ print("타임아웃 취소 정리 로그:", cleanup_log)</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> 1초간 멈춘 <code>hung_budget</code>만 0.10초 시점에 <code>TimeoutError</code>로 끊기고 취소 정리 로그(<code>['hung_budget:cancelled']</code>)를 남겼으며, 나머지 정상 워커 3개는 블로킹 없이 모두 성공했습니다.
       </div>
 
-      <h2>4. Fail-Closed 승인 게이트: <code>all([]) == True</code> 함정 원천 차단</h2>
+      <h2>4. Fail-Closed 승인 게이트: <code>all([]) == True</code> 함정 막기</h2>
       <p>
-        가장 치명적이면서도 초보자가 놓치기 쉬운 파이썬 함정이 있습니다. 바로 <span class="hl-red"><strong>파이썬에서 <code>all([])</code>의 결과가 <code>True</code></strong></span>라는 사실입니다!
-        만약 3개 워커가 모두 영구 실패해 <code>reviews == {}</code>가 되었는데 <code>all(rv.passed for rv in reviews.values())</code>만 검사하면, <strong>검토 결과가 0건인데도 <code>True(승인)</code>로 통과하는 Fail-Open 대형 사고</strong>가 발생합니다.
+        가장 치명적이면서도 초보자가 놓치기 쉬운 파이썬 함정이 있습니다. 바로 <span class="hl-red"><strong>파이썬에서 <code>all([])</code>의 결과가 <code>True</code></strong></span>라는 사실입니다.
+        만약 3개 워커가 모두 영구 실패해 <code>reviews == {}</code>가 되었는데 <code>all(rv.passed for rv in reviews.values())</code>만 검사하면, <strong>검토 결과가 0건인데도 <code>True(승인)</code>로 통과하는 Fail-Open 사고</strong>가 발생합니다.
       </p>
 
-      <div class="code-block-header"><span>Python · Fail-Closed 3중 승인 게이트(aggregate_reviews) 구현과 경계 검증</span></div>
+      <div class="code-block-header"><span>Python · 누락·오류 시 자동 보류하는 Fail-Closed 3중 승인 게이트 구현하기</span></div>
 <pre><code>def aggregate_reviews(
     reviews: dict[str, ReviewResult],
     required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,
@@ -219,12 +244,12 @@ print("타임아웃 취소 정리 로그:", cleanup_log)</code></pre>
     unexpected_ids = sorted(received_ids - expected_ids)
     unresolved_list = [f"{k}: {v}" for k, v in (unresolved_failures or {}).items()]
 
-    # Fail-Closed 3중 게이트: all([]) == True 함정 차단!
+    # Fail-Closed 3중 게이트: all([]) == True 함정 차단
     publish_approved = (
-        <span class="code-hl" data-tip="필수 검토 목록 자체가 비어 있는 설정 오류까지 방어합니다 (`expected_ids`가 최소 1개 이상 존재해야 함).">len(expected_ids) &gt; 0</span>
-        <span class="code-hl" data-tip="실제로 도착한 검토 ID 집합(`received_ids`)이 필수 검토 3종 집합(`expected_ids`)과 100% 일치해야만 통과합니다. 3개 중 1개라도 실패해 누락되거나 전부 비어 있으면 여기서 즉시 `False`로 차단되어 `all([]) == True` 함정을 원천 봉쇄합니다.">and received_ids == expected_ids</span>
+        <span class="code-hl" data-tip="필수 검토 목록 자체가 비어 있는 설정 오류까지 방어합니다(expected_ids 최소 1개 이상).">len(expected_ids) &gt; 0</span>
+        <span class="code-hl" data-tip="수신된 검토 ID 집합이 필수 3종 집합과 정확히 일치해야 통과합니다. 누락이나 빈 결과 시 all([])==True 함정을 차단합니다.">and received_ids == expected_ids</span>
         <span class="code-hl" data-tip="재시도 끝에도 복구되지 않은 미해결 오류가 0건이어야 합니다.">and len(unresolved_list) == 0</span>
-        <span class="code-hl" data-tip="위 3가지 완전성 검사를 모두 통과한 상태에서, 3개 검토 결과가 전부 `passed=True`일 때만 최종 승인을 허용합니다.">and all(rv.passed for rv in reviews.values())</span>
+        <span class="code-hl" data-tip="위 완전성 검사를 모두 통과한 상태에서 3개 검토 결과가 전부 passed=True일 때만 최종 승인합니다.">and all(rv.passed for rv in reviews.values())</span>
     )
     all_issues = collect_issues(reviews, missing_ids, unexpected_ids, unresolved_list)
     return {
@@ -326,6 +351,8 @@ async def run_notice_guard_with_retry(text: str, fail_once_key: str = "schedule_
     first = await asyncio.gather(*(check_one(k, k == fail_once_key) for k in keys), return_exceptions=True)
     saved, failed = {}, []
     for k, res in zip(keys, first):
+        if isinstance(res, asyncio.CancelledError):
+            raise res
         if isinstance(res, Exception):
             failed.append(k)
         else:
@@ -336,6 +363,8 @@ async def run_notice_guard_with_retry(text: str, fail_once_key: str = "schedule_
         await asyncio.sleep(compute_backoff_delay(attempt=0))
         second = await asyncio.gather(*(check_one(k, False) for k in failed), return_exceptions=True)
         for k, res in zip(failed, second):
+            if isinstance(res, asyncio.CancelledError):
+                raise res
             if isinstance(res, Exception):
                 unresolved[k] = str(res)
             else:

@@ -4,11 +4,11 @@
 확인: http://127.0.0.1:8013/docs · http://127.0.0.1:8013/health
 
 핵심 구현 요소 (Unit 08 Text-to-SQL + Unit 09 FastAPI lifespan/SSE/소유권/HITL):
-  1) 다중 테이블 B2B SaaS SQLite 시드 내장 (MP13_DATABASE_URL 설정 시 PostgreSQL 연결 확장 지점 제공)
-  2) 읽기 전용 SQL 가드레일(DDL/DML 차단 + 다중 구문 차단 + LIMIT 강제 + SQLite mode=ro 2중 방어)
+  1) 다중 테이블 B2B SaaS 로컬 내장 SQLite 분석 엔진 시드 (PostgreSQL 전환은 확장 미션 어댑터로 교체)
+  2) 읽기 전용 SQL 가드레일(DDL/DML 차단 + 다중 구문 차단 + LIMIT 강제 + fetchmany(50) 상한 + SQLite mode=ro 2중 방어)
   3) 프로모션 쿠폰 발급 트랜잭션 도구(issue_retention_coupon) + HumanInTheLoopMiddleware 승인 게이트
   4) FastAPI lifespan + X-User-Id 세션 인증(401) + 스레드 소유권 격리(403)
-  5) text/event-stream SSE 실시간 진행·도구·토큰·interrupt 스트리밍 + /resume 중복 승인 409 방어
+  5) text/event-stream SSE 진행·도구·토큰·interrupt 프레임 전송 + 스레드별 asyncio.Lock 원자적 /resume 409 방어
 """
 
 from __future__ import annotations
@@ -203,8 +203,18 @@ def build_saas_copilot_agent(db_path: Path):
             return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
         try:
             with open_readonly_sqlite(db_path) as conn:
-                rows = [dict(r) for r in conn.execute(safe_sql).fetchall()]
-            return json.dumps({"ok": True, "executed_sql": safe_sql, "row_count": len(rows), "rows": rows}, ensure_ascii=False)
+                rows = [dict(r) for r in conn.execute(safe_sql).fetchmany(MAX_SQL_LIMIT)]
+            return json.dumps(
+                {
+                    "ok": True,
+                    "engine": "local_sqlite_embedded",
+                    "executed_sql": safe_sql,
+                    "row_cap": MAX_SQL_LIMIT,
+                    "row_count": len(rows),
+                    "rows": rows,
+                },
+                ensure_ascii=False,
+            )
         except sqlite3.Error as exc:
             return json.dumps({"ok": False, "executed_sql": safe_sql, "error": f"SQL 실행 오류: {exc}"}, ensure_ascii=False)
 
@@ -283,10 +293,12 @@ async def lifespan(app_instance: FastAPI):
     app_instance.state.tmp_dir = tmp_dir
     app_instance.state.db_path = db_path
     app_instance.state.seed_counts = seed_counts
-    app_instance.state.db_backend = "postgres" if os.getenv("MP13_DATABASE_URL") else "sqlite_seed"
+    app_instance.state.db_backend = "local_sqlite_embedded"
+    app_instance.state.db_engine_note = "로컬 내장 SQLite 분석 엔진으로 구동 중 (PostgreSQL 전환은 확장 미션 어댑터로 별도 구현)"
     app_instance.state.agent = build_saas_copilot_agent(db_path)
     app_instance.state.thread_owners = {}
     app_instance.state.thread_locks = {}
+    app_instance.state.thread_status = {}
     yield
     if db_path.exists():
         db_path.unlink(missing_ok=True)
@@ -345,6 +357,7 @@ async def health():
     return {
         "status": "ok",
         "backend": app.state.db_backend,
+        "engine_note": app.state.db_engine_note,
         "seed_counts": app.state.seed_counts,
     }
 
@@ -352,8 +365,16 @@ async def health():
 @app.get("/api/coupons")
 async def list_coupons(user_id: str = Depends(require_user_session)):
     with open_readonly_sqlite(app.state.db_path) as conn:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM promo_coupons ORDER BY created_at").fetchall()]
-    return {"requested_by": user_id, "count": len(rows), "coupons": rows}
+        rows = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM promo_coupons ORDER BY created_at").fetchmany(MAX_SQL_LIMIT)
+        ]
+    return {
+        "requested_by": user_id,
+        "backend": app.state.db_backend,
+        "count": len(rows),
+        "coupons": rows,
+    }
 
 
 @app.post("/api/chat/stream")
@@ -402,6 +423,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
 
             pending = get_pending_interrupt(cfg)
             if pending is not None:
+                app.state.thread_status[payload.thread_id] = "pending"
                 yield sse_frame(
                     {
                         "type": "interrupt",
@@ -411,6 +433,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                     }
                 )
             else:
+                app.state.thread_status[payload.thread_id] = "idle"
                 yield sse_frame({"type": "done", "thread_id": payload.thread_id})
 
     return StreamingResponse(
@@ -427,16 +450,33 @@ async def resume_thread(
     user_id: str = Depends(require_user_session),
 ):
     cfg = verify_thread_ownership(thread_id, user_id)
-    lock = get_thread_lock(thread_id)
-    async with lock:
+    thread_lock = get_thread_lock(thread_id)
+    async with thread_lock:
+        # 임계 구역 안에서 pending 상태 확인 -> 승인/반려 전이 -> 쿠폰 발급 실행을 원자적으로 수행
         pending = get_pending_interrupt(cfg)
-        if pending is None:
-            raise HTTPException(status_code=409, detail="대기 중인 HITL 요청이 없거나 이미 승인/반려 처리되었습니다.")
-        state = await app.state.agent.ainvoke(Command(resume={"decisions": body.decisions}), config=cfg)
+        current_status = app.state.thread_status.get(thread_id)
+        if pending is None or current_status != "pending":
+            raise HTTPException(
+                status_code=409,
+                detail="대기 중인 HITL 요청이 없거나 이미 승인/반려 처리되었습니다.",
+            )
+        decision_type = str(body.decisions[0].get("type", "approve")).lower()
+        if decision_type not in {"approve", "reject"}:
+            raise HTTPException(status_code=422, detail="decision type은 approve 또는 reject만 허용됩니다.")
+
+        app.state.thread_status[thread_id] = "processing"
+        try:
+            state = await app.state.agent.ainvoke(Command(resume={"decisions": body.decisions}), config=cfg)
+            app.state.thread_status[thread_id] = "approved" if decision_type == "approve" else "rejected"
+        except Exception:
+            app.state.thread_status[thread_id] = "pending" if get_pending_interrupt(cfg) is not None else "idle"
+            raise
+
         final_text = mask_korean_pii(str(state["messages"][-1].content))
         return {
             "thread_id": thread_id,
-            "status": "idle",
-            "decision": body.decisions[0].get("type"),
+            "backend": app.state.db_backend,
+            "status": app.state.thread_status[thread_id],
+            "decision": decision_type,
             "response_text": final_text,
         }
