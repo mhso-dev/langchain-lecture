@@ -369,6 +369,41 @@ print(f"GET /health ({health_resp.status_code}) -&gt; {health_json}")</code></pr
         <strong>🔍 출력 결과 읽기:</strong> 별도 터미널에 서버를 띄우지 않고도 <code>care_agent_api.py</code>(v2.0.0)가 비동기 DB 풀과 <strong><code>AsyncPostgresSaver</code>, <code>AsyncPostgresStore</code>, <code>HumanInTheLoopMiddleware</code> 에이전트까지 하나의 <code>lifespan</code> 안에서 매끄럽게 구동</strong>하는 것을 확인했습니다.
       </div>
 
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚡ FastAPI 비동기 서버 × LangGraph 결합 시 동기/비동기 3분법 (트러블슈팅 매트릭스)</div>
+        <p>
+          비동기 FastAPI(<code>ASGI</code>) 위에서 <code>AsyncPostgresSaver</code> 에이전트를 띄울 때 가장 자주 터지는 장애는 <strong>동기 함수와 비동기 함수를 어정쩡하게 섞어 쓰는 순간</strong> 발생합니다. 아래 3가지 조합의 차이를 반드시 구분하세요.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>호출 조합</th>
+                <th>발생 증상 및 내부 원인</th>
+                <th>권장 처방</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="hl-red">❌ <code>async def</code> 라우트 + <code>AsyncPostgresSaver</code>에서 동기 <code>agent.invoke()</code> 호출</span></td>
+                <td>이미 실행 중인 이벤트 루프와 비동기 체크포인터의 <code>Future</code>/코루틴 상태가 충돌해 즉시 <strong><code>asyncio.InvalidStateError</code></strong>(또는 동기 미지원 오류)로 크래시</td>
+                <td>반드시 <strong><code>await agent.ainvoke(...)</code></strong> 또는 <strong><code>async for ... in agent.astream(...)</code></strong> 사용</td>
+              </tr>
+              <tr>
+                <td><span class="hl-red">❌ <code>async def @tool</code> 내부에 동기 블로킹 I/O 작성</span><br />(<code>psycopg.connect</code> · <code>requests.get</code> · <code>time.sleep</code>)</td>
+                <td>단일 이벤트 루프 전체가 동결되어, 다른 사용자의 채팅·SSE 스트림과 <code>/health</code> 응답까지 전원 멈춤</td>
+                <td><code>await app.state.db_pool.connection()</code> · <code>httpx.AsyncClient</code> · <code>await asyncio.sleep()</code> 등 비동기 드라이버로 교체</td>
+              </tr>
+              <tr>
+                <td><span class="hl-yellow">⚠️ 동기 <code>def @tool</code>을 <code>await agent.ainvoke()</code>로 실행</span></td>
+                <td>워커 스레드풀로 오프로딩되어 루프 동결은 면하지만 <code>app.state.db_pool</code>(<code>AsyncConnectionPool</code>)을 <code>await</code>로 공유할 수 없고, 고부하 시 스레드풀이 고갈됨</td>
+                <td><strong>실서비스 표준: <code>async def</code> 라우트 + <code>await ainvoke()/astream()</code> + <code>async def @tool</code> 3박자 통일!</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <div class="callout callout-key">
         <div class="callout-title">🗺️ <code>care_agent_api.py</code> 읽기 지도 — 꼭 정독할 5곳, 가볍게 넘길 2곳</div>
         <div class="table-wrap">

@@ -4,6 +4,8 @@
 노트북(chroma_u05_13)과 충돌하지 않도록 격리 폴더(chroma_u05_step_app)로 실제 6노드 CRAG 그래프를 구동합니다.
 """
 
+import html as html_lib
+
 import streamlit as st
 
 from langchain_lecture import load_course_env
@@ -11,6 +13,22 @@ from langchain_lecture.nb_helpers import load_course_app
 
 load_course_env()
 u05_app = load_course_app("unit-05")
+
+
+def render_mermaid_diagram(mermaid_code: str, height: int = 380) -> None:
+    """사이드바에 Mermaid SVG 그래프를 직접 렌더링하고 원본 코드 폴백 익스팬더를 함께 제공합니다."""
+    escaped = html_lib.escape(mermaid_code)
+    st.iframe(
+        f"""<div class="mermaid" style="background:#fff;padding:8px;border-radius:8px;">{escaped}</div>
+        <script type="module">
+          import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+          mermaid.initialize({{ startOnLoad: false, theme: "default" }});
+          await mermaid.run();
+        </script>""",
+        height=height,
+    )
+    with st.expander("원본 Mermaid 코드 보기", expanded=False):
+        st.code(mermaid_code, language="mermaid")
 
 
 def main() -> None:
@@ -25,7 +43,7 @@ def main() -> None:
 
     with st.sidebar:
         max_retries = st.slider("최대 재검색 횟수 (max_retries)", 0, 2, 1, key="max_retries")
-        st.code(graph.get_graph().draw_mermaid(), language="mermaid")
+        render_mermaid_diagram(graph.get_graph().draw_mermaid())
 
     for col, sc in zip(st.columns(3), u05_app.PRESET_SCENARIOS):
         with col.container(border=True):

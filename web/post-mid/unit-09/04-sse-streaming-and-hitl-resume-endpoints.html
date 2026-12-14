@@ -210,6 +210,48 @@ print(f"청크 분할 검증: {checks}건 통과 | 원문 PII 출력=False")</co
         <strong>🔍 출력 결과 읽기:</strong> <code>yield f"data: {json.dumps(...)}\n\n"</code>가 <code>step</code> · <code>token</code> · <code>tool</code> · <code>interrupt</code> · <code>done</code> 다섯 군데에서 나옵니다. 0절의 <code>gen()</code>과 같은 문장에 이벤트 종류만 늘어난 것입니다.
       </div>
 
+      <div class="callout callout-key">
+        <div class="callout-title">🧩 서브에이전트 · Swarm · Handoff 탑재 시 <code>subgraphs=True</code> 필수 규칙</div>
+        <p>
+          지금 예제는 단일 에이전트여서 <code>astream(..., stream_mode=["messages", "updates"])</code>의 기본값(<code>subgraphs=False</code>)으로도 토큰이 모두 흘러나옵니다. 하지만 <strong><code>Unit 07-11</code>(Handoff) · <code>07-12c</code>(Swarm) · <code>Unit 10B</code>(<code>CompiledSubAgent</code>)처럼 자식 그래프(서브에이전트)를 품은 부모 그래프</strong>를 같은 SSE 라우터에 올리면 기본값 그대로는 <strong>자식 에이전트가 생성하는 <code>AIMessageChunk</code> 토큰 100%가 조용히 누락</strong>됩니다!
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>설정</th>
+                <th><code>astream</code> 반환 튜플 형태</th>
+                <th>멀티에이전트 SSE 스트리밍 동작</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>subgraphs=False</code> (기본값)</td>
+                <td><code>async for mode, chunk in agent.astream(...)</code> (2-튜플)</td>
+                <td><span class="hl-red">최상위 부모 노드의 메시지만 방출 → 자식 서브에이전트 답변 토큰 100% 누락</span></td>
+              </tr>
+              <tr>
+                <td><strong><code>subgraphs=True</code> (멀티에이전트 필수)</strong></td>
+                <td><code>async for ns, mode, chunk in agent.astream(..., stream_mode=["messages", "updates"], subgraphs=True)</code> (3-튜플)</td>
+                <td><span class="hl-green">자식 <code>AIMessageChunk</code> 토큰 실시간 중계 + <code>ns</code>(네임스페이스 튜플, 예: <code>("refund_agent:uuid",)</code>)로 현재 활성 서브에이전트 배지까지 표시 가능!</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">🛑 브라우저 탭 이탈 / [중지] 클릭 시 <code>asyncio.CancelledError</code> 안전 정리 3원칙</div>
+        <p>
+          사용자가 답변 생성 도중 브라우저 탭을 닫거나 07강에서 배울 <code>AbortController</code> [응답 생성 중지] 버튼을 누르면, FastAPI/Starlette는 실행 중인 <code>event_generator()</code> 코루틴에 즉시 <strong><code>asyncio.CancelledError</code></strong>를 주입합니다. 이때 서버가 반드시 지켜야 할 3가지 불변식입니다.
+        </p>
+        <ol>
+          <li><strong><code>except asyncio.CancelledError:</code> 분리 및 반드시 <code>raise</code> 재전파</strong>: 일반 <code>except Exception:</code>과 분리해 처리하되(Python 3.8+에서 <code>CancelledError</code>는 <code>BaseException</code> 하위), 검증이 끝나지 않은 홀드백 버퍼(<code>masker.flush()</code>)는 <strong>절대 밖으로 내보내지 않고 폐기</strong>한 뒤 <code>raise</code>로 다시 올려 보내야 Starlette가 소켓 연결 정리를 완료합니다.</li>
+          <li><strong><code>async with mem_lock:</code> 자동 잠금 해제</strong>: <code>event_generator()</code>가 <code>CancelledError</code>로 빠져나가더라도 <code>async with</code> 컨텍스트 매니저의 <code>__aexit__</code>가 보장 실행되므로, 같은 <code>thread_id</code>의 프로세스 잠금이 즉시 풀려 후속 요청 데드락(무한 대기)이 발생하지 않습니다.</li>
+          <li><strong><code>AsyncPostgresSaver</code> 슈퍼스텝 원자 커밋</strong>: 체크포인터는 완료된 슈퍼스텝 단위로만 PostgreSQL에 커밋하므로, 토큰 스트리밍 한가운데서 연결이 끊겨도 반쪽짜리 손상 상태가 저장되지 않습니다(브라우저 측 <code>AbortController</code> 짝 구현은 <a href="07-fetch-sse-stream-reader-and-error-ui.html">09-07강 5절</a> 참조).</li>
+        </ol>
+      </div>
+
       <h2>1. 단일 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 듀얼 모드 구조와 SSE 선택 기준</h2>
       <p>
         먼저 <code>apps/unit-09/care_agent_api.py</code>가 API 요금이 들지 않는 오프라인 테스트용 <code>deterministic</code> 모드(<code>DeterministicCareChatModel</code>)와 실제 OpenAI 모델을 호출하는 <code>llm</code> 모드(<code>ChatOpenAI("gpt-6-luna")</code>)에서 에이전트를 어떻게 조립하는지 살펴봅시다. 두 모드는 <strong>모델 객체 한 줄만 바뀔 뿐, 4종 <code>@tool</code> · <code>HumanInTheLoopMiddleware</code> · <code>AsyncPostgresSaver</code> 그래프를 분기 없이 완전히 똑같이 공유</strong>합니다.

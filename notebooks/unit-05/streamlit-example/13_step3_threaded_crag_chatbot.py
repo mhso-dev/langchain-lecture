@@ -4,6 +4,7 @@
 InMemorySaver 기반 턴별 체크포인트(student-01:1, student-01:2...) 복원과 자유 질문 · 주장별 쪽수 인용 검사를 통합합니다.
 """
 
+import html as html_lib
 import re
 from typing import List, Tuple
 
@@ -27,6 +28,22 @@ def _parse_claim_pairs(spec: str) -> List[Tuple[str, int]]:
             if word.strip() and page_s.strip().isdigit():
                 pairs.append((word.strip(), int(page_s.strip())))
     return pairs
+
+
+def render_mermaid_diagram(mermaid_code: str, height: int = 380) -> None:
+    """사이드바에 Mermaid SVG 그래프를 직접 렌더링하고 원본 코드 폴백 익스팬더를 함께 제공합니다."""
+    escaped = html_lib.escape(mermaid_code)
+    st.iframe(
+        f"""<div class="mermaid" style="background:#fff;padding:8px;border-radius:8px;">{escaped}</div>
+        <script type="module">
+          import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+          mermaid.initialize({{ startOnLoad: false, theme: "default" }});
+          await mermaid.run();
+        </script>""",
+        height=height,
+    )
+    with st.expander("원본 Mermaid 코드 보기", expanded=False):
+        st.code(mermaid_code, language="mermaid")
 
 
 def main() -> None:
@@ -69,7 +86,7 @@ def main() -> None:
         for i, (tid, q) in enumerate(turns, 1):
             if st.button(f"↩️ {i}턴 · {q[:16]}…", key=f"open-{tid}", width="stretch"):
                 st.session_state["last_result"] = graph.get_state({"configurable": {"thread_id": tid}}).values
-        st.code(graph.get_graph().draw_mermaid(), language="mermaid")
+        render_mermaid_diagram(graph.get_graph().draw_mermaid())
 
     res = st.session_state.get("last_result")
     if not res:

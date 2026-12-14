@@ -605,6 +605,49 @@ kept = soft_check(out.get("active_agent") == "refund_agent", "3턴째에도 담�
         </table>
       </div>
 
+      <div class="callout callout-key">
+        <div class="callout-title">📡 멀티에이전트 실시간 스트리밍 필수 규칙 — <code>subgraphs=True</code></div>
+        <p style="margin-bottom:0;"><code>create_swarm</code>이나 <code>07-11</code>의 <code>handoff_app</code>처럼 <strong>부모 그래프 안에 자식 에이전트(서브그래프)가 들어 있는 구조</strong>에서는 기본값 <code>subgraphs=False</code>로 <code>stream(..., stream_mode=["messages", "updates"])</code>를 호출하면 자식 에이전트의 실시간 토큰(<code>AIMessageChunk</code>)이 바깥으로 새어 나오지 않습니다. 반드시 <span class="hl-blue"><code>subgraphs=True</code></span>를 켜야 <strong>3-튜플 <code>(namespace, mode, chunk)</code></strong> 형식으로 자식 토큰과 현재 활성 에이전트 네임스페이스(<code>('refund_agent:...',)</code>)를 실시간 수신할 수 있습니다(이후 <a href="../unit-09/04-sse-streaming-and-hitl-resume-endpoints.html">Unit 09-04 FastAPI SSE 스트리밍</a>에서 그대로 웹 클라이언트로 전송합니다).</p>
+      </div>
+      <!--nb:20b:begin-->
+      <p>API 비용 0원 결정론적 모델로 2개 에이전트 Swarm 그래프에 <code>subgraphs=False</code>와 <code>subgraphs=True</code>를 나란히 실행해 자식 토큰과 네임스페이스 차이를 직접 확인합니다.</p>
+      <div class="code-block-header"><span>Python · subgraphs=False vs subgraphs=True 멀티에이전트 스트리밍 비교 ($0 검증 · 셀 20b)</span></div>
+<pre><code>from langchain.agents import create_agent
+from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_lecture.fakes import RuleChatModel, no_tool_results, scripted
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph_swarm import create_handoff_tool, create_swarm
+
+to_refund_demo = create_handoff_tool(agent_name="refund_agent", description="환불 담당으로 인계")
+def build_stream_swarm():
+    order = create_agent(RuleChatModel(rules=[(no_tool_results, ("transfer_to_refund_agent", {}, "c_ho"))]),
+                         name="order_agent", tools=[to_refund_demo])
+    refund = create_agent(scripted("파손 커피세트 전액 환불이 접수되었습니다."), name="refund_agent", tools=[])
+    return create_swarm([order, refund], default_active_agent="order_agent").compile(checkpointer=InMemorySaver())
+
+for sub_flag in (False, True):
+    tokens, active_ns, updates = [], [], []
+    for item in build_stream_swarm().stream(
+        {"messages": [HumanMessage(content="커피세트가 깨져서 환불하고 싶어요.")]},
+        config={"configurable": {"thread_id": f"stream-{sub_flag}"}},
+        <span class="code-hl" data-tip="`subgraphs=True`를 켜면 반환 원소가 2-튜플 `(mode, chunk)`에서 3-튜플 `(namespace, mode, chunk)`로 바뀌며, 자식 에이전트(`refund_agent:...`) 내부의 실시간 `AIMessageChunk` 토큰까지 빠짐없이 전달됩니다.">stream_mode=["messages", "updates"], subgraphs=sub_flag,</span>
+    ):
+        ns, mode, chunk = item if sub_flag else ((), *item)
+        if mode == "messages" and isinstance(chunk[0], AIMessageChunk) and chunk[0].content:
+            tokens.append(chunk[0].content)
+            if ns not in active_ns: active_ns.append(ns)
+        elif mode == "updates": updates.append(list(chunk.keys()))
+    ns_tag = [tuple(f"{p.split(':')[0]}:..." for p in n) for n in active_ns]
+    print(f"subgraphs={str(sub_flag):5s} | 자식 토큰={len(tokens)}개 {tokens[:4]} | ns={ns_tag} | updates={updates}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20b · stdout)</span></div>
+<pre class="nb-output-pre"><code>subgraphs=False | 자식 토큰=0개 [] | ns=[] | updates=[['order_agent'], ['refund_agent']]
+subgraphs=True  | 자식 토큰=9개 ['파손', ' ', '커피세트', ' '] | ns=[('refund_agent:...',)] | updates=[['model'], ['order_agent'], ['model'], ['refund_agent']]
+</code></pre>
+      </div>
+      <div class="output-note"><p><code>subgraphs=False</code>에서는 자식 에이전트의 실시간 토큰이 <strong>0개</strong>로 숨겨지고 각 자식 완료 시점의 <code>updates</code>만 찍힌 반면, <code>subgraphs=True</code>에서는 <code>('refund_agent:...',)</code> 네임스페이스와 함께 자식 토큰 <strong>9개</strong>가 실시간으로 흘러나옵니다.</p></div>
+      <!--nb:20b:end-->
+
       <h2>4. Subagent vs Handoff 정량 비교와 무한 핑퐁 방어</h2>
       <p>
         같은 3턴을 <a href="11-subagent-delegation-and-context-isolation.html">07-11</a>처럼 메인 상담원이 환불 전문가를 <code>@tool</code>로 부르는 <strong>서브에이전트 구조</strong>로도 실행해, <span class="hl-green">턴마다 누가 고객에게 답했는지 · 모델 호출 횟수 · 입력 토큰</span>을 나란히 셉니다.

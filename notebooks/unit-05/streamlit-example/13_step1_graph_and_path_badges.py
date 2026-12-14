@@ -4,6 +4,7 @@
 API 호출 없이 사이드바 Mermaid 구조도와 3대 분기 경로 배지 · grade_logs 카드 시각화를 먼저 확인합니다.
 """
 
+import html as html_lib
 from typing import Any, Dict, List
 
 import streamlit as st
@@ -85,13 +86,29 @@ def get_offline_mermaid() -> str:
     return build_crag_graph(None, chains=dummy, variant="u05_12").get_graph().draw_mermaid()
 
 
+def render_mermaid_diagram(mermaid_code: str, height: int = 380) -> None:
+    """사이드바에 Mermaid SVG 그래프를 직접 렌더링하고 원본 코드 폴백 익스팬더를 함께 제공합니다."""
+    escaped = html_lib.escape(mermaid_code)
+    st.iframe(
+        f"""<div class="mermaid" style="background:#fff;padding:8px;border-radius:8px;">{escaped}</div>
+        <script type="module">
+          import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+          mermaid.initialize({{ startOnLoad: false, theme: "default" }});
+          await mermaid.run();
+        </script>""",
+        height=height,
+    )
+    with st.expander("원본 Mermaid 코드 보기", expanded=False):
+        st.code(mermaid_code, language="mermaid")
+
+
 def main() -> None:
     st.set_page_config(page_title="Unit 05-13 Step 1 · 그래프 & 경로 배지 UI", page_icon="🧭", layout="wide")
     st.title("🧭 Step 1 · CRAG 그래프 구조도 & 경로 배지 뷰어 ($0 UI 골격)")
 
     with st.sidebar:
         st.subheader("📐 6노드 CRAG Mermaid 구조도")
-        st.code(get_offline_mermaid(), language="mermaid")
+        render_mermaid_diagram(get_offline_mermaid())
 
     choice = st.radio("대표 경로 샘플 선택", list(SAMPLE_ROUTES), horizontal=True, key="sample_route")
     res = SAMPLE_ROUTES[choice]

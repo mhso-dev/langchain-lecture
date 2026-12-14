@@ -471,6 +471,47 @@ _ = soft_check(recovery_report["call_counts"] == {"route_time_check": 1, "budget
         <strong>🔍 출력 결과 읽기:</strong> 맨 마지막 줄의 <code>call_counts == {'route_time_check': 1, 'budget_discount_check': 2, 'companion_readability_check': 1}</code>이 부분 재시도의 핵심 증거입니다! 1차 실행에서 <code>budget_discount_check</code>만 <code>RuntimeError(429)</code>를 냈을 때 이미 성공한 두 검토는 재호출하지 않고(<code>각 1회</code>), 실패한 예산 검토 딱 1개만 재호출(<code>2회</code>)해 복구했습니다.
       </p>
 
+      <div class="callout callout-key">
+        <div class="callout-title">⏱️ 운영 필수 보강 — <code>asyncio.Semaphore</code> + <code>asyncio.wait_for()</code>로 멈춘 워커(Hang) 격리하기</div>
+        <p>
+          실무 병렬 호출에서는 워커 1개가 응답 없이 멈추면 <code>asyncio.gather()</code> 전체가 무한 대기(tail latency 폭발)에 빠집니다. <code>asyncio.Semaphore(3)</code>으로 동시 실행 소켓 수를 제한하고, 각 워커를 <code>await asyncio.wait_for(coro, timeout=0.10)</code>으로 감싸 <code>gather(..., return_exceptions=True)</code>에 넘기면 멈춘 워커만 <code>TimeoutError</code>(내부 <code>CancelledError</code> 정리)로 끊어내고 정상 형제 워커의 결과는 모두 보존할 수 있습니다.
+        </p>
+      </div>
+      <div class="code-block-header"><span>Python · Semaphore 동시성 제어 + wait_for 개별 타임아웃 격리 (셀 20b)</span></div>
+<pre data-cell="sem-waitfor-code"><code># [4-4] 운영 병렬 제어: Semaphore(동시성 상한) + wait_for(워커별 타임아웃) + gather(예외 격리)
+sem = asyncio.Semaphore(3)
+cleanup_log: list[str] = []
+
+async def guarded_worker(name: str, delay: float) -&gt; str:
+    async with sem:
+        try:
+            await asyncio.sleep(delay)
+            return f"{name}:ok"
+        <span class="code-hl" data-tip="`asyncio.wait_for()`가 제한 시간(`0.10s`)을 넘기면 대상 코루틴 내부로 `asyncio.CancelledError`를 주입합니다. 리소스 정리나 로그 기록 뒤 반드시 `raise`로 다시 던져 주어야 취소가 깔끔하게 완료됩니다.">except asyncio.CancelledError:</span>
+            cleanup_log.append(f"{name}:cancelled")
+            raise
+
+async def run_with_timeout(name: str, delay: float, limit: float = 0.10) -&gt; str:
+    return await asyncio.wait_for(guarded_worker(name, delay), timeout=limit)
+
+jobs = [("route", 0.02), ("hung_budget", 1.0), ("companion", 0.03), ("weather", 0.02)]
+outcomes = await asyncio.gather(*(run_with_timeout(n, d) for n, d in jobs), return_exceptions=True)
+
+for (name, _), out in zip(jobs, outcomes):
+    status = f"⏱️ {type(out).__name__}" if isinstance(out, Exception) else f"✅ {out}"
+    print(f"  {name:&lt;12} -&gt; {status}")
+print("타임아웃 취소 정리 로그:", cleanup_log)
+assert cleanup_log == ["hung_budget:cancelled"]</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 20b · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="sem-waitfor-code"><code>  route        -&gt; ✅ route:ok
+  hung_budget  -&gt; ⏱️ TimeoutError
+  companion    -&gt; ✅ companion:ok
+  weather      -&gt; ✅ weather:ok
+타임아웃 취소 정리 로그: ['hung_budget:cancelled']</code></pre>
+      </div>
+      <div class="output-note">1초 동안 멈춘 <code>hung_budget</code>만 0.10초 시점에 <code>TimeoutError</code>로 끊기고 내부 <code>CancelledError</code> 정리 로그를 남겼으며, 나머지 정상 워커 3개(<code>route</code>, <code>companion</code>, <code>weather</code>)는 블로킹 없이 모두 성공했습니다.</div>
+
       <div class="io-grid">
         <div class="io-panel">
           <div class="io-panel-header input">📥 시나리오 ① 결함 초안 + <code>budget_discount_check</code> 1회 실패</div>

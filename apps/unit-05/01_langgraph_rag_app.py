@@ -5,6 +5,7 @@
 - 🧵 thread_id 세션: 질문(턴)마다 체크포인트를 저장해 두고, 사이드바에서 이전 턴 결과를 다시 열어 볼 수 있습니다(05-07 복습).
 """
 
+import html as html_lib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -77,6 +78,22 @@ def _render_path_badges(visited_nodes: List[str]) -> str:
     return "<div style='line-height:2.2'>" + " → ".join(badges) + "</div>"
 
 
+def _render_mermaid_diagram(st: Any, mermaid_code: str, height: int = 380) -> None:
+    """사이드바에 Mermaid SVG 그래프를 직접 렌더링하고 원본 코드 폴백 익스팬더를 함께 제공합니다."""
+    escaped = html_lib.escape(mermaid_code)
+    st.iframe(
+        f"""<div class="mermaid" style="background:#fff;padding:8px;border-radius:8px;">{escaped}</div>
+        <script type="module">
+          import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+          mermaid.initialize({{ startOnLoad: false, theme: "default" }});
+          await mermaid.run();
+        </script>""",
+        height=height,
+    )
+    with st.expander("원본 Mermaid 코드 보기", expanded=False):
+        st.code(mermaid_code, language="mermaid")
+
+
 def render_app() -> None:
     import streamlit as st
     from langgraph.checkpoint.memory import InMemorySaver
@@ -98,7 +115,7 @@ def render_app() -> None:
         for i, (tid, q) in enumerate(turns, 1):
             if st.button(f"↩️ {i}턴 · {q[:16]}…", key=f"open-{tid}", width="stretch"):
                 st.session_state.last_result = graph.get_state({"configurable": {"thread_id": tid}}).values
-        st.code(graph.get_graph().draw_mermaid(), language="mermaid")
+        _render_mermaid_diagram(st, graph.get_graph().draw_mermaid())
 
     def ask(question: str) -> None:
         thread_id = f"{session_id}:{len(turns) + 1}"  # 질문(턴)마다 별도 체크포인트 슬롯에 저장

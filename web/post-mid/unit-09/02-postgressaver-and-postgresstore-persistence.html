@@ -175,6 +175,14 @@ def get_user_preference(
     )</code></pre>
       <p>저장된 선호 설정이 아직 없는 고객에게는 기본값으로 <code>email_default</code>를 돌려줍니다.</p>
 
+      <div class="callout callout-primer">
+        <div class="callout-title">🌉 <code>Unit 07-08</code> 연결 — <code>ToolRuntime[Context]</code> vs <code>InjectedStore</code> 일관성 브리지</div>
+        <p>
+          <code>Unit 07-08</code>에서 확립한 최신 표준 <strong><code>ToolRuntime[Context]</code></strong>(<code>runtime.store</code> · <code>runtime.context</code>) 역시 <code>PostgresStore</code> / <code>AsyncPostgresStore</code> 위에서 <strong>100% 동일하게 동작</strong>합니다.
+          이번 강의에서는 저장소 백엔드 교체(<code>InMemoryStore</code> → <code>PostgresStore</code>)와 <code>configurable["user_id"]</code> 스레드 전달 자체에 집중하기 위해 레거시·호환 시그니처인 <code>RunnableConfig</code> + <code>Annotated[BaseStore, InjectedStore()]</code> 조합을 함께 보여 주며, 실무 프로젝트에서는 <code>ToolRuntime</code> 하나로 통일해 사용해도 무방합니다.
+        </p>
+      </div>
+
       <p>이어서 사람의 승인을 받아야만 실제로 정산·알림 발송을 수행하는 고위험 실행 도구(<code>execute_action</code>)를 만듭니다.</p>
       <div class="code-block-header"><span>Python · 실행 기록 도구 (셀 5)</span></div>
 <pre><code>@tool
@@ -519,6 +527,41 @@ print(f"[타 사용자 새 스레드   · user_bob  ] Store 조회값={bob_tool[
 
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> 새 채팅방(<code>u09_persist_th_02</code>)에서도 <code>user_alice</code>의 <code>kakao_alimtalk</code> 기억은 그대로 살아 있는 반면, <code>user_bob</code>에게는 기본값 <code>email_default</code>만 돌아와 사용자별 기억 폴더가 깔끔하게 분리되었습니다. 단, 실서비스에서는 호출자가 남의 <code>user_id</code>를 사칭하지 못하도록 05강의 로그인·소유권 검증을 반드시 함께 걸어야 하며, 바로 다음 03강 비동기 FastAPI 서버에서는 서버가 멈추지 않도록 비동기 쌍둥이 클래스인 <code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code>로 확장합니다.
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🗄️ 운영 DB 용량 관리 필수: <code>AsyncPostgresSaver.aprune()</code> 체크포인트 정리 &amp; <code>AsyncPostgresStore</code> TTL</div>
+        <p>
+          <code>PostgresSaver</code>의 <code>checkpoints</code> · <code>checkpoint_blobs</code> · <code>checkpoint_writes</code> 테이블은 매 슈퍼스텝마다 스냅샷이 쌓이므로 방치하면 디스크 용량이 무한정 커집니다(Bloat). 실서비스 배치 작업에서는 스레드 성격에 따라 아래 두 정리 API를 정기 실행해야 합니다(동기 환경은 <code>saver.prune(...)</code> / <code>saver.delete_thread(...)</code>).
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>대상 시나리오</th>
+                <th>표준 비동기 API 호출 (<code>langgraph-checkpoint-postgres</code>)</th>
+                <th>동작 및 주의사항</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>활성 대화방 용량 다이어트</strong></td>
+                <td><code>await saver.aprune(thread_ids, strategy="keep_latest")</code></td>
+                <td>최신 체크포인트 스냅샷만 남기고 과거 중간 이력·블롭을 정리. <span class="hl-red"><code>thread_ids</code>는 단일 문자열이 아닌 <code>list[str]</code> 시퀀스 필수!</span></td>
+              </tr>
+              <tr>
+                <td><strong>종료·회원 탈퇴 스레드 완전 삭제</strong></td>
+                <td><code>await saver.aprune(thread_ids, strategy="delete")</code><br />(단건: <code>await saver.adelete_thread(thread_id)</code>)</td>
+                <td>해당 스레드의 모든 체크포인트·블롭·대기 쓰기를 DB에서 물리 삭제하여 과거 대화 원문 잔존 차단</td>
+              </tr>
+              <tr>
+                <td><strong>장기 기억 자동 만료 · 물리 파기</strong></td>
+                <td><code>AsyncPostgresStore(..., ttl=TTLConfig(...))</code> + <code>await store.start_ttl_sweeper()</code></td>
+                <td>분(minutes) 단위 TTL 설정과 탈퇴 시 하위 네임스페이스 물리 파기 절차는 <a href="../../appendix/04-fintech-regulation-mcp2-oauth-and-store-governance.html"><strong>부록 A-04 3절</strong></a>에서 상세 실습합니다.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <p>이제 승인(<code>approve</code>)과 반려(<code>reject</code>)를 직접 바꿔 보며 실험할 수 있도록 별도 대화방(<code>u09_persist_th_lab</code>)에서 정산 대기 상태를 만든 뒤 연결을 닫습니다.</p>

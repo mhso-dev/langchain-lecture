@@ -565,10 +565,50 @@ print("실행 결과:", ext_graph.invoke({"user_log": "아침 공복에 한강 �
         <strong>🔍 출력 결과 읽기:</strong> <code>NotRequired</code>를 한 번도 쓰지 않았는데도 기반 클래스의 <code>user_log</code>만 필수 키로 남고, 하위 클래스에 추가한 3개 필드가 모두 선택 키로 잡혔습니다. 또한 <code>analyze_node</code>가 건드리지 않은 <code>detected_focus</code>는 빈 값으로 억지 생성되지 않고, 실제 반환한 <code>word_count: 9</code>와 <code>log_detail_tag: '상세 루틴 기록'</code>만 깔끔하게 병합되었습니다.
       </div>
 
+      <h3>4-2. 내부 작업용 채널과 외부 입출력 계약 분리 (<code>input_schema</code> · <code>output_schema</code>)</h3>
+      <p>
+        실무 그래프에는 노드끼리만 주고받는 중간 토큰·디버그 로그(<code>raw_tokens</code>, <code>debug_steps</code>)가 쌓이기 마련입니다. 이를 외부 API 호출자에게까지 그대로 노출하면 응답 페이로드가 지저분해지고 내부 구현이 새어 나갑니다.
+        <mark class="hl-yellow"><code>StateGraph(InternalNoteState, input_schema=NoteInput, output_schema=NoteOutput)</code></mark>처럼 입출력 스키마를 분리하면, 내부 노드는 모든 작업 채널을 공유하면서도 외부 <code>invoke()</code>는 <code>NoteInput</code>만 받고 최종 결과도 <code>NoteOutput</code>만 깔끔하게 반환합니다.
+      </p>
+      <div class="code-block-header"><span>Python · input_schema · output_schema로 내부 작업 채널 숨기기 (셀 16)</span></div>
+<pre data-cell="g02-input-output-code"><code># 외부 입출력 계약(NoteInput · NoteOutput)과 내부 작업 채널(InternalNoteState)을 분리합니다
+class NoteInput(TypedDict):
+    question: str
+
+class NoteOutput(TypedDict):
+    answer: str
+
+class InternalNoteState(TypedDict):
+    question: str
+    raw_tokens: list[str]      # 내부 전용: 최종 API 반환값에서 숨김
+    debug_steps: list[str]     # 내부 전용: 최종 API 반환값에서 숨김
+    answer: str
+
+def tokenize_node(state: NoteInput) -&gt; dict:
+    tokens = state["question"].strip().split()
+    return {"raw_tokens": tokens, "debug_steps": [f"tokenized({len(tokens)})"]}
+
+def format_answer_node(state: InternalNoteState) -&gt; NoteOutput:
+    return {"answer": f"총 {len(state['raw_tokens'])}개 단어로 구성된 질문입니다."}
+
+<span class="code-hl" data-tip="`input_schema`와 `output_schema`를 함께 지정하면 내부 노드는 `InternalNoteState`의 모든 임시 채널(`raw_tokens`, `debug_steps`)을 자유롭게 읽고 쓰면서도, 그래프 외부 호출자(`invoke`)는 `NoteInput`만 넣고 `NoteOutput`만 깔끔하게 받습니다.">sb = StateGraph(InternalNoteState, input_schema=NoteInput, output_schema=NoteOutput)</span>
+sb.add_node("tokenize", tokenize_node); sb.add_node("format_answer", format_answer_node)
+sb.add_edge(START, "tokenize"); sb.add_edge("tokenize", "format_answer"); sb.add_edge("format_answer", END)
+out = sb.compile().invoke({"question": "아침 러닝 후 단백질 섭취 시점은?"})
+print("외부 반환 결과:", out, "| 내부 채널 노출:", "raw_tokens" in out, "debug_steps" in out)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="g02-input-output-code"><code>외부 반환 결과: {'answer': '총 6개 단어로 구성된 질문입니다.'} | 내부 채널 노출: False False
+</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 내부에서 <code>tokenize_node</code>가 <code>raw_tokens</code>와 <code>debug_steps</code>를 채워 <code>format_answer_node</code>에 전달했지만, 최종 <code>invoke()</code> 반환 딕셔너리에는 오직 <code>NoteOutput</code>의 <code>'answer'</code> 1개 키만 남았고 내부 채널 노출 여부는 둘 다 <code>False</code>입니다.
+      </div>
+
       <p>
         마지막으로 셀 10에서 컴파일한 <code>coach_graph</code>에 러닝 기록(<code>MY_LOG</code>)을 넣어 보며, 입력 문장이 달라질 때 두 노드가 반환하는 부분 딕셔너리와 최종 병합 상태가 어떻게 바뀌는지 직접 실험합니다.
       </p>
-      <div class="code-block-header"><span>Python · [직접 실험] MY_LOG 운동 종류를 바꿔 병합 상태 변화 관찰 (셀 16)</span></div>
+      <div class="code-block-header"><span>Python · [직접 실험] MY_LOG 운동 종류를 바꿔 병합 상태 변화 관찰 (셀 17)</span></div>
 <pre data-cell="ba6617d8"><code># [직접 실험] MY_LOG의 운동 종류(러닝 / 스쿼트 / 미기재)를 바꿔 병합 상태 변화를 관찰해 보세요!
 MY_LOG = "아침에 한강 5km 러닝 뛰고 바나나 한 개랑 물 마셨어요."
 
@@ -578,7 +618,7 @@ print("감지된 루틴 :", exp_result["detected_focus"])
 print("코칭 조언   :", exp_result["coach_tip"])
 print("상태 태그   :", exp_result["intensity_tag"])</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="ba6617d8"><code>[detect_focus_node] 반환 -&gt; {'detected_focus': '유산소 러닝 &amp; 수분 보충'}
 [attach_coach_tip_node] 반환 -&gt; {'coach_tip': '땀으로 배출된 수분 500ml를 먼저 보충하고 종아리·햄스트링 폼롤러 스트레칭을 권장합니다.', 'intensity_tag': 'RECOVERY'}
 입력 기록   : 아침에 한강 5km 러닝 뛰고 바나나 한 개랑 물 마셨어요.
@@ -627,6 +667,12 @@ print("상태 태그   :", exp_result["intensity_tag"])</code></pre>
               <td><span class="hl-red">스키마 밖 키는 자동 무시 (주의 필요!)</span></td>
               <td>반환 키가 반영 안 되면 <code>TypedDict</code> 철자부터 1순위로 대조</td>
             </tr>
+            <tr>
+              <td><strong>입출력 계약 분리</strong></td>
+              <td>내부 임시 채널까지 최종 응답에 전부 노출</td>
+              <td><span class="hl-blue"><code>input_schema</code> · <code>output_schema</code> 지정</span></td>
+              <td>API 경계에서 내부 작업 필드(<code>raw_tokens</code>, <code>debug_steps</code>)를 깔끔히 숨길 때 사용</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -643,7 +689,7 @@ print("상태 태그   :", exp_result["intensity_tag"])</code></pre>
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-05/01_state_schema_and_typeddict.ipynb</code>를 열고 셀 1~15를 순서대로 실행한 뒤, 마지막 실험 셀(셀 16)에서 <code>MY_LOG</code>를 운동 정보가 없는 문장(<code>"오늘 피곤해서 그냥 일찍 잤어요"</code>)으로 바꿔 <code>intensity_tag</code>가 <code>NEED_DETAIL</code>로 바뀌는지 확인해 보세요!
+          <code>notebooks/unit-05/01_state_schema_and_typeddict.ipynb</code>를 열고 셀 1~16을 순서대로 실행한 뒤, 마지막 실험 셀(셀 17)에서 <code>MY_LOG</code>를 운동 정보가 없는 문장(<code>"오늘 피곤해서 그냥 일찍 잤어요"</code>)으로 바꿔 <code>intensity_tag</code>가 <code>NEED_DETAIL</code>로 바뀌는지 확인해 보세요!
         </p>
       </div>
 
