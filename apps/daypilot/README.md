@@ -25,39 +25,53 @@ node --version   # Node.js v22.12+ LTS (또는 v20.19+)이어야 합니다 (예:
 npx --version    # 07강 `npx skills ...`에도 필요
 ```
 
-### 2.1 백엔드 서버 기동 (루트 `uv` 환경 활용)
-PostgreSQL(`127.0.0.1:15432/tossbank_llm`)이 실행 중인 상태에서 백엔드를 기동합니다 (터미널 1):
+### 2.1 트랙 A · 로컬 터미널 단독 개발 모드 (`:15432` 공유 DB + `:8000` API + `:5173` UI)
+66일차부터 띄워 둔 공유 PostgreSQL(`hk-toss-pgvector` · `127.0.0.1:15432/tossbank_llm`)의 격리 스키마(`DAYPILOT_DB_SCHEMA=daypilot_dev`)에 붙어 코드를 실시간 수정(`--reload`)할 때 사용합니다.
 
+#### 백엔드 서버 기동 (터미널 1 · 루트 `uv` 환경 활용)
 ```bash
+# macOS / Linux
 cd apps/daypilot
 PYTHONPATH=backend/src DAYPILOT_DB_SCHEMA=daypilot_dev uv run uvicorn daypilot.api.app:app --reload --port 8000
 ```
+```powershell
+# Windows (PowerShell)
+cd apps/daypilot
+$env:PYTHONPATH="backend/src"; $env:DAYPILOT_DB_SCHEMA="daypilot_dev"
+uv run uvicorn daypilot.api.app:app --reload --port 8000
+```
 
-> 실제 OpenAI 모델을 사용하려면 `DAYPILOT_AGENT_MODE=llm OPENAI_API_KEY=sk-...` 환경변수를 함께 지정하십시오.
+> 실제 OpenAI 모델을 사용하려면 `DAYPILOT_AGENT_MODE=llm`과 `OPENAI_API_KEY` 환경변수를 함께 지정하십시오.
 
-### 2.2 프론트엔드 개발 서버 기동 (터미널 2 · 새 창)
+#### 프론트엔드 개발 서버 기동 (터미널 2 · 새 창)
 ```bash
 cd apps/daypilot/frontend
 npm install      # 최초 1회 (node_modules/ 생성 · 파이썬 `uv sync`와 같은 역할)
-npm run dev      # Vite 개발 서버 → http://localhost:5173
+npm run dev      # Vite 개발 서버 → http://localhost:5173 (기본 API 대상: http://127.0.0.1:8000)
 ```
 브라우저에서 `http://localhost:5173`에 접속해 상단 사용자 전환기(`demo-alice` / `demo-bob`)로 멀티테넌트 격리와 일괄 정리 2단계 확인 모달(`BulkConfirmModal`)을 실습할 수 있습니다.
 
-### 2.2.1 초보자 트러블슈팅 Top 3 (증상 → 1줄 해결)
+### 2.2 트랙 B · Docker Compose 올인원 실행 모드 (`:8020` Compose API + `:15434` 격리 DB + `:5173` UI)
+`apps/daypilot/docker-compose.yml`은 기존 수업 컨테이너(`hk-toss-pgvector` `:15432`, `Care Agent API` `:8000`)와 **포트가 겹치지 않도록 전용 포트로 분리**되어 있으므로, 기존 컨테이너를 중지하지 않고도 즉시 공존 실행할 수 있습니다!
 
-| 증상 | 원인 | 1줄 해결 |
-| :--- | :--- | :--- |
-| **CORS**: 화면에 오류 배너, 브라우저 콘솔에 `blocked by CORS policy` / `Failed to fetch` | 백엔드 CORS는 `http://localhost:5173`·`http://127.0.0.1:5173`만 허용합니다. Vite가 다른 포트(예: `5174`)로 떴거나 백엔드(`:8000`)가 꺼져 있음 | `npm run dev` 출력의 `Local:` 주소가 `:5173`인지 확인, `curl http://127.0.0.1:8000/api/health`로 백엔드 생존 확인 |
-| **포트 충돌**: `Port 5173 is in use, trying another one...` / uvicorn `Address already in use` | 예전에 띄운 서버가 다른 터미널에 남아 있음 | `lsof -i :5173`(또는 `:8000`)으로 PID 확인 후 `kill <PID>`, 또는 해당 터미널에서 `Ctrl+C` |
-| **`node_modules` 없음**: `sh: vite: command not found` / `Cannot find module 'react'` | `frontend/`에서 `npm install`을 안 했거나 다른 폴더에서 실행 | `cd apps/daypilot/frontend && npm install` 후 다시 `npm run dev` |
+- **격리 PostgreSQL**: `127.0.0.1:15434` (컨테이너 내부 통신은 `postgres:5432`)
+- **DayPilot Compose API**: `http://localhost:8020` (헬스체크: `http://localhost:8020/api/health`)
+- **DayPilot React 프론트엔드**: `http://localhost:5173` (`VITE_API_BASE_URL=http://localhost:8020` 자동 주입)
 
-> 12강 2분 미션: `src/components/BulkConfirmModal.tsx`의 버튼 문구 하나를 바꾼 뒤 `npx tsc --noEmit`이 아무 출력 없이 끝나는지 확인하세요. React는 최종 프로젝트의 **선택지 중 하나**입니다(Streamlit · Unit 09 바닐라 HTML/JS도 가능 — 12강 5절 「UI 스택 선택 가이드」).
-
-### 2.3 Docker Compose 일괄 실행
 ```bash
 cd apps/daypilot
 docker compose up --build
 ```
+
+### 2.3 초보자 트러블슈팅 Top 3 (증상 → 1줄 해결)
+
+| 증상 | 원인 | 1줄 해결 |
+| :--- | :--- | :--- |
+| **CORS**: 화면에 오류 배너, 브라우저 콘솔에 `blocked by CORS policy` / `Failed to fetch` | 백엔드 CORS는 `localhost:5173`·`127.0.0.1:5173`·`localhost:8020`·`127.0.0.1:8020`을 허용합니다. Vite가 다른 포트(예: `5174`)로 떴거나 백엔드(`:8000` 또는 Compose `:8020`)가 꺼져 있음 | `npm run dev` 출력의 `Local:` 주소가 `:5173`인지 확인, `curl http://127.0.0.1:8000/api/health`(Compose는 `:8020`)로 백엔드 생존 확인 |
+| **포트 충돌**: `Port 5173 is in use, trying another one...` / uvicorn `Address already in use` | 예전에 띄운 서버가 다른 터미널에 남아 있거나 Unit 09 Care Agent(`:8000`)와 동시 실행됨 | macOS/Linux: `lsof -i :5173 -i :8000 -i :8020` / Windows PS: `Get-NetTCPConnection -LocalPort 5173,8000,8020`, 또는 Compose 트랙(`:8020` / `:15434`) 사용 |
+| **`node_modules` 없음**: `sh: vite: command not found` / `Cannot find module 'react'` | `frontend/`에서 `npm install`을 안 했거나 다른 폴더에서 실행 | `cd apps/daypilot/frontend && npm install` 후 다시 `npm run dev` |
+
+> 12강 2분 미션: `src/components/BulkConfirmModal.tsx`의 버튼 문구 하나를 바꾼 뒤 `npx tsc --noEmit`이 아무 출력 없이 끝나는지 확인하세요. React는 최종 프로젝트의 **선택지 중 하나**입니다(Streamlit · Unit 09 바닐라 HTML/JS도 가능 — 12강 5절 「UI 스택 선택 가이드」).
 
 ---
 

@@ -314,10 +314,11 @@
   ]);
 
   const SHELL_COMMANDS = new Set([
-    "uv", "git", "python", "python3", "pip", "jupyter", "streamlit", "pytest",
+    "uv", "git", "python", "python3", "py", "pip", "jupyter", "streamlit", "pytest",
     "cd", "mkdir", "cp", "mv", "rm", "ls", "echo", "export", "cat", "gh",
-    "node", "npx", "curl", "source",
-    "claude", "codex", "agy", "npm", "tsc", "docker", "uvicorn"
+    "node", "npx", "curl", "source", "lsof",
+    "claude", "codex", "agy", "npm", "tsc", "docker", "uvicorn",
+    "Copy-Item", "Get-NetTCPConnection", "Start-Process"
   ]);
 
   const SHELL_SUBCOMMANDS = new Set([
@@ -1001,7 +1002,13 @@
     const header = pre.previousElementSibling;
     if (header && header.classList.contains("code-block-header")) {
       const label = (header.textContent || "").toLowerCase();
-      if (label.includes("shell") || label.includes("bash") || label.includes("terminal") || label.includes("dockerfile")) {
+      if (
+        label.includes("shell") ||
+        label.includes("bash") ||
+        label.includes("terminal") ||
+        label.includes("powershell") ||
+        label.includes("dockerfile")
+      ) {
         return "shell";
       }
       if (label.includes("json") && !label.includes("bash")) {
@@ -1495,6 +1502,103 @@
     });
   }
 
+  const OS_STORAGE_KEY = "hk_toss_preferred_os";
+  const VALID_OS_TABS = new Set(["unix", "win"]);
+
+  function detectDefaultOsTab() {
+    try {
+      const ua = (navigator.userAgent || "").toLowerCase();
+      const plat = (navigator.platform || "").toLowerCase();
+      if (ua.includes("windows") || plat.includes("win")) {
+        return "win";
+      }
+    } catch (_) {}
+    return "unix";
+  }
+
+  function getPreferredOsTab() {
+    try {
+      const saved = localStorage.getItem(OS_STORAGE_KEY);
+      if (saved && VALID_OS_TABS.has(saved)) {
+        return saved;
+      }
+    } catch (_) {}
+    return detectDefaultOsTab();
+  }
+
+  function savePreferredOsTab(osTab) {
+    if (!VALID_OS_TABS.has(osTab)) return;
+    try {
+      localStorage.setItem(OS_STORAGE_KEY, osTab);
+    } catch (_) {}
+  }
+
+  function applyOsSelectionToAll(osTab) {
+    document.querySelectorAll(".os-tabs").forEach((container) => {
+      container.querySelectorAll(".os-tab-btn").forEach((btn) => {
+        const isMatch = btn.getAttribute("data-os-tab") === osTab;
+        btn.classList.toggle("active", isMatch);
+        btn.setAttribute("aria-selected", isMatch ? "true" : "false");
+        btn.setAttribute("tabindex", isMatch ? "0" : "-1");
+      });
+      container.querySelectorAll(".os-tab-panel").forEach((panel) => {
+        const isMatch = panel.getAttribute("data-os-tab") === osTab;
+        panel.classList.toggle("active", isMatch);
+      });
+    });
+  }
+
+  function initSyncedOsTabs() {
+    const tabGroups = document.querySelectorAll(".os-tabs");
+    if (!tabGroups.length) return;
+
+    applyOsSelectionToAll(getPreferredOsTab());
+
+    function switchOsKeepingViewport(anchorBtn, targetOs) {
+      if (!targetOs || !VALID_OS_TABS.has(targetOs)) return;
+      const prevTop = anchorBtn.getBoundingClientRect().top;
+      applyOsSelectionToAll(targetOs);
+      savePreferredOsTab(targetOs);
+      const htmlEl = document.documentElement;
+      const prevScrollBehavior = htmlEl.style.scrollBehavior;
+      htmlEl.style.scrollBehavior = "auto";
+      window.scrollBy(0, anchorBtn.getBoundingClientRect().top - prevTop);
+      htmlEl.style.scrollBehavior = prevScrollBehavior;
+    }
+
+    tabGroups.forEach((container) => {
+      const buttons = Array.from(container.querySelectorAll(".os-tab-btn"));
+      buttons.forEach((btn, idx) => {
+        btn.addEventListener("click", function () {
+          const targetOs = btn.getAttribute("data-os-tab");
+          switchOsKeepingViewport(btn, targetOs);
+        });
+
+        btn.addEventListener("keydown", function (e) {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") {
+            return;
+          }
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === "ArrowRight") {
+            nextIdx = (idx + 1) % buttons.length;
+          } else if (e.key === "ArrowLeft") {
+            nextIdx = (idx - 1 + buttons.length) % buttons.length;
+          } else if (e.key === "Home") {
+            nextIdx = 0;
+          } else if (e.key === "End") {
+            nextIdx = buttons.length - 1;
+          }
+          const nextBtn = buttons[nextIdx];
+          if (!nextBtn) return;
+          const targetOs = nextBtn.getAttribute("data-os-tab");
+          switchOsKeepingViewport(nextBtn, targetOs);
+          nextBtn.focus({ preventScroll: true });
+        });
+      });
+    });
+  }
+
   function initDiagramLightbox() {
     const imgs = Array.from(document.querySelectorAll(".diagram-card img, .screenshot-card img"));
     if (!imgs.length) return;
@@ -1893,6 +1997,7 @@
     }
 
     initSyncedAgentTabs();
+    initSyncedOsTabs();
     applyVsCodeSyntaxHighlighting();
     initCodeHighlightPopovers();
     initDiagramLightbox();

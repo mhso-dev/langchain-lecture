@@ -77,17 +77,30 @@
 
 ## 빠른 실행 방법
 
-### 1) 환경 변수 및 패키지 설치
+### 1) 환경 변수 · 패키지 설치 · 원커맨드 읽기 전용 자가진단 (`scripts/doctor.py`)
 저장소 루트에 `.env` 파일을 두고 `OPENAI_API_KEY`, `LANGSMITH_API_KEY`, `LANGSMITH_TRACING=true`를 설정한 뒤 의존성을 설치합니다. `Unit 07`(`53~65일차`) 전 노트북(23개)은 DB 컨테이너 없이 `.env`만으로 즉시 실행되며, `Unit 07-15b·15c`의 TypeSafe `Jev` 실습은 `TYPESAFE_API_KEY`가 있으면 실제 API(`LIVE_API`)를, 없으면 같은 `TypeSafeClassifier`에 교육용 응답기를 꽂은 `EDU_MOCK`으로 실행됩니다(선택).
 
 ```bash
+# macOS / Linux
+cp .env.example .env
 uv sync
-```
+uv run python scripts/doctor.py --stage all --offline
 
-### 2) 웹 교재 로컬 미리보기 (`총 215페이지`)
+# Windows (PowerShell)
+Copy-Item .env.example .env
+uv sync
+uv run python scripts/doctor.py --stage all --offline
+```
+> 🩺 `scripts/doctor.py`는 **100% 읽기 전용 자가진단기**입니다(파일·환경변수·Docker 컨테이너를 절대 수정/중지하지 않으며 API 키·비밀번호는 마스킹만 출력합니다). 단계별 점검은 `--stage day1|unit02|unit08|unit09|unit10|unit12|appendix`와 `--json` 옵션을 지원합니다.
+
+### 2) 웹 교재 로컬 미리보기 (`총 215페이지` · 포트 `4000`)
+Unit 09/10 FastAPI(`8000`)와의 포트 충돌을 원천 차단하기 위해 정적 웹 교재는 **`4000`번 포트**를 사용합니다.
 ```bash
-python3 -m http.server -d web 8000
-# 브라우저에서 http://localhost:8000 접속
+# macOS / Linux
+python3 -m http.server -d web 4000
+# Windows (PowerShell)
+py -3 -m http.server -d web 4000
+# 브라우저에서 http://localhost:4000 접속
 ```
 
 ### 3) Jupyter Notebook 실습 실행 (`완성본 187개 + 학생용 #TODO 187개 = 총 374개`)
@@ -155,6 +168,8 @@ docker build -f deploy/unit-10/Dockerfile -t care-agent-api:local .
 
 ### 6) 스페셜 단원 DayPilot 풀스택 에이전트 워크스페이스 (`Unit 12 · apps/daypilot`)
 `web/post-mid/unit-12/index.html`의 전역 동기화 3탭(`Claude Code` · `OpenAI Codex` · `Google Antigravity`) 안내에 따라 `apps/daypilot/` 내 `AGENTS.md`, `specs/`, 3대 에이전트 하네스 설정, FastAPI 백엔드(`pytest` 검증) 및 React 19 + TypeScript + Tailwind 프론트엔드(`tsc --noEmit` 및 브라우저 E2E 검증)를 실행합니다.
+- **로컬 터미널 단독 개발 트랙**: 공유 `hk-toss-pgvector`(`127.0.0.1:15432`, `DAYPILOT_DB_SCHEMA=daypilot_dev`) + 로컬 `uvicorn`(`:8000`) + Vite(`:5173`)
+- **Docker Compose 올인원 트랙 (`cd apps/daypilot && docker compose up --build`)**: Compose API(`:8020`) + 격리 PostgreSQL(`127.0.0.1:15434`) + React UI(`:5173`) — 기존 `hk-toss-pgvector(:15432)`와 `Care Agent(:8000)`를 중지하지 않고 즉시 공존 가능!
 
 ### 7) 선택 심화 부록 프로덕션 · 금융 · 3단계 GraphRAG · 취업 완결 워크스페이스 (`V15 · appendix/` · 루트 `.venv` 완전 격리)
 정규 본선(`Unit 01~12`, 200페이지 · 완성/학생 노트북 각 173개 · 600시간)의 초보자 학습 호흡과 루트 `.venv` 안정성을 100% 보존하기 위해, 프로덕션·보안·3단계 GraphRAG(인메모리 Python → Docker PostgreSQL `pgvector`+`WITH RECURSIVE` → 로컬 Docker Neo4j `Cypher`) 심화 14강(`web/appendix/index.html` + `01~14강` 총 15페이지 · 완성/학생 노트북 각 14개 · 하드닝 FastAPI/다형식·음성 Streamlit 앱 2종)은 독립된 `appendix/` `uv` 환경(`langchain-neo4j` · `neo4j` · `mcp 2.3` · `markitdown` · `alembic` · `ruff` · `pyjwt` · `argon2-cffi`)에서 선택 실행합니다.
@@ -166,3 +181,18 @@ uv run --locked pytest -v
 uv run uvicorn hardened_care_api:app --app-dir apps --port 8010 --reload
 uv run streamlit run apps/multimodal_office_voice_studio.py
 ```
+
+## 한눈에 보는 표준 포트 할당표 (다중 충돌 방지 기준)
+
+| 포트 | 서비스 / 용도 | 사용 구간 | 비고 |
+|---:|---|---|---|
+| **`4000`** | 웹 교재 로컬 정적 미리보기 (`http.server -d web 4000`) | 전 구간 | FastAPI(`8000`)와의 충돌 원천 제거 |
+| **`5173`** | DayPilot React 19 + Vite 프론트엔드 UI | Unit 12 | 로컬(`:8000`) 또는 Compose(`:8020`) API 연동 |
+| **`7474 / 7687`** | Neo4j HTTP Browser(`7474`) · Bolt(`7687`) | 부록 A-14 | 3단계 GraphRAG 선택 실습(`NEO4J_PASSWORD=llm_graph_2027`) |
+| **`8000`** | Care Agent FastAPI (및 DayPilot 로컬 단독 개발 API) | Unit 09~11 · Unit 12(로컬) | `care_agent_api.py` · `care_agent_api_lite.py` |
+| **`8010`** | Appendix Hardened Care API (`hardened_care_api.py`) | 부록 A-05~06 | 격리 `appendix/` 워크스페이스 전용 |
+| **`8020`** | DayPilot Docker Compose API (`daypilot-backend`) | Unit 12 (Compose) | Care Agent(`8000`)와 동시 실행 공존 |
+| **`8501`** | Streamlit 실습·미니 프로젝트 앱 | Unit 02~11 · 부록 | `uv run streamlit run ...` 기본 포트 |
+| **`9999`** | A2A 원격 배송 에이전트 서버 (`a2a_shipping_server.py`) | Unit 09-04b | `/.well-known/agent-card.json` |
+| **`15432`** | 공유 PostgreSQL 16 + `pgvector` (`hk-toss-pgvector` / `care-pgvector-db`) | Unit 08~11 · 부록 A-13 | `127.0.0.1:15432` 로컬 보안 바인딩 · 단원별 스키마 격리 |
+| **`15434`** | DayPilot Docker Compose 격리 DB (`daypilot-postgres`) | Unit 12 (Compose) | `127.0.0.1:15434` · 공유 `15432`와 중지 없이 공존 |

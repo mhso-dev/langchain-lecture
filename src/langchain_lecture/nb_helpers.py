@@ -13,6 +13,7 @@
 - ``sum_input_tokens`` / ``extract_usage`` : 응답·메시지 목록에서 토큰 사용량을 통일된 dict로 계산합니다.
 - ``load_json_data`` / ``seed_store_from_json`` : ``data/`` 아래 JSON 시드를 1줄로 읽고 Store에 적재합니다.
 - ``start_http_mcp_server`` / ``astart_http_mcp_server`` : Streamable HTTP MCP 서버를 잠시 띄웠다가 자동 종료합니다.
+- ``setup_korean_matplotlib`` : macOS · Windows · Linux/Docker 환경의 한글 Matplotlib 폰트를 자동 설정하고 마이너스 기호 깨짐을 방지합니다.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ __all__ = [
     "HttpMcpServer",
     "start_http_mcp_server",
     "astart_http_mcp_server",
+    "setup_korean_matplotlib",
 ]
 
 # ---------------------------------------------------------------------------
@@ -813,3 +815,87 @@ async def astart_http_mcp_server(
         yield HttpMcpServer(port=port, url=f"http://127.0.0.1:{port}/mcp", proc=proc)
     finally:
         _stop(proc)
+
+
+# ---------------------------------------------------------------------------
+# 8. 공용 한글 Matplotlib 폰트 설정 헬퍼
+# ---------------------------------------------------------------------------
+
+_KOREAN_FONT_CANDIDATES: tuple[str, ...] = (
+    "AppleGothic",
+    "Apple SD Gothic Neo",
+    "Malgun Gothic",
+    "NanumGothic",
+    "UnDotum",
+    "Noto Sans CJK KR",
+)
+
+
+def setup_korean_matplotlib(quiet: bool = True) -> str:
+    """운영체제에 설치된 한글 Matplotlib 폰트를 안전하게 탐색해 적용하고 선택된 폰트명을 반환합니다.
+
+    탐색 순서:
+    1. macOS: ``AppleGothic`` → ``Apple SD Gothic Neo``
+    2. Windows: ``Malgun Gothic``
+    3. Linux / Docker: ``NanumGothic`` → ``UnDotum`` → ``Noto Sans CJK KR``
+
+    항상 ``rcParams["axes.unicode_minus"] = False``를 함께 설정해 음수 부호(``-``) 깨짐을 방지하며,
+    한글 폰트나 ``matplotlib`` 자체가 설치되어 있지 않아도 예외를 발생시키지 않고 폴백합니다.
+
+    Args:
+        quiet: ``False``이면 선택된 폰트 또는 폴백 안내 메시지를 한 줄 출력합니다.
+
+    Returns:
+        적용된 폰트명 (한글 폰트 미설치 시 현재/폴백 폰트명, 예: ``"DejaVu Sans"``).
+    """
+    fallback_font = "DejaVu Sans"
+    try:
+        import matplotlib
+        from matplotlib import font_manager
+    except Exception:
+        if not quiet:
+            print(f"⚠️ matplotlib을 불러올 수 없어 기본 폰트({fallback_font})로 폴백합니다.")
+        return fallback_font
+
+    try:
+        matplotlib.rcParams["axes.unicode_minus"] = False
+    except Exception:
+        pass
+
+    installed: dict[str, str] = {}
+    try:
+        for entry in font_manager.fontManager.ttflist:
+            name = getattr(entry, "name", None)
+            if isinstance(name, str) and name.strip():
+                installed.setdefault(name.strip().lower(), name.strip())
+    except Exception:
+        installed = {}
+
+    selected: str | None = None
+    for candidate in _KOREAN_FONT_CANDIDATES:
+        matched = installed.get(candidate.lower())
+        if matched:
+            selected = matched
+            break
+
+    if selected:
+        try:
+            matplotlib.rcParams["font.family"] = selected
+        except Exception:
+            pass
+        if not quiet:
+            print(f"✅ 한글 Matplotlib 폰트 설정 완료: {selected} (axes.unicode_minus=False)")
+        return selected
+
+    current_family = matplotlib.rcParams.get("font.family", fallback_font)
+    if isinstance(current_family, (list, tuple)):
+        fallback_font = str(current_family[0]) if current_family else fallback_font
+    elif isinstance(current_family, str) and current_family.strip():
+        fallback_font = current_family.strip()
+
+    if not quiet:
+        print(
+            f"⚠️ 설치된 한글 폰트를 찾지 못해 기본 폰트({fallback_font})로 폴백합니다. "
+            "(Linux/Docker는 fonts-nanum 또는 fonts-noto-cjk 설치 권장)"
+        )
+    return fallback_font

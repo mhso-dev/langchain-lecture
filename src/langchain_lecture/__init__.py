@@ -42,6 +42,7 @@ _LAZY_NB_HELPERS = (
     "extract_usage",
     "load_json_data",
     "seed_store_from_json",
+    "setup_korean_matplotlib",
 )
 # Unit 07-15b TypeSafe Jev 실습 도우미: `from langchain_lecture import make_jev_classifier`
 _LAZY_JEV_LAB = (
@@ -51,6 +52,14 @@ _LAZY_JEV_LAB = (
     "choice_confidence",
     "score_confidence",
 )
+
+__all__ = [
+    "get_project_root",
+    "load_course_env",
+    "get_data_dir",
+    *_LAZY_NB_HELPERS,
+    *_LAZY_JEV_LAB,
+]
 
 
 def __getattr__(name: str):
