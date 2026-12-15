@@ -1013,6 +1013,46 @@ def _get_thread_lock(app_obj: FastAPI, thread_id: str) -> asyncio.Lock:
     return locks[thread_id]
 
 
+def _get_in_flight_threads(app_obj: FastAPI) -> set[str]:
+    in_flight: set[str] | None = getattr(app_obj.state, "in_flight_threads", None)
+    if in_flight is None:
+        in_flight = set()
+        app_obj.state.in_flight_threads = in_flight
+    return in_flight
+
+
+class _GuardedStreamingResponse(StreamingResponse):
+    """스트림이 정상 완료·중도 취소·순회 전 취소 중 어떤 경로로 끝나도 선예약 잠금을 즉시 해제합니다."""
+
+    def __init__(self, *args, on_close: Callable[[], None], **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+        self._closed = False
+
+    def _release_once(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._on_close()
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._release_once()
+
+    def __del__(self) -> None:
+        self._release_once()
+
+
+@asynccontextmanager
+async def _hold_stream_lock(mem_lock: asyncio.Lock, release_reservation: Callable[[], None]) -> AsyncIterator[None]:
+    try:
+        async with mem_lock:
+            yield
+    finally:
+        release_reservation()
+
+
 def _extract_pending_interrupt(snapshot) -> dict[str, Any] | None:
     """AsyncPostgresSaver 체크포인트 스냅샷에서 표준 HITLRequest(action_requests, review_configs)와 interrupt_id를 추출합니다."""
     if not snapshot or not snapshot.next or not snapshot.tasks:
@@ -1148,6 +1188,7 @@ async def lifespan(app_instance: FastAPI):
         app_instance.state.checkpointer = checkpointer
         app_instance.state.store = store
         app_instance.state.thread_locks = {}
+        app_instance.state.in_flight_threads = set()
         app_instance.state.care_agent = agent
         app_instance.state.care_graph = agent
         yield
@@ -1210,49 +1251,64 @@ async def get_thread_state(thread_id: str, user_id: str = Depends(require_user_s
 async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require_user_session)):
     await verify_thread_ownership(app.state.db_pool, payload.thread_id, user_id, auto_register=True)
     mem_lock = _get_thread_lock(app, payload.thread_id)
-    if mem_lock.locked():
+    in_flight = _get_in_flight_threads(app)
+    if mem_lock.locked() or payload.thread_id in in_flight:
         raise HTTPException(
             status_code=409,
             detail=f"스레드({payload.thread_id})에서 현재 다른 요청이 처리 중입니다.",
         )
 
-    cfg = _make_agent_config(app.state.db_schema, payload.thread_id, user_id)
-    existing_snap = await app.state.care_agent.aget_state(cfg)
-    existing_intr = _extract_pending_interrupt(existing_snap)
-    if existing_intr is not None:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"스레드({payload.thread_id})에 미처리 HITL 승인 대기 작업"
-                f"(interrupt_id={existing_intr['interrupt_id']})이 남아 있습니다. "
-                "먼저 승인 또는 거절(resume)을 완료해 주세요."
-            ),
+    # 스트림 시작 전 동기 구간에서 즉시 선예약해 await/제너레이터 진입 전 경합 창을 원천 차단합니다.
+    in_flight.add(payload.thread_id)
+    released = False
+
+    def _release_reservation() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            in_flight.discard(payload.thread_id)
+
+    try:
+        cfg = _make_agent_config(app.state.db_schema, payload.thread_id, user_id)
+        existing_snap = await app.state.care_agent.aget_state(cfg)
+        existing_intr = _extract_pending_interrupt(existing_snap)
+        if existing_intr is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"스레드({payload.thread_id})에 미처리 HITL 승인 대기 작업"
+                    f"(interrupt_id={existing_intr['interrupt_id']})이 남아 있습니다. "
+                    "먼저 승인 또는 거절(resume)을 완료해 주세요."
+                ),
+            )
+
+        safe_msg = mask_korean_pii(payload.message)
+        clean_order_id = mask_korean_pii(payload.order_id.strip()) if payload.order_id and payload.order_id.strip() else None
+
+        prefix_parts: list[str] = []
+        if clean_order_id and clean_order_id not in safe_msg:
+            prefix_parts.append(f"주문번호={clean_order_id}")
+        if payload.request_refund is True:
+            prefix_parts.append("상담유형=환불실행요청")
+        elif payload.request_refund is False:
+            prefix_parts.append("상담유형=일반조회")
+        full_content = f"[{', '.join(prefix_parts)}] {safe_msg}" if prefix_parts else safe_msg
+
+        human_input = HumanMessage(
+            content=full_content,
+            additional_kwargs={
+                "clean_user_message": safe_msg,
+                "order_id_hint": clean_order_id,
+                "request_refund_hint": payload.request_refund,
+            },
         )
-
-    safe_msg = mask_korean_pii(payload.message)
-    clean_order_id = mask_korean_pii(payload.order_id.strip()) if payload.order_id and payload.order_id.strip() else None
-
-    prefix_parts: list[str] = []
-    if clean_order_id and clean_order_id not in safe_msg:
-        prefix_parts.append(f"주문번호={clean_order_id}")
-    if payload.request_refund is True:
-        prefix_parts.append("상담유형=환불실행요청")
-    elif payload.request_refund is False:
-        prefix_parts.append("상담유형=일반조회")
-    full_content = f"[{', '.join(prefix_parts)}] {safe_msg}" if prefix_parts else safe_msg
-
-    human_input = HumanMessage(
-        content=full_content,
-        additional_kwargs={
-            "clean_user_message": safe_msg,
-            "order_id_hint": clean_order_id,
-            "request_refund_hint": payload.request_refund,
-        },
-    )
+    except BaseException:
+        _release_reservation()
+        raise
 
     async def event_generator():
         masker = KoreanPIIStreamMasker()
-        async with mem_lock:
+        async with _hold_stream_lock(mem_lock, _release_reservation):
             await app.state.store.aput(
                 (user_id, "recent_activity"),
                 "last_thread",
@@ -1310,8 +1366,9 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
 
             yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(
+    return _GuardedStreamingResponse(
         event_generator(),
+        on_close=_release_reservation,
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -1327,10 +1384,11 @@ async def resume_pending_action(
     await verify_thread_ownership(app.state.db_pool, thread_id, user_id, auto_register=False)
 
     mem_lock = _get_thread_lock(app, thread_id)
-    if mem_lock.locked():
+    in_flight = _get_in_flight_threads(app)
+    if mem_lock.locked() or thread_id in in_flight:
         raise HTTPException(
             status_code=409,
-            detail=f"스레드({thread_id})에서 이미 승인/거절 재개 처리가 진행 중입니다.",
+            detail=f"스레드({thread_id})에서 이미 승인/거절 재개 처리 또는 스트리밍이 진행 중입니다.",
         )
 
     async with mem_lock:

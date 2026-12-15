@@ -73,6 +73,12 @@ def format_code_with_tips(code: str, highlights: list[dict[str, str]] | None) ->
     return "\n".join(lines_out)
 
 
+def _code_split_class(code: str) -> str:
+    """72자 이상 긴 줄이 포함된 코드 블록에 .code-compact를 자동 부여합니다."""
+    lines = (code or "").rstrip("\n").splitlines()
+    return "code-split code-compact" if any(len(line) >= 72 for line in lines) else "code-split"
+
+
 def format_notes_html(notes: str | list[str]) -> str:
     if isinstance(notes, list):
         paras = [inline_md(p) for p in notes if str(p).strip()]
@@ -238,11 +244,12 @@ def render_single_slide(
                     if tab.get("output_note")
                     else ""
                 )
+                tab_split_cls = _code_split_class(tab.get("code", ""))
                 tab_panes.append(
                     f"""              <div class="sl-agent-tab-pane{act}" data-agent="{ag}">
-                <div class="code-split">
+                <div class="{tab_split_cls}">
                   <div class="sl-code-panel">
-                    <div class="sl-code-head"><span>{html.escape(tab.get("code_label", "Code"))}</span><button type="button" class="sl-copy-btn">복사</button></div>
+                    <div class="sl-code-head"><span>{html.escape(tab.get("code_label", "Code"))}</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
                     <pre><code>{t_code}</code></pre>
                   </div>
                   <div class="sl-code-side">
@@ -276,10 +283,11 @@ def render_single_slide(
                 if slide.get("output_note")
                 else ""
             )
+            split_cls = _code_split_class(slide.get("code", ""))
             body_inner = f"""          {banner_html}
-          <div class="code-split">
+          <div class="{split_cls}">
             <div class="sl-code-panel">
-              <div class="sl-code-head"><span>{html.escape(slide.get("code_label", "Python · 핵심 코드"))}</span><button type="button" class="sl-copy-btn">복사</button></div>
+              <div class="sl-code-head"><span>{html.escape(slide.get("code_label", "Python · 핵심 코드"))}</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
               <pre><code>{code_html}</code></pre>
             </div>
             <div class="sl-code-side">
@@ -487,7 +495,7 @@ def render_deck_file(
       <span class="slide-counter" id="slide-counter">1 / {len(slides_data)}</span>
       <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
     </div>
-    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>C</strong> 코드확대 · <strong>B</strong> 블랙 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
   </footer>
 
   <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
@@ -499,6 +507,14 @@ def render_deck_file(
   </section>
 
   <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-bar">
+      <span>🔍 휠 확대(100~250%) · 드래그 이동 · 더블클릭 리셋</span>
+      <button type="button" id="btn-lb-zoom-out" title="축소">−</button>
+      <span class="svg-lightbox-zoom-pct" id="svg-lightbox-zoom-pct">100%</span>
+      <button type="button" id="btn-lb-zoom-in" title="확대">+</button>
+      <button type="button" id="btn-lb-reset" title="100% 리셋">리셋</button>
+      <button type="button" id="btn-lb-close" title="닫기 (Esc)">닫기 ✕</button>
+    </div>
     <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
   </div>
 
@@ -510,6 +526,7 @@ def render_deck_file(
     <div class="overview-grid" id="overview-grid"></div>
   </div>
 
+  <div class="blackout-overlay" id="blackout-overlay" aria-hidden="true"><span>화면 가림 모드 (B 또는 Esc로 복귀)</span></div>
   <div class="laser-dot" id="laser-dot"></div>
   <script src="{html.escape(js_href)}"></script>
 </body>
@@ -663,7 +680,9 @@ def build_slides_portal_hub(ordered: list[tuple[str, str]]) -> Path:
         <span><code>←/→/Space</code> 이동</span>
         <span><code>N</code> 또는 <code>S</code> 발표자 노트</span>
         <span><code>P</code> 듀얼 모니터 발표자 창</span>
-        <span><code>Z</code> SVG 전체 확대</span>
+        <span><code>Z</code> SVG 전체 확대(휠 줌)</span>
+        <span><code>C</code> 코드 전체 폭 확대</span>
+        <span><code>B</code> 블랙스크린</span>
         <span><code>O</code> 슬라이드 조감도</span>
         <span><code>L</code> 레이저 포인터</span>
         <span><code>F</code> 전체화면</span>
@@ -674,14 +693,14 @@ def build_slides_portal_hub(ordered: list[tuple[str, str]]) -> Path:
 {chr(10).join(groups_html)}
   </main>
   <script>
-    const saved = localStorage.getItem("hk_toss_slide_theme") || "light";
+    const saved = localStorage.getItem("hk_toss_theme") || localStorage.getItem("hk_toss_slide_theme") || "light";
     document.documentElement.setAttribute("data-theme", saved);
     const tBtn = document.getElementById("hub-theme-btn");
     tBtn.textContent = saved === "dark" ? "☀️ 라이트" : "🌙 다크";
     tBtn.onclick = () => {{
       const nxt = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", nxt);
-      localStorage.setItem("hk_toss_slide_theme", nxt);
+      localStorage.setItem("hk_toss_theme", nxt);
       tBtn.textContent = nxt === "dark" ? "☀️ 라이트" : "🌙 다크";
     }};
     document.getElementById("hub-search").addEventListener("input", function() {{

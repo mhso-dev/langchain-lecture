@@ -86,6 +86,11 @@ def soft_check(condition: bool, message: str = "", *, label: str = "검증") -> 
         ✅ [통과] Q01: 답변에 14일 포함
         True
     """
+    if isinstance(condition, str):
+        raise TypeError(
+            "soft_check(condition, message): 첫 번째 인자는 bool 조건식이어야 합니다. "
+            "문자열 설명이 먼저 전달되었습니다."
+        )
     ok = bool(condition)
     _SOFT_TALLY["total"] += 1
     detail = f"{label}: {message}" if message else label

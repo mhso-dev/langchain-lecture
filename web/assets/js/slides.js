@@ -2,8 +2,9 @@
    2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정
    16:9 인터랙티브 웹 강의 슬라이드 런타임 (slides.js)
    - 키보드: ←/→/Space/PageUp/PageDown/Home/End 이동
-   - 단축키: N 또는 S (발표자 노트), P (듀얼 모니터 발표자 창), Z (SVG 확대),
-             O 또는 G (전체 슬라이드 그리드), F (전체화면), L (레이저 포인터), T (라이트/다크 테마)
+   - 단축키: N 또는 S (발표자 노트), P (듀얼 모니터 발표자 창), Z (SVG 확대·휠 줌/드래그 팬),
+             C (코드 전체 폭 확대), B (블랙스크린 토글), O 또는 G (전체 슬라이드 그리드),
+             F (전체화면), L (레이저 포인터), T (라이트/다크 테마)
    - 실습 타이머 위젯 · VS Code 문법 하이라이팅 · code-hl[data-tip] 해설 팝업 · 3탭 동기화
    ========================================================================== */
 (function () {
@@ -91,18 +92,48 @@
     const overviewModal = document.getElementById("overview-modal");
     const overviewGrid = document.getElementById("overview-grid");
     const lightbox = document.getElementById("svg-lightbox");
+    const lightboxInner = lightbox ? lightbox.querySelector(".svg-lightbox-inner") : null;
     const lightboxImg = document.getElementById("svg-lightbox-img");
+    const lightboxZoomPct = document.getElementById("svg-lightbox-zoom-pct");
+    const blackoutOverlay = document.getElementById("blackout-overlay");
     const laserDot = document.getElementById("laser-dot");
 
-    const deckId = document.body.getAttribute("data-deck-id") || location.pathname;
-    const channel = "BroadcastChannel" in window ? new BroadcastChannel("hk_toss_slides_sync") : null;
+    const THEME_KEY = "hk_toss_theme";
+    const LEGACY_THEME_KEY = "hk_toss_slide_theme";
+    const AGENT_KEY = "hk_toss_preferred_agent";
+    const LEGACY_AGENT_KEY = "hk_toss_agent_tab";
 
-    // 테마 복원
-    const savedTheme = localStorage.getItem("hk_toss_slide_theme") || "light";
+    const deckId = document.body.getAttribute("data-deck-id") || location.pathname;
+    let channel = null;
+    try {
+      if ("BroadcastChannel" in window) {
+        channel = new BroadcastChannel("hk_toss_slides_sync");
+      }
+    } catch (_) {
+      channel = null;
+    }
+    let presenterWin = null;
+
+    // 테마 복원 (app.js와 hk_toss_theme 공유, 구 hk_toss_slide_theme 폴백 지원)
+    const savedTheme =
+      localStorage.getItem(THEME_KEY) ||
+      localStorage.getItem(LEGACY_THEME_KEY) ||
+      "light";
     document.documentElement.setAttribute("data-theme", savedTheme);
     if (themeBtn) themeBtn.textContent = savedTheme === "dark" ? "☀️ 라이트" : "🌙 다크";
 
     highlightCodeBlocks();
+
+    // 72자 이상 줄이 있는 코드 블록에 .code-compact 자동 부여 (런타임 보강)
+    document.querySelectorAll(".code-split").forEach((splitEl) => {
+      if (splitEl.classList.contains("code-compact")) return;
+      const codeEl = splitEl.querySelector(".sl-code-panel pre code");
+      if (!codeEl) return;
+      const lines = (codeEl.textContent || "").split("\n");
+      if (lines.some((line) => line.length >= 72)) {
+        splitEl.classList.add("code-compact");
+      }
+    });
 
     let currentIdx = 0;
     const hashMatch = location.hash.match(/^#slide-(\d+)$/);
@@ -134,17 +165,47 @@
       return aside ? aside.innerHTML.trim() : "<p>이 장표의 별도 발표자 노트가 없습니다.</p>";
     }
 
-    function broadcastState() {
-      if (!channel) return;
+    function buildSyncPayload() {
       const nextSlide = slides[currentIdx + 1] || null;
-      channel.postMessage({
+      return {
+        type: "hk_toss_slides_sync",
         deckId: deckId,
         index: currentIdx,
         total: slides.length,
         title: getSlideTitle(slides[currentIdx], currentIdx),
         nextTitle: nextSlide ? getSlideTitle(nextSlide, currentIdx + 1) : "마지막 슬라이드입니다",
         notesHtml: getSlideNotesHtml(slides[currentIdx]),
-      });
+      };
+    }
+
+    function broadcastState() {
+      const payload = buildSyncPayload();
+      if (channel) {
+        try {
+          channel.postMessage(payload);
+        } catch (_) {}
+      }
+      if (presenterWin && !presenterWin.closed) {
+        try {
+          presenterWin.postMessage(payload, "*");
+        } catch (_) {}
+      }
+    }
+
+    function handleSyncMessage(d) {
+      if (!d || d.deckId !== deckId) return;
+      if (d.cmd === "goto" && typeof d.index === "number") {
+        const clamped = Math.max(0, Math.min(slides.length - 1, d.index));
+        if (clamped !== currentIdx) {
+          goTo(clamped, false);
+        } else {
+          broadcastState();
+        }
+      } else if (d.cmd === "request_sync") {
+        broadcastState();
+      } else if (d.cmd === "toggle_blackout") {
+        toggleBlackout();
+      }
     }
 
     function goTo(idx, skipBroadcast) {
@@ -169,15 +230,14 @@
     }
 
     if (channel) {
-      channel.addEventListener("message", (ev) => {
-        const d = ev.data || {};
-        if (d.deckId === deckId && d.cmd === "goto" && typeof d.index === "number") {
-          goTo(d.index, true);
-        } else if (d.deckId === deckId && d.cmd === "request_sync") {
-          broadcastState();
-        }
-      });
+      channel.addEventListener("message", (ev) => handleSyncMessage(ev.data));
     }
+    window.addEventListener("message", (ev) => {
+      const d = ev.data;
+      if (d && d.type === "hk_toss_slides_sync") {
+        handleSyncMessage(d);
+      }
+    });
 
     // 조감도 그리드 생성
     if (overviewGrid) {
@@ -225,7 +285,7 @@
     function toggleTheme() {
       const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", cur);
-      localStorage.setItem("hk_toss_slide_theme", cur);
+      localStorage.setItem(THEME_KEY, cur);
       if (themeBtn) themeBtn.textContent = cur === "dark" ? "☀️ 라이트" : "🌙 다크";
     }
     if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
@@ -240,19 +300,72 @@
     const fsBtn = document.getElementById("btn-fullscreen");
     if (fsBtn) fsBtn.addEventListener("click", toggleFullscreen);
 
+    document.addEventListener("fullscreenchange", () => {
+      document.body.classList.toggle("fullscreen-clean", Boolean(document.fullscreenElement));
+      fitStage();
+    });
+
+    // 블랙스크린 토글 (B 키 — 강사 판서/질문 집중용)
+    function toggleBlackout(forceState) {
+      const next = typeof forceState === "boolean" ? forceState : !document.body.classList.contains("blackout-on");
+      document.body.classList.toggle("blackout-on", next);
+      if (blackoutOverlay) {
+        blackoutOverlay.setAttribute("aria-hidden", next ? "false" : "true");
+      }
+    }
+    if (blackoutOverlay) {
+      blackoutOverlay.addEventListener("click", () => toggleBlackout(false));
+    }
+
+    // 코드 집중 확대 모드 (C 키 / 헤더 버튼)
+    function getActiveCodeSplit() {
+      const activeSlide = slides[currentIdx];
+      if (!activeSlide) return null;
+      return (
+        activeSlide.querySelector(".sl-agent-tab-pane.active .code-split") ||
+        activeSlide.querySelector(".code-split")
+      );
+    }
+
+    function setCodeExpanded(splitEl, expanded) {
+      if (!splitEl) return;
+      splitEl.classList.toggle("code-expanded", expanded);
+      const btn = splitEl.querySelector(".sl-expand-btn");
+      if (btn) {
+        btn.classList.toggle("active", expanded);
+        btn.textContent = expanded ? "⤡ 해설 보기 (C)" : "⤢ 코드 확대 (C)";
+      }
+    }
+
+    function toggleCodeFocus(targetSplit) {
+      const splitEl = targetSplit || getActiveCodeSplit();
+      if (!splitEl) return;
+      setCodeExpanded(splitEl, !splitEl.classList.contains("code-expanded"));
+    }
+
+    document.querySelectorAll(".sl-expand-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const splitEl = btn.closest(".code-split");
+        toggleCodeFocus(splitEl);
+      });
+    });
+
     const printBtn = document.getElementById("btn-print-pdf");
     if (printBtn) printBtn.addEventListener("click", () => window.print());
 
-    // 듀얼 모니터 발표자 팝업 창 (P 키)
+    // 듀얼 모니터 발표자 팝업 창 (P 키 · BroadcastChannel + window.opener/postMessage 양방향 폴백)
     function openPresenterPopup() {
       const win = window.open("", "hk_toss_presenter", "width=980,height=680");
       if (!win) return;
+      presenterWin = win;
+      const initialPayload = buildSyncPayload();
       const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>🎙️ 강사용 발표자 콘솔</title>
       <style>
         body{margin:0;padding:22px;background:#020617;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Pretendard",sans-serif;display:flex;flex-direction:column;gap:16px;height:100vh;box-sizing:border-box;}
-        .top{display:flex;justify-content:space-between;align-items:center;background:#0f172a;padding:14px 20px;border-radius:12px;border:1px solid #334155;}
+        .top{display:flex;justify-content:space-between;align-items:center;background:#0f172a;padding:14px 20px;border-radius:12px;border:1px solid #334155;gap:12px;flex-wrap:wrap;}
         .clock{font-family:monospace;font-size:28px;font-weight:800;color:#34d399;}
-        .ctrls button{background:#2563eb;color:#fff;border:none;padding:9px 16px;border-radius:8px;font-size:15px;font-weight:700;cursor:pointer;margin-left:8px;}
+        .ctrls button{background:#2563eb;color:#fff;border:none;padding:9px 14px;border-radius:8px;font-size:14px;font-weight:700;cursor:pointer;margin-left:6px;}
+        .ctrls button.secondary{background:#334155;}
         .meta{display:grid;grid-template-columns:1.3fr 1fr;gap:14px;}
         .box{background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px 20px;}
         .lbl{font-size:12px;font-weight:800;color:#60a5fa;text-transform:uppercase;margin-bottom:6px;}
@@ -266,6 +379,7 @@
         <div class="ctrls">
           <button id="p-prev">◀ 이전 (←)</button>
           <button id="p-next">다음 (→) ▶</button>
+          <button id="p-black" class="secondary">⬛ 화면가림 (B)</button>
         </div>
       </div>
       <div class="meta">
@@ -274,7 +388,10 @@
       </div>
       <div class="notes" id="p-notes">슬라이드와 동기화 중...</div>
       <script>
-        const ch = new BroadcastChannel("hk_toss_slides_sync");
+        let ch = null;
+        try {
+          if ("BroadcastChannel" in window) ch = new BroadcastChannel("hk_toss_slides_sync");
+        } catch (_) { ch = null; }
         const deckId = ${JSON.stringify(deckId)};
         let idx = ${currentIdx};
         const t0 = Date.now();
@@ -284,22 +401,35 @@
           const ss = String(s % 60).padStart(2, "0");
           document.getElementById("p-clock").textContent = mm + ":" + ss;
         }, 1000);
-        ch.onmessage = (e) => {
-          const d = e.data || {};
-          if (d.deckId !== deckId || typeof d.index !== "number") return;
+        function applySync(d) {
+          if (!d || d.deckId !== deckId || typeof d.index !== "number") return;
           idx = d.index;
           document.getElementById("p-pos").textContent = (d.index + 1) + " / " + d.total;
           document.getElementById("p-cur").textContent = d.title;
           document.getElementById("p-nxt").textContent = d.nextTitle;
           document.getElementById("p-notes").innerHTML = d.notesHtml;
-        };
-        document.getElementById("p-prev").onclick = () => ch.postMessage({deckId, cmd:"goto", index: idx - 1});
-        document.getElementById("p-next").onclick = () => ch.postMessage({deckId, cmd:"goto", index: idx + 1});
-        document.addEventListener("keydown", (e) => {
-          if (e.key === "ArrowRight" || e.key === " ") ch.postMessage({deckId, cmd:"goto", index: idx + 1});
-          if (e.key === "ArrowLeft") ch.postMessage({deckId, cmd:"goto", index: idx - 1});
+        }
+        function sendCmd(payload) {
+          const msg = Object.assign({ type: "hk_toss_slides_sync", deckId: deckId }, payload);
+          if (ch) { try { ch.postMessage(msg); } catch (_) {} }
+          if (window.opener && !window.opener.closed) {
+            try { window.opener.postMessage(msg, "*"); } catch (_) {}
+          }
+        }
+        if (ch) ch.onmessage = (e) => applySync(e.data);
+        window.addEventListener("message", (e) => {
+          if (e.data && e.data.type === "hk_toss_slides_sync") applySync(e.data);
         });
-        ch.postMessage({deckId, cmd:"request_sync"});
+        document.getElementById("p-prev").onclick = () => sendCmd({ cmd: "goto", index: idx - 1 });
+        document.getElementById("p-next").onclick = () => sendCmd({ cmd: "goto", index: idx + 1 });
+        document.getElementById("p-black").onclick = () => sendCmd({ cmd: "toggle_blackout" });
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); sendCmd({ cmd: "goto", index: idx + 1 }); }
+          else if (e.key === "ArrowLeft") { e.preventDefault(); sendCmd({ cmd: "goto", index: idx - 1 }); }
+          else if (e.key === "b" || e.key === "B") { e.preventDefault(); sendCmd({ cmd: "toggle_blackout" }); }
+        });
+        applySync(${JSON.stringify(initialPayload)});
+        sendCmd({ cmd: "request_sync" });
       <\/script></body></html>`;
       win.document.open();
       win.document.write(html);
@@ -309,7 +439,52 @@
     const presenterBtn = document.getElementById("btn-presenter");
     if (presenterBtn) presenterBtn.addEventListener("click", openPresenterPopup);
 
-    // SVG 확대 라이트박스 (클릭 또는 Z 키)
+    // SVG 확대 라이트박스 (클릭 또는 Z 키 · 휠 줌 100%~250% · 더블클릭 리셋 · 드래그 팬)
+    let lbZoom = 1;
+    let lbPanX = 0;
+    let lbPanY = 0;
+    let lbDragging = false;
+    let lbMoved = false;
+    let lbStartX = 0;
+    let lbStartY = 0;
+
+    function applyLightboxTransform() {
+      if (!lightboxImg) return;
+      lightboxImg.style.transform =
+        "translate(" + lbPanX.toFixed(1) + "px, " + lbPanY.toFixed(1) + "px) scale(" + lbZoom.toFixed(2) + ")";
+      if (lightboxZoomPct) {
+        lightboxZoomPct.textContent = Math.round(lbZoom * 100) + "%";
+      }
+      if (lightboxInner) {
+        lightboxInner.classList.toggle("is-zoomed", lbZoom > 1.01);
+      }
+    }
+
+    function resetLightboxView() {
+      lbZoom = 1;
+      lbPanX = 0;
+      lbPanY = 0;
+      applyLightboxTransform();
+    }
+
+    function setLightboxZoom(nextZoom) {
+      lbZoom = Math.max(1, Math.min(2.5, Math.round(nextZoom * 100) / 100));
+      if (lbZoom <= 1.01) {
+        lbZoom = 1;
+        lbPanX = 0;
+        lbPanY = 0;
+      }
+      applyLightboxTransform();
+    }
+
+    function closeSvgLightbox() {
+      if (!lightbox) return;
+      lightbox.classList.remove("open");
+      lbDragging = false;
+      if (lightboxInner) lightboxInner.classList.remove("is-dragging");
+      resetLightboxView();
+    }
+
     function openCurrentSvgLightbox(imgSrc) {
       if (!lightbox || !lightboxImg) return;
       let src = imgSrc;
@@ -319,17 +494,70 @@
         src = activeImg.getAttribute("src");
       }
       lightboxImg.setAttribute("src", src);
+      resetLightboxView();
       lightbox.classList.add("open");
     }
+
     document.querySelectorAll(".svg-stage-box").forEach((box) => {
       box.addEventListener("click", () => {
         const img = box.querySelector("img.slide-svg");
         if (img) openCurrentSvgLightbox(img.getAttribute("src"));
       });
     });
+
     if (lightbox) {
-      lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
+      lightbox.addEventListener("click", (e) => {
+        if (e.target === lightbox && !lbMoved) {
+          closeSvgLightbox();
+        }
+        lbMoved = false;
+      });
+      lightbox.addEventListener("wheel", (e) => {
+        if (!lightbox.classList.contains("open")) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        setLightboxZoom(lbZoom + delta);
+      }, { passive: false });
     }
+
+    if (lightboxInner) {
+      lightboxInner.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        resetLightboxView();
+      });
+      lightboxInner.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || lbZoom <= 1.01) return;
+        e.preventDefault();
+        lbDragging = true;
+        lbMoved = false;
+        lbStartX = e.clientX - lbPanX;
+        lbStartY = e.clientY - lbPanY;
+        lightboxInner.classList.add("is-dragging");
+      });
+    }
+
+    window.addEventListener("mousemove", (e) => {
+      if (!lbDragging) return;
+      lbPanX = e.clientX - lbStartX;
+      lbPanY = e.clientY - lbStartY;
+      lbMoved = true;
+      applyLightboxTransform();
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!lbDragging) return;
+      lbDragging = false;
+      if (lightboxInner) lightboxInner.classList.remove("is-dragging");
+    });
+
+    const lbZoomInBtn = document.getElementById("btn-lb-zoom-in");
+    const lbZoomOutBtn = document.getElementById("btn-lb-zoom-out");
+    const lbResetBtn = document.getElementById("btn-lb-reset");
+    const lbCloseBtn = document.getElementById("btn-lb-close");
+    if (lbZoomInBtn) lbZoomInBtn.addEventListener("click", (e) => { e.stopPropagation(); setLightboxZoom(lbZoom + 0.25); });
+    if (lbZoomOutBtn) lbZoomOutBtn.addEventListener("click", (e) => { e.stopPropagation(); setLightboxZoom(lbZoom - 0.25); });
+    if (lbResetBtn) lbResetBtn.addEventListener("click", (e) => { e.stopPropagation(); resetLightboxView(); });
+    if (lbCloseBtn) lbCloseBtn.addEventListener("click", (e) => { e.stopPropagation(); closeSvgLightbox(); });
 
     // 코드 복사 버튼
     document.querySelectorAll(".sl-copy-btn").forEach((btn) => {
@@ -443,9 +671,9 @@
       renderTime();
     });
 
-    // Unit 12 3대 에이전트 탭 전환 동기화
+    // Unit 12 3대 에이전트 탭 전환 동기화 (app.js와 hk_toss_preferred_agent 공유, 구 hk_toss_agent_tab 폴백 지원)
     function activateAgentTab(agentKey) {
-      localStorage.setItem("hk_toss_agent_tab", agentKey);
+      localStorage.setItem(AGENT_KEY, agentKey);
       document.querySelectorAll(".sl-agent-tabs").forEach((wrap) => {
         wrap.querySelectorAll(".sl-agent-tab-btn").forEach((b) => {
           b.classList.toggle("active", b.getAttribute("data-agent") === agentKey);
@@ -455,7 +683,9 @@
         });
       });
     }
-    const savedAgent = localStorage.getItem("hk_toss_agent_tab");
+    const savedAgent =
+      localStorage.getItem(AGENT_KEY) ||
+      localStorage.getItem(LEGACY_AGENT_KEY);
     if (savedAgent) activateAgentTab(savedAgent);
     document.querySelectorAll(".sl-agent-tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => activateAgentTab(btn.getAttribute("data-agent")));
@@ -489,18 +719,35 @@
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === "Escape") {
+        if (document.body.classList.contains("blackout-on")) {
+          toggleBlackout(false);
+          return;
+        }
         if (lightbox && lightbox.classList.contains("open")) {
-          lightbox.classList.remove("open");
+          closeSvgLightbox();
           return;
         }
         if (overviewModal && overviewModal.classList.contains("open")) {
           overviewModal.classList.remove("open");
           return;
         }
+        const activeSplit = getActiveCodeSplit();
+        if (activeSplit && activeSplit.classList.contains("code-expanded")) {
+          setCodeExpanded(activeSplit, false);
+          return;
+        }
         document.body.classList.remove("laser-on");
         hideTipPopover();
         return;
       }
+
+      if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        toggleBlackout();
+        return;
+      }
+
+      if (document.body.classList.contains("blackout-on")) return;
 
       if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
         e.preventDefault();
@@ -522,8 +769,11 @@
         toggleOverview();
       } else if (e.key === "z" || e.key === "Z") {
         e.preventDefault();
-        if (lightbox && lightbox.classList.contains("open")) lightbox.classList.remove("open");
+        if (lightbox && lightbox.classList.contains("open")) closeSvgLightbox();
         else openCurrentSvgLightbox();
+      } else if (e.key === "c" || e.key === "C") {
+        e.preventDefault();
+        toggleCodeFocus();
       } else if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         toggleFullscreen();
