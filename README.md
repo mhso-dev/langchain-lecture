@@ -73,7 +73,7 @@
 ├── data/
 │   ├── docs/                         # 판본·등급·표/차트 실습용 프레시마켓(P100 v1/v2, B200 v2, 수수료·차트)·SPRI 한국어 PDF 5종
 │   ├── eval/                         # RAG·에이전트 평가 골든 데이터셋 및 기준선 매니페스트
-│   └── skills/                       # 후반부 단계적 공개(Progressive Disclosure) 실습용 한국어 SKILL.md SOP 3종
+│   └── skills/                       # 후반부 점진적 공개(Progressive Disclosure) 실습용 한국어 SKILL.md SOP 3종
 ├── src/langchain_lecture/            # 루트 .env 로더, 공통 RAG·엄격 평가 유틸, 후반부 Unit 08~11 PostgreSQL 풀·스키마·PII/인젝션 가드레일(post_mid_db.py), Unit 07-15b·15c TypeSafe Jev 실습 도우미(jev_lab.py)
 ├── tests/test_care_service_smoke.py  # 후반부 비동기 세션 격리(401/403) · 재시작 복원 · 동시 승인(409) · 가드레일 pytest 스모크 스위트
 ├── tests/test_jev_lab.py             # 07-15b·15c Jev 교육용 응답기 확률 보정(합계 1.0) · AutoMode 차단 · Streamlit AppTest (DB·네트워크 불필요)

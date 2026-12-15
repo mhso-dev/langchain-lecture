@@ -157,7 +157,7 @@
         { title: "03. 수동 루프 vs ToolNode 그래프 vs create_agent 정책", path: "/post-mid/unit-07/03-toolnode-and-create-agent.html" },
         { title: "03a-2. 미들웨어 기초: 6단계 훅 생명주기와 내장 미들웨어(복원력·예산·Todo)", path: "/post-mid/unit-07/03a2-middleware-lifecycle-and-prebuilt.html" },
         { title: "03b. 미들웨어 체이닝과 5단계 에이전틱 워크플로 구현", path: "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html" },
-        { title: "04. [축 ① 적시 로딩] SKILL.md 구조와 단계적 공개", path: "/post-mid/unit-07/04-skill-progressive-disclosure-basics.html" },
+        { title: "04. [축 ① 적시 로딩] SKILL.md 구조와 점진적 공개", path: "/post-mid/unit-07/04-skill-progressive-disclosure-basics.html" },
         { title: "05. [축 ① 적시 로딩] 상시 적재 vs 온디맨드 Skill 토큰·정확도", path: "/post-mid/unit-07/05-skill-routing-and-token-budget.html" },
         { title: "06. [축 ② 수명주기·압축] 단기 메모리 압축(trim · 요약)", path: "/post-mid/unit-07/06-short-term-compaction-trim-and-summary.html" },
         { title: "07. [축 ② 수명주기·압축] 장기 기억 LangGraph Store·시맨틱 검색과 네임스페이스", path: "/post-mid/unit-07/07-long-term-memory-store-and-namespaces.html" },

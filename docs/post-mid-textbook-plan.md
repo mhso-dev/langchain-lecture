@@ -54,7 +54,7 @@
 | `02` | `02-retriever-tool-and-db-read-tools.html` | 프레시마켓 이용가이드 검색(Retriever Tool)과 정형 주문 원장 조회 도구 결합 | `02_retriever_tool_and_db_read_tools.ipynb` *(무-DB 인메모리 정형 원장 + Chroma 결합)* | 4시간 |
 | `03` | `03-toolnode-and-create-agent.html` | 수동 루프 vs ToolNode 그래프 vs create_agent와 실행 정책 | `03_toolnode_and_create_agent.ipynb` (`apps/unit-07/01_agent_tool_memory_chat.py` · `unit07-middleware-hooks.svg`) | 4시간 |
 | `03b` | `03b-agentic-workflows-5stages-with-create-agent.html` | create_agent와 미들웨어·조합으로 구현하는 에이전틱 워크플로우 5단계 | `03b_agentic_workflows_5stages_with_create_agent.ipynb` | 4시간 |
-| `04` | `04-skill-progressive-disclosure-basics.html` | [컨텍스트 축 ① 적시 로딩] SKILL.md 구조와 단계적 공개(Progressive Disclosure) | `04_skill_progressive_disclosure_basics.ipynb` (`unit07-skill-progressive-disclosure.svg`) | 5시간 |
+| `04` | `04-skill-progressive-disclosure-basics.html` | [컨텍스트 축 ① 적시 로딩] SKILL.md 구조와 점진적 공개(Progressive Disclosure) | `04_skill_progressive_disclosure_basics.ipynb` (`unit07-skill-progressive-disclosure.svg`) | 5시간 |
 | `05` | `05-skill-routing-and-token-budget.html` | [컨텍스트 축 ① 적시 로딩] 상시 적재(All-in-Prompt) vs 온디맨드 Skill의 토큰 예산·정확도 실측 | `05_skill_routing_and_token_budget.ipynb` | 5시간 |
 | `06` | `06-short-term-compaction-trim-and-summary.html` | [컨텍스트 축 ② 수명주기·압축] 단기 메모리 압축(trim_messages · RemoveMessage · 대화 요약) | `06_short_term_compaction_trim_and_summary.ipynb` | 6시간 |
 | `07` | `07-long-term-memory-store-and-namespaces.html` | [컨텍스트 축 ② 수명주기·압축] 교차 스레드 장기 기억 LangGraph Store와 계층 네임스페이스 | `07_long_term_memory_store_and_namespaces.ipynb` (`unit07-memory-compaction-store.svg`) | 5시간 |

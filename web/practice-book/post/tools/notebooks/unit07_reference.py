@@ -145,7 +145,7 @@ print("원장 마지막 행:", {k: ledger.rentals[-1][k] for k in ("rental_id", 
 print("실제 사용량:", METER.line(mark))
 
 # %% [markdown]
-# ## S4. Skill 단계적 공개
+# ## S4. Skill 점진적 공개
 #
 # 업무 절차서 4개를 상시 프롬프트에 전부 넣으면, 인사 한마디에도 그 토큰을 매번 냅니다.
 # 상시 프롬프트에는 **이름·설명·트리거만 담은 목차**를 두고, 본문은 `load_skill`로 필요할 때 읽습니다.
