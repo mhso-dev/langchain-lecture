@@ -274,7 +274,21 @@ class _StructParser(HTMLParser):
             self.errors.append(f"L{line}: 짝이 없는 </{tag}> (현재 열린 태그: <{self.stack[-1][0]}> L{self.stack[-1][1]})")
 
 
-def audit_html_structure(page: Path) -> dict[str, Any]:
+_FRAGMENT_SUFFIXES = (".body.html", ".head.html", ".tail.html")
+
+
+def classify_html_scope(page: Path) -> str:
+    """HTML 파일을 main(본교재) · practice_book(별책 본문) · fragment(별책 조각) 스코프로 분류."""
+    rel_p = page.relative_to(WEB_DIR).as_posix()
+    if rel_p.startswith("practice-book/"):
+        if rel_p.endswith(_FRAGMENT_SUFFIXES):
+            return "fragment"
+        return "practice_book"
+    return "main"
+
+
+def audit_html_structure(page: Path, *, scope: str | None = None) -> dict[str, Any]:
+    page_scope = scope or classify_html_scope(page)
     raw = page.read_text(encoding="utf-8")
     cleaned = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
     cleaned = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", lambda m: "\n" * m.group(0).count("\n"), cleaned, flags=re.S | re.I)
@@ -286,11 +300,12 @@ def audit_html_structure(page: Path) -> dict[str, Any]:
         errors.append(f"L{ln}: <{t}>가 문서 끝까지 닫히지 않음")
     balance = {t: p.counts[f"open:{t}"] - p.counts[f"close:{t}"] for t in BLOCK_TAGS if p.counts[f"open:{t}"] or p.counts[f"close:{t}"]}
     has_main = p.counts["open:main"] > 0
-    if has_main and not p.footer_found:
-        errors.append('lesson-footer 없음: <footer class="lesson-footer" id="lesson-footer">를 찾지 못함')
-    elif p.footer_found and not p.footer_in_main:
-        errors.append("lesson-footer가 <main> 바깥에 있음")
-    return {"page": rel(page), "errors": errors, "unbalanced": {k: v for k, v in balance.items() if v}}
+    if page_scope == "main":
+        if has_main and not p.footer_found:
+            errors.append('lesson-footer 없음: <footer class="lesson-footer" id="lesson-footer">를 찾지 못함')
+        elif p.footer_found and not p.footer_in_main:
+            errors.append("lesson-footer가 <main> 바깥에 있음")
+    return {"page": rel(page), "scope": page_scope, "errors": errors, "unbalanced": {k: v for k, v in balance.items() if v}}
 
 
 # ---------------------------------------------------------------------------
@@ -525,54 +540,263 @@ def iter_pages(unit: str | None) -> list[Path]:
 
 
 # ---------------------------------------------------------------------------
-# ④ 실제 LLM 셀의 하드 assert
+# ④ 실제 LLM 셀의 하드 assert (스코프·변수 단위 정밀 taint 추적)
 # ---------------------------------------------------------------------------
+
+_SCOPE_BOUNDARY = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_INVOKE_ATTRS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch", "astream_events", "run", "arun", "get_tools"}
+
+
+def _iter_in_scope(node: ast.AST) -> Iterable[ast.AST]:
+    """현재 스코프 내부의 AST 노드만 순회 (중첩 def/class/lambda/comprehension 내부로는 내려가지 않음)."""
+    stack = list(ast.iter_child_nodes(node))
+    while stack:
+        cur = stack.pop()
+        yield cur
+        if isinstance(cur, _SCOPE_BOUNDARY):
+            # 기본 인자/데코레이터/이터러블 등 바깥 스코프에서 평가되는 부분만 방문
+            if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                stack.extend(cur.decorator_list)
+                stack.extend(cur.args.defaults)
+                stack.extend(d for d in cur.args.kw_defaults if d is not None)
+            elif isinstance(cur, ast.ClassDef):
+                stack.extend(cur.decorator_list)
+                stack.extend(cur.bases)
+            elif isinstance(cur, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                if cur.generators:
+                    stack.append(cur.generators[0].iter)
+            continue
+        stack.extend(ast.iter_child_nodes(cur))
+
+
+def _target_names(target: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for n in ast.walk(target):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            names.add(n.id)
+        elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name):
+            names.add(n.value.id)
+    return names
 
 
 def _written_names(node: ast.stmt) -> set[str]:
-    """문장이 '쓰는' 전역 이름: 할당 대상 · def/class 이름 · for/with 대상 · 메서드 호출 수신자(builder.add_node 등)."""
+    """현재 스코프에서 문장이 쓰는 이름만 추출 (중첩 함수·컴프리헨션 로컬 변수 누수 차단)."""
     out: set[str] = set()
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        out.add(node.name)
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
-            out.add(sub.id)
+        return {node.name}
+    if isinstance(node, ast.Assign):
+        for t in node.targets:
+            out |= _target_names(t)
+        return out
+    if isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+        return _target_names(node.target)
     if isinstance(node, ast.Expr) and isinstance(node.value, (ast.Call, ast.Await)):
         call = node.value.value if isinstance(node.value, ast.Await) else node.value
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
             out.add(call.func.value.id)
+        return out
+    for sub in _iter_in_scope(node):
+        if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+            out.add(sub.id)
+        elif isinstance(sub, ast.ExceptHandler) and sub.name:
+            out.add(sub.name)
     return out
 
 
-def _read_names(node: ast.AST) -> set[str]:
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+def _read_names(node: ast.AST, *, descend_scopes: bool = False) -> set[str]:
+    nodes = ast.walk(node) if descend_scopes else [node, *_iter_in_scope(node)]
+    return {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
 
 
-_INVOKE_ATTRS = {"invoke", "ainvoke", "stream", "astream", "batch", "abatch", "astream_events", "run", "arun", "get_tools"}
+def _func_param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    a = fn.args
+    names = {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    if a.vararg:
+        names.add(a.vararg.arg)
+    if a.kwarg:
+        names.add(a.kwarg.arg)
+    return names
 
 
-def _calls_live(stmt: ast.AST, seg: str, tainted: set[str]) -> bool:
-    """문장이 실제 LLM을 '호출'하는지: OpenAI SDK 호출 · 오염 객체의 invoke/stream · 오염 함수 직접 호출 · evaluate(오염 타깃)."""
-    if LIVE_CALL_RE.search(seg):
-        return True
-    for node in ast.walk(stmt):
-        if not isinstance(node, ast.Call):
+def _calls_live(node: ast.AST, seg: str, live_models: set[str], *, descend_scopes: bool = False) -> bool:
+    """현재 스코프에서 실제 LLM을 직접 '호출'하는지 판정 (def 선언 자체는 호출로 보지 않음)."""
+    if not descend_scopes and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return False
+    nodes = list(ast.walk(node)) if descend_scopes else [node, *_iter_in_scope(node)]
+    for sub in nodes:
+        if not isinstance(sub, ast.Call):
             continue
-        f = node.func
-        if isinstance(f, ast.Name) and f.id in tainted:
+        f = sub.func
+        if isinstance(f, ast.Name) and f.id in live_models:
             return True
-        if isinstance(f, ast.Attribute) and f.attr in _INVOKE_ATTRS and _read_names(f.value) & tainted:
-            return True
+        if isinstance(f, ast.Attribute):
+            if f.attr in _INVOKE_ATTRS and (_read_names(f.value) & live_models):
+                return True
+            if isinstance(f.value, ast.Attribute):
+                dotted = f"{f.value.attr}.{f.attr}"
+                if dotted in ("responses.create", "responses.parse", "completions.create"):
+                    return True
         fname = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
-        if fname in ("evaluate", "aevaluate") and any(_read_names(a) & tainted for a in [*node.args, *(k.value for k in node.keywords)]):
+        if fname == "make_llm_groundedness_evaluator":
             return True
+        if fname in ("evaluate", "aevaluate") and any(
+            _read_names(arg) & live_models for arg in [*sub.args, *(k.value for k in sub.keywords)]
+        ):
+            return True
+    if descend_scopes and LIVE_CALL_RE.search(seg):
+        return True
     return False
+
+
+_LIVE_CTOR_NAMES = {"ChatOpenAI", "AsyncOpenAI", "OpenAI", "init_chat_model", "ChatAnthropic", "AzureChatOpenAI"}
+
+
+def _has_live_ctor(node: ast.AST, live_ctors: set[str]) -> bool:
+    for sub in [node, *_iter_in_scope(node)]:
+        if isinstance(sub, ast.Call):
+            f = sub.func
+            fname = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+            if fname in live_ctors:
+                return True
+    return False
+
+
+def _analyze_stmts(
+    stmts: list[ast.stmt],
+    src: str,
+    live_models: set[str],
+    live_values: set[str],
+    live_ctors: set[str],
+    flagged: list[ast.Assert],
+) -> bool:
+    """문장 목록을 순서대로 추적하며 live_models/live_values를 전파하고, 실제 LLM 결과에 의존하는 assert만 수집."""
+    called_live_here = False
+    for stmt in stmts:
+        seg = ast.get_source_segment(src, stmt) or ""
+        fake_here = bool(FAKE_MODEL_RE.search(seg))
+
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            params = _func_param_names(stmt)
+            local_models = live_models - params
+            local_values = live_values - params
+            fn_flagged: list[ast.Assert] = []
+            fn_calls_live = False
+            if not fake_here:
+                fn_calls_live = _analyze_stmts(stmt.body, src, local_models, local_values, live_ctors, fn_flagged)
+            if fn_calls_live:
+                live_models.add(stmt.name)
+                live_values.discard(stmt.name)
+                flagged.extend(fn_flagged)
+            else:
+                # 결정론적 함수/단위 테스트 함수: 내부 assert를 라이브 LLM assert로 오탐하지 않음
+                live_models.discard(stmt.name)
+                live_values.discard(stmt.name)
+            continue
+
+        if isinstance(stmt, ast.ClassDef):
+            if not fake_here and any(
+                (isinstance(b, ast.Name) and b.id in live_ctors)
+                or (isinstance(b, ast.Attribute) and b.attr in live_ctors)
+                for b in stmt.bases
+            ):
+                live_ctors.add(stmt.name)
+            else:
+                live_ctors.discard(stmt.name)
+                live_models.discard(stmt.name)
+                live_values.discard(stmt.name)
+            continue
+
+        if isinstance(stmt, ast.Assert):
+            if not fake_here:
+                reads = _read_names(stmt)
+                if _calls_live(stmt, seg, live_models):
+                    called_live_here = True
+                    flagged.append(stmt)
+                elif reads & live_values:
+                    flagged.append(stmt)
+            continue
+
+        if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith, ast.Try)):
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                iter_seg = ast.get_source_segment(src, stmt.iter) or ""
+                tgt = _target_names(stmt.target)
+                if not fake_here and _calls_live(stmt.iter, iter_seg, live_models):
+                    called_live_here = True
+                    live_values |= tgt
+                    live_models -= tgt
+                elif _read_names(stmt.iter) & live_values:
+                    live_values |= tgt
+                    live_models -= tgt
+                else:
+                    live_models -= tgt
+                    live_values -= tgt
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    ctx_seg = ast.get_source_segment(src, item.context_expr) or ""
+                    if not fake_here and _calls_live(item.context_expr, ctx_seg, live_models):
+                        called_live_here = True
+                        if item.optional_vars is not None:
+                            live_values |= _target_names(item.optional_vars)
+                    elif item.optional_vars is not None:
+                        tgt = _target_names(item.optional_vars)
+                        if _read_names(item.context_expr) & live_values:
+                            live_values |= tgt
+                        else:
+                            live_models -= tgt
+                            live_values -= tgt
+            elif isinstance(stmt, ast.If):
+                test_seg = ast.get_source_segment(src, stmt.test) or ""
+                if not fake_here and _calls_live(stmt.test, test_seg, live_models):
+                    called_live_here = True
+            sub_blocks: list[list[ast.stmt]] = [stmt.body]
+            if hasattr(stmt, "orelse") and stmt.orelse:
+                sub_blocks.append(stmt.orelse)
+            if isinstance(stmt, ast.Try):
+                for h in stmt.handlers:
+                    sub_blocks.append(h.body)
+                if stmt.finalbody:
+                    sub_blocks.append(stmt.finalbody)
+            for blk in sub_blocks:
+                if _analyze_stmts(blk, src, live_models, live_values, live_ctors, flagged):
+                    called_live_here = True
+            continue
+
+        written = _written_names(stmt)
+        if fake_here:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                live_models -= written
+                live_values -= written
+            continue
+
+        is_live_call = _calls_live(stmt, seg, live_models)
+        reads = _read_names(stmt)
+        if is_live_call:
+            called_live_here = True
+            live_values |= written
+            live_models -= written
+        elif _has_live_ctor(stmt, live_ctors) or bool(reads & live_models):
+            # ChatOpenAI(...) 생성, chain = prompt | llm, builder.add_node(..., live_fn) 등 모델/실행기 전파
+            live_models |= written
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                live_values -= written
+        elif bool(reads & live_values):
+            live_values |= written
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                live_models -= written
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            # 순수 결정론적 값으로 재할당되면 이전 taint 해제
+            live_models -= written
+            live_values -= written
+
+    return called_live_here
 
 
 def audit_live_asserts(notebooks: list[Path]) -> list[dict[str, Any]]:
     findings = []
     for nb_path in notebooks:
-        tainted: set[str] = set()
+        live_models: set[str] = set()
+        live_values: set[str] = set()
+        live_ctors: set[str] = set(_LIVE_CTOR_NAMES)
         for c in load_notebook(nb_path):
             if c["type"] != "code":
                 continue
@@ -582,28 +806,17 @@ def audit_live_asserts(notebooks: list[Path]) -> list[dict[str, Any]]:
             except SyntaxError:
                 continue
             uses_fake = bool(FAKE_MODEL_RE.search(src))
-            # 셀 문장을 순서대로 보며 오염(실제 LLM 의존) 이름 전파
-            cell_live = False
-            for stmt in tree.body:
-                seg = ast.get_source_segment(src, stmt) or ""
-                fake_here = bool(FAKE_MODEL_RE.search(seg))
-                # (1) 실제 호출 여부는 오염 전파 '전' 이름 집합으로 판정
-                if not fake_here and _calls_live(stmt, seg, tainted):
-                    cell_live = True
-                # (2) 실제 모델 생성 · 오염 이름을 읽는 문장이 쓰는 이름을 오염(가짜 모델로 만든 객체는 제외)
-                depends = bool(LIVE_MODEL_CTOR_RE.search(seg) or LIVE_CALL_RE.search(seg)) or bool(_read_names(stmt) & tainted)
-                if depends and not fake_here:
-                    tainted |= _written_names(stmt)
-            asserts = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)]
-            if not asserts or not cell_live or uses_fake:
+            flagged: list[ast.Assert] = []
+            cell_called_live = _analyze_stmts(tree.body, src, live_models, live_values, live_ctors, flagged)
+            if not flagged or not cell_called_live or uses_fake:
                 continue
             findings.append(
                 {
                     "notebook": rel(nb_path),
                     "cell": c["idx"],
-                    "assert_count": len(asserts),
+                    "assert_count": len(flagged),
                     "asserts": [
-                        {"line": a.lineno, "code": (ast.get_source_segment(src, a) or "").splitlines()[0][:110]} for a in asserts
+                        {"line": a.lineno, "code": (ast.get_source_segment(src, a) or "").splitlines()[0][:110]} for a in flagged
                     ],
                 }
             )
@@ -631,10 +844,17 @@ def run(unit: str | None, checks: set[str]) -> dict[str, Any]:
             "referenced_hidden_cell_lines_total": sum(pg.get("stats", {}).get("referenced_hidden_cell_lines", 0) for pg in pages),
         }
     if "html" in checks:
-        pages = [audit_html_structure(p) for p in iter_pages(unit)]
+        all_pages = [audit_html_structure(p) for p in iter_pages(unit)]
+        main_pages = [pg for pg in all_pages if pg["scope"] == "main"]
+        pb_pages = [pg for pg in all_pages if pg["scope"] == "practice_book"]
+        frag_pages = [pg for pg in all_pages if pg["scope"] == "fragment"]
         report["html"] = {
-            "pages_checked": len(pages),
-            "pages_with_errors": [pg for pg in pages if pg["errors"] or pg["unbalanced"]],
+            "pages_checked": len(main_pages),
+            "pages_with_errors": [pg for pg in main_pages if pg["errors"] or pg["unbalanced"]],
+            "practice_book_checked": len(pb_pages),
+            "practice_book_with_errors": [pg for pg in pb_pages if pg["errors"] or pg["unbalanced"]],
+            "fragments_checked": len(frag_pages),
+            "fragments_with_errors": [pg for pg in frag_pages if pg["errors"] or pg["unbalanced"]],
         }
     if "asserts" in checks:
         f = audit_live_asserts(notebooks)
@@ -658,7 +878,11 @@ def print_summary(r: dict[str, Any]) -> None:
         )
     if "html" in r:
         h = r["html"]
-        print(f"  ③ HTML 구조: {h['pages_checked']}편 점검 · 오류 페이지 {len(h['pages_with_errors'])}편")
+        print(
+            f"  ③ HTML 구조: 메인 교재 {h['pages_checked']}편 점검(오류 {len(h['pages_with_errors'])}편) · "
+            f"별책 {h['practice_book_checked']}편(오류 {len(h['practice_book_with_errors'])}편) · "
+            f"fragment {h['fragments_checked']}편(오류 {len(h['fragments_with_errors'])}편)"
+        )
     if "asserts" in r:
         a = r["asserts"]
         print(f"  ④ 하드 assert: 실제 LLM 셀 {a['cell_count']}개 · assert {a['assert_count']}개")
@@ -692,7 +916,15 @@ def print_detail(r: dict[str, Any], limit: int) -> None:
     if "html" in r:
         print("\n③ HTML 구조 오류")
         for pg in r["html"]["pages_with_errors"][:limit]:
-            print(f"  📄 {pg['page']} 불균형={pg['unbalanced']}")
+            print(f"  📄 [main] {pg['page']} 불균형={pg['unbalanced']}")
+            for e in pg["errors"][:8]:
+                print(f"     - {e}")
+        for pg in r["html"].get("practice_book_with_errors", [])[:limit]:
+            print(f"  📄 [practice-book] {pg['page']} 불균형={pg['unbalanced']}")
+            for e in pg["errors"][:8]:
+                print(f"     - {e}")
+        for pg in r["html"].get("fragments_with_errors", [])[:limit]:
+            print(f"  📄 [fragment] {pg['page']} 불균형={pg['unbalanced']}")
             for e in pg["errors"][:8]:
                 print(f"     - {e}")
     if "asserts" in r:

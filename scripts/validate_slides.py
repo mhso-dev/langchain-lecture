@@ -74,6 +74,50 @@ def extract_student_nb(html_text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def extract_solution_nb(html_text: str) -> str | None:
+    m = re.search(
+        r'class="badge badge-nb"[^>]*>[^<]*?((?:appendix/)?notebooks/[^<\s]+?\.ipynb)\s*<',
+        html_text,
+    )
+    if not m:
+        return None
+    nb_rel = m.group(1).strip()
+    if "~" in nb_rel or "*" in nb_rel:
+        return None
+    return nb_rel
+
+
+def extract_code_symbols(code: str) -> list[str]:
+    """슬라이드 코드 블록에서 공개 def/class 심볼 이름을 추출합니다."""
+    syms = set(re.findall(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(", code, re.M))
+    syms |= set(re.findall(r"^\s*class\s+([A-Za-z_]\w*)\b", code, re.M))
+    return sorted(s for s in syms if not s.startswith("_"))
+
+
+def build_lesson_symbol_corpus(page_txt: str, sol_nb_rel: str | None) -> str | None:
+    """대응 완성본 노트북 코드 셀 + 웹 교재 본문 + 참조 앱(.py)을 합쳐 교차 검증 코퍼스를 구성합니다."""
+    if not sol_nb_rel:
+        return None
+    nb_path = ROOT / sol_nb_rel
+    if not nb_path.exists():
+        return None
+    try:
+        nb_data = json.loads(nb_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    nb_code = "\n".join(
+        "".join(c.get("source", []))
+        for c in nb_data.get("cells", [])
+        if c.get("cell_type") == "code"
+    )
+    app_parts: list[str] = []
+    for app_m in re.finditer(r"((?:appendix/)?apps(?:-student)?/[A-Za-z0-9_./-]+\.py)", page_txt):
+        app_path = ROOT / app_m.group(1)
+        if app_path.exists():
+            app_parts.append(app_path.read_text(encoding="utf-8", errors="ignore"))
+    return "\n".join([nb_code, page_txt, *app_parts])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="웹 강의 슬라이드 품질 게이트")
     parser.add_argument("--unit", help="쉼표 구분 단원 필터 (예: unit-01,unit-02 또는 appendix)")
@@ -87,6 +131,8 @@ def main() -> int:
     errors: list[str] = []
     warnings: list[str] = []
     total_slides = 0
+    total_code_symbols = 0
+    matched_code_symbols = 0
 
     for page in targets:
         rel = page.relative_to(WEB_DIR).as_posix()
@@ -128,6 +174,8 @@ def main() -> int:
 
         page_txt = page.read_text(encoding="utf-8")
         page_svgs = extract_page_svgs(page_txt)
+        sol_nb = extract_solution_nb(page_txt)
+        symbol_corpus = build_lesson_symbol_corpus(page_txt, sol_nb)
         deck_svgs: set[str] = set()
         has_todo_slide = False
 
@@ -154,12 +202,24 @@ def main() -> int:
             elif kind == "code":
                 tabs = s.get("agent_tabs") or [s]
                 for t in tabs:
-                    code_lines = (t.get("code") or "").rstrip("\n").splitlines()
+                    code_text = (t.get("code") or "").rstrip("\n")
+                    code_lines = code_text.splitlines()
                     if len(code_lines) > 22:
                         errors.append(f"[CODE_TOO_LONG] {rel}#slide-{s_idx}: {len(code_lines)} lines (>22)")
                     out_lines = (t.get("output") or "").rstrip("\n").splitlines()
                     if len(out_lines) > 14:
                         warnings.append(f"[OUTPUT_LONG] {rel}#slide-{s_idx}: {len(out_lines)} lines (>14)")
+                    if symbol_corpus is not None:
+                        syms = extract_code_symbols(code_text)
+                        if syms:
+                            total_code_symbols += len(syms)
+                            hits = [sym for sym in syms if re.search(rf"\b{re.escape(sym)}\b", symbol_corpus)]
+                            matched_code_symbols += len(hits)
+                            if not hits:
+                                errors.append(
+                                    f"[SLIDE_CODE_SYMBOL_MISMATCH] {rel}#slide-{s_idx}: "
+                                    f"def/class {syms} not found in {sol_nb} or linked lesson/apps"
+                                )
 
             elif kind == "predict":
                 choices = s.get("choices") or []
@@ -234,8 +294,10 @@ def main() -> int:
             if not target_p.exists():
                 errors.append(f"[BROKEN_SLIDE_LINK] {rel}: {u}")
 
+    sym_pct = (matched_code_symbols / total_code_symbols * 100.0) if total_code_symbols else 100.0
     print(
         f"Validated {len(targets)} target decks ({total_slides} slides) | "
+        f"code_symbols={matched_code_symbols}/{total_code_symbols} ({sym_pct:.1f}%) | "
         f"errors={len(errors)} | warnings={len(warnings)}"
     )
     for e in errors[:40]:

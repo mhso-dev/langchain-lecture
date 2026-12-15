@@ -150,6 +150,8 @@ def main() -> None:
             [
                 *common_root_files,
                 ".github/workflows/care-agent-ci.yml",
+                "docs/curriculum.md",
+                "docs/course-manifest.json",
                 "src",
                 "notebooks",
                 "notebooks-student",
@@ -169,6 +171,7 @@ def main() -> None:
             [
                 *common_root_files,
                 "src",
+                "scripts/doctor.py",
                 "data/docs",
                 "data/eval",
                 "web/assets/images",
@@ -187,6 +190,8 @@ def main() -> None:
             [
                 *common_root_files,
                 ".github/workflows/care-agent-ci.yml",
+                "docs/curriculum.md",
+                "docs/course-manifest.json",
                 "src",
                 "data",
                 "deploy",
@@ -198,6 +203,7 @@ def main() -> None:
                 *[f"apps/{u}" for u in post_mid_app_units if (ROOT / "apps" / u).exists()],
                 "apps/mini-projects/mp12_hitl_guardrail_desk_app.py",
                 "apps/mini-projects/mp13_sales_sse_api.py",
+                "apps/mini-projects/mp13_sales_hitl_console_app.py",
                 "apps-student/mini-projects/mp12_hitl_guardrail_desk_starter.py",
                 "apps-student/mini-projects/mp13_sales_sse_api_starter.py",
             ],

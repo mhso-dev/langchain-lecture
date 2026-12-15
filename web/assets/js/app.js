@@ -350,6 +350,54 @@
   // 즉시 syntax-hl.js 로드 시작 (DOMContentLoaded 이전 프리로드)
   ensureSyntaxHighlighterLoaded();
 
+  let microLabsPromise = null;
+  function ensureMicroLabsLoaded() {
+    if (window.CourseMicroLabs) {
+      return Promise.resolve(window.CourseMicroLabs);
+    }
+    if (microLabsPromise) return microLabsPromise;
+
+    microLabsPromise = new Promise((resolve) => {
+      let appScriptSrc = "";
+      try {
+        const found = document.querySelector('script[src*="app.js"]');
+        if (found) appScriptSrc = found.getAttribute("src") || "";
+      } catch (_) {}
+
+      const mlSrc = appScriptSrc
+        ? appScriptSrc.replace(/app\.js(\?[^#]*)?$/, "micro-labs.js$1")
+        : "assets/js/micro-labs.js";
+
+      const existing = document.querySelector('script[src*="micro-labs.js"]');
+      if (existing) {
+        if (window.CourseMicroLabs) {
+          resolve(window.CourseMicroLabs);
+          return;
+        }
+        existing.addEventListener("load", () => resolve(window.CourseMicroLabs || null), { once: true });
+        existing.addEventListener("error", () => resolve(null), { once: true });
+        return;
+      }
+
+      const script = document.createElement("script");
+      script.src = mlSrc;
+      script.async = false;
+      script.onload = () => resolve(window.CourseMicroLabs || null);
+      script.onerror = () => resolve(null);
+      (document.head || document.documentElement).appendChild(script);
+    });
+    return microLabsPromise;
+  }
+
+  function initMicroLabs() {
+    if (!document.querySelector(".micro-lab")) return;
+    ensureMicroLabsLoaded().then((ml) => {
+      if (ml && typeof ml.initAll === "function") {
+        ml.initAll(document);
+      }
+    });
+  }
+
   function detectCodeMode(pre, text) {
     if (pre.classList.contains("nb-output-pre") || pre.closest(".nb-output")) {
       return null;
@@ -1321,6 +1369,7 @@
     });
     initDiagramLightbox();
     initWorkflowSimulators();
+    initMicroLabs();
 
     // 슬라이드 딥링크(#sec-1, #sec-2 ...) 자동 ID 부여 및 각 <h2> 역방향 슬라이드 점프 배지
     const isSlideMapped =
