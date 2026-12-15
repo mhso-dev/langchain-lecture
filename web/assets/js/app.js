@@ -1031,7 +1031,7 @@
         scenarios.findIndex((sc) => sc.classList.contains("active"))
       );
       let stepIdx = 0;
-      let isPlaying = !prefersReduced;
+      let isPlaying = false;
       let inViewport = true;
       let hoverPaused = false;
       let timerId = null;
@@ -1371,19 +1371,21 @@
     initWorkflowSimulators();
     initMicroLabs();
 
-    // 슬라이드 딥링크(#sec-1, #sec-2 ...) 자동 ID 부여 및 각 <h2> 역방향 슬라이드 점프 배지
+    // 슬라이드 딥링크(#sec-1, #sec-2 ...) 자동 ID 부여 (강사 모드 ?instructor=1 에서만 섹션별 슬라이드 배지 표시)
     const isSlideMapped =
       /^\/(pre-mid|post-mid|appendix)\/.+\.html$/.test(currentPath) &&
       !currentPath.endsWith("/reading-guide.html");
     const slideBaseHref = isSlideMapped
       ? resolveRelativeHref(currentPath, "/slides" + currentPath)
       : null;
+    const urlParams = new URLSearchParams(window.location.search);
+    const isInstructorMode = urlParams.get("instructor") === "1";
 
     const mainHeadings = Array.from(document.querySelectorAll("main.content-wrap h2"));
     mainHeadings.forEach((h2, idx) => {
       const secId = h2.id || ("sec-" + (idx + 1));
       if (!h2.id) h2.id = secId;
-      if (slideBaseHref && !h2.querySelector(".h2-slide-jump")) {
+      if (isInstructorMode && slideBaseHref && !h2.querySelector(".h2-slide-jump")) {
         const jump = document.createElement("a");
         jump.className = "h2-slide-jump";
         jump.href = slideBaseHref + "#" + secId;
@@ -1402,7 +1404,6 @@
     }
 
     // 슬라이드 시뮬레이터 모달 iframe 모드 (?sim-modal=1) 지원
-    const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get("sim-modal") === "1") {
       document.body.classList.add("in-sim-modal");
       const scrollToSim = (anchor) => {
@@ -1434,18 +1435,7 @@
       });
     }
 
-    // 각 강의·단원 개요 상단(.lesson-meta)에 1:1 강의 슬라이드 바로가기 배지 자동 주입
-    if (isSlideMapped) {
-      const metaEl = document.querySelector(".lesson-meta");
-      if (metaEl && !metaEl.querySelector(".badge-slide-link")) {
-        const slideLink = document.createElement("a");
-        slideLink.className = "badge badge-slide-link";
-        slideLink.href = slideBaseHref;
-        slideLink.textContent = "🎬 강의 슬라이드 열기";
-        slideLink.title = "이 강의의 16:9 SVG 애니메이션·핵심 코드·#TODO 실습 전환 웹 슬라이드 열기";
-        metaEl.appendChild(slideLink);
-      }
-    }
+    // 상단 고정 topbar에 이미 '🎬 슬라이드' 버튼이 있으므로 .lesson-meta 중복 슬라이드 배지 자동 주입은 생략합니다.
 
     // 완성본 노트북(.badge-nb) 옆에 학생용 #TODO 노트북(.badge-nb-student) 배지 자동 쌍 표시
     document.querySelectorAll(".lesson-meta .badge-nb").forEach((nbBadge) => {

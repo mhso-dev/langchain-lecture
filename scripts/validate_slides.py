@@ -254,6 +254,14 @@ def main() -> int:
                 if study_items is not None:
                     if not isinstance(study_items, list) or any(not strip_md(it) for it in study_items):
                         errors.append(f"[INVALID_STUDY_ITEMS] {rel}#slide-{s_idx}")
+                for t_item in list(todos_val or []) + list(study_items or []):
+                    t_str = str(t_item)
+                    if t_str.count("`") % 2 == 1:
+                        errors.append(f"[UNCLOSED_BACKTICK_TODO] {rel}#slide-{s_idx}: {t_str[:80]}")
+                    if "구현 구현" in t_str or ". 등 나머지" in t_str or "위 설명에 맞춰" in t_str:
+                        errors.append(f"[ROBOTIC_TODO_TEXT] {rel}#slide-{s_idx}: {t_str[:80]}")
+                    if t_str.rstrip().endswith(("…", "...")):
+                        errors.append(f"[TRUNCATED_TODO_TEXT] {rel}#slide-{s_idx}: {t_str[:80]}")
 
             # 불릿 길이 과밀 방지
             all_bullets: list[str] = list(s.get("bullets", [])) + list(s.get("takeaways", []))

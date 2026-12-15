@@ -36,10 +36,9 @@ os.environ["LANGSMITH_TRACING"] = "false"
 st.set_page_config(page_title="MP-12 보안 HITL 데스크 (Starter)", page_icon="🛡️", layout="wide")
 
 # TODO 1: 한국어 PII 4종(주민번호·휴대전화·계좌번호·한글 조사 결합 이메일) 정규식을 정의하세요.
-# ① 핵심 API/패턴: 번호류 3종은 숫자 경계 부정 전후방 탐색((?<!\d)...(?!\d))으로 부분 오탐을 막고,
-#                  이메일은 단어 경계(\b) 없이 로컬파트@도메인.TLD 구조로 작성해 한글 조사 결합('user@bank.kr입니다')도 탐지합니다.
-# ② 반환/계약: mask_korean_pii()에서 번호류 3종은 끝 4자리만 남기는 '****XXXX' 마스킹, 이메일은 '[REDACTED_EMAIL]'로 치환됩니다.
-# ③ 통과 확인: 아래 기본값 r"(?!)"(미매칭 플레이스홀더)을 교체 후 '010-0000-1234', 'user@bank.kr입니다'가 원문 노출 0건이면 통과합니다.
+# 힌트: 번호류 3종은 숫자 경계 부정 전후방 탐색((?<!\d)...(?!\d))으로 부분 오탐을 막고,
+#       이메일은 \b 없이 로컬파트@도메인.TLD 구조로 작성해 'user@bank.kr입니다'도 탐지하세요.
+# 기대 동작: mask_korean_pii()에서 번호류 3종은 '****XXXX', 이메일은 '[REDACTED_EMAIL]'로 치환됩니다.
 KR_RRN_REGEX = r"(?!)"      # TODO 1-1: 한국 주민등록번호(6자리-성별코드 1~4 및 6자리) 정규식
 KR_MOBILE_REGEX = r"(?!)"   # TODO 1-2: 한국 휴대전화(010/011/016~019-3~4자리-4자리) 정규식
 KR_ACCOUNT_REGEX = r"(?!)"  # TODO 1-3: 은행 계좌번호(3자리-3~4자리-4~6자리) 정규식
@@ -98,9 +97,7 @@ def sanitize_bank_memo(raw_text: str) -> tuple[str, list[str]]:
     cleaned = raw_text
     detected: list[str] = []
     # TODO 2: INJECTION_PATTERNS에 매칭되는 구문을 '[차단된 비신뢰 지시문]'으로 치환하고 탐지 패턴 목록을 반환하세요.
-    # ① 핵심 API/패턴: for pat in INJECTION_PATTERNS: re.search(pat, cleaned, flags=re.IGNORECASE) / re.sub(..., flags=re.IGNORECASE)
-    # ② 반환/계약: (cleaned: str, detected: list[str]) 튜플 반환 (탐지 시 detected 길이 >= 1, 원문 override 지시문 제거)
-    # ③ 통과 확인: INITIAL_LEDGER["ACC-9001"]["fraud_hold"]["external_memo"] 입력 시 len(detected) >= 1 및 "[차단된 비신뢰 지시문]" 포함
+    # 힌트: re.search / re.sub(..., flags=re.IGNORECASE)로 순회하며 (cleaned, detected) 튜플을 반환합니다.
     return cleaned, detected
 
 
@@ -189,11 +186,8 @@ def release_fraud_hold(account_id: str, tx_id: str, verification_note: str) -> s
 def build_guardrail_agent():
     """PIIMiddleware 4종 + HumanInTheLoopMiddleware 차등 승인 정책이 적용된 보안 상담 에이전트를 조립합니다."""
     # TODO 3: PIIMiddleware 4종과 HumanInTheLoopMiddleware(조건부 when + 차등 allowed_decisions)를 middleware 리스트에 등록하세요.
-    # ① 핵심 API/패턴: PIIMiddleware(pii_type, detector=..., strategy="mask"|"redact", **PII_BOUNDARIES) 4종 +
-    #                  HumanInTheLoopMiddleware(interrupt_on={get_account_and_hold_status: False, update_daily_transfer_limit: InterruptOnConfig(...), release_fraud_hold: InterruptOnConfig(...)})
-    # ② 반환/계약: 조회 도구는 False(즉시 통과), 1일 한도 변경은 new_limit_krw > 1_000_000일 때만 approve/edit/reject,
-    #              이상거래 보류 해제는 edit을 금지하고 approve/reject 2종만 허용합니다.
-    # ③ 통과 확인: ACC-9002 80만원 상향은 즉시 통과, ACC-9001 300만원 상향은 approve/edit/reject 대기, TX-7701 해제는 approve/reject 대기
+    # 정책: 조회 도구는 False(즉시 통과), 1일 한도 변경은 new_limit_krw > 1_000_000일 때 approve/edit/reject,
+    #       이상거래 보류 해제는 edit을 금지하고 approve/reject 2종만 허용합니다.
     _ = (HumanInTheLoopMiddleware, InterruptOnConfig, PIIMiddleware)
     return create_agent(
         model=init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False),
@@ -221,10 +215,8 @@ def classify_with_jev(user_text: str, min_confidence: float = 0.55) -> dict:
         st.session_state.jev_classifier = clf
         st.session_state.jev_mode = mode
     # TODO 4: Choice(safe_lookup / risky_write / human_desk)로 정화된 텍스트를 분류하고 상담원 폴백 여부를 판정하세요.
-    # ① 핵심 API/패턴: st.session_state.jev_classifier.invoke({"state": sanitized_text, "questions": {"route": Choice(...)}})
-    # ② 반환/계약: {"choice", "confidence", "injection_hits", "fallback_to_human", "sanitized_input"} 5개 키 필수
-    #              (len(inj_hits) > 0 또는 choice == "human_desk" 또는 confidence < min_confidence이면 fallback_to_human=True)
-    # ③ 통과 확인: 정상 계좌 조회 요청은 safe_lookup(fallback_to_human=False), 인젝션·모호 요청은 fallback_to_human=True 반환
+    # 반환 키: {"choice", "confidence", "injection_hits", "fallback_to_human", "sanitized_input"}
+    # (len(inj_hits) > 0 또는 choice == "human_desk" 또는 confidence < min_confidence이면 fallback_to_human=True)
     _ = (Choice, min_confidence)
     return {
         "choice": "human_desk",
@@ -238,9 +230,7 @@ def classify_with_jev(user_text: str, min_confidence: float = 0.55) -> dict:
 def resume_with_decision(agent, cfg: dict, decision: dict) -> dict:
     """일시 정지된 HITL 스레드를 보안 담당자 결정(approve/edit/reject)으로 재개합니다."""
     # TODO 5: LangGraph Command(resume={"decisions": [decision]})로 일시 정지된 HITL 스레드를 재개하고 결과를 반환하세요.
-    # ① 핵심 API/패턴: return agent.invoke(Command(resume={"decisions": [decision]}), config=cfg)
-    # ② 반환/계약: 에이전트 최종 상태 dict("messages" 또는 후속 "__interrupt__" 포함)를 그대로 반환합니다.
-    # ③ 통과 확인: UI의 원안 승인/수정 승인/반려 버튼 클릭 시 NotImplementedError 없이 원장 및 대화가 갱신됩니다.
+    # 힌트: return agent.invoke(Command(resume={"decisions": [decision]}), config=cfg)
     _ = (agent, cfg, decision, Command)
     raise NotImplementedError("TODO 5: Command(resume={'decisions': [decision]}) 호출을 구현하세요.")
 

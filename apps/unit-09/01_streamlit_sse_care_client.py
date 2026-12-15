@@ -272,18 +272,28 @@ if prompt:
     st.rerun()
 
 if st.session_state.pending:
-    action = st.session_state.pending["hitl_request"]["action_requests"][0]
+    hitl_req = st.session_state.pending["hitl_request"]
+    action = hitl_req["action_requests"][0]
     args = action.get("args", {})
+    review_cfgs = hitl_req.get("review_configs") or []
+    matched_cfg = next((rc for rc in review_cfgs if rc.get("action_name") == action.get("name")), None)
+    allowed_decisions = set(
+        (matched_cfg or (review_cfgs[0] if review_cfgs else {})).get(
+            "allowed_decisions", ["approve", "edit", "reject"]
+        )
+    )
+    can_edit = "edit" in allowed_decisions
     with st.container(border=True):
-        st.warning(f"⏸️ 담당자 HITL 승인 대기 — 도구: `{action['name']}`")
+        st.warning(f"⏸️ 담당자 HITL 승인 대기 — 도구: `{action['name']}` (허용 결정: `{sorted(allowed_decisions)}`)")
         st.json(args)
         c_amt, c_rsn = st.columns([1, 2])
         edit_amount = c_amt.number_input(
-            "수정 환불 금액 (원 · Edit 시 반영)",
+            "수정 환불 금액 (원 · Edit 허용 도구에서만 반영)",
             min_value=0,
             max_value=500000,
             value=int(args.get("requested_krw", 68000)),
             step=1000,
+            disabled=not can_edit,
             key="edit_amount",
         )
         edit_reason = c_rsn.text_input(
@@ -292,10 +302,21 @@ if st.session_state.pending:
             key="edit_reason",
         )
         b1, b2, b3 = st.columns(3)
-        if b1.button("✅ 허용 (Approve)", key="btn_approve", type="primary", width="stretch"):
+        if b1.button(
+            "✅ 허용 (Approve)",
+            key="btn_approve",
+            type="primary",
+            disabled="approve" not in allowed_decisions,
+            width="stretch",
+        ):
             send_decision({"type": "approve"})
             st.rerun()
-        if b2.button("✏️ 금액·사유 수정 허용 (Edit)", key="btn_edit", width="stretch"):
+        if b2.button(
+            "✏️ 금액·사유 수정 허용 (Edit)",
+            key="btn_edit",
+            disabled=not can_edit,
+            width="stretch",
+        ):
             send_decision(
                 {
                     "type": "edit",
@@ -306,7 +327,12 @@ if st.session_state.pending:
                 }
             )
             st.rerun()
-        if b3.button("❌ 거절 (Reject)", key="btn_reject", width="stretch"):
+        if b3.button(
+            "❌ 거절 (Reject)",
+            key="btn_reject",
+            disabled="reject" not in allowed_decisions,
+            width="stretch",
+        ):
             send_decision({"type": "reject", "message": edit_reason or "담당자 반려: 단순 문의로 전환"})
             st.rerun()
 

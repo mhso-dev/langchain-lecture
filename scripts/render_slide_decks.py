@@ -177,17 +177,20 @@ def render_single_slide(
             f'<p class="cover-goal-text">{inline_md(g)}</p></div>'
             for i, g in enumerate(goals)
         )
-        files_pills = [f'<a class="cover-file-pill" href="{html.escape(textbook_href)}">📖 웹 교재 본문 열기</a>']
+        files_pills = []
         if spec.get("notebook_student"):
-            st_nb_path = _extract_first_ipynb(spec["notebook_student"])
-            nb_attr = f' data-nb-path="{html.escape(st_nb_path)}"' if st_nb_path else ""
             files_pills.append(
-                f'<span class="cover-file-pill"{nb_attr}>✏️ 학생용: {html.escape(spec["notebook_student"])}</span>'
+                f'<span class="cover-file-pill">✏️ 실습 파일: {html.escape(spec["notebook_student"])}</span>'
             )
         if spec.get("notebook_complete"):
             files_pills.append(
                 f'<span class="cover-file-pill">📘 완성본: {html.escape(spec["notebook_complete"])}</span>'
             )
+        cover_footer_html = (
+            f'\n        <div class="cover-footer"><div class="cover-files">{"".join(files_pills)}</div></div>'
+            if files_pills
+            else ""
+        )
 
         return f"""      <section class="slide slide-cover"{anchor_attr}>
         <div class="cover-badges">{''.join(badges)}</div>
@@ -195,28 +198,18 @@ def render_single_slide(
           <h1 class="cover-title">{inline_md(spec.get("title", ""))}</h1>
           <p class="cover-subtitle">{inline_md(spec.get("subtitle", ""))}</p>
           <div class="cover-goals">{goals_html}</div>
-        </div>
-        <div class="cover-footer">
-          <div class="cover-files">{''.join(files_pills)}</div>
-          <div>방향키(←/→) 이동 · <strong>R</strong> 정답공개 · <strong>M</strong> 시뮬레이터 · <strong>N</strong> 발표노트 · <strong>Z</strong> 그림확대 · <strong>F</strong> 전체화면</div>
-        </div>
+        </div>{cover_footer_html}
         <aside class="speaker-notes">{notes_html}</aside>
       </section>"""
 
     eyebrow = html.escape(str(slide.get("eyebrow") or slide.get("kicker") or kind.upper()))
     title_html = inline_md(slide.get("title", ""))
-    source_link_html = (
-        f'<a class="slide-source-link" href="{html.escape(textbook_href + source_anchor)}" title="이 장표에 대응하는 웹 교재 섹션 열기">📖 이 섹션 교재 열기</a>'
-        if source_anchor
-        else ""
-    )
     top_html = f"""        <div class="slide-top">
           <div>
             <div class="slide-eyebrow">{eyebrow}</div>
             <h2 class="slide-title">{title_html}</h2>
           </div>
           <div class="slide-top-right">
-            {source_link_html}
             {step_pill}
           </div>
         </div>"""
@@ -596,6 +589,18 @@ def render_deck_file(
         else ""
     )
 
+    textbook_page_file = WEB_DIR / rel_path
+    has_simulator = False
+    if textbook_page_file.exists():
+        tb_raw = textbook_page_file.read_text(encoding="utf-8", errors="ignore")
+        has_simulator = ('class="micro-lab' in tb_raw) or ('class="wf-sim' in tb_raw)
+
+    sim_btn_html = (
+        '\n      <button type="button" class="chrome-btn" id="btn-sim-modal" title="교재 라이브 시뮬레이터 모달 시연 (M)">🎛️ 시뮬레이터 (M)</button>'
+        if has_simulator
+        else ""
+    )
+
     doc_title = f"[슬라이드] {spec.get('title', rel_path)} — 한경 × 토스뱅크 LLM 과정"
 
     page_html = f"""<!DOCTYPE html>
@@ -616,14 +621,18 @@ def render_deck_file(
       <span class="chrome-deck-title">{html.escape(spec.get("unit_badge", ""))} · {html.escape(spec.get("title", ""))}</span>
     </div>
     <div class="chrome-right">
-      <a class="chrome-btn" id="btn-textbook-link" href="{html.escape(textbook_href)}" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
-      <button type="button" class="chrome-btn" id="btn-sim-modal" title="교재 라이브 시뮬레이터 모달 시연 (M)">🎛️ 시뮬레이터 (M)</button>
+      <a class="chrome-btn" id="btn-textbook-link" href="{html.escape(textbook_href)}" title="현재 섹션에 대응하는 웹 교재 본문으로 이동">📖 웹 교재</a>{sim_btn_html}
       <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
-      <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
-      <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
-      <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF</button>
-      <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
       <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+      <details class="chrome-more-menu">
+        <summary class="chrome-btn" title="발표자 노트 · 발표자 콘솔 · PDF · 테마 도구">⋯ 도구</summary>
+        <div class="chrome-more-popover">
+          <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트 (N)</button>
+          <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창 (P)</button>
+          <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF 인쇄</button>
+          <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+        </div>
+      </details>
     </div>
   </header>
 

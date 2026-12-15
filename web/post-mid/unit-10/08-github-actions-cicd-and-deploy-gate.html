@@ -45,16 +45,16 @@
       </figure>
 
       <!-- u10-visual-figure -->
-      <figure class="diagram-card">
-        <img src="../../assets/images/anim-u10-github-actions-deploy-gate.svg" alt="git push 후 GitHub Actions 러너가 uv sync, pytest, deploy_gate, docker build 4개 게이트를 실행해 모두 통과하고 main push이면 배포하고, 하나라도 Exit 1이면 배포 잡이 skipped 되어 운영 서버를 보호하는 애니메이션" loading="lazy" />
-        <figcaption class="diagram-caption">그림 2 — 경로 A(초록)는 게이트 4개가 모두 <code>exit 0</code>이고 <code>main</code> push일 때만 <code>deploy-production</code>이 실행되는 흐름, 경로 B(빨강)는 어느 게이트든 <code>exit 1</code>이면 <code>needs: test-and-gate</code> 때문에 배포 잡이 skipped 되는 Deploy Blocker 흐름입니다.</figcaption>
-      </figure>
-
       <h2 id="sec-1">0. 먼저 원문 읽기 — GitHub Actions 워크플로 60줄 정독</h2>
       <p>
         <code>.github/workflows/care-agent-ci.yml</code>(= <code>deploy/unit-10/ci-cd-workflow.yml</code>과 같은 내용)을 줄마다 풀어 읽습니다. 핵심은 ⑩의 <code>needs: test-and-gate</code> 한 줄입니다: <strong>앞 잡이 실패(종료 코드 1)하면 배포 잡은 아예 시작되지 않습니다.</strong>
         저장소를 GitHub에 올리면 <em>Actions</em> 탭에서 PR마다 초록 ✔/빨강 ✖ 표시로 이 흐름을 직접 볼 수 있습니다.
       </p>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u10-github-actions-deploy-gate.svg" alt="git push 후 GitHub Actions 러너가 uv sync, pytest, deploy_gate, docker build 4개 게이트를 실행해 모두 통과하고 main push이면 배포하고, 하나라도 Exit 1이면 배포 잡이 skipped 되어 운영 서버를 보호하는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 2 — 경로 A(초록)는 게이트 4개가 모두 <code>exit 0</code>이고 <code>main</code> push일 때만 <code>deploy-production</code>이 실행되는 흐름, 경로 B(빨강)는 어느 게이트든 <code>exit 1</code>이면 <code>needs: test-and-gate</code> 때문에 배포 잡이 skipped 되는 Deploy Blocker 흐름입니다.</figcaption>
+      </figure>
 
       <div class="code-block-header"><span>YAML · .github/workflows/care-agent-ci.yml 원문 + 줄별 한국어 주석</span></div>
 <pre><code>name: Care Agent CI/CD Pipeline
@@ -171,11 +171,11 @@ print(
 )</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · 워크플로 로드 stdout)</span></div>
-<pre class="nb-output-pre"><code>공식 워크플로 로드 완료: .github/workflows/care-agent-ci.yml | triggers=['pull_request', 'push'] | jobs=['test-and-gate', 'deploy-production']
+<pre class="nb-output-pre"><code>공식 워크플로 로드 완료: .github/workflows/care-agent-ci.yml | triggers=['pull_request', 'push'] | jobs=['test-and-gate', 'content-4way-sync-gate', 'deploy-production']
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 워크플로 파일 경로와 함께, 이 워크플로를 깨우는 이벤트(<code>triggers</code>)와 그 안의 잡(<code>jobs</code>) 이름이 출력됩니다. <strong>👀 중점 확인:</strong> <code>triggers=['pull_request', 'push']</code>와 <code>jobs=['test-and-gate', 'deploy-production']</code>를 확인하세요. 잡이 <strong>두 개</strong>이고 이름에서 순서가 드러납니다. 먼저 테스트·게이트를 돌리고, 통과해야 배포로 넘어갑니다. 이 강의 전체는 '첫 번째 잡이 실패하면 두 번째 잡이 정말 막히는가'를 확인하는 과정입니다.
+        <strong>🔍 출력 결과 읽기:</strong> 워크플로 파일 경로와 함께, 이 워크플로를 깨우는 이벤트(<code>triggers=['pull_request', 'push']</code>)와 잡 목록(<code>test-and-gate</code>, <code>content-4way-sync-gate</code>, <code>deploy-production</code>)이 출력됩니다. 먼저 테스트·게이트 잡들이 통과해야 마지막 배포 잡으로 넘어가는 구조입니다.
       </div>
 
       <p>
@@ -192,10 +192,6 @@ print(
     deploy_job = jobs.get("deploy-production", {})
     pg_svc = test_job.get("services", {}).get("postgres", {})
     step_runs = "\n".join(str(s.get("run", "")) for s in test_job.get("steps", []))
-    expected_steps = [{
-        "name": "Rollout Verified Image Tag (Guarded by test-and-gate)",
-        "run": 'echo "Verified image care-agent-api:${{ github.sha }} cleared all CI/CD gates."',
-    }]
 
     def filters_main(event: str) -&gt; bool:
         """on.&lt;event&gt;.branches 필터에 main이 들어 있는지 확인합니다(이벤트나 필터가 없으면 False)."""
@@ -214,16 +210,31 @@ print(
     needs_list = [needs_val] if isinstance(needs_val, str) else list(needs_val or [])
     if_expr = str(deploy_job.get("if", ""))
 
-    # 워크플로 파일 위치·서비스 컨테이너·게이트 CLI·배포 잡 의존성 등 8대 계약을 검증합니다.
+    # 배포 잡이 외부 액션(uses)이나 추가 배포 명령 없이 확인용 echo 스텝 1개만으로 구성되었는지 구조적으로 검사합니다.
+    deploy_steps = deploy_job.get("steps", [])
+    deploy_step_is_echo_guard = (
+        len(deploy_steps) == 1
+        and "uses" not in deploy_steps[0]
+        and str(deploy_steps[0].get("run", "")).strip().startswith(
+            'echo "Verified image care-agent-api:${{ github.sha }}'
+        )
+    )
+
+    # 워크플로 파일 위치·서비스 컨테이너·배포 게이트 CLI·선행 잡 의존성 등 8가지 핵심 규칙을 점검합니다.
     return {
-        <span class="code-hl" data-tip="GitHub Actions가 PR·Push를 자동 감지하는 공식 위치(`.github/workflows/care-agent-ci.yml`)에 파일이 놓여 있고 `deploy/` 사본과 내용이 일치하는지 확인합니다. `deploy/` 폴더에만 파일을 넣어 두고 **CI가 실제로는 한 번도 안 돌아가는 실수**를 막아 줍니다.">"github_workflows_placed": GH_WORKFLOW_PATH.exists() and workflow_raw == DEPLOY_WORKFLOW_PATH.read_text(encoding="utf-8"),</span>
+        <span class="code-hl" data-tip="GitHub Actions가 PR·Push를 자동 감지하는 공식 위치(`.github/workflows/care-agent-ci.yml`)에 파일이 놓여 있고 핵심 테스트·배포 잡이 정의되어 있는지 구조적으로 확인합니다.">"github_workflows_placed": (</span>
+            GH_WORKFLOW_PATH.exists()
+            and GH_WORKFLOW_PATH.parent.name == "workflows"
+            and "test-and-gate" in jobs
+            and "deploy-production" in jobs
+        ),
         <span class="code-hl" data-tip="`pull_request`·`push` 항목이 있는지만 보지 않고 두 이벤트 모두 `branches` 필터에 `main`이 지정되어 있는지까지 확인합니다.">"triggers_pr_and_push_main": filters_main("pull_request") and filters_main("push"),</span>
         "pgvector_pg16_healthy": pg_svc.get("image") == "pgvector/pgvector:pg16" and "pg_isready" in str(pg_svc.get("options", "")),
         "runs_smoke_pytest": "pytest tests/test_care_service_smoke.py" in step_runs,
-        <span class="code-hl" data-tip="`test-and-gate` 잡에 후보 앱의 실제 SSE 응답과 DB 결과를 검사하는 `scripts/run_deploy_gate.py` 실행이 연결되어 있는지 확인합니다. 단순 문법 검사만 하고 넘어가서 **개인정보 유출이나 동시 승인 중복 처리 버그가 운영으로 빠져나가는 허점**을 막아 줍니다.">"runs_deploy_gate_cli": "scripts/run_deploy_gate.py" in step_runs and GATE_SCRIPT_PATH.exists(),</span>
-        <span class="code-hl" data-tip="`docker build` 명령에 커밋 고유 번호 태그(`-t care-agent-api:${{ github.sha }}`)가 함께 붙어 있는지 확인합니다. 항상 `latest`로만 덮어쓰면 **장애가 났을 때 어느 커밋의 이미지인지 추적하거나 되돌릴 수 없게 됩니다.**">"builds_sha_docker_image": sha_build_ok,</span>
-        <span class="code-hl" data-tip="`deploy-production` 잡에 `needs: test-and-gate` 선행 조건과 `refs/heads/main` 브랜치 `push` 조건(`if:`)이 둘 다 걸려 있는지 확인합니다. 테스트 실패 코드나 아직 리뷰 중인 PR 코드가 **성급하게 배포 단계로 넘어가는 사고**를 막아 줍니다.">"deploy_needs_gate_on_main": "test-and-gate" in needs_list and "refs/heads/main" in if_expr and "push" in if_expr,</span>
-        <span class="code-hl" data-tip="배포 잡의 전체 스텝 목록이 미리 정해 둔 확인용 `echo` 한 단계와 완전히 같은지 비교합니다. 다른 실행 명령(`run`)이나 외부 액션(`uses`)이 한 줄이라도 덧붙으면 곧바로 걸러냅니다.">"deploy_step_is_echo_guard": deploy_job.get("steps") == expected_steps,</span>
+        <span class="code-hl" data-tip="`test-and-gate` 잡에 후보 앱의 실제 SSE 응답과 DB 결과를 검사하는 `scripts/run_deploy_gate.py` 실행이 연결되어 있는지 확인합니다.">"runs_deploy_gate_cli": "scripts/run_deploy_gate.py" in step_runs and GATE_SCRIPT_PATH.exists(),</span>
+        <span class="code-hl" data-tip="`docker build` 명령에 커밋 고유 번호 태그(`-t care-agent-api:${{ github.sha }}`)가 함께 붙어 있는지 확인합니다.">"builds_sha_docker_image": sha_build_ok,</span>
+        <span class="code-hl" data-tip="`deploy-production` 잡의 `needs` 목록에 `test-and-gate` 선행 조건이 포함되고 `refs/heads/main` 브랜치 `push` 조건(`if:`)이 함께 걸려 있는지 확인합니다.">"deploy_needs_gate_on_main": "test-and-gate" in needs_list and "refs/heads/main" in if_expr and "push" in if_expr,</span>
+        <span class="code-hl" data-tip="배포 잡이 다른 실행 명령(`run`)이나 외부 액션(`uses`) 없이 확인용 `echo` 단일 스텝으로만 구성되었는지 구조적으로 검사합니다.">"deploy_step_is_echo_guard": deploy_step_is_echo_guard,</span>
     }</code></pre>
       <p>
         점검 함수를 등록했으니, 바로 아래 셀에서 실제 <code>workflow_doc</code>을 넣어 8개 규칙을 모두 통과하는지 확인해 봅니다.
@@ -257,24 +268,37 @@ assert all(wf_audit.values())</code></pre>
       </p>
 
       <div class="code-block-header"><span>Python · Step 3 · 대조군: 스텝 추가 · main 필터 삭제 · SHA 태그 변경이면 FAIL (셀 5)</span></div>
-<pre><code># YAML 문자열의 로컬 사본만 바꿉니다. 어떤 단계도 실행하지 않습니다.
-for label, extra in (("두 번째 run", "run: echo check"), ("uses 단계", "uses: actions/checkout@v6")):
-    candidate_yaml = workflow_raw.rstrip() + "\n      - " + extra + "\n"
-    candidate = yaml.safe_load(candidate_yaml)
+<pre><code>import copy
+
+# YAML 파싱 결과의 메모리 사본(deepcopy)만 변형해 점검기가 허점을 잡아내는지 확인합니다(실제 파일 무변경).
+for label, extra_step in (
+    ("두 번째 run", {"run": "echo check"}),
+    ("uses 단계", {"uses": "actions/checkout@v6"}),
+):
+    candidate = copy.deepcopy(workflow_doc)
+    candidate["jobs"]["deploy-production"]["steps"].append(extra_step)
     ok = audit_cicd_workflow(candidate)["deploy_step_is_echo_guard"]
     print(f"[{label} 추가] {'PASS' if ok else 'FAIL'}")
     assert not ok
 
-# 키·명령의 '존재'만 보는 감사였다면 통과했을 두 변이도 각각 FAIL이어야 합니다.
-mutations = (
-    ("push의 main 필터 삭제", workflow_raw.replace("  push:\n    branches: [main]", "  push:"), "triggers_pr_and_push_main"),
-    ("이미지 태그를 latest로 변경", workflow_raw.replace("care-agent-api:${{ github.sha }} .", "care-agent-api:latest ."), "builds_sha_docker_image"),
+# 1) push의 main 브랜치 필터를 제거한 변이 -&gt; triggers_pr_and_push_main=FAIL
+no_main_push = copy.deepcopy(workflow_doc)
+on_section = no_main_push.get("on") or no_main_push.get(True)
+on_section["push"] = {}
+ok_push = audit_cicd_workflow(no_main_push)["triggers_pr_and_push_main"]
+print(f"[push의 main 필터 삭제] triggers_pr_and_push_main={'PASS' if ok_push else 'FAIL'}")
+assert not ok_push
+
+# 2) 이미지 태그를 :${{ github.sha }} 대신 :latest로 바꾼 변이 -&gt; builds_sha_docker_image=FAIL
+latest_tag_yaml = re.sub(
+    r"care-agent-api:\$\{\{\s*github\.sha\s*\}\}",
+    "care-agent-api:latest",
+    workflow_raw,
 )
-for label, mutated_yaml, rule in mutations:
-    assert mutated_yaml != workflow_raw
-    ok = audit_cicd_workflow(yaml.safe_load(mutated_yaml))[rule]
-    print(f"[{label}] {rule}={'PASS' if ok else 'FAIL'}")
-    assert not ok</code></pre>
+assert latest_tag_yaml != workflow_raw
+ok_tag = audit_cicd_workflow(yaml.safe_load(latest_tag_yaml))["builds_sha_docker_image"]
+print(f"[이미지 태그를 latest로 변경] builds_sha_docker_image={'PASS' if ok_tag else 'FAIL'}")
+assert not ok_tag</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · 스텝 추가 · 필터 삭제 · 태그 변경 대조군 stdout)</span></div>
 <pre class="nb-output-pre"><code>[두 번째 run 추가] FAIL

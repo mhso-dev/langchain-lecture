@@ -37,6 +37,19 @@ FORBIDDEN_BOILERPLATE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("no_hint_core_impl", re.compile(r"핵심\s*(?:동작|로직|코드)을?\s*직접\s*구현해\s*보세요")),
     ("no_hint_bare_todo", re.compile(r"#\s*TODO\s*:?\s*(?:여기에\s*코드를?\s*작성하세요|직접\s*구현하세요|구현하세요)\s*$", re.M)),
     ("no_hint_bare_notimpl", re.compile(r"raise\s+NotImplementedError\(\s*[\"']TODO[\"']\s*\)")),
+    (
+        "no_robotic_triple_comment",
+        re.compile(
+            r"^\s*#\s*[①②③]\s*(?:채울\s*내용|핵심\s*API/패턴|무엇을|입출력/계약|반환/계약|반환\s*(?:JSON\s*)?계약|확인\s*기준|통과\s*확인)\s*:",
+            re.M,
+        ),
+    ),
+    (
+        "no_fake_locals_blank_check",
+        re.compile(r"list\(locals\(\)\.items\(\)\)|_blank_targets\b|_blank_result\s*=\s*locals\(\)\.get"),
+    ),
+    ("no_bytecode_co_names_check", re.compile(r"\bco_names\b")),
+    ("no_private_inspect_shell_check", re.compile(r"\b_inspect\.signature\(")),
 ]
 
 NON_PYTHON_CELL_MAGICS = {
@@ -132,7 +145,7 @@ def collect_pairs() -> tuple[list[tuple[str, Path, Path]], list[dict[str, str]]]
     return pairs, unpaired
 
 
-def run_validation(min_self_check_ratio: float = 0.90) -> dict[str, Any]:
+def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
     pairs, unpaired = collect_pairs()
 
     json_errors: list[dict[str, Any]] = []
@@ -371,8 +384,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-self-check-ratio",
         type=float,
-        default=0.90,
-        help="strict 모드 전 과정 TODO 인접 자가검증 비율 하한 (기본 0.90)",
+        default=0.25,
+        help="strict 모드 전 과정 TODO 인접 자가검증 비율 참고 하한 (기본 0.25 — 억지 껍데기 검증 방지)",
     )
     args = parser.parse_args(argv)
 

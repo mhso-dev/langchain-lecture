@@ -20,9 +20,7 @@ USD_TO_KRW = 1400.0
 DEFAULT_MODEL = "gpt-6-luna"
 
 # TODO 1: 면접관 페르소나 3종("따뜻한 시니어 멘토", "날카로운 토스뱅크 테크리드", "임원 컬처핏 면접관")의 badge/tone/rule 딕셔너리를 완성하세요.
-#   ① 채울 내용: PERSONA_PRESETS에 나머지 2종 페르소나 항목 추가
-#   ② 입출력/계약: dict[str, dict[str, str]] (각 항목은 "badge", "tone", "rule" 3개 키 필수)
-#   ③ 확인 기준: len(PERSONA_PRESETS) == 3 및 모든 항목에 badge/tone/rule 키 존재
+# 각 페르소나 항목에는 "badge", "tone", "rule" 3개 키가 필요합니다.
 PERSONA_PRESETS: dict[str, dict[str, str]] = {
     "따뜻한 시니어 멘토": {
         "badge": "🌱 따뜻한 시니어 멘토",
@@ -40,9 +38,6 @@ JOB_ROLES = [
 
 
 # TODO 2: 면접 종료 시 responses.parse()로 발급할 FinalInterviewReport Pydantic 스키마를 점검·완성하세요.
-#   ① 채울 내용: 8개 필수 필드 타입·범위(Field(ge=1, le=5)) 및 Literal 판정 단계 계약 유지·보강
-#   ② 입출력/계약: BaseModel 서브클래스 (점수 3종 1~5 정수, hiring_stage Literal 4종, 리스트·문자열 필드)
-#   ③ 확인 기준: FinalInterviewReport.model_fields에 8개 필수 필드 존재 및 범위 이탈 시 ValidationError 발생
 class FinalInterviewReport(BaseModel):
     job_fit_score: int = Field(ge=1, le=5, description="직무 적합성 점수 (1~5)")
     evidence_specificity_score: int = Field(ge=1, le=5, description="근거 구체성 점수 (1~5)")
@@ -57,27 +52,21 @@ class FinalInterviewReport(BaseModel):
 
 
 # TODO 3: 누적 입출력 토큰으로 예상 비용 (usd, krw) 튜플을 계산하는 함수를 구현하세요.
-#   ① 채울 내용: INPUT_PRICE_PER_1M, OUTPUT_PRICE_PER_1M, USD_TO_KRW 상수로 비용 계산식 작성
-#   ② 입출력/계약: (input_tokens: int, output_tokens: int) -> tuple[float, float] (usd >= 0.0, krw >= 0.0)
-#   ③ 확인 기준: (1_000_000, 1_000_000) 입력 시 (0.6, 840.0)에 근접한 튜플 반환
+# 힌트: INPUT_PRICE_PER_1M, OUTPUT_PRICE_PER_1M, USD_TO_KRW 상수 사용 — (1_000_000, 1_000_000) 입력 시 약 (0.6, 840.0) 반환
 def estimate_cost_usd_krw(input_tokens: int, output_tokens: int) -> tuple[float, float]:
     _ = (input_tokens, output_tokens)
     raise NotImplementedError("TODO 3: estimate_cost_usd_krw()의 (usd, krw) 비용 계산을 구현하세요.")
 
 
 # TODO 4: 화면 전용 키를 제거하고 완료된 대화의 {"role", "content"}만 남기는 build_api_input()을 구현하세요.
-#   ① 채울 내용: incomplete=True 항목 제외 및 각 메시지에서 "role", "content" 키만 추출
-#   ② 입출력/계약: messages: list[dict] -> list[dict[str, str]]
-#   ③ 확인 기준: 반환 각 dict의 set(item.keys()) == {"role", "content"} 및 미완료 턴 제외
+# 힌트: incomplete=True 항목은 제외하고 각 메시지에서 "role", "content" 키만 추출해 반환합니다.
 def build_api_input(messages: list[dict]) -> list[dict[str, str]]:
     _ = messages
     raise NotImplementedError("TODO 4: build_api_input()의 API 페이로드 정제 로직을 구현하세요.")
 
 
 # TODO 5: st.session_state에 7개 필수 키가 없을 때만 최초 1회 초기화하는 함수를 점검·완성하세요.
-#   ① 채울 내용: messages, api_call_count, rerun_count, input_tokens, output_tokens, final_report, last_scored_turn_count 초기화
-#   ② 입출력/계약: () -> None (Rerun 시 기존 대화·토큰 카운터를 덮어쓰지 않을 것)
-#   ③ 확인 기준: 재호출(Rerun) 후에도 누적된 messages·api_call_count가 보존됨
+# 주의: Rerun 시 기존 대화·토큰 카운터를 덮어쓰지 않도록 없는 키만 초기화합니다.
 def init_session_state() -> None:
     for key, val in {
         "messages": [],
@@ -93,9 +82,6 @@ def init_session_state() -> None:
 
 
 # TODO 6: @st.cache_resource를 붙여 OpenAI() 클라이언트를 Rerun 전반에서 재사용하세요.
-#   ① 채울 내용: 함수 바로 위에 @st.cache_resource 데코레이터 추가
-#   ② 입출력/계약: () -> OpenAI (동일 세션 내 클라이언트 인스턴스 재사용)
-#   ③ 확인 기준: 연속 호출 시 동일 OpenAI 객체 참조 반환
 def get_openai_client() -> OpenAI:
     return OpenAI()
 
@@ -127,9 +113,7 @@ def main() -> None:
             st.metric("예상 API 비용", "$0.000000 (TODO 3 미구현)")
 
         # TODO 7: '🔄 새 면접 시작' 버튼 클릭 시 세션 상태를 초기화하고 st.rerun()을 호출하세요.
-        #   ① 채울 내용: messages, api_call_count, input/output_tokens, final_report, last_scored_turn_count 초기화 + st.rerun()
-        #   ② 입출력/계약: 버튼 클릭 시 대화·성적표가 깨끗이 비워지고 UI 즉시 갱신
-        #   ③ 확인 기준: 초기화 후 messages == [] 및 api_call_count == 0
+        # 초기화 대상: messages, api_call_count, input_tokens, output_tokens, final_report, last_scored_turn_count
         if st.button("🔄 새 면접 시작", key="btn_reset_interview", width="stretch"):
             st.info("TODO 7: 세션 상태 초기화 및 st.rerun()을 구현하세요.")
 
@@ -141,9 +125,7 @@ def main() -> None:
             st.markdown(msg["content"])
 
     # TODO 8: st.chat_input() 블록 안에서만 client.responses.create()를 호출해 중복 과금을 차단하세요.
-    #   ① 채울 내용: build_api_input() 호출 → client.responses.create(model=DEFAULT_MODEL, ...) → 성공 후에만 세션·토큰 누적
-    #   ② 입출력/계약: 사이드바 위젯 변경(Rerun) 시 API 미호출, 성공 시 user/assistant 쌍과 usage 토큰 누적
-    #   ③ 확인 기준: 위젯 조작 시 api_call_count 불변, 질문 제출 시 +1 증가
+    # 흐름: build_api_input() → client.responses.create(model=DEFAULT_MODEL, ...) → 성공 시에만 대화·usage 토큰 누적
     if prompt := st.chat_input("면접관에게 답변을 입력하세요..."):
         try:
             _client = get_openai_client()
@@ -158,9 +140,7 @@ def main() -> None:
     user_turns = sum(1 for m in st.session_state["messages"] if m["role"] == "user" and not m.get("incomplete"))
 
     # TODO 9: 1턴 이상일 때만 성적표 발행 버튼을 활성화하고 동일 턴 재클릭 시 기존 성적표를 재사용하세요.
-    #   ① 채울 내용: 새 답변이 추가된 경우에만 client.responses.parse(..., text_format=FinalInterviewReport) 호출 및 카드 렌더링
-    #   ② 입출력/계약: disabled=(user_turns < 1), 중복 클릭 시 API 재호출 0회, 발행 성공 시 final_report·last_scored_turn_count 저장
-    #   ③ 확인 기준: 0턴 시 버튼 비활성화, 1턴+ 발행 후 재클릭 시 기존 성적표 재사용 안내 출력
+    # 흐름: 새 답변이 추가된 경우에만 client.responses.parse(..., text_format=FinalInterviewReport) 호출 후 final_report·last_scored_turn_count 저장
     st.divider()
     if st.button(
         "📊 면접 종료 및 종합 성적표 발행",

@@ -34,9 +34,7 @@ ABSTAIN_MESSAGE = (
 )
 
 # TODO 1: 구판(2025)과 개정판(2027) 출처 표기 및 근거 부족 보류(ABSTAIN_MESSAGE) 규칙을 담은 HR_SYSTEM_PROMPT를 완성하세요.
-#   ① 채울 내용: `[출처: 파일명, 판본, 조항]` 표기 지침과 근거 부재 시 ABSTAIN_MESSAGE 출력 규칙 추가
-#   ② 입출력/계약: `{context}` 플레이스홀더를 포함한 시스템 프롬프트 문자열(`str`)
-#   ③ 확인 기준: "{context}" 포함 및 구판/개정판·출처·보류 지침 명시
+# 필수 포함: "{context}" 자리표시자, `[출처: 파일명, 판본, 조항]` 표기 지침, 근거 부재 시 ABSTAIN_MESSAGE 출력 규칙
 HR_SYSTEM_PROMPT = (
     "당신은 넥스트핀테크 HR 헬프데스크 챗봇입니다.\n"
     "[참고 근거]\n{context}"
@@ -176,16 +174,12 @@ class KiwiBM25Retriever:
         self.avgdl: float = 1.0
         self.idf: dict[str, float] = {}
         # TODO 2: 각 문서를 tokenizer로 분해해 doc_freqs, doc_lens, avgdl, idf(math.log 기반)를 계산하세요.
-        #   ① 채울 내용: 문서별 Counter(토큰 빈도), 문서 길이 평균(avgdl), 용어별 IDF 딕셔너리 구축
-        #   ② 입출력/계약: len(self.doc_freqs) == len(docs), self.avgdl > 0, self.idf: dict[str, float]
-        #   ③ 확인 기준: 고유 코드(HR-305, W-202) 질의 시 해당 조항 문서가 상위 1~2위에 반환됨
+        # 기대 결과: len(self.doc_freqs) == len(docs), self.avgdl > 0 (HR-305, W-202 질의 시 해당 조항이 상위 1~2위에 노출)
         _ = math
 
     def search(self, query: str, k: int = 8, version_filter: Optional[str] = None) -> list[Document]:
         # TODO 3: query를 토크나이즈하고 version_filter 적용 후 BM25 점수 상위 k개 Document를 반환하세요.
-        #   ① 채울 내용: Okapi BM25 점수 합산 → version_filter 일치 문서 필터링 → 점수 내림차순 상위 k개 추출
-        #   ② 입출력/계약: (query: str, k: int, version_filter: Optional[str]) -> list[Document] (최대 k개)
-        #   ③ 확인 기준: version_filter 지정 시 타 판본 문서 0건, 반환 원소는 모두 Document 인스턴스
+        # 반환: version_filter 일치 문서만 남긴 뒤 BM25 점수 내림차순 상위 k개 list[Document] (타 판본 혼입 0건)
         _ = (query, k, version_filter)
         raise NotImplementedError("TODO 3: KiwiBM25Retriever.search()의 BM25 점수 계산 및 상위 k개 반환을 구현하세요.")
 
@@ -193,9 +187,7 @@ class KiwiBM25Retriever:
 @st.cache_resource
 def build_hr_search_engine():
     # TODO 4: Kiwi 사용자 사전(원격근무, 축의금 등 도메인 복합어)을 등록하고 검색 엔진 구성을 완성하세요.
-    #   ① 채울 내용: kiwi.add_user_word(...)로 사내 HR 도메인 복합어 등록 및 Parent-Child/Vector/BM25/Ranker 초기화
-    #   ② 입출력/계약: () -> dict (키: parent_store, child_count, vectorstore, bm25, ranker)
-    #   ③ 확인 기준: len(engine["parent_store"]) == 10 및 engine["child_count"] >= 10
+    # 반환 키: parent_store(10개), child_count(10개 이상), vectorstore, bm25, ranker
     kiwi = Kiwi()
 
     def tokenize_kiwi_hr(text: str) -> list[str]:
@@ -238,9 +230,7 @@ def rrf_fuse_to_parents(
     rrf_k: int = 60,
 ) -> list[tuple[Document, float]]:
     # TODO 5: 자식 청크 검색 결과들을 parent_id 기준 RRF(1 / (rrf_k + rank))로 합산해 부모 문단을 복원하세요.
-    #   ① 채울 내용: 각 리스트별 1-based 순위(rank)로 parent_id별 RRF 점수 누적 → 내림차순 상위 top_k_parents 반환
-    #   ② 입출력/계약: -> list[tuple[Document, float]] (중복 parent_id 없음, 점수 내림차순)
-    #   ③ 확인 기준: len(result) <= top_k_parents 및 모든 점수가 0.0 초과
+    # 반환: 중복 parent_id 없이 RRF 점수 내림차순 상위 top_k_parents개의 list[tuple[Document, float]] (점수 > 0.0)
     _ = (parent_store, ranked_child_lists, top_k_parents, rrf_k)
     raise NotImplementedError("TODO 5: rrf_fuse_to_parents()의 RRF 순위 합산 및 부모 문단 복원을 구현하세요.")
 
@@ -251,9 +241,7 @@ def extract_cited_clauses(
     abstained: bool,
 ) -> list[dict]:
     # TODO 6: 판본 별칭(v1.0<->2025, v2.0<->2027)을 정규화해 실제 인용 확정 조항만 추출하세요.
-    #   ① 채울 내용: abstained=True면 [] 반환, 아니면 답변의 판본+조항 표기를 후보와 정확히 매칭(복수 판본 미특정 시 미확정)
-    #   ② 입출력/계약: (answer_text: str, retrieved_candidates: list[dict], abstained: bool) -> list[dict]
-    #   ③ 확인 기준: `[출처: v2.0, 제10조]`는 2027(v2.0) 1건만 귀속, 2025 구판 중복 귀속 0건
+    # 예시: abstained=True면 [] 반환, `[출처: v2.0, 제10조]`는 2027(v2.0) 1건만 귀속 (2025 구판 중복 귀속 금지)
     _ = (answer_text, retrieved_candidates, abstained)
     raise NotImplementedError("TODO 6: extract_cited_clauses()의 판본 별칭 정규화 및 인용 조항 추출을 구현하세요.")
 
@@ -267,9 +255,8 @@ def run_hr_rag_turn(
     min_vec_sim: float = 0.32,
 ) -> dict:
     # TODO 7: 검색 모드별 보류(Abstain) 게이트 → RRF/FlashRank → ChatPromptTemplate | ChatOpenAI 답변 생성 및 인용 분리를 구현하세요.
-    #   ① 채울 내용: 벡터/BM25 검색, min_vec_sim 기반 보류 판정, RRF/FlashRank 재정렬, LLM 생성, extract_cited_clauses() 호출
-    #   ② 입출력/계약: -> dict (필수 키: answer, abstained, reason, cited_clauses, ambiguous_articles, retrieved_candidates, citations, usage)
-    #   ③ 확인 기준: 근거 부재 시 abstained=True & ABSTAIN_MESSAGE 반환, 정상 인용 시 reason='근거 인용 완료'
+    # 반환 키: answer, abstained, reason, cited_clauses, ambiguous_articles, retrieved_candidates, citations, usage
+    # (근거 부재 시 abstained=True & ABSTAIN_MESSAGE 반환, 정상 인용 시 reason='근거 인용 완료')
     _ = (engine, question, version_choice, search_mode, top_k, min_vec_sim)
     raise NotImplementedError("TODO 7: run_hr_rag_turn()의 하이브리드 검색·보류 게이트·생성 파이프라인을 구현하세요.")
 

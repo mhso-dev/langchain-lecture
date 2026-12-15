@@ -697,7 +697,7 @@
       toastTimer = setTimeout(() => toastEl.classList.remove("visible"), 2200);
     }
 
-    // 학생용 노트북 원클릭 동선 버튼 자동 생성 (.cover-file-pill, .todo-file-bar)
+    // 실습 장표(.todo-file-bar)에만 깔끔한 경로 복사 버튼 1개 생성 (표지 3버튼 중복 및 localhost:8888 포트 충돌 제거)
     function extractStudentNbPath(el) {
       const explicit = (el.getAttribute("data-nb-path") || "").trim();
       if (explicit) return explicit;
@@ -732,45 +732,27 @@
         }
       });
 
-      const jupLink = document.createElement("a");
-      jupLink.className = "nb-launch-btn";
-      jupLink.href = "http://localhost:8888/lab/tree/" + nbPath.replace(/^\/+/, "");
-      jupLink.target = "_blank";
-      jupLink.rel = "noopener";
-      jupLink.textContent = "🪐 Jupyter 열기";
-      jupLink.title = "로컬 JupyterLab(localhost:8888)에서 바로 열기";
-      jupLink.addEventListener("click", (e) => e.stopPropagation());
-
-      const vsBtn = document.createElement("button");
-      vsBtn.type = "button";
-      vsBtn.className = "nb-launch-btn";
-      vsBtn.textContent = "💻 VS Code";
-      vsBtn.title = "클릭 시 'code " + nbPath + "' 명령 복사 (로컬 루트 설정 시 vscode:// 바로 열기)";
-      vsBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const wsRoot = (localStorage.getItem("hk_toss_workspace_root") || "").replace(/\/+$/, "");
-        if (wsRoot) {
-          window.location.href = "vscode://file/" + wsRoot.replace(/^\/+/, "") + "/" + nbPath.replace(/^\/+/, "");
-          return;
-        }
-        const cmd = "code " + nbPath;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(cmd).then(() => {
-            showToast("VS Code 열기 명령 복사됨: " + cmd);
-          }).catch(() => showToast("터미널에서 실행: " + cmd));
-        } else {
-          showToast("터미널에서 실행: " + cmd);
-        }
-      });
-
       wrap.appendChild(copyBtn);
-      wrap.appendChild(jupLink);
-      wrap.appendChild(vsBtn);
       el.appendChild(wrap);
     }
 
-    document.querySelectorAll(".cover-file-pill, .todo-file-bar").forEach(attachNotebookLaunchButtons);
+    document.querySelectorAll(".todo-file-bar").forEach(attachNotebookLaunchButtons);
+
+    // 상단 '⋯ 도구' 드롭다운 외부 클릭 또는 메뉴 항목 클릭 시 자동 닫기
+    document.querySelectorAll(".chrome-more-menu").forEach((menuEl) => {
+      menuEl.querySelectorAll("button").forEach((b) => {
+        b.addEventListener("click", () => {
+          menuEl.removeAttribute("open");
+        });
+      });
+    });
+    document.addEventListener("click", (e) => {
+      document.querySelectorAll(".chrome-more-menu[open]").forEach((menuEl) => {
+        if (!menuEl.contains(e.target)) {
+          menuEl.removeAttribute("open");
+        }
+      });
+    });
 
     // Predict 퀴즈 슬라이드 정답 공개 인터랙션 (클릭 또는 R 키)
     function setPredictRevealed(slideEl, reveal, clickedIdx) {
@@ -942,8 +924,10 @@
       if (document.body.classList.contains("blackout-on")) return;
 
       if (e.key === "m" || e.key === "M") {
-        e.preventDefault();
-        toggleSimModal();
+        if (simBtn) {
+          e.preventDefault();
+          toggleSimModal();
+        }
         return;
       }
 

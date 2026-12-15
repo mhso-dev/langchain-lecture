@@ -176,9 +176,16 @@ for i, past in enumerate(history):
         f"`[{i}] step={step}` · next=`{past.next}` · decision=`{past.values.get('decision', '-')}` · "
         f"sent=`{past.values.get('sent')}` · draft=`{past.values.get('draft', '')[:36]}`"
     )
-    if past.next and c2.button("⏪ 여기서 다시 실행", key=f"replay-{i}"):
-        final_state = app.invoke(None, past.config)
-        st.session_state.sent_ledger.append(
-            {"thread_id": f"{thread_id}#replay-{i}", "decision": "replayed", "draft": final_state["draft"]}
+    if past.next and c2.button("⏪ 승인 대기로 되감기", key=f"replay-{i}"):
+        # 발송 노드를 곧바로 우회 실행하지 않고, 해당 시점의 초안을 승인 대기(pending) 스냅샷으로 안전 복원
+        app.update_state(
+            config,
+            {
+                "draft": past.values.get("draft", ""),
+                "sent": False,
+                "decision": "pending",
+                "reject_reason": "",
+            },
+            as_node="draft_notice",
         )
         st.rerun()

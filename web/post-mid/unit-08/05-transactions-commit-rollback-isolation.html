@@ -43,6 +43,15 @@
         </p>
       </div>
 <!-- animated-unit-flow:start -->
+<figure class="diagram-card"><img src="../../assets/images/anim-u08-acid-commit-rollback-pool.svg" alt="차감 뒤 원장 기록이 실패하면 ROLLBACK으로 잔액과 원장 모두 원상 복구합니다." loading="lazy" /><figcaption class="diagram-caption">1단계 작업이 성공했더라도 2단계 기록에서 실패하면 ROLLBACK이 작동해 앞선 변경까지 함께 취소하고 데이터 정합성을 지킵니다.</figcaption></figure>
+<!-- animated-unit-flow:end -->
+
+
+      <h2 id="sec-1">1. <code>autocommit=True</code>의 함정 — 반쪽짜리 변경(Partial Update) 사고 재현</h2>
+      <p>
+        고객상담 에이전트의 환불 접수 도구는 <strong>① <code>orders</code> 테이블의 주문 상태를 <code>'REFUND_PENDING'</code>으로 바꾸고 → ② <code>service_tickets</code> 테이블에 환불 티켓을 추가하는 2단계 작업</strong>으로 돌아갑니다. 만약 두 단계를 트랜잭션으로 묶지 않고 <code>autocommit=True</code>(한 문장 실행할 때마다 즉시 확정) 상태에서 돌리다가 2단계에서 에러가 나면 어떤 일이 벌어지는지 직접 확인해 볼까요?
+      </p>
+
 <div class="wf-sim" data-interval="3200">
 <div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">🎬 단계별 상태 모형 · 실제 요청 없음</span><strong class="wf-sim-title">원자성 실험: 잔액 100에서 30 차감하기</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div>
 <div class="wf-scenarios-bar"><button type="button" class="wf-scenario-tab active" data-target="0">경로 A: 모두 성공 → COMMIT</button><button type="button" class="wf-scenario-tab" data-target="1">경로 B: 2단계 예외 → ROLLBACK</button></div>
@@ -59,14 +68,6 @@
 <div class="wf-step" data-active="n3" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · ROLLBACK 원상 복구</span>이번 트랜잭션 안에서 바꿨던 잔액 차감까지 취소되어 시작값 100으로 깨끗이 돌아옵니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">balance</span><code class="wf-v">100</code></div><div class="wf-kv is-err"><span class="wf-k">ledger_rows</span><code class="wf-v">0</code></div><div class="wf-kv is-err"><span class="wf-k">transaction</span><code class="wf-v">rolled_back</code></div></div></div></div>
 </div></div>
 </div>
-<figure class="diagram-card"><img src="../../assets/images/anim-u08-acid-commit-rollback-pool.svg" alt="차감 뒤 원장 기록이 실패하면 ROLLBACK으로 잔액과 원장 모두 원상 복구합니다." loading="lazy" /><figcaption class="diagram-caption">1단계 작업이 성공했더라도 2단계 기록에서 실패하면 ROLLBACK이 작동해 앞선 변경까지 함께 취소하고 데이터 정합성을 지킵니다.</figcaption></figure>
-<!-- animated-unit-flow:end -->
-
-
-      <h2 id="sec-1">1. <code>autocommit=True</code>의 함정 — 반쪽짜리 변경(Partial Update) 사고 재현</h2>
-      <p>
-        고객상담 에이전트의 환불 접수 도구는 <strong>① <code>orders</code> 테이블의 주문 상태를 <code>'REFUND_PENDING'</code>으로 바꾸고 → ② <code>service_tickets</code> 테이블에 환불 티켓을 추가하는 2단계 작업</strong>으로 돌아갑니다. 만약 두 단계를 트랜잭션으로 묶지 않고 <code>autocommit=True</code>(한 문장 실행할 때마다 즉시 확정) 상태에서 돌리다가 2단계에서 에러가 나면 어떤 일이 벌어지는지 직접 확인해 볼까요?
-      </p>
 
       <p>먼저 05강 전용 스키마를 초기화하고, 특정 주문의 현재 상태와 연결된 티켓 내역을 한눈에 확인하는 도우미 함수 <code>inspect_refund_ledger()</code>를 만듭니다.</p>
       <!--nb:1:begin-->
@@ -87,7 +88,7 @@ print(f"[스키마 초기화 · {SCHEMA}] 초기 테이블 건수: {counts}")</c
 <pre class="nb-output-pre"><code>[스키마 초기화 · care_u08_05] 초기 테이블 건수: {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2}
 </code></pre>
       </div>
-      <div class="output-note">고객 3명, 주문 5건, 전체 티켓 2건, 대화방 2개로 시작합니다. 👀 4개 테이블 초기 건수(3·5·2·2)는 care_u08_05 격리 스키마의 결정론 기준값이며, 뒤 트랜잭션 실험 후 원복 여부를 이 숫자와 대조합니다.</div>
+      <div class="output-note">고객 3명, 주문 5건, 전체 티켓 2건, 대화방 2개로 시작합니다.</div>
       <!--nb:1:end-->
 
       <!--nb:2:begin-->
@@ -118,7 +119,7 @@ def inspect_refund_ledger(order_id: str) -&gt; dict:
 <pre class="nb-output-pre"><code>[초기 원장 상태 확인 · ORD-2026-1001] {'order_status': 'DELIVERED', 'ticket_count': 0, 'tickets': []}
 </code></pre>
       </div>
-      <div class="output-note">출발 상태는 배송 완료(<code>DELIVERED</code>)이고 이 주문에 연결된 티켓은 0건입니다. 👀 order_status='DELIVERED'와 ticket_count=0·tickets=[]는 실험 전 원장의 결정론 기준선이며, 커밋·롤백 후 이 상태와 정확히 비교합니다.</div>
+      <div class="output-note">출발 상태는 배송 완료(<code>DELIVERED</code>)이고 이 주문에 연결된 티켓은 0건입니다.</div>
       <!--nb:3:end-->
       <!--nb:4:begin-->
       <p>먼저 <code>autocommit=True</code> 연결에서 1단계 <code>UPDATE</code>만 실행한 직후 다른 연결로 상태를 읽어 봅니다.</p>
@@ -137,7 +138,7 @@ print("첫 UPDATE 직후:", inspect_refund_ledger("ORD-2026-1001"))</code></pre>
 <pre class="nb-output-pre"><code>첫 UPDATE 직후: {'order_status': 'REFUND_PENDING', 'ticket_count': 0, 'tickets': []}
 </code></pre>
       </div>
-      <div class="output-note">티켓을 아직 만들지도 않았는데 주문 상태만 벌써 <code>REFUND_PENDING</code>으로 영구 확정되어 버렸습니다. 👀 order_status가 'REFUND_PENDING'으로 바뀌었는데 ticket_count=0인 모순 상태는 autocommit 환경의 부분 반영(반쪽 갱신) 위험을 보이는 결정론 출력입니다.</div>
+      <div class="output-note">티켓을 아직 만들지도 않았는데 주문 상태만 벌써 <code>REFUND_PENDING</code>으로 영구 확정되어 버렸습니다.</div>
       <!--nb:4:end-->
 
       <!--nb:5:begin-->
@@ -163,7 +164,7 @@ print("첫 UPDATE 직후:", inspect_refund_ledger("ORD-2026-1001"))</code></pre>
 <pre class="nb-output-pre"><code>[2단계 예외 발생] CheckViolation: service_tickets_requested_krw_check
 </code></pre>
       </div>
-      <div class="output-note">2단계 티켓 생성은 <code>CheckViolation</code>으로 거부되었습니다. 그렇다면 DB에 남은 주문 상태는 어떻게 되었을까요? 👀 CheckViolation(service_tickets_requested_krw_check)은 음수 금액 삽입을 DB 제약이 막은 결정론 예외이며, 다음 셀에서 앞선 UPDATE의 잔존 여부를 봅니다.</div>
+      <div class="output-note">2단계 티켓 생성은 <code>CheckViolation</code>으로 거부되었습니다. 그렇다면 DB에 남은 주문 상태는 어떻게 되었을까요?</div>
       <!--nb:5:end-->
 
       <!--nb:6:begin-->
@@ -192,7 +193,7 @@ print("[실험 환경 초기화 완료]", inspect_refund_ledger("ORD-2026-1001")
 <pre class="nb-output-pre"><code>[실험 환경 초기화 완료] {'order_status': 'DELIVERED', 'ticket_count': 0, 'tickets': []}
 </code></pre>
       </div>
-      <div class="output-note">다시 원래 상태인 <code>DELIVERED</code>·티켓 0건으로 돌아왔습니다. 👀 order_status='DELIVERED'·ticket_count=0·tickets=[] 복원은 다음 원자적 트랜잭션 실험을 공정하게 시작하기 위한 결정론 초기화 불변값입니다.</div>
+      <div class="output-note">다시 원래 상태인 <code>DELIVERED</code>·티켓 0건으로 돌아왔습니다.</div>
       <!--nb:7:end-->
 
       <div class="io-grid">
@@ -325,7 +326,7 @@ print("[자동 ROLLBACK 직후 DB 상태 (주문 상태·티켓 수 복구!)]", 
 <pre class="nb-output-pre"><code>[중첩 SAVEPOINT 부분 롤백] 부가 작업(잘못된 등급 변경)만 취소하고 메인 환불 트랜잭션은 계속 진행!
 </code></pre>
       </div>
-      <div class="output-note">안쪽 부가 작업의 등급 변경 에러만 세이브포인트에서 부분 취소되었고, 바깥 메인 트랜잭션은 무사히 끝났습니다. 👀 SAVEPOINT 부분 롤백 배너는 안쪽 부가 작업 오류만 되돌리고 바깥 메인 환불 트랜잭션을 살려내는 중첩 트랜잭션의 결정론 동작 확인입니다.</div>
+      <div class="output-note">안쪽 부가 작업의 등급 변경 에러만 세이브포인트에서 부분 취소되었고, 바깥 메인 트랜잭션은 무사히 끝났습니다.</div>
       <!--nb:11:end-->
 
       <!--nb:12:begin-->
@@ -531,7 +532,7 @@ with get_schema_conn(SCHEMA) as conn:
 <pre class="nb-output-pre"><code>롤백 후 ORD-2026-1003 티켓 수: 0 건
 </code></pre>
       </div>
-      <div class="output-note"><code>ORD-2026-1003</code>에 남은 실험 티켓이 0건으로 깔끔하게 원상 복구되었습니다. 👀 '롤백 후 ORD-2026-1003 티켓 수: 0 건'은 예외 발생 시 앞선 변경까지 전부 취소되는 원자성(Atomicity)의 결정론 불변 검증 결과입니다.</div>
+      <div class="output-note"><code>ORD-2026-1003</code>에 남은 실험 티켓이 0건으로 깔끔하게 원상 복구되었습니다.</div>
       <!--nb:18:end-->
 
       <div class="callout callout-pitfall">
@@ -567,7 +568,7 @@ print("시작 원장:", inspect_refund_ledger(target_oid))</code></pre>
 <pre class="nb-output-pre"><code>시작 원장: {'order_status': 'DELIVERED', 'ticket_count': 0, 'tickets': []}
 </code></pre>
       </div>
-      <div class="output-note"><code>ORD-2026-1003</code>의 시작 상태는 항상 <code>DELIVERED</code>·티켓 0건입니다. 👀 시작 원장(DELIVERED, ticket_count=0)은 매 실험 실행 전 스키마 초기화가 보장하는 결정론 기준선이므로 실험 조건 변경 시에도 출발점이 같습니다.</div>
+      <div class="output-note"><code>ORD-2026-1003</code>의 시작 상태는 항상 <code>DELIVERED</code>·티켓 0건입니다.</div>
       <!--nb:19:end-->
 
       <!--nb:20:begin-->
@@ -611,7 +612,7 @@ print("쓰기 시도 종료")</code></pre>
 쓰기 시도 종료
 </code></pre>
       </div>
-      <div class="output-note">기본 설정(트랜잭션 켜짐 + 음수 금액)에서는 <code>CheckViolation</code>이 잡히며 자동 롤백이 실행됩니다. 👀 '[예외 발생 -> 트랜잭션 자동 ROLLBACK] CheckViolation'은 with conn.transaction() 컨텍스트 매니저가 예외 시 자동 롤백을 수행하는 결정론 출력입니다.</div>
+      <div class="output-note">기본 설정(트랜잭션 켜짐 + 음수 금액)에서는 <code>CheckViolation</code>이 잡히며 자동 롤백이 실행됩니다.</div>
       <!--nb:21:end-->
 
       <!--nb:22:begin-->
