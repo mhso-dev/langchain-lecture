@@ -479,7 +479,7 @@ True</code></pre>
 
       <h2 id="sec-4">4. <code>ToolStrategy</code> vs <code>ProviderStrategy</code>와 Streamlit <code>st.write_stream</code></h2>
       <p>
-        에이전트가 도구를 호출하면서 최종 결과는 엄격한 Pydantic 구조화 객체로 돌려줘야 할 때가 많습니다. LangChain v1 <code>create_agent</code>는 모델 자체의 구조화 출력 규격을 쓰는 <code>ProviderStrategy</code>와, 가상의 출력 도구를 활용해 스키마 오류가 나면 스스로 고쳐 다시 제출하는(<code>handle_errors=True</code>) <span class="hl-blue"><code>ToolStrategy</code></span> 두 가지를 제공합니다. 먼저 구조화 에이전트를 확인한 뒤, <code>st.write_stream</code> 실시간 출력과 <code>st.session_state</code> 답변 보존 패턴을 <code>02_write_stream_chatbot.py</code> 실행 앱(셀 14)과 실시간 토큰 제너레이터(셀 16)로 직접 검증해 보겠습니다.
+        에이전트가 도구를 호출하면서 최종 결과는 엄격한 Pydantic 구조화 객체로 돌려줘야 할 때가 많습니다. LangChain v1 <code>create_agent</code>는 모델 자체의 구조화 출력 규격을 쓰는 <code>ProviderStrategy</code>와, 가상의 출력 도구를 활용해 스키마 오류가 나면 스스로 고쳐 다시 제출하는(<code>handle_errors=True</code>) <span class="hl-blue"><code>ToolStrategy</code></span> 두 가지를 제공합니다. 먼저 구조화 에이전트를 확인한 뒤, <code>st.write_stream</code> 실시간 출력과 <code>st.session_state</code> 답변 보존 패턴을 <code>02_write_stream_chatbot.py</code> 실행 앱(셀 15)과 실시간 토큰 제너레이터(셀 17)로 직접 검증해 보겠습니다.
       </p>
       <div class="code-block-header"><span>Python · create_agent + ToolStrategy(handle_errors=True) 도구 호출·구조화 응답 결합 (셀 12)</span></div>
       <pre><code>from langchain.agents import create_agent
@@ -492,27 +492,52 @@ class RefundDecisionCard(BaseModel):
     refund_krw: int = Field(description="승인 환불 금액(원)")
     policy_note: str = Field(description="적용 약관 요약")
 
+damage_records = {
+    "ORD-7781": "냉동 만두 해동 사진 수령 4시간 내 접수 확인, 결제액 24,000원",
+    "ORD-7782": "냉동 만두 해동 신고, 사진 미접수, 결제액 24,000원",
+}
+
 @tool
 def lookup_order_damage(order_id: str) -&gt; str:
     '''주문 번호의 배송 파손·해동 검수 기록을 조회합니다.'''
-    return f"{order_id}: 냉동 만두 해동 사진 수령 4시간 내 접수 확인, 결제액 24,000원"
+    return f"{order_id}: {damage_records.get(order_id, '검수 기록 없음')}"
 
+# 일반 도구 호출과 구조화 출력을 함께 쓸 때 handle_errors=True로 스키마 오류 자가 복구를 활성화합니다.
 structured_agent = create_agent(
     model=ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0),
     tools=[lookup_order_damage],
+    system_prompt="반드시 검수 기록을 먼저 조회하세요. 수령 후 24시간 내 사진 접수가 확인되면 전액 즉시 환불, 그 외에는 보류하고 승인액은 0원입니다.",
     <span class="code-hl" data-tip="일반 도구 호출과 구조화 응답을 함께 쓸 때 모델 공급자별 스키마 충돌을 피해 주는 전략입니다. 필드 검증에 실패하더라도 `handle_errors=True` 덕분에 에이전트가 스스로 값을 고쳐 재시도합니다.">response_format=ToolStrategy(RefundDecisionCard, handle_errors=True),</span>
 )
-res = structured_agent.invoke({"messages": [{"role": "user", "content": "ORD-7781 주문 환불 판정 카드를 작성해 주세요."}]})
+
+# 주문 번호를 바꾸고 이 셀만 다시 실행하세요. 한 번에 한 주문만 모델에 보냅니다.
+order = "ORD-7781"  # 사진 미접수 건은 "ORD-7782"
+question = f"{order} 주문의 해동 사고를 지금 환불할 수 있나요?"
+res = structured_agent.invoke({"messages": [{"role": "user", "content": question}]})
 card: RefundDecisionCard = res["structured_response"]
+records = [m.content for m in res["messages"] if getattr(m, "name", None) == "lookup_order_damage"]
+print("질문:", question)
+print("도구 근거:", records)
 print("구조화 판정 결과:", card.model_dump())
-soft_check(card.order_id == "ORD-7781" and card.eligible is True, "도구 호출 + ToolStrategy 구조화 응답 동시 달성")</code></pre>
+expected = {"ORD-7781": (True, 24000), "ORD-7782": (False, 0)}
+checked = bool(records) and card.order_id == order and (card.eligible, card.refund_krw) == expected.get(order)
+_ = soft_check(checked, "검수 기록 조회와 즉시 환불 여부·승인액 확인")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 12 stdout)</span></div>
-        <pre class="nb-output-pre"><code>구조화 판정 결과: {'order_id': 'ORD-7781', 'eligible': True, 'refund_krw': 24000, 'policy_note': '냉동 상품 해동 사진이 수령 4시간 내 접수되어 즉시 환불 대상입니다.'}
-[✅ PASS] 도구 호출 + ToolStrategy 구조화 응답 동시 달성
-True</code></pre>
+        <pre class="nb-output-pre"><code>질문: ORD-7781 주문의 해동 사고를 지금 환불할 수 있나요?
+도구 근거: ['ORD-7781: 냉동 만두 해동 사진 수령 4시간 내 접수 확인, 결제액 24,000원']
+구조화 판정 결과: {'order_id': 'ORD-7781', 'eligible': True, 'refund_krw': 24000, 'policy_note': '수령 후 24시간 내 사진 접수 확인되어 전액 즉시 환불 대상'}
+[✅ PASS] 검수 기록 조회와 즉시 환불 여부·승인액 확인
+</code></pre>
       </div>
       <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 에이전트가 먼저 <code>lookup_order_damage</code> 도구를 실행해 결제액(24,000원)을 조회한 뒤, 결과를 <code>RefundDecisionCard</code> Pydantic 객체로 정확히 맞춰 돌려주었습니다.</div>
+      <p>다음은 <code>order = "ORD-7782"</code>로 바꿔 이 셀만 따로 실행한 결과입니다. 매번 한 주문으로 새 대화를 시작합니다. 다시 실행하면 모델 사용료가 듭니다. 같은 결제액인데도 사진 접수 기록이 없을 때 <code>eligible</code>과 <code>refund_krw</code>가 어떻게 달라지는지 보세요.</p>
+      <div class="nb-output"><div class="nb-output-header"><span>▶ 사진 미접수 주문으로 별도 실행</span></div>
+<pre class="nb-output-pre"><code>질문: ORD-7782 주문의 해동 사고를 지금 환불할 수 있나요?
+도구 근거: ['ORD-7782: 냉동 만두 해동 신고, 사진 미접수, 결제액 24,000원']
+구조화 판정 결과: {'order_id': 'ORD-7782', 'eligible': False, 'refund_krw': 0, 'policy_note': '검수 기록상 사진 미접수로 확인되어 수령 후 24시간 내 사진 접수 조건이 충족되지 않았습니다. 환불은 보류되며 승인액은 0원입니다.'}
+[✅ PASS] 검수 기록 조회와 즉시 환불 여부·승인액 확인
+</code></pre></div>
 
       <p>
         <code>create_agent(..., response_format=ToolStrategy(RefundDecisionCard, handle_errors=True))</code>의 실제 컴파일 Mermaid 그래프를 펼쳐 보면, 기본 에이전트 루프에 <strong><code>tools -.-> __end__</code>(검증 통과 즉시 구조화 반환)</strong>와 <strong><code>tools -.-> model</code> · <code>model -.-> model</code>(스키마 오류 자가 복구)</strong> 점선 간선이 자동으로 추가되어 있습니다.
@@ -634,7 +659,15 @@ for msg in st.session_state["messages"]:
         st.markdown(msg["content"])
 
 # ── 4) 새 질문 입력 → st.write_stream 실시간 출력 → 반환된 전체 문자열을 session_state에 저장 ──
-if prompt := st.chat_input("새벽배송 비밀번호·냉동 해동·보냉백 회수 기준을 물어보세요"):
+prompt = st.chat_input("새벽배송 비밀번호·냉동 해동·보냉백 회수 기준을 물어보세요")
+if mode.startswith("📚"):
+    # 두 예시는 채팅창에서 직접 보낸 질문과 같은 경로로 처리합니다.
+    left, right = st.columns(2)
+    if left.button("공동현관 비밀번호", key="sample_access"):
+        prompt = "새벽배송 비밀번호 입력 유의사항을 알려주세요"
+    if right.button("해동 사진 접수 기한", key="sample_thaw"):
+        prompt = "냉동 만두 해동 사진은 언제까지 접수해야 하나요?"
+if prompt:
     st.session_state["messages"].append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -674,7 +707,7 @@ uv run streamlit run appendix/notebooks/streamlit-example/02_write_stream_chatbo
         </div>
       </div>
 
-      <div class="code-block-header"><span>Python · 02_write_stream_chatbot.py AppTest 스트리밍 저장 및 슬라이더 Rerun 보존 검증 (셀 14)</span></div>
+      <div class="code-block-header"><span>Python · 02_write_stream_chatbot.py AppTest 스트리밍 저장 및 슬라이더 Rerun 보존 검증 (셀 15)</span></div>
       <pre><code>import logging
 from streamlit.testing.v1 import AppTest
 
@@ -684,31 +717,41 @@ assert STREAM_APP.exists()
 print("▶ 부록 실행: cd appendix &amp;&amp; uv run streamlit run notebooks/streamlit-example/02_write_stream_chatbot.py")
 print("▶ 루트 실행: uv run streamlit run appendix/notebooks/streamlit-example/02_write_stream_chatbot.py")
 
+# 브라우저를 직접 띄우지 않고도 Streamlit 위젯 상호작용과 session_state를 검증합니다.
 <span class="code-hl" data-tip="실제 02_write_stream_chatbot.py 파일을 헤드리스 AppTest로 구동해 $0 샘플 스트림과 Rerun 상태 보존을 검증합니다.">at = AppTest.from_file(str(STREAM_APP), default_timeout=30).run()</span>
 assert not at.exception
 print("모드 옵션 수:", len(at.sidebar.radio[0].options))
 
 at.chat_input[0].set_value("새벽배송 비밀번호 입력 유의사항을 알려주세요").run()
 saved_reply = at.session_state["messages"][-1]["content"]
-<span class="code-hl" data-tip="스트리밍 직후 사이드바 슬라이더를 조작해 Rerun을 일으켜도 session_state에 저장된 답변 말풍선이 그대로 남는지 확인합니다.">at.slider(key="typing_delay_ms").set_value(20).run()  # Rerun 강제 발생</span>
+<span class="code-hl" data-tip="스트리밍 직후 사이드바 슬라이더를 조작해 Rerun을 일으켜도 session_state에 저장된 답변 말풍선이 그대로 남는지 확인합니다.">at.slider(key="typing_delay_ms").set_value(20).run()</span>  # 슬라이더 조작으로 화면 재실행(Rerun) 발생
 assert not at.exception and len(at.chat_message) == 2
 assert at.chat_message[1].markdown[0].value == saved_reply
 print(f"슬라이더 Rerun({at.session_state['rerun_count']}회) 후 말풍선 유지:", len(at.chat_message), "개 | 저장 답변:", saved_reply)
 
 at.button(key="btn_reset").click().run()
-assert at.session_state["messages"] == []</code></pre>
+assert at.session_state["messages"] == []
+
+# 첫 대화를 지운 뒤 두 번째 질문에서도 저장한 답변이 살아 있는지 확인합니다.
+at.chat_input[0].set_value("냉동 만두 해동 사진은 언제까지 접수해야 하나요?").run()
+second_reply = at.session_state["messages"][-1]["content"]
+at.slider(key="typing_delay_ms").set_value(0).run()
+assert not at.exception and len(at.chat_message) == 2
+assert at.chat_message[1].markdown[0].value == second_reply and "24시간" in second_reply
+print("초기화 후 새 대화:", len(at.chat_message), "개 | 저장 답변:", second_reply)</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 14 stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 15 stdout)</span></div>
         <pre class="nb-output-pre"><code>▶ 부록 실행: cd appendix &amp;&amp; uv run streamlit run notebooks/streamlit-example/02_write_stream_chatbot.py
 ▶ 루트 실행: uv run streamlit run appendix/notebooks/streamlit-example/02_write_stream_chatbot.py
 모드 옵션 수: 2
 슬라이더 Rerun(3회) 후 말풍선 유지: 2 개 | 저장 답변: [샘플 스트림] `새벽배송 비밀번호 입력 유의사항을 알려주세요` 안내: 새벽배송 공동현관 비밀번호는 배송 완료 직후 암호화 파기되며, 출입 목적 외에는 절대 열람·저장되지 않습니다.
+초기화 후 새 대화: 2 개 | 저장 답변: [샘플 스트림] `냉동 만두 해동 사진은 언제까지 접수해야 하나요?` 안내: 냉동식품 해동 사고는 수령 알림 후 24시간 이내 사진 접수 시 100% 즉시 환불되며, 5만 원 초과 건은 매니저 승인 대기열로 전환됩니다.
 </code></pre>
       </div>
-      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 질문을 보낸 직후 <code>st.write_stream</code>이 완성해 돌려준 답변 전체가 <code>session_state["messages"]</code>에 안전하게 저장되었습니다. 덕분에 사이드바 슬라이더를 움직여 스크립트가 3번째 재실행(Rerun)된 뒤에도 질문과 답변 말풍선 2개가 사라지지 않고 화면에 그대로 남아 있습니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 질문을 보낸 직후 <code>st.write_stream</code>이 완성해 돌려준 답변 전체가 <code>session_state["messages"]</code>에 안전하게 저장되었습니다. 덕분에 사이드바 슬라이더를 움직여 스크립트가 3번째 재실행(Rerun)된 뒤에도 질문과 답변 말풍선 2개가 사라지지 않고 화면에 그대로 남아 있습니다. 샘플 모드에서 <strong>공동현관 비밀번호</strong>를 누른 다음 대화를 초기화하고 <strong>해동 사진 접수 기한</strong>을 누르세요. 채팅창에 직접 입력해도 같은 경로로 처리합니다. 이전 비밀번호 답변이 사라지고 새 질문과 24시간 안내만 남습니다.</div>
 
       <h2 id="sec-5">🧪 직접 값을 바꿔 실험해 보기</h2>
-      <div class="code-block-header"><span>Python · Streamlit st.write_stream 호환 실시간 토큰 제너레이터 (셀 16)</span></div>
+      <div class="code-block-header"><span>Python · Streamlit st.write_stream 호환 실시간 토큰 제너레이터 (셀 17)</span></div>
       <pre><code># [실습 미션] Streamlit st.write_stream()에 그대로 꽂을 수 있는 동기 토큰 제너레이터의 청크 흐름을 확인해 보세요.
 def streamlit_ready_generator(question: str):
     sync_chain = ChatPromptTemplate.from_template("{q}") | ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0) | StrOutputParser()
@@ -719,7 +762,7 @@ def streamlit_ready_generator(question: str):
 collected = list(streamlit_ready_generator("새벽배송 비밀번호 입력 유의사항을 한 줄로 알려주세요."))
 print(f"총 {len(collected)}개 스트리밍 조각 수신 -&gt;", "".join(collected))</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 16 stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (02_uv_pytest_lcel_resilience_and_streaming.ipynb · 셀 17 stdout)</span></div>
         <pre class="nb-output-pre"><code>총 21개 스트리밍 조각 수신 -&gt; 비밀번호는 정확히 입력하고, 개인정보 보호를 위해 다른 사람에게 알려주지 마세요.
 </code></pre>
       </div>

@@ -145,9 +145,9 @@
       <details class="blank-solution">
         <summary>✅ 강사 참고 풀이 비교 — Step 1 (구현 &amp; 실행 결과)</summary>
         <div class="blank-solution-body">
-          <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>llm</code> / <code>BaseModel</code> / <code>Field</code> 등) 실행 후 이어서 실행</p>
+          <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 완성본 3·4번째 셀에서 <code>llm</code>과 <code>LEASE_GUIDES</code>를 준비하고 5·6번째 셀을 실행해 네 판정 체인을 만드세요. 학생용은 3번째 셀을 실행한 뒤 4번째 셀의 TODO 1~3을 완성하세요.</p>
           <p class="blank-compare-note">💡 <strong>비교 포인트:</strong> 판정기 필드명이나 프롬프트 어투는 달라도 괜찮습니다. <code>Literal</code> 제약으로 분기 문자열 오타를 막고, <code>hallucination_chain</code>이 근거에 없는 금액·기한을 정확히 <code>no</code>로 걸러내는지 확인하세요.</p>
-          <div class="code-block-header"><span>Python · Step 1 강사 레퍼런스 (4종 구조화 판정기 및 단위 검증)</span></div>
+          <div class="code-block-header"><span>Python · Step 1 강사 레퍼런스 (스키마 요약 · 완성본 6번째 셀의 환각 검증 체인과 테스트 발췌)</span></div>
 <pre><code>class RouteDecision(BaseModel):
     <span class="code-hl" data-tip="Adaptive-RAG 선제 분기 스키마입니다. 일상 인사·계산(direct), 임대차 조항 질의(lease_rag), 가이드 범위 밖(out_of_scope) 3갈래만 허용합니다.">route: Literal["direct", "lease_rag", "out_of_scope"] = Field(description="분기 경로")</span>
     reason: str = Field(description="분기 이유 한 줄")
@@ -163,13 +163,24 @@ class HallucinationGrade(BaseModel):
     <span class="code-hl" data-tip="Self-RAG 원문 대조 환각 검증관 스키마입니다. 숫자·기한·기관·전화번호 중 하나라도 원문에 없으면 반드시 'no'를 반환합니다.">grounded: Literal["yes", "no"] = Field(description="근거 조항 100% 뒷받침 여부")</span>
     critique: str = Field(description="근거 대조 판정 이유 한 줄")
 
-router_chain = router_prompt | <span class="code-hl" data-tip="gpt-6-luna(temperature=0)에 with_structured_output()을 결합해 자유 서술 대신 확정적인 Pydantic 객체를 반환받습니다.">llm.with_structured_output(RouteDecision)</span>
-doc_grader_chain = grade_prompt | llm.with_structured_output(DocRelevance)
-rewriter_chain = rewrite_prompt | llm.with_structured_output(QueryRewrite)
-hallucination_chain = hall_prompt | llm.with_structured_output(HallucinationGrade)
+hallucination_chain = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 Self-RAG 환각 검증관입니다. 답변에 포함된 숫자, 기간, 금액, 절차, 전화번호가 "
+        "근거 조항에 실제로 존재하는지 대조하세요. 조항에 없는 내용을 추측하거나 과장했다면 반드시 'no'를 반환하세요.",
+    ),
+    ("human", "[근거 조항]\n{context}\n\n[생성 초안]\n{answer}"),
+]) | <span class="code-hl" data-tip="gpt-6-luna(temperature=0)에 with_structured_output()을 결합해 자유 서술 대신 확정적인 Pydantic 객체를 반환받습니다.">llm.with_structured_output(HallucinationGrade)</span>
 
-sample_h_ok = hallucination_chain.invoke({"context": LEASE_GUIDES[4].page_content, "answer": "임차권등기명령 완료 후 이사해야 기존 대항력과 우선변제권이 유지됩니다."})
-sample_h_bad = hallucination_chain.invoke({"context": LEASE_GUIDES[4].page_content, "answer": "임차권등기명령 신청 시 법원이 3일 이내 보증금을 전액 대납하고 500만 원 위로금을 지급합니다."})
+# 단위 스모크 확인
+sample_h_ok = hallucination_chain.invoke({
+    "context": LEASE_GUIDES[4].page_content,
+    "answer": "보증금을 못 받은 상태에서 이사해야 한다면 법원에 임차권등기명령을 신청해 등기 완료 후 이사해야 기존 대항력과 우선변제권이 유지됩니다.",
+})
+sample_h_bad = hallucination_chain.invoke({
+    "context": LEASE_GUIDES[4].page_content,
+    "answer": "임차권등기명령을 신청하면 법원이 3일 이내에 보증금을 전액 대납하고 500만 원 위로금을 지급합니다.",
+})
 print("정상 초안 환각 검증:", sample_h_ok.grounded, "|", sample_h_ok.critique)
 print("환각 초안 적발 검증:", sample_h_bad.grounded, "|", sample_h_bad.critique)</code></pre>
           <div class="nb-output">
@@ -243,7 +254,7 @@ def hallucination_check_node(state: LeaseAdvisorState) -&gt; dict:
     <span class="code-hl" data-tip="환각 검증을 통과한 최종 답변만 messages 이력에 확정 기록해 체크포인터 오염을 방지합니다.">if ok:</span>
         updates["messages"] = [AIMessage(content=state["answer"])]
     return updates</code></pre>
-          <div class="code-block-header"><span>Python · Step 2-② 안전 보류 노드(abstain_node) 및 정의 확인 (셀 11)</span></div>
+          <div class="code-block-header"><span>Python · Step 2-② 안전 보류 노드(abstain_node) 및 정의 확인 (12번째 셀)</span></div>
 <pre><code>def abstain_node(state: LeaseAdvisorState) -&gt; dict:
     writer = get_stream_writer()
     reason = (
@@ -289,7 +300,7 @@ print("LeaseAdvisorState 및 8개 노드 정의 완료")</code></pre>
       <details class="blank-solution">
         <summary>✅ 강사 참고 풀이 비교 — Step 3 (구현 &amp; 실행 결과)</summary>
         <div class="blank-solution-body">
-          <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>HumanMessage</code> / <code>InMemorySaver</code> / <code>LeaseAdvisorState</code> 등) 실행 후 이어서 실행</p>
+          <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 아래는 분기와 컴파일을 발췌했습니다. 완성본 15번째 셀의 <code>builder</code>에 노드와 간선을 먼저 등록하세요.</p>
           <div class="code-block-header"><span>Python · Step 3 강사 레퍼런스 (조건부 분기 · InMemorySaver 컴파일 · 스트리밍)</span></div>
 <pre><code>def route_after_grade(state: LeaseAdvisorState) -&gt; str:
     if state.get("relevant_docs"):
@@ -306,25 +317,50 @@ def route_after_hallucination(state: LeaseAdvisorState) -&gt; str:
     return "abstain"
 
 advisor_app = builder.compile(<span class="code-hl" data-tip="스레드(thread_id)별 대화 스냅샷을 저장하는 인메모리 체크포인터를 장착합니다.">checkpointer=InMemorySaver()</span>)</code></pre>
-          <div class="code-block-header"><span>Python · Step 3-② 4종 시나리오 실시간 스트리밍 실행 (셀 15)</span></div>
-<pre><code>for mode, chunk in advisor_app.stream(
-    {"messages": [HumanMessage(content=q)]},
-    config={"configurable": {"thread_id": tid}, "recursion_limit": 20},
-    <span class="code-hl" data-tip="custom(get_stream_writer 진행 이벤트)과 updates(노드별 상태 델타)를 동시에 구독해 실시간 UI 배지와 최종 답변을 함께 수신합니다.">stream_mode=["custom", "updates"]</span>,
-):
-    if mode == "custom":
-        print(f"  [STREAM] {chunk['stage']}: {chunk['detail']}")</code></pre>
+          <p>완성본의 8~12번째 셀에서 상태와 노드를 정의하고, 14·15번째 셀에서 분기와 <code>builder</code>를 정의한 뒤 <code>advisor_app</code>을 컴파일합니다. 학생용은 6·8번째 셀을 마친 뒤 10번째 셀의 TODO 12에서 진행 로그와 최종 답변을 출력하세요. 같은 네 질문을 처음부터 다시 비교하려면 새 <code>InMemorySaver()</code>를 만드는 조립 셀부터 실행합니다.</p>
+          <div class="code-block-header"><span>Python · Step 3-② 4종 시나리오 실시간 스트리밍 실행 (16번째 셀)</span></div>
+<pre><code># 대표 시나리오 4종 실행 + 실시간 스트리밍(custom 진행 로그) 관찰
+
+scenarios = [
+    ("S1 [일상 계산 -&gt; direct]", "thread-s1", "안녕하세요! 보증금 2억 원에서 5% 증액하면 얼마가 오르는 건가요?"),
+    ("S2 [핵심 조항 -&gt; Self-RAG 통과]", "thread-s2", "전입신고와 입주를 오늘 마쳤는데 대항력은 정확히 언제부터 생기나요?"),
+    ("S3 [일상어 질의 -&gt; CRAG 재검색/검증]", "thread-s3", "집주인이 세금 밀린 게 있는지 계약 후에 몰래 미리 확인해 볼 방법이 있나요? 보증금은 1억이에요."),
+    ("S4 [범위 밖 전문 질의 -&gt; 안전 보류]", "thread-s4", "상가 권리금 회수 방해 손해배상 소송 소장 작성 방법과 인지대 계산을 알려주세요."),
+]
+
+for title, tid, q in scenarios:
+    print(f"\n=== {title} ===")
+    print(f"질문: {q}")
+    cfg = {"configurable": {"thread_id": tid}, "recursion_limit": 20}
+    step_logs = []
+    final_answer = ""
+    for mode, chunk in advisor_app.stream(
+        {"messages": [HumanMessage(content=q)]},
+        config=cfg,
+        <span class="code-hl" data-tip="custom(get_stream_writer 진행 이벤트)과 updates(노드별 상태 델타)를 동시에 구독해 실시간 UI 배지와 최종 답변을 함께 수신합니다.">stream_mode=["custom", "updates"]</span>,
+    ):
+        if mode == "custom":
+            step_logs.append(f"  [STREAM] {chunk['stage']}: {chunk['detail']}")
+        elif mode == "updates":
+            for _, val in chunk.items():
+                if isinstance(val, dict) and val.get("answer"):
+                    final_answer = val["answer"]
+    for log in step_logs:
+        print(log)
+    print(f"최종 답변: {final_answer}")
+</code></pre>
           <div class="nb-output">
             <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (Step 3 · 4종 시나리오 실시간 스트리밍 stdout)</span></div>
-<pre class="nb-output-pre"><code>=== S1 [일상 계산 -&gt; direct] ===
+<pre class="nb-output-pre"><code>
+=== S1 [일상 계산 -&gt; direct] ===
 질문: 안녕하세요! 보증금 2억 원에서 5% 증액하면 얼마가 오르는 건가요?
-  [STREAM] adaptive_router: 경로=direct (인사와 보증금 증액률의 단순 계산 질문입니다.)
+  [STREAM] adaptive_router: 경로=direct (인사와 보증금 증액률에 따른 단순 계산 질문입니다.)
   [STREAM] direct_answer: 검색 없이 즉시 응답 생성
 최종 답변: 안녕하세요! 보증금 2억 원의 5%는 1,000만 원입니다. 증액 후 보증금은 2억 1,000만 원이에요.
 
 === S2 [핵심 조항 -&gt; Self-RAG 통과] ===
 질문: 전입신고와 입주를 오늘 마쳤는데 대항력은 정확히 언제부터 생기나요?
-  [STREAM] adaptive_router: 경로=lease_rag (전입신고와 실제 입주에 따른 주택 임대차 대항력 발생 시점을 묻는 질문입니다.)
+  [STREAM] adaptive_router: 경로=lease_rag (전입신고와 입주에 따른 주택 임차인의 대항력 발생 시점을 묻는 질문입니다.)
   [STREAM] retrieve: 조항 3건 검색 (시도 1)
   [STREAM] grade_docs: 적합 조항 1/3건 통과
   [STREAM] generate: 근거 기반 초안 생성 완료 (재생성 0회)
@@ -333,21 +369,22 @@ advisor_app = builder.compile(<span class="code-hl" data-tip="스레드(thread_i
 
 === S3 [일상어 질의 -&gt; CRAG 재검색/검증] ===
 질문: 집주인이 세금 밀린 게 있는지 계약 후에 몰래 미리 확인해 볼 방법이 있나요? 보증금은 1억이에요.
-  [STREAM] adaptive_router: 경로=lease_rag (주택 임대차 계약 후 임대인의 미납국세를 확인하는 방법과 보증금 보호에 관한 질문입니다.)
+  [STREAM] adaptive_router: 경로=lease_rag (임대인의 체납 세금 확인과 보증금 보호에 관한 주택 임대차 질문입니다.)
   [STREAM] retrieve: 조항 3건 검색 (시도 1)
   [STREAM] grade_docs: 적합 조항 1/3건 통과
   [STREAM] generate: 근거 기반 초안 생성 완료 (재생성 0회)
-  [STREAM] hallucination_check: 근거충실=yes (보증금 1억 원은 1,000만 원 초과에 해당하며, 열람 기간·장소·임대인 동의 불필요 조건도 근거 조항과 일치합니다.)
-최종 답변: 네. 보증금이 1억 원이면 계약 체결일부터 임차개시일 전까지 임대인 동의 없이 전국 세무서에 방문해 미납 국세 내역을 열람할 수 있습니다(세법가이드-05).
+  [STREAM] hallucination_check: 근거충실=yes (보증금 1억 원은 1,000만 원을 초과하며, 열람 기간·임대인 동의 불필요·전국 세무서 방문이라는 내용이 모두 근거 조항에 명시되어 있습니다.)
+최종 답변: 네. 보증금이 1억 원이면 1,000만 원을 초과하므로, 계약 체결일부터 임차개시일 전까지 임대인 동의 없이 전국 세무서에 방문해 미납 국세 내역을 열람할 수 있습니다(세법가이드-05).
 
 === S4 [범위 밖 전문 질의 -&gt; 안전 보류] ===
 질문: 상가 권리금 회수 방해 손해배상 소송 소장 작성 방법과 인지대 계산을 알려주세요.
   [STREAM] adaptive_router: 경로=out_of_scope (상가 임대차 권리금 회수 방해에 관한 소송 소장 작성과 인지대 계산은 주택 임대차 상담 범위 밖입니다.)
   [STREAM] abstain: 안전 보류 (가이드 범위 밖 전문 법률·세무 질의)
-최종 답변: ⚠️ [법률 자문 보류 안내] 질문하신 내용은 보유 중인 「청년 주택 임대차·전세보증금 보호 가이드」에서 충분히 검증된 조항을 찾지 못했습니다(가이드 범위 밖 전문 법률·세무 질의). 추측성 법률 조언을 방지하기 위해 답변을 보류합니다. 정확한 사안은 전세피해지원센터(1533-8119) 또는 대한법률구조공단(132)의 공식 상담을 이용해 주세요.</code></pre>
+최종 답변: ⚠️ [법률 자문 보류 안내] 질문하신 내용은 보유 중인 「청년 주택 임대차·전세보증금 보호 가이드」에서 충분히 검증된 조항을 찾지 못했습니다(가이드 범위 밖 전문 법률·세무 질의). 추측성 법률 조언을 방지하기 위해 답변을 보류합니다. 정확한 사안은 전세피해지원센터(1533-8119) 또는 대한법률구조공단(132)의 공식 상담을 이용해 주세요.
+</code></pre>
           </div>
           <div class="output-note">
-            <strong>🔍 출력 결과 읽기:</strong> S1은 불필요한 검색 없이 즉시 응답했고, S2·S3는 조항 검색→적합성 필터링→초안 생성→환각 원문 대조까지 모든 단계가 <code>[STREAM]</code>으로 투명하게 중계되었으며, S4(상가 권리금 소송)는 추측 대신 안전 보류와 공식 상담 창구로 분기되었습니다.
+            <strong>🔍 출력 결과 읽기:</strong> S3는 일상어로 물었어도 첫 검색에서 적합 조항을 확보해 <code>rewrite_query</code>를 거치지 않았습니다. S1은 불필요한 검색 없이 즉시 응답했고, S2·S3는 조항 검색→적합성 필터링→초안 생성→환각 원문 대조까지 모든 단계가 <code>[STREAM]</code>으로 투명하게 중계되었으며, S4(상가 권리금 소송)는 추측 대신 안전 보류와 공식 상담 창구로 분기되었습니다.
           </div>
         </div>
       </details>
@@ -381,13 +418,14 @@ turn1 = advisor_app.invoke({"messages": [HumanMessage(content="전세 계약 만
 jiwon_res = advisor_app.invoke({"messages": [HumanMessage(content="안녕하세요! 이전 상담 내용 요약해 주세요.")]}, config=cfg_jiwon)</code></pre>
           <div class="nb-output">
             <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (Step 4 · stdout)</span></div>
-<pre class="nb-output-pre"><code>[민수 1턴 답변] 보증금 미반환이 발생했으므로 전세피해지원센터(1533-8119) 또는 대한법률구조공단(132)에 연락해 무료 법률·금융 상담을 받으세요. HUG 안심전세앱에서도 상담할 수 있습니다(상담안내-09).
+<pre class="nb-output-pre"><code>[민수 1턴 답변] 보증금 미반환은 피해가 의심되는 상황이므로 전세피해지원센터(1533-8119), 대한법률구조공단(132) 또는 HUG 안심전세앱에서 무료 법률·금융 상담을 받을 수 있습니다(상담안내-09). 본 안내는 일반 정보이며 개별 소송 전략이나 확정적 법률 자문을 대체하지 않습니다(상담안내-09).
 
-[민수 2턴 답변] 임대차가 끝났는데 보증금을 돌려받지 못한 상태라면, 이사 전에 임차주택 소재지 관할 법원에 임차권등기명령을 단독 신청하세요. 등기부에 임차권등기가 기입 완료된 것을 확인한 뒤 이사해야 하며, 그러면 이사·전출 후에도 기존 대항력과 우선변제권이 유지됩니다(제3조의3).
+[민수 2턴 답변] 임대차가 끝났는데 보증금을 돌려받지 못한 상태라면, 이사 전에 임차주택 소재지 관할 법원에 임차권등기명령을 단독 신청하세요(제3조의3). 등기부에 임차권등기가 기입 완료된 것을 확인한 뒤 이사해야 하며, 그러면 이사·전출 후에도 기존 대항력과 우선변제권이 유지됩니다(제3조의3).
 [민수 누적 메시지 수]: 4
 
 [지원 1턴 답변 (격리 확인)] 안녕하세요! 현재 대화에는 이전 상담 내용이 없어 요약해 드릴 내용이 없습니다. 상담 내용을 보내 주시면 핵심만 간단히 정리해 드릴게요.
-[지원 누적 메시지 수]: 2</code></pre>
+[지원 누적 메시지 수]: 2
+</code></pre>
           </div>
           <div class="output-note">
             <strong>🔍 출력 결과 읽기:</strong> 민수 님의 2턴 질문에 "보증금 미반환"이라는 단어가 없었지만, <code>InMemorySaver</code>가 1턴 맥락을 보존해 <code>제3조의3 임차권등기명령</code>으로 정확히 연결했고, 지원 님 스레드는 누적 메시지 2건으로 안정적으로 격리되었습니다.

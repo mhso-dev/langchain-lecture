@@ -239,7 +239,7 @@ class AuditSubState(TypedDict, total=False):
     risk_score: int
     risk_reasons: list[str]
 
-# ... scan_keywords -&gt; finalize_audit 조립 후 audit_subgraph = audit_builder.compile() ...
+# 노트북 2절의 scan_keywords와 finalize_audit를 연결한 audit_subgraph를 사용합니다.
 
 # 2) 고객지원팀 부모 그래프 (전혀 다른 키: ticket_id, ticket_text, audit_flag)
 class SupportTicketState(TypedDict, total=False):
@@ -374,14 +374,14 @@ for <span class="code-hl" data-tip="subgraphs=True를 켜면 (namespace_tuple, u
 
       <h2 id="sec-4">4. 실전 결합 &amp; 공유 키 vs 독립 스키마 어댑터 선택 기준표</h2>
       <p>
-        노트북 §4에서는 실제 <code>gpt-6-luna</code> 고객 답변 초안 서브그래프(공유 키) 뒤에 앞서 만든 법무 감사 서브그래프(독립 스키마 어댑터)를 이어 붙여, 두 패턴을 한 부모 그래프에서 동시에 쓰는 실전 고객 티켓 라우터를 완성합니다.
+        노트북 4절(12번째 셀)에서 <code>gpt-6-luna</code>가 만두 반품 문의에 대한 답변 초안을 부모와 공유하는 <code>draft_reply</code>에 담으면, 어댑터가 이 초안을 법무 감사 서브그래프의 <code>raw_doc</code>으로 넘깁니다. 저장된 초안에는 위험 문구가 없어 감사 점수가 0점이므로 부모의 <code>audit_flag</code>에 <code>PASS</code>가 기록됩니다.
       </p>
 
       <h2 id="sec-5">5. 동일 부모+서브그래프 다중 상황 비교: 정책·한도 충족 승인 vs 한도 초과·정책 위반 보류/반려</h2>
       <p>
-        공유 키 한도 검증 서브그래프(<code>limit_check_sub</code>)와 독립 스키마 법무 감사 서브그래프 어댑터(<code>audit_policy_adapter</code>)를 하나의 부모 그래프(<code>policy_approval_graph</code>)로 컴파일한 뒤, <strong>동일한 그래프</strong>에 정상 요청과 한도 초과·정책 위반 요청을 연속 투입해 서브그래프 출력 매핑이 최종 판정을 어떻게 나누는지 대조합니다.
+        공유 키 한도 검증 서브그래프(<code>limit_check_sub</code>)와 독립 스키마 법무 감사 서브그래프 어댑터(<code>audit_policy_adapter</code>)를 하나의 부모 그래프(<code>policy_approval_graph</code>)로 컴파일한 뒤, <strong>동일한 그래프</strong>에 3건을 넣습니다. 노트북 2절(위에서 8번째 셀)에서 <code>audit_subgraph</code>를 만든 뒤 5절의 <code>cases</code>까지 실행하세요. 마지막 문구 비교에는 3절(10번째 셀)의 <code>parent_hq_graph</code>도 필요합니다. 첫 번째와 세 번째는 모두 한도 안인데 감사 결과가 다릅니다.
       </p>
-      <div class="code-block-header"><span>Python · 동일 부모+서브그래프(policy_approval_graph) 승인 vs 보류/반려 대조 (셀 13)</span></div>
+      <div class="code-block-header"><span>Python · 동일 부모+서브그래프(policy_approval_graph) 승인 vs 보류/반려 대조 (5절 · 위에서 14번째 셀)</span></div>
 <pre><code>class LimitSubState(TypedDict, total=False):
     amount_krw: int
     within_limit: bool
@@ -399,6 +399,16 @@ def check_limit_node(state: LimitSubState) -&gt; dict:
     StateGraph(LimitSubState).add_node("check_limit", check_limit_node)
     .add_edge(START, "check_limit").add_edge("check_limit", END).compile()
 )
+
+class PolicyApprovalState(TypedDict, total=False):
+    request_id: str
+    amount_krw: int
+    draft_text: str
+    within_limit: bool
+    limit_note: str
+    audit_flag: str
+    audit_score: int
+    final_decision: str
 
 <span class="code-hl" data-tip="독립 스키마를 쓰는 audit_subgraph는 키 이름이 다르므로 어댑터 노드(audit_policy_adapter)가 입력('raw_doc')을 번역해 호출하고 결과를 부모 키로 변환합니다.">def audit_policy_adapter(state: PolicyApprovalState) -&gt; dict:</span>
     sub_out = audit_subgraph.invoke({"raw_doc": state["draft_text"]})
@@ -423,9 +433,30 @@ policy_approval_graph = (
     .add_edge(START, "limit_sub").add_edge("limit_sub", "audit_adapter")
     .add_edge("audit_adapter", "decide").add_edge("decide", END)
     .compile()
-)</code></pre>
+)
+
+cases = [
+    ("① 정책·한도 충족 정상 경로", "REQ-OK-01", 35_000, "단순 변심 상품은 수령 14일 이내 반품 가능합니다."),
+    ("② 한도 초과 + 정책 위반 경로", "REQ-HOLD-02", 120_000, "배송 중 해동에 대해 일체 책임지지 않는다며 환불 불가 조건을 명시합니다."),
+    ("③ 한도 충족 · 정책 위반 경로", "REQ-HOLD-03", 28_000, "특가 상품은 환불 불가이며 모든 책임을 면책합니다."),
+]
+
+print("=== [동일 부모+서브그래프(policy_approval_graph) 다중 상황 출력 매핑 비교] ===")
+print(f"{'시나리오':&lt;26} | {'한도 서브그래프':&lt;26} | {'감사 어댑터':&lt;14} | {'부모 최종 판정'}")
+print("-" * 108)
+results_05c = []
+for label, rid, amt, text in cases:
+    out = policy_approval_graph.invoke({"request_id": rid, "amount_krw": amt, "draft_text": text})
+    results_05c.append(out)
+    print(f"{label:&lt;26} | {out['limit_note']:&lt;26} | {out['audit_flag']}({out['audit_score']}점)    | {out['final_decision']}")
+
+assert results_05c[0]["final_decision"].startswith("✅ APPROVED")
+assert results_05c[1]["final_decision"].startswith("🚫 HOLD_REJECTED")
+assert results_05c[2]["final_decision"].startswith("🚫 HOLD_REJECTED")
+print("\n✅ 동일 부모+서브그래프에서 승인 경로(1건)와 보류·반려 경로(2건) 출력 매핑 검증 완료!")
+</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · 동일 부모+서브그래프 3상황 출력 매핑 비교)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14번째 셀 · 동일 부모+서브그래프 3상황 출력 매핑 비교)</span></div>
 <pre class="nb-output-pre"><code>=== [동일 부모+서브그래프(policy_approval_graph) 다중 상황 출력 매핑 비교] ===
 시나리오                       | 한도 서브그래프                   | 감사 어댑터         | 부모 최종 판정
 ------------------------------------------------------------------------------------------------------------
@@ -433,7 +464,8 @@ policy_approval_graph = (
 ② 한도 초과 + 정책 위반 경로         | 한도 초과 (120,000원 &gt; 50,000원) | HIGH_RISK(90점)    | 🚫 HOLD_REJECTED (한도 초과 (120,000원 &gt; 50,000원) + 법무 감사 HIGH_RISK(90점))
 ③ 한도 충족 · 정책 위반 경로         | 한도 내 (28,000원 ≤ 50,000원)   | HIGH_RISK(90점)    | 🚫 HOLD_REJECTED (법무 감사 HIGH_RISK(90점))
 
-✅ 동일 부모+서브그래프에서 승인 경로(1건)와 보류·반려 경로(2건) 출력 매핑 검증 완료!</code></pre>
+✅ 동일 부모+서브그래프에서 승인 경로(1건)와 보류·반려 경로(2건) 출력 매핑 검증 완료!
+</code></pre>
       </div>
       <div class="output-note">
         <strong>👀 출력 결과 읽기:</strong> 완전히 같은 <code>policy_approval_graph</code>에 입력만 바꿨을 때, ① 한도(35,000원)와 법무 감사(<code>PASS</code>)를 모두 통과하면 <code>✅ APPROVED</code>로 자동 승인되지만, ② 한도 초과(120,000원)와 위험 문구(<code>90점</code>)가 겹치거나 ③ 한도 내(28,000원)라도 법무 감사가 <code>HIGH_RISK</code>를 반환하면 부모 <code>decide</code> 노드가 두 서브그래프의 매핑 출력을 결합해 <code>🚫 HOLD_REJECTED</code>로 안전하게 보류·반려합니다.
@@ -551,8 +583,31 @@ print(app.invoke({"notice": "  담당자   연락처는  010-1234-5678  입니�
 
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <pre data-cell="d7f1a340"><code>from uuid import uuid4
+
+MY_TICKET = "  B200  일반택배  냉동  어묵이  녹아서  도착했어요!!!  "
+tickets = [MY_TICKET, "특가 상품은 환불 불가입니다.", "특가 상품은 환불 불가이며 모든 책임을 면책합니다."]
+
+for number, text in enumerate(tickets, 1):
+    lab_cfg = {"configurable": {"thread_id": f"lab-05c-{uuid4()}"}}
+    out_3tier = parent_hq_graph.invoke({"text": text, "trace": []}, config=lab_cfg)
+    out_audit = ticket_graph.invoke({"ticket_id": f"LAB-{number}", "ticket_text": out_3tier["text"]})
+    print("3계층 정제 결과:", out_3tier["text"])
+    print("3계층 최종 결정:", out_3tier["hq_decision"])
+    print("독립 감사 판정 :", out_audit["audit_flag"], "|", out_audit["audit_summary"])</code></pre>
+        <div class="nb-output"><div class="nb-output-header"><span>▶ 문구별 검수와 독립 감사</span></div>
+<pre class="nb-output-pre" data-cell="d7f1a340"><code>3계층 정제 결과: [콜드체인] B200 일반택배 냉동 어묵이 녹아서 도착했어요!
+3계층 최종 결정: 최종 승인 (긴급 콜드체인 검수 필요)
+독립 감사 판정 : PASS | 점수 0점 | 사유: 특이 위험 문구 없음
+3계층 정제 결과: [일반] 특가 상품은 환불 불가입니다.
+3계층 최종 결정: 최종 승인 (표준 검수 완료)
+독립 감사 판정 : PASS | 점수 40점 | 사유: 청약철회 제한 표현
+3계층 정제 결과: [일반] 특가 상품은 환불 불가이며 모든 책임을 면책합니다.
+3계층 최종 결정: 최종 승인 (표준 검수 완료)
+독립 감사 판정 : HIGH_RISK | 점수 90점 | 사유: 포괄 면책 조항 의심, 청약철회 제한 표현
+</code></pre></div>
         <p>
-          <code>notebooks/unit-05/05c_subgraphs_modular_and_nested_schemas.ipynb</code>를 열고 마지막 실험 셀에서 <code>MY_TICKET</code>에 <code>"환불 불가"</code> 또는 일반 문구를 번갈아 넣어 3계층 정제 결과와 독립 감사 판정이 어떻게 바뀌는지 직접 확인해 보세요.
+          <code>notebooks/unit-05/05c_subgraphs_modular_and_nested_schemas.ipynb</code>를 열고 마지막 실험 셀에서 <code>MY_TICKET</code>과 두 환불 문구를 함께 비교하세요. <code>uuid4()</code>로 매번 새 스레드를 엽니다. 세 문장 모두 정제를 마쳤지만, “환불 불가”만 있는 문장은 40점으로 PASS이고 “면책”까지 있으면 90점으로 HIGH_RISK입니다.
         </p>
       </div>
 

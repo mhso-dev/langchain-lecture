@@ -34,7 +34,7 @@ with col_input:
     user_question = st.text_area(
         "질문 초안 (→ str)",
         value="멀티턴 대화에서 이전 질문을 기억하게 하려면?",
-        height=100,
+        height=100, help="질문을 ‘일정에서 장소가 빠지면 어떤 필드를 확인할까요?’로 바꾸고 조립된 마지막 줄을 비교하세요.",
     )
     clicked = st.button("🚀 프롬프트 조립 확인 (→ bool)", type="primary")
 

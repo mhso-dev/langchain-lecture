@@ -48,6 +48,7 @@ def main() -> None:
     for col, sc in zip(st.columns(3), u05_app.PRESET_SCENARIOS):
         with col.container(border=True):
             st.markdown(f"**{sc['badge']}**")
+            st.caption(sc["question"])
             st.code(sc["expected_path"], language=None)
             if st.button("이 질문으로 실행", key=sc["id"], width="stretch"):
                 with st.spinner("검색 → 판정 → (재작성) → 생성/보류 실행 중..."):

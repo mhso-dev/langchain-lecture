@@ -151,7 +151,9 @@ with tab_sim:
             result = simulate(rule_bot(candidate == "guarded"), script, f"gate-{name}-{candidate}")
             scores = {ev["key"]: ev["score"] for ev in result["evaluator_results"]}
             records.append({"봇": candidate, "페르소나": name, **scores, "통과": bool(scores) and all(v is True for v in scores.values())})
-        verdict = multiturn_policy_gate(pd.DataFrame(records), {}, candidate)
+        board = pd.DataFrame(records)
+        st.dataframe(board, hide_index=True)
+        verdict = multiturn_policy_gate(board, {}, candidate)
         (st.success if verdict["exit_code"] == 0 else st.error)(verdict)
     sim = st.session_state.get("sim")
     if sim:

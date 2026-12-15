@@ -57,8 +57,9 @@ def main() -> None:
 
     presets = inspector_backend.PRESETS
     pattern = st.radio("워크플로 패턴", list(presets), horizontal=True, key="pattern")
-    text = st.text_area("입력", value=presets[pattern][0], height=90)
-    kw_raw = st.text_input("추적할 필수 토큰(쉼표 구분)", value=presets[pattern][1])
+    memo, tokens = inspector_backend.select_example(pattern)
+    text = st.text_area("입력", value=memo, height=90)
+    kw_raw = st.text_input("추적할 필수 토큰(쉼표 구분)", value=tokens)
     keywords = [k.strip() for k in kw_raw.split(",") if k.strip()]
 
     include_step3 = True
@@ -68,6 +69,7 @@ def main() -> None:
     elif pattern.startswith("③"):
         fail_target = st.selectbox("1차에 일부러 실패시킬 검토자", ["(없음)", *inspector_backend.REVIEWERS], key="fail_reviewer")
 
+    inputs = (pattern, text, keywords, include_step3, fail_target)
     if st.button("▶ 실행", type="primary", key="run_btn"):
         with st.spinner("선택한 워크플로를 단계별로 실행 중..."):
             if pattern.startswith("①"):
@@ -79,10 +81,10 @@ def main() -> None:
             else:
                 res = inspector_backend.run_evaluator_optimizer(text, keywords)
             st.session_state["result"] = res
-            st.session_state["last_keywords"] = keywords
+            st.session_state["last_inputs"] = inputs
 
-    if "result" in st.session_state:
-        render_timeline(st.session_state["result"], st.session_state.get("last_keywords", keywords))
+    if st.session_state.get("last_inputs") == inputs:
+        render_timeline(st.session_state["result"], keywords)
 
 
 if __name__ == "__main__":

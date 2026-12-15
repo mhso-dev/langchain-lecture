@@ -342,4 +342,8 @@ with st.expander("📋 환불 원장 / 거절 기록 · 최근 SSE 이벤트 로
     st.write("**거절 차단 이력 (`rejected_ledger`)**")
     st.json(st.session_state.rejected_ledger)
     st.write("**최근 SSE 프레임**")
+    events = st.session_state.last_sse_events
+    if events:
+        st.code(" → ".join(event["type"] for event in events), language=None)
+        st.caption("done은 완료, interrupt는 승인 대기, error는 오류입니다. 로컬 예시를 바꿀 때는 새 상담 초기화를 누르세요.")
     st.json(st.session_state.last_sse_events)

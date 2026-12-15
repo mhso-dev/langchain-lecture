@@ -37,7 +37,7 @@ for msg in st.session_state["messages"]:
         st.markdown(msg["content"])
 
 # ④ 원샷 제출 가드: 새 메시지를 제출한 그 Rerun에서만 블록 안으로 진입합니다(슬라이더 변경 시 None).
-if prompt := st.chat_input("메시지를 입력하세요 (API 호출 없음 · $0)..."):
+if prompt := st.chat_input("반품 기한 알려 줘 → 개봉 후에도 가능해? (한 문장씩 전송 · $0)"):
     turn_no = st.session_state["send_count"] + 1
     reply = f"[에코 응답 #{turn_no} · temp={temperature:.1f}] '{prompt}' 메시지를 기록했습니다."
     with st.chat_message("user"):

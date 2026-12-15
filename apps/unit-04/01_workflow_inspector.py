@@ -173,18 +173,39 @@ PRESETS = {
 }
 
 
+# 각 패턴의 두 번째 예시도 같은 함수로 한 건씩 실행합니다.
+ALTERNATIVES = {
+    "① 프롬프트 체이닝": ("북촌 AUTUMN 독서 모임 회원들에게 참가비 15,000원, 신규 할인코드 AUTUMN5, 우천 시 한옥 마당 대신 실내 북카페 전환 안내를 공지해 주세요.",
+                     "AUTUMN, 15,000원, AUTUMN5, 북카페"),
+    "② 라우팅": ("김민지 이름으로 이번 주 토요일 오후 6시 4명 예약했는데 7시로 변경하고 싶어요.", ""),
+    "③ 병렬화 + 부분 재시도": ("경주 여행은 서울역 9시 출발, 경주역 11시 20분 도착입니다. 불국사 관람 1시간 후 황리단길까지 30분 이동하고 오후에 실내 찻집에서 50분 쉽니다. 4인 총예산 230,000원, 사전 예매 10% 할인입니다.", ""),
+    "④ 평가자–최적화": ("수요일 저녁 여의나루역 러닝 모임 공지를 불릿(-)으로 써 주세요. 참가비는 무료이고 러닝화와 생수를 준비하세요.", "여의나루역, 무료, 러닝화, 생수"),
+}
+
+
+def select_example(pattern: str):
+    import streamlit as st
+
+    choices = {"기본 예시": PRESETS[pattern], "비교 예시": ALTERNATIVES[pattern]}
+    choice = st.selectbox("입력 예시", list(choices), key="example", help="선택한 문장을 직접 고칠 수 있습니다. 실행 버튼을 눌러야 모델을 호출합니다.")
+    return choices[choice]
+
+
 def main() -> None:
     import streamlit as st
 
     st.set_page_config(page_title="Unit 04 워크플로 인스펙터", page_icon="🧭", layout="wide")
     st.title("🧭 Unit 04 · 일상 워크플로 인스펙터")
     pattern = st.radio("워크플로 패턴", list(PRESETS), horizontal=True)
-    text = st.text_area("입력", value=PRESETS[pattern][0], height=90)
-    keywords = [k.strip() for k in st.text_input("추적할 필수 토큰(쉼표 구분)", value=PRESETS[pattern][1]).split(",") if k.strip()]
+    memo, tokens = select_example(pattern)
+    text = st.text_area("입력", value=memo, height=90)
+    keywords = [k.strip() for k in st.text_input("추적할 필수 토큰(쉼표 구분)", value=tokens).split(",") if k.strip()]
+    option = None
     if pattern.startswith("①"):
         option = st.checkbox("3단계(35자 요약) 포함", value=True)
     elif pattern.startswith("③"):
         option = st.selectbox("1차에 일부러 실패시킬 검토자", ["(없음)", *REVIEWERS])
+    inputs = (pattern, text, keywords, option)
     if st.button("▶ 실행", type="primary"):
         with st.spinner("단계별로 실행 중..."):
             if pattern.startswith("①"):
@@ -195,6 +216,9 @@ def main() -> None:
                 st.session_state.result = run_parallel_review(text, None if option == "(없음)" else option)
             else:
                 st.session_state.result = run_evaluator_optimizer(text, keywords)
+            st.session_state.last_inputs = inputs
+    if st.session_state.get("last_inputs") != inputs:
+        return
     result = st.session_state.get("result")
     if not result:
         return

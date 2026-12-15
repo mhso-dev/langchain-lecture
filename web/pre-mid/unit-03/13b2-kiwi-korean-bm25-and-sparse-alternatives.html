@@ -162,7 +162,98 @@ def tokenize_tiktoken_subword(text: str) -&gt; list[str]:
     """OpenAI BPE 토크나이저(cl100k_base)의 토큰 ID를 문자열 토큰으로 변환합니다."""
     return [f"bpe_{tid}" for tid in ENC.encode(text.lower())]</code></pre>
 
-      <div class="code-block-header"><span>Python · 4종 토크나이저 BM25 실측 벤치마크 실행 결과 (셀 5 stdout)</span></div>
+      <p>아이스크림이 녹았다는 Q8을 보세요. 배송 중 녹은 경우를 다룬 D9와 보관 온도를 설명하는 D10 중 무엇이 먼저 나올까요? 정답 문서 ID와 각 방식의 1위를 비교하세요. 단어를 나누는 방법만 바꾸고 문서 10건과 질문 8건은 그대로 씁니다.</p>
+      <details>
+        <summary>BM25 검색기와 문서 10건, 평가 질문 8건 살펴보기</summary>
+        <pre><code>class ConfigurableBM25Retriever:
+    """토크나이저 함수를 주입받아 동작하는 Okapi BM25 검색기."""
+
+    def __init__(
+        self,
+        docs: list[Document],
+        tokenizer: Callable[[str], list[str]],
+        k1: float = 1.5,
+        b: float = 0.75,
+    ):
+        self.docs = docs
+        self.tokenizer = tokenizer
+        self.k1, self.b = k1, b
+        doc_tokens = [tokenizer(d.page_content) for d in docs]
+        self.doc_freqs = [Counter(toks) for toks in doc_tokens]
+        self.doc_lens = [len(toks) for toks in doc_tokens]
+        self.avgdl = sum(self.doc_lens) / max(len(docs), 1)
+        df = Counter(tok for toks in doc_tokens for tok in set(toks))
+        self.idf = {t: math.log(1 + (len(docs) - f + 0.5) / (f + 0.5)) for t, f in df.items()}
+
+    def search_with_score(self, query: str, k: int = 5) -&gt; list[tuple[Document, float]]:
+        q_tokens = self.tokenizer(query)
+        scored: list[tuple[Document, float]] = []
+        for idx, tf_map in enumerate(self.doc_freqs):
+            dl, score = self.doc_lens[idx], 0.0
+            for qt in q_tokens:
+                tf = tf_map.get(qt, 0)
+                if tf &gt; 0:
+                    denom = tf + self.k1 * (1 - self.b + self.b * dl / self.avgdl)
+                    score += self.idf.get(qt, 0.0) * (tf * (self.k1 + 1)) / denom
+            if score &gt; 0:
+                scored.append((self.docs[idx], score))
+        scored.sort(key=lambda x: (-x[1], str(x[0].metadata.get("chunk_id", ""))))
+        return scored[:k]
+
+
+# 한국어 형태소·복합명사·불규칙 용언 활용·유사 음절 함정이 섞인 10문서 · 8문항 벤치마크
+bench_docs = [
+    Document(page_content="[D1] 수령 완료 알림 이후 6시간 이상 상온에 방치하여 해동된 냉동식품은 무상 반품 대상에서 제외됩니다.", metadata={"chunk_id": "D1_thaw"}),
+    Document(page_content="[D2] 다회용 알루미늄 보냉백미회수수수료는 장기 미반납 30일 경과 시 12,000원이 실비 부과됩니다.", metadata={"chunk_id": "D2_bag_fee"}),
+    Document(page_content="[D3] 프레시패스P100개정약관(문서번호 FM-P100-2026-V2) 단순변심반품기한은 상품 수령일로부터 14일 이내입니다.", metadata={"chunk_id": "D3_return_14d"}),
+    Document(page_content="[D4] 일반택배 베이직 B200 등급은 무료배송기준금액이 30,000원이며 새벽배송을 지원하지 않습니다.", metadata={"chunk_id": "D4_b200_free"}),
+    Document(page_content="[D5] 제4조의2 시행일은 2026년 9월 1일이며 대표번호 1588-0100에서 유상 회수 상담을 진행합니다.", metadata={"chunk_id": "D5_art4_2"}),
+    Document(page_content="[D6] 신규 출시 초저온쿨링팩(SKU-ICE99X)은 드라이아이스 임의 제거 후 재냉동하면 보증이 무효화됩니다.", metadata={"chunk_id": "D6_new_sku"}),
+    Document(page_content="[D7] 금융 상품과 저축 보험을 함께 이용하면 보증금이 면제됩니다.", metadata={"chunk_id": "D7_finance_ins"}),
+    Document(page_content="[D8] 금융보씨가 운영하는 험지 배송 특송 노선은 도서산간 지역 전용입니다.", metadata={"chunk_id": "D8_distractor"}),
+    Document(page_content="[D9] 아이스크림이 배송 중 녹아 형태가 무너진 경우 사진 1장 첨부 시 즉시 재배송됩니다.", metadata={"chunk_id": "D9_melted"}),
+    Document(page_content="[D10] 아이스크림 보관 적정 온도는 영하 18도 이하이며 드라이아이스와 함께 배송됩니다.", metadata={"chunk_id": "D10_ice_temp"}),
+]
+
+bench_queries = [
+    ("Q1 용언 활용", "해동되어 녹은 냉동식품 무상 반품", "D1_thaw"),
+    ("Q2 복합명사 분리", "보냉백 미회수 수수료", "D2_bag_fee"),
+    ("Q3 복합명사+코드", "프레시패스 P100 FM-P100-2026-V2 반품 기한", "D3_return_14d"),
+    ("Q4 붙여쓴 질의", "B200 무료 배송 기준 금액", "D4_b200_free"),
+    ("Q5 조항·전화번호", "제4조의2 시행일 1588-0100", "D5_art4_2"),
+    ("Q6 신조어·코드", "SKU-ICE99X 초저온 쿨링팩", "D6_new_sku"),
+    ("Q7 유사음절 함정", "금융보험", "D7_finance_ins"),
+    ("Q8 1글자 용언(녹다)", "완전히 녹은 아이스크림", "D9_melted"),
+]</code></pre>
+      </details>
+      <div class="code-block-header"><span>Python · 같은 여덟 질문으로 네 검색기의 순위 비교</span></div>
+      <pre><code>retrievers = {
+    "공백 BM25": ConfigurableBM25Retriever(bench_docs, tokenize_whitespace),
+    "문자 2-gram BM25": ConfigurableBM25Retriever(bench_docs, tokenize_char_bigram),
+    "tiktoken BPE BM25": ConfigurableBM25Retriever(bench_docs, tokenize_tiktoken_subword),
+    "Kiwi 형태소 BM25": ConfigurableBM25Retriever(bench_docs, tokenize_kiwi),
+}
+
+print(f"{'방식':18s} | {'Hit@1':6s} | {'MRR@3':6s} | 문항별 정답 순위 (Q1~Q8)")
+print("-" * 82)
+for name, ret in retrievers.items():
+    ranks = []
+    for _, q, expected in bench_queries:
+        res = [d.metadata["chunk_id"] for d, _ in ret.search_with_score(q, k=3)]
+        ranks.append(res.index(expected) + 1 if expected in res else None)
+    hit1 = sum(1 for r in ranks if r == 1) / len(ranks)
+    mrr3 = sum((1.0 / r) if r is not None else 0.0 for r in ranks) / len(ranks)
+    rank_str = " ".join(f"{r if r else '-':&gt;2}" for r in ranks)
+    print(f"{name:18s} | {hit1:6.3f} | {mrr3:6.3f} | [{rank_str}]")
+
+print("\n[상세 비교 · Q7 '금융보험'(유사음절 함정) &amp; Q8 '완전히 녹은 아이스크림'(1글자 어간)]")
+for idx in (6, 7):
+    label, q, expected = bench_queries[idx]
+    print(f"  {label}: '{q}' (정답={expected})")
+    for name, ret in retrievers.items():
+        top = ret.search_with_score(q, k=1)
+        top_id = top[0][0].metadata["chunk_id"] if top else "None"
+        print(f"    - {name:18s} 1위 → {top_id}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · 셀 5 stdout)</span></div>
 <pre class="nb-output-pre"><code>방식                 | Hit@1  | MRR@3  | 문항별 정답 순위 (Q1~Q8)
@@ -223,6 +314,21 @@ def kiwi_hybrid_rrf(query: str, k: int = 4, fetch_k: int = 10, rrf_k: int = 60) 
     <span class="code-hl" data-tip="Kiwi 형태소 BM25가 뽑은 상위 10개 후보와 Chroma 의미 벡터가 뽑은 상위 10개 후보를 13b강의 RRF(rrf_k=60)로 안전하게 융합합니다.">k_docs = [d for d, _ in kiwi_bm25_23.search_with_score(query, k=fetch_k)]</span>
     v_docs = vectorstore.similarity_search(query, k=fetch_k)
     return reciprocal_rank_fusion([k_docs, v_docs], weights=[1.0, 1.0], rrf_k=rrf_k)[:k]</code></pre>
+      <p>학생용은 색인을 한 번 만든 다음, <code>compare_hybrid</code>를 <code>True</code>로 바꾸고 검색 셀만 실행하세요. 해동, 미회수, 문서번호 순서로 각 방식의 첫 후보를 비교합니다.</p>
+      <pre><code>test_queries = [
+    "해동되어 녹은 냉동식품 무상 환불 제외 기준",
+    "에코백 v2.4 보냉백을 30일 미주문했을 때 방문 회수",
+    "제4조의2 수수료 단가표 문서번호 FM-P100-FEE-2026-V2",
+]
+
+for q in test_queries:
+    r_top = regex_bm25_23.search_with_score(q, k=1)
+    k_top = kiwi_bm25_23.search_with_score(q, k=1)
+    h_top = kiwi_hybrid_rrf(q, k=3)
+    print(f"=== 질문: {q} ===")
+    print(f"  정규식 BM25 1위 : {r_top[0][0].metadata['chunk_id'] if r_top else 'None'}")
+    print(f"  Kiwi BM25  1위 : {k_top[0][0].metadata['chunk_id'] if k_top else 'None'}")
+    print(f"  Kiwi+Vec RRF   : {[d.metadata['chunk_id'] for d, _ in h_top]}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · 셀 6 stdout)</span></div>
 <pre class="nb-output-pre"><code>=== 질문: 해동되어 녹은 냉동식품 무상 환불 제외 기준 ===
@@ -244,6 +350,37 @@ def kiwi_hybrid_rrf(query: str, k: int = 4, fetch_k: int = 10, rrf_k: int = 60) 
         <em>"해동되어 녹은 냉동식품 무상 환불 제외 기준"</em>에서 <code>Kiwi BM25</code> 단독 1위는 <code>v1.0 p3_c005</code>이지만, <code>Kiwi+Vec RRF</code> Top-3는 <code>['p1_c022', 'p1_c001', 'p3_c013']</code>으로 개별 1위와 달라졌습니다.
         이유는 RRF 합산 공식(<code>1/(60+rank_bm25) + 1/(60+rank_vec)</code>) 때문입니다. 한쪽 검색기에서만 1위(<code>1/61 ≈ 0.0164</code>)를 기록하고 다른 쪽에서는 상위 <code>fetch_k</code> 밖에 있는 문서보다, <strong>BM25와 Vector 양쪽 모두에서 상위권(예: 각 2~5위, 합산 <code>~0.031</code>)에 들어온 문서가 최종 순위에서 역전</strong>합니다. 이처럼 RRF는 단일 채널의 우연한 스파이크보다 어휘·의미 양쪽 지지를 함께 받는 문서를 우선 끌어올립니다.
       </div>
+
+      <div class="code-block-header"><span>Python · 새 단어를 등록하기 전과 후에 같은 질문 분석하기</span></div>
+      <pre><code># 🎛️ 실험 파라미터: 사전에 없는 신조어 복합명사를 등록하기 전/후 비교!
+CUSTOM_SENTENCE = "프레시패스 반품보냉함 보냉백미회수수수료가 해동되어 녹은 밀키트에도 적용되나요?"
+NEW_WORD = "반품보냉함"
+
+fresh_kiwi = Kiwi()
+for w, t, s in DOMAIN_WORDS:
+    fresh_kiwi.add_user_word(w, t, s)
+# 같은 단어도 주변 문맥에 따라 다르게 잘릴 수 있습니다.
+sentences = [f"프레시패스 {NEW_WORD} 회수", CUSTOM_SENTENCE]
+for label in ["등록 전", "등록 후"]:
+    if label == "등록 후":
+        fresh_kiwi.add_user_word(NEW_WORD, "NNG", 10.0)
+    for sentence in sentences:
+        print(label, sentence)
+        print([(t.form, t.tag) for t in fresh_kiwi.tokenize(sentence)])
+print("[문자 2-gram (사전 불필요)]", tokenize_char_bigram(CUSTOM_SENTENCE)[:14], "...")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13b2_kiwi_korean_bm25_and_sparse_alternatives.ipynb · stdout)</span></div>
+        <pre class="nb-output-pre"><code>등록 전 프레시패스 반품보냉함 회수
+[('프레시패스', 'NNP'), ('반품보냉', 'NNP'), ('함', 'NNG'), ('회수', 'NNG')]
+등록 전 프레시패스 반품보냉함 보냉백미회수수수료가 해동되어 녹은 밀키트에도 적용되나요?
+[('프레시패스', 'NNP'), ('반품보냉함', 'NNP'), ('보냉백', 'NNG'), ('미', 'XPN'), ('회수', 'NNG'), ('수수료', 'NNG'), ('가', 'JKS'), ('해동', 'NNG'), ('되', 'XSV'), ('어', 'EC'), ('녹', 'VV'), ('은', 'ETM'), ('밀키트', 'NNG'), ('에', 'JKB'), ('도', 'JX'), ('적용', 'NNG'), ('되', 'XSV'), ('나요', 'EF'), ('?', 'SF')]
+등록 후 프레시패스 반품보냉함 회수
+[('프레시패스', 'NNP'), ('반품보냉함', 'NNG'), ('회수', 'NNG')]
+등록 후 프레시패스 반품보냉함 보냉백미회수수수료가 해동되어 녹은 밀키트에도 적용되나요?
+[('프레시패스', 'NNP'), ('반품보냉함', 'NNG'), ('보냉백', 'NNG'), ('미', 'XPN'), ('회수', 'NNG'), ('수수료', 'NNG'), ('가', 'JKS'), ('해동', 'NNG'), ('되', 'XSV'), ('어', 'EC'), ('녹', 'VV'), ('은', 'ETM'), ('밀키트', 'NNG'), ('에', 'JKB'), ('도', 'JX'), ('적용', 'NNG'), ('되', 'XSV'), ('나요', 'EF'), ('?', 'SF')]
+[문자 2-gram (사전 불필요)] ['프레', '레시', '시패', '패스', '반품', '품보', '보냉', '냉함', '보냉', '냉백', '백미', '미회', '회수', '수수'] ...</code></pre>
+      </div>
+      <div class="output-note"><code>NEW_WORD</code>를 바꿀 때는 <code>CUSTOM_SENTENCE</code>에도 그 단어를 넣으세요. 짧은 검색어에서는 ‘반품보냉’과 ‘함’이 한 단어로 합쳐졌습니다. 긴 질문에서는 이미 한 단어였고 품사만 NNP(고유 명사)에서 NNG(일반 명사)로 바뀌었습니다.</div>
 
       <h2 id="sec-5">5. 형태소 분석기 없는 최신 대안까지: 토크나이저 &amp; 신경망 Sparse 모델 비교표</h2>
       <p>

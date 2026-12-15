@@ -290,6 +290,7 @@ with st.sidebar:
     )
     st.divider()
     st.subheader("🎯 원클릭 프리셋 질문")
+    st.caption("매출 조회에는 승인 카드가 뜨지 않습니다. SAAS-101의 20% 쿠폰을 승인한 뒤 새 세션에서 같은 요청을 거절해 발급 건수를 비교하세요.")
     btn_read = st.button("📊 읽기 전용 매출 Top 조회 — 즉시 통과", key="btn_preset_read", width="stretch")
     btn_coupon = st.button("🎟️ 고액 VIP 할인 쿠폰 발급 — HITL 승인 대기", key="btn_preset_coupon", width="stretch")
     btn_reset = st.button("🔄 새 세션 초기화", key="btn_reset", width="stretch")

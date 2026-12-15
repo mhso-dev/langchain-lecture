@@ -69,14 +69,18 @@ def convert_office_bytes_to_markdown(raw_bytes: bytes, suffix: str) -> str:
         tmp_path.unlink(missing_ok=True)
 
 
-def deterministic_token_stream(question: str, md_context: str) -> Iterator[str]:
-    answer = (
-        f"질문(`{question}`)에 대해 변환된 오피스 문서({len(md_context)}자)를 확인했습니다. "
-        "새벽배송 직매입(FP-100) 정산 주기는 **D+1 영업일(수수료 4.5%)**이며, "
-        "50,000원 초과 보상은 **HITL 사람 승인 대기열**로 자동 전환됩니다."
-    )
-    for word in answer.split(" "):
-        yield word + " "
+def document_excerpt_stream(question: str, md_context: str) -> Iterator[str]:
+    """무료 모드에서는 변환된 문서에서 질문과 일치하는 원문 줄만 보여 줍니다."""
+    terms = re.findall(r"[A-Z]+-\d+|[\d,]+원|[가-힣]{2,}", question.upper())
+    yield "**선택한 문서의 원문 발췌** (모델 호출 없음)\n\n"
+    # 등급코드가 명시된 경우 '정산' 같은 공통 단어로 다른 행을 끌어오지 않습니다.
+    codes = [term for term in terms if "-" in term]
+    matches = [line for line in md_context.splitlines()
+               if not line.startswith(("#", "<!--")) and any(term in line for term in (codes or terms))]
+    if not matches:
+        yield "일치하는 줄이 없습니다. 선택한 문서와 검색어를 확인하세요."
+    for line in matches:
+        yield line.strip("| ").replace(" | ", " · ") + "\n\n"
 
 
 def live_openai_token_stream(question: str, md_context: str) -> Iterator[str]:
@@ -127,18 +131,37 @@ with tab_office:
             st.markdown(f"**청크 {idx}** · 메타데이터: `{ch.metadata}`")
             st.caption(ch.page_content[:220])
 
-    query = st.text_input("오피스 문서 기반 질문", value="FP-100 등급 정산 주기와 5만 원 초과 보상 규칙은?", key="office_q")
-    clicked = st.button("실시간 스트리밍 답변 실행 (st.write_stream)", key="run_stream_btn")
+    samples = (
+        ["FP-100 등급의 정산 주기와 수수료율은 얼마인가요?", "TB-200 등급의 정산 주기와 수수료율은 얼마인가요?"]
+        if suffix == ".xlsx" else
+        ["해동 사고 사진은 언제까지 접수하나요?", "50,000원 초과 보상은 어떻게 처리하나요?"]
+    )
+    if st.session_state.get("query_document") != doc_kind:
+        st.session_state["query_document"] = doc_kind
+        st.session_state["office_q"] = samples[0]
+    for idx, col in enumerate(st.columns(2)):
+        if col.button(samples[idx], key=f"office_sample_{idx}"):
+            st.session_state["office_q"] = samples[idx]
+    query = st.text_input("오피스 문서 기반 질문", key="office_q")
+    st.caption("예시를 누르면 질문만 바뀝니다. 무료 모드는 원문을 발췌하며 실제 모드는 실행할 때마다 선택한 문서와 질문만 모델에 보냅니다.")
+    clicked = st.button("실시간 스트리밍 답변 실행 (st.write_stream)", key="run_stream_btn", disabled=not query.strip())
+    history = st.session_state.setdefault("office_history", [])
+    if clicked and mode.startswith("실제") and not os.environ.get("OPENAI_API_KEY"):
+        st.warning("실제 답변을 받으려면 API 키가 필요합니다.")
+        clicked = False
     if clicked:
         with st.chat_message("assistant"):
-            use_live = mode.startswith("실제") and bool(os.environ.get("OPENAI_API_KEY"))
-            gen = live_openai_token_stream(query, md_text) if use_live else deterministic_token_stream(query, md_text)
+            st.caption(f"{doc_kind} · {query} · {mode}")
+            gen = live_openai_token_stream(query, md_text) if mode.startswith("실제") else document_excerpt_stream(query, md_text)
             final_text = st.write_stream(gen)
         st.session_state["last_streamed_answer"] = str(final_text)
-    elif "last_streamed_answer" in st.session_state:
-        # 위젯을 조작해 Rerun이 발생해도 직전 스트리밍 완료 답변을 화면에 보존(A-02 주의사항 실전 적용)
+        history.insert(0, (doc_kind, query, mode, str(final_text)))
+        del history[2:]
+    # 직전 답변의 원래 문서와 질문도 함께 남겨 선택을 바꿔도 근거가 뒤섞이지 않습니다.
+    for doc, question, origin, answer in history[1 if clicked else 0:]:
         with st.chat_message("assistant"):
-            st.markdown(st.session_state["last_streamed_answer"])
+            st.caption(f"{doc} · {question} · {origin}")
+            st.markdown(answer)
 
 with tab_voice:
     st.markdown(

@@ -11,7 +11,7 @@
   cells   ① 셀 길이 감사: 50줄 초과 / 60줄 이상 코드 셀을 코드형·데이터형(리터럴 위주)으로 구분해 나열 (+ 50줄 초과 마크다운 셀)
   parity  ② HTML ↔ 노트북 정합성: <pre><code> 블록(code-hl 태그 제거 · HTML 엔티티 해제)과 짝 노트북(badge-nb) 코드 셀 대조
             - 웹 미수록 대형 셀(≥50줄 코드 셀이 HTML에 사실상 없음)
-            - 숨김 정의 참조(HTML 코드가 쓰는 이름이 HTML에 없는 노트북 셀에서만 정의됨)
+            - 숨김 정의 참조(HTML 코드가 쓰는 이름이 웹 Python 코드에 미수록된 노트북 셀에서만 정의됨)
             - .nb-output-pre 출력 블록이 비었거나, 짝 노트북 셀에 출력이 없는데 HTML에 출력이 있는 경우
   html    ③ HTML 구조 무결성: div/section/main/article/aside/header/footer/pre/table/details 열고 닫기 균형·중첩,
             <footer class="lesson-footer" id="lesson-footer">가 <main> 안에 있는지
@@ -190,7 +190,12 @@ def audit_cells(notebooks: list[Path]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _PRE_RE = re.compile(r"<pre(?P<attrs>[^>]*)>(?P<body>.*?)</pre>", re.S | re.I)
-_HEADER_RE = re.compile(r'<div class="code-block-header"><span>(?P<h>.*?)</span>', re.S)
+_HEADER_RE = re.compile(r'<div class="code-block-header"[^>]*>\s*<span>(?P<h>.*?)</span>', re.S)
+_IO_OUTPUT_RE = re.compile(r'<div class="io-panel-header output">(?:(?!</div>).)*</div>\s*<div class="io-panel-body">\s*$', re.S)
+_NON_PYTHON_RE = re.compile(
+    r"terminal|bash|shell|ya?ml|json|toml|dockerfile|sql|cypher|nginx|javascript|typescript|tsx|html|markdown|env|출력|output",
+    re.I,
+)
 _TAG_RE = re.compile(r"<[^>]+>")
 _BADGE_NB_RE = re.compile(r'class="badge badge-nb"[^>]*>[^<]*?((?:appendix/)?notebooks/[^<\s]+?\.ipynb)\s*<')
 
@@ -202,31 +207,44 @@ def html_to_code_text(fragment: str) -> str:
 
 @dataclass
 class HtmlBlock:
-    kind: str  # "code" | "output" | "other"
+    kind: str  # "code" (Python) | "yaml" | "output" | "other"
     header: str
     text: str
     start: int  # 문자 오프셋(순서 비교용)
     line_no: int
 
 
+def _block_kind(attrs: str, header: str, text: str, prefix: str) -> str:
+    if "nb-output-pre" in attrs:
+        return "output"
+    if _IO_OUTPUT_RE.search(prefix):
+        return "other"
+    if re.match(r"python\b", header, re.I):
+        return "code"
+    if re.match(r"ya?ml\b", header, re.I):
+        return "yaml"
+    if _NON_PYTHON_RE.search(header):
+        return "other"
+    if not header:
+        # 제목 없는 풀이와 터미널 명령·출력·의사코드를 구분한다.
+        try:
+            ast.parse(text.strip())
+        except SyntaxError:
+            return "other"
+    return "code"
+
+
 def parse_html_blocks(page_html: str) -> list[HtmlBlock]:
     blocks: list[HtmlBlock] = []
-    headers = [(m.start(), html_lib.unescape(_TAG_RE.sub("", m.group("h"))).strip()) for m in _HEADER_RE.finditer(page_html)]
+    previous_end = 0
     for m in _PRE_RE.finditer(page_html):
         attrs = m.group("attrs") or ""
         text = html_to_code_text(m.group("body"))
-        header = ""
-        for pos, h in headers:
-            if pos < m.start():
-                header = h
-            else:
-                break
-        if "nb-output-pre" in attrs:
-            kind = "output"
-        else:
-            # 머리말이 Terminal/Bash/JSON/YAML 등이면 파이썬 코드가 아닌 블록으로 분류
-            h = header.lower()
-            kind = "other" if any(t in h for t in ("terminal", "bash", "shell", "yaml", "json", "toml", "dockerfile", "sql", "javascript", "typescript", "tsx", "html", "markdown", "env", "출력")) else "code"
+        prefix = page_html[previous_end:m.start()]
+        previous_end = m.end()
+        headers = _HEADER_RE.findall(prefix)
+        header = html_to_code_text(headers[-1]).strip() if headers else ""
+        kind = _block_kind(attrs, header, text, prefix)
         blocks.append(HtmlBlock(kind=kind, header=header, text=text, start=m.start(), line_no=page_html.count("\n", 0, m.start()) + 1))
     return blocks
 
@@ -417,6 +435,29 @@ def _output_text(outputs: list[dict[str, Any]]) -> str:
     return "".join(parts)
 
 
+def _matched_yaml_lines(src: str, yaml_blocks: set[str]) -> set[str]:
+    """셀을 실행하지 않고 YAML 전체와 일치하는 문자열의 본문 줄만 인정한다."""
+    if not yaml_blocks:
+        return set()
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return set()
+    matched = set()
+    for stmt in tree.body:
+        if not isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.Expr)):
+            continue
+        value = stmt.value
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
+            if value.func.attr == "strip" and not value.args and not value.keywords:
+                value = value.func.value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            body = value.value.strip()
+            if "\n" in body and body in yaml_blocks:
+                matched.update(norm_lines(body))
+    return matched
+
+
 def audit_page_parity(page: Path, nb_rel: str) -> dict[str, Any]:
     nb_path = ROOT / nb_rel
     result: dict[str, Any] = {"page": rel(page), "notebook": nb_rel, "issues": []}
@@ -427,6 +468,7 @@ def audit_page_parity(page: Path, nb_rel: str) -> dict[str, Any]:
     page_html = page.read_text(encoding="utf-8")
     blocks = parse_html_blocks(page_html)
     code_blocks = [b for b in blocks if b.kind == "code"]
+    yaml_blocks = {b.text.strip() for b in blocks if b.kind == "yaml"}
 
     cell_lines = {c["idx"]: set(norm_lines(c["src"])) for c in cells}
     html_lines_all: set[str] = set()
@@ -445,9 +487,16 @@ def audit_page_parity(page: Path, nb_rel: str) -> dict[str, Any]:
         block_cell.append(best if best_ratio >= BLOCK_MATCH_RATIO else None)
 
     coverage = {}
+    python_shown = set()
     for c in cells:
         cl = cell_lines[c["idx"]]
-        coverage[c["idx"]] = (sum(1 for ln in cl if ln in html_lines_all) / len(cl)) if cl else 1.0
+        matched = cl & html_lines_all
+        # YAML 원문은 장문 셀 수록 근거일 뿐 Python 정의를 보여 주지 않는다.
+        if not cl or len(matched) / len(cl) >= SHOWN_RATIO:
+            python_shown.add(c["idx"])
+        elif c["lines"] >= OVER_LINES:
+            matched.update(cl & _matched_yaml_lines(c["src"], yaml_blocks))
+        coverage[c["idx"]] = len(matched) / len(cl) if cl else 1.0
     shown = {i for i, r in coverage.items() if r >= SHOWN_RATIO}
 
     # (a) 웹 미수록 대형 셀
@@ -471,7 +520,7 @@ def audit_page_parity(page: Path, nb_rel: str) -> dict[str, Any]:
     for c in cells:
         defs = cell_definitions(c["src"])
         for name in defs:
-            (visible_defs.add(name) if c["idx"] in shown else hidden_defs[name].append(c["idx"]))
+            (visible_defs.add(name) if c["idx"] in python_shown else hidden_defs[name].append(c["idx"]))
     for name in sorted(html_used - html_defined - BUILTIN_NAMES):
         if name in hidden_defs and name not in visible_defs:
             result["issues"].append(

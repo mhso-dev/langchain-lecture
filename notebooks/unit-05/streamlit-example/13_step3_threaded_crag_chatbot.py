@@ -49,7 +49,7 @@ def render_mermaid_diagram(mermaid_code: str, height: int = 380) -> None:
 def main() -> None:
     st.set_page_config(page_title="Unit 05-13 Step 3 · 세션 이력 CRAG 챗봇", page_icon="🧭", layout="wide")
 
-    @st.cache_resource(show_spinner="격리 색인(chroma_u05_step_app)과 체크포인터 CRAG 그래프를 준비하는 중...")
+    @st.cache_resource(scope="session", show_spinner="격리 색인(chroma_u05_step_app)과 체크포인터 CRAG 그래프를 준비하는 중...")
     def get_step3_graph():
         return u05_app.build_crag_graph(persist_name="chroma_u05_step_app", checkpointer=InMemorySaver())
 
@@ -61,6 +61,9 @@ def main() -> None:
         session_id = st.text_input("🧵 세션 ID (thread_id 앞부분)", value="student-01", key="session_id")
         claim_spec = st.text_input("🔎 주장별 쪽수 검사 (예: 보냉백:1, 보증 1년:2)", value="", key="claim_spec")
 
+    if st.session_state.get("active_session") != session_id:
+        st.session_state.pop("last_result", None)
+        st.session_state["active_session"] = session_id
     turns = st.session_state.setdefault("turns", {}).setdefault(session_id, [])
 
     def ask(question: str) -> None:
@@ -74,6 +77,7 @@ def main() -> None:
     for col, sc in zip(st.columns(3), u05_app.PRESET_SCENARIOS):
         with col.container(border=True):
             st.markdown(f"**{sc['badge']}**")
+            st.caption(sc["question"])
             st.code(sc["expected_path"], language=None)
             if st.button("이 질문으로 실행", key=sc["id"], width="stretch"):
                 ask(sc["question"])

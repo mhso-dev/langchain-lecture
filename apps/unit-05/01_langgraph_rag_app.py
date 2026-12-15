@@ -100,7 +100,7 @@ def render_app() -> None:
 
     st.set_page_config(page_title="Unit 05 · LangGraph CRAG 경로 검증기", page_icon="🧭", layout="wide")
 
-    @st.cache_resource(show_spinner="Chroma 색인(chroma_u05_app)과 LangGraph를 준비하는 중...")
+    @st.cache_resource(scope="session", show_spinner="Chroma 색인(chroma_u05_app)과 LangGraph를 준비하는 중...")
     def get_graph():
         return build_crag_graph(checkpointer=InMemorySaver())  # 턴마다 상태를 저장하는 체크포인터
 
@@ -110,6 +110,9 @@ def render_app() -> None:
     with st.sidebar:
         max_retries = st.slider("최대 재검색 횟수 (max_retries)", 0, 2, 1)
         session_id = st.text_input("🧵 세션 ID (thread_id 앞부분)", value="student-01")
+        if st.session_state.get("active_session") != session_id:
+            st.session_state.pop("last_result", None)
+            st.session_state["active_session"] = session_id
         turns = st.session_state.setdefault("turns", {}).setdefault(session_id, [])
         st.caption(f"이 세션에 저장된 턴: {len(turns)}개 — 눌러서 다시 열기")
         for i, (tid, q) in enumerate(turns, 1):
@@ -126,6 +129,7 @@ def render_app() -> None:
     for col, sc in zip(st.columns(3), PRESET_SCENARIOS):
         with col.container(border=True):
             st.markdown(f"**{sc['badge']}**")
+            st.caption(sc["question"])
             st.code(sc["expected_path"], language=None)
             if st.button("이 질문으로 실행", key=sc["id"], width="stretch"):
                 ask(sc["question"])

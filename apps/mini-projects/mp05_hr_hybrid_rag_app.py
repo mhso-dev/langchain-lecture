@@ -552,7 +552,16 @@ def main() -> None:
                 else:
                     st.caption("검색된 후보 조항 없음 (1차 보류 게이트 차단)")
 
-    if question := st.chat_input("예: 2027년 제14조의2 자기계발비 한도는? / 사내 헬스장 무료 PT 횟수는?"):
+    sample = st.selectbox("비교할 질문", [
+        "2027년 개정판 기준 원격근무는 주 몇 회이고, 예외로 출근해야 하는 직원은 누구인가요?",
+        "2025년 구판과 2027년 개정판의 HR-305 본인 결혼 휴가와 축의금 차이를 비교해 주세요.",
+        "사내 헬스장 무료 PT는 월 몇 회까지 지원되나요?",
+    ])
+    question = st.chat_input("취업규칙에 대해 직접 질문해 보세요.")
+    if st.button("선택한 질문 보내기", key="send_sample"):
+        question = sample
+
+    if question:
         result = run_hr_rag_turn(
             engine,
             question,

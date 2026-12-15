@@ -12,6 +12,10 @@
   6) StreamingResponse(media_type='text/event-stream') SSE 프레임 스트리밍,
   7) 스레드별 asyncio.Lock 안에서 원자적으로 pending 검사 -> 상태 전이 -> 쿠폰 발급을 수행하는 /resume(409 방어)
 을 완성하세요. (GET /health 및 GET /api/coupons 조회 엔드포인트는 검증 편의상 기본 제공됩니다.)
+
+노트북 Step 3~4에서는 서로 다른 thread_id로 세 요청을 비교합니다.
+11월 AT_RISK 고객사 조회는 바로 완료됩니다. SAAS-101의 15% 쿠폰은 승인하고
+SAAS-103의 20% 쿠폰은 거절한 뒤 각 요청 전후의 /api/coupons 건수 차이를 확인하세요.
 """
 
 from __future__ import annotations

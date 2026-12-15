@@ -269,6 +269,11 @@ def main() -> None:
             if msg.get("warning"):
                 st.warning(msg["warning"])
 
+    if not st.session_state["messages"]:
+        st.caption("첫 답변을 하나씩 보내고 ‘새 면접 시작’으로 대화를 나눠 보세요.")
+        st.write("① 열심히 개발했습니다.")
+        st.write("② BM25+Vector RRF를 적용해 평가셋 100건 기준 Hit@5를 62%에서 89%로 높였습니다.")
+
     # ③ 1회성 입력 관문: 사용자가 답변을 제출한 Rerun에서만 responses.create() 호출!
     if prompt := st.chat_input("면접관에게 답변을 입력하세요... (예: RAG 지연 시간을 1.8초에서 0.4초로 줄였습니다)"):
         user_msg: dict = {"role": "user", "content": prompt}

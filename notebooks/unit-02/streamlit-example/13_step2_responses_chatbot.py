@@ -77,6 +77,11 @@ for msg in st.session_state["messages"]:
             st.warning(msg["warning"])
 
 # ④ 새 메시지가 '제출된 그 Rerun'에서만 Responses API를 호출합니다 (다음 Rerun에서 chat_input은 None).
+if preset == "회의 일정 도우미":
+    st.caption("새 대화 시작을 눌러 한 문장씩 비교하세요. 첫 답변의 장소가 다음 대화에 섞이지 않게 해 줍니다.")
+    st.write("① 12월 3일 오후 3시 판교 회의실에서 열릴 회의 일정을 정리해 줘.")
+    st.write("② 12월 3일 오후 3시 회의 일정을 정리해 줘.")
+
 if prompt := st.chat_input("메시지를 입력하세요..."):
     user_msg: dict = {"role": "user", "content": prompt}  # 호출 성공 후 답변과 한 쌍으로 저장합니다.
     with st.chat_message("user"):

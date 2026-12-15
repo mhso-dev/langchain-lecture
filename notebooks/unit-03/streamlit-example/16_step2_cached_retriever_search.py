@@ -72,6 +72,7 @@ def main():
         value="",
         placeholder="예: 프레시패스 P100의 단순 변심 반품 신청 기한은 며칠인가요?",
         key="query",
+        help="판본을 뺀 반품 질문과 ‘프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료는 얼마인가요?’를 비교하세요. 카드에 답이 있나요?",
     )
     if query.strip():
         candidates = search_candidates(vectorstore, query, top_k=top_k)

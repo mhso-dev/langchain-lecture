@@ -89,7 +89,51 @@ while (true) {
         <figcaption class="diagram-caption">그림 9-7-2. 풀스택 6계층 속 2계층 <code>ReadableStream</code> 버퍼 클로즈업 — 네트워크 청크 경계에서 잘린 반쪽 SSE 프레임을 <code>parts.pop()</code>으로 <code>buffer</code>에 남겨 파싱 오류를 막는 핵심 구간입니다.</figcaption>
       </figure>
 
-      <div class="code-block-header"><span>Python · 1층(HTTP 상태 코드) + 2층(스트림 도중 error 프레임) 2중 오류 분기 (셀 10~12)</span></div>
+      <p>완성본의 17~24번째 셀에서 모의 서버와 <code>parse_sse</code>를 준비합니다(설명 셀 포함). 여기서는 502 오류도 JSON으로 보내지만 실제 프록시는 HTML을 보낼 수 있습니다.</p>
+      <details>
+        <summary>모의 서버와 정상 응답 준비 코드 보기</summary>
+        <div class="code-block-header"><span>Python · SSE 프레임 형식</span></div>
+<pre><code>import httpx
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+
+demo_app = FastAPI()
+
+
+def sse(evt: dict) -&gt; str:
+    return f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"   # SSE 프레임 1개 = data: JSON + 빈 줄</code></pre>
+        <div class="code-block-header"><span>Python · 정상 응답과 시간 초과</span></div>
+<pre><code>@demo_app.post("/chat/stream")
+async def chat_stream(body: dict, x_user_id: str | None = Header(default=None)):
+    if not x_user_id:  # 스트림 시작 '전' 오류 → 평범한 HTTP 상태 코드로 거절
+        raise HTTPException(status_code=401, detail="X-User-Id 헤더가 필요합니다.")
+
+    async def gen():
+        yield sse({"type": "token", "text": "환불 규정을 "})
+        if body.get("message") == "boom":  # 스트림 시작 '후' 오류 → 이미 200을 보냈으니 프레임으로 알림
+            yield sse({"type": "error", "detail": "답변 생성 중 시간이 초과되었습니다."})
+            return
+        yield sse({"type": "token", "text": "확인했습니다."})
+        yield sse({"type": "done"})
+
+    return StreamingResponse(gen(), media_type="text/event-stream")</code></pre>
+        <div class="code-block-header"><span>Python · 프록시 오류</span></div>
+<pre><code>@demo_app.post("/broken-proxy")
+async def broken_proxy():
+    raise HTTPException(status_code=502, detail="Bad Gateway: 업스트림 응답 없음")</code></pre>
+        <div class="code-block-header"><span>Python · 응답을 이벤트로 읽기</span></div>
+<pre><code>def parse_sse(text: str) -&gt; list[dict]:
+    """응답 전체 문자열을 \n\n 로 잘라 data: 프레임만 dict로 바꿉니다."""
+    return [json.loads(f[len("data: "):]) for f in text.split("\n\n") if f.startswith("data: ")]
+
+
+async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_url="http://demo") as client:
+    ok = await client.post("/chat/stream", headers={"X-User-Id": "user_alice"}, json={"message": "환불 되나요?"})
+print("정상   :", ok.status_code, ok.headers["content-type"])
+for evt in parse_sse(ok.text):
+    print("   ", evt)</code></pre>
+      </details>
+      <div class="code-block-header"><span>Python · HTTP 오류와 스트림 도중 오류 구분 (29번째 셀 발췌)</span></div>
 <pre><code>async def fetch_with_banner(client: httpx.AsyncClient, url: str, headers: dict, body: dict) -&gt; str:
     resp = await client.post(url, headers=headers, json=body)
     <span class="code-hl" data-tip="1층 방어: 스트림이 열리기 전에 인증 누락(401)·권한 없음(403)·프록시 장애(502)가 나면 일반 HTTP 오류 응답이 옵니다. JS에서는 `if (!resp.ok)`로 잡습니다.">if resp.status_code &gt;= 400:</span>
@@ -99,12 +143,34 @@ while (true) {
         <span class="code-hl" data-tip="2층 방어: 이미 HTTP 200으로 스트림을 열어 버린 뒤에는 상태 코드를 바꿀 수 없습니다. 그래서 서버가 `{&quot;type&quot;: &quot;error&quot;}` 프레임을 흘려보내고, 프론트는 이를 잡아 빨간 오류 배너로 띄웁니다.">if evt["type"] == "error":</span>
             return f"🚨 배너 (스트림 도중) {evt['detail']}"
     return "✅ 정상: " + "".join(e["text"] for e in events if e["type"] == "token")</code></pre>
+      <div class="code-block-header"><span>Python · 정상 질문 (31번째 셀)</span></div>
+<pre><code>alice = {"X-User-Id": "user_alice"}
+cases = [
+    ("정상 질문", "/chat/stream", alice, {"message": "환불 되나요?"}),
+]
+async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_url="http://demo") as client:
+    for label, url, headers, body in cases:
+        print(f"{label:8s} → {await fetch_with_banner(client, url, headers, body)}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11~12 · 정상 및 3종 오류 분기)</span></div>
-<pre class="nb-output-pre"><code>정상 질문    -&gt; ✅ 정상: 환불 규정을 확인했습니다.
-헤더 없음    -&gt; 🚨 배너 (HTTP 401) X-User-Id 헤더가 필요합니다.
-프록시 장애   -&gt; 🚨 배너 (HTTP 502) Bad Gateway: 업스트림 응답 없음
-생성 타임아웃  -&gt; 🚨 배너 (스트림 도중) 답변 생성 중 시간이 초과되었습니다.</code></pre>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과</span></div>
+<pre class="nb-output-pre"><code>정상 질문    → ✅ 정상: 환불 규정을 확인했습니다.
+</code></pre>
+      </div>
+      <div class="code-block-header"><span>Python · 같은 함수에 세 가지 오류 입력 (33번째 셀)</span></div>
+<pre><code>cases = [
+    ("헤더 없음", "/chat/stream", {}, {"message": "환불 되나요?"}),
+    ("프록시 장애", "/broken-proxy", alice, {}),
+    ("생성 타임아웃", "/chat/stream", alice, {"message": "boom"}),
+]
+async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_url="http://demo") as client:
+    for label, url, headers, body in cases:
+        print(f"{label:8s} → {await fetch_with_banner(client, url, headers, body)}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과</span></div>
+<pre class="nb-output-pre"><code>헤더 없음    → 🚨 배너 (HTTP 401) X-User-Id 헤더가 필요합니다.
+프록시 장애   → 🚨 배너 (HTTP 502) Bad Gateway: 업스트림 응답 없음
+생성 타임아웃  → 🚨 배너 (스트림 도중) 답변 생성 중 시간이 초과되었습니다.
+</code></pre>
       </div>
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> <code>401/502</code>는 1층(<code>!resp.ok</code>)에서, 생성 중 타임아웃은 2층(<code>evt.type === "error"</code>)에서 각각 잡힙니다. 코딩 에이전트에게 SSE UI를 시킬 때 <strong>“1층 HTTP 오류와 2층 SSE error 프레임 둘 다 오류 배너에 띄우고, <code>finally</code>에서 전송 버튼 잠금을 반드시 풀어 줘”</strong>라고 명시하는 것이 실무 핵심입니다!
@@ -172,9 +238,53 @@ async function sendWithStop(payload) {
         <div class="callout-title">🧪 주피터 노트북 &amp; 브라우저 빠른 검증</div>
         <p>
           ① <code>apps/unit-09/static/lab07_sse.html</code>을 브라우저로 열어 잘린 조각이 합쳐지는 로그를 확인하세요.
-          ② <code>notebooks/unit-09/07_fetch_sse_stream_reader_and_error_ui.ipynb</code> 마지막 셀에서 <code>CHUNK_SIZE = 1</code>(1글자씩 쪼개기)로 바꿔도 최종 답변이 한 글자도 안 깨지고 복원되는지 확인하세요!
+          ② <code>notebooks/unit-09/07_fetch_sse_stream_reader_and_error_ui.ipynb</code> 10번째 셀의 조각 목록(<code>chunks</code>)과 24번째 셀의 정상 응답(<code>ok</code>)을 준비한 후 36번째 셀(설명 포함)에서 정상 질문과 시간 초과 요청의 응답을 1글자, 7글자, 200글자씩 잘라 읽습니다. 두 요청 모두 HTTP 200인데 어느 쪽의 답변만 끝까지 왔나요?
         </p>
       </div>
+
+      <div class="code-block-header"><span>Python · 정상 응답과 시간 초과 응답 재조립</span></div>
+<pre><code># 앞에서 받은 응답과 시간 초과 응답을 매번 다른 크기로 잘라 봅니다. 실제 서버 접속은 없습니다.
+async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_url="http://demo") as client:
+    timeout = await client.post("/chat/stream", headers={"X-User-Id": "user_alice"}, json={"message": "boom"})
+
+def read_chunks(full_stream, size):
+    buffer, events = "", []
+    for i in range(0, len(full_stream), size):
+        buffer += full_stream[i : i + size]
+        parts = buffer.split("\n\n")
+        buffer = parts.pop()
+        for frame in parts:
+            events.append(json.loads(frame[len("data: "):]))
+    return events
+
+# 처음에 세 조각으로 나눈 인사말도 같은 함수로 다시 읽어 봅니다.
+greeting = read_chunks("".join(chunks), 7)
+print("인사말 복원 ·", "".join(e["text"] for e in greeting if e["type"] == "token"))
+
+for question, response in [("환불 되나요?", ok), ("boom", timeout)]:
+    print(question, "· HTTP", response.status_code)
+    for size in [1, 7, 200]:
+        events = read_chunks(response.text, size)
+        path = " → ".join(e["type"] for e in events)
+        text = "".join(e["text"] for e in events if e["type"] == "token")
+        print(f"  {size:3}글자씩 | {path} | 받은 글 {text!r}")
+    if events[-1]["type"] == "error":
+        print("  오류 배너 ·", events[-1]["detail"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>인사말 복원 · 안녕하세요. 환불을 도와드릴게요.
+환불 되나요? · HTTP 200
+    1글자씩 | token → token → done | 받은 글 '환불 규정을 확인했습니다.'
+    7글자씩 | token → token → done | 받은 글 '환불 규정을 확인했습니다.'
+  200글자씩 | token → token → done | 받은 글 '환불 규정을 확인했습니다.'
+boom · HTTP 200
+    1글자씩 | token → error | 받은 글 '환불 규정을 '
+    7글자씩 | token → error | 받은 글 '환불 규정을 '
+  200글자씩 | token → error | 받은 글 '환불 규정을 '
+  오류 배너 · 답변 생성 중 시간이 초과되었습니다.
+</code></pre>
+      </div>
+      <div class="output-note">같은 응답은 조각 크기를 바꿔도 이벤트 순서가 같습니다. 마지막 이벤트가 <code>error</code>이면 도착한 글은 미완성입니다. Streamlit의 로컬 시뮬레이션에서는 읽기 전용 주문 조회 후 하단 로그에서 <code>done</code>을 확인하세요. 새 상담 초기화를 누른 뒤 고액 환불 요청을 보내면 <code>interrupt</code>에서 멈춥니다. 이때는 승인 카드가 다음 입력을 기다립니다.</div>
 
       <div class="callout callout-blank-drill">
         <div class="callout-title">✍️ 스터디 백지 훈련 코딩 — 독립 시나리오: SSE 청크 재조립 파서 &amp; 2층 오류 처리</div>

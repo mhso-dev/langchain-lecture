@@ -112,30 +112,50 @@ assert "FP-100" in md_xlsx and "|" in md_xlsx and "50,000원" in md_pptx</code><
       </div>
       <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 엑셀 시트(<code>##</code>)와 파이프 표, 파워포인트 슬라이드 번호 주석과 제목(<code>#</code>)·본문이 손실 없이 추출되었습니다.</div>
       <div class="code-block-header"><span>Python · 제목 계층 분할기(HeaderTextSplitter) 청킹 및 오피스 복합 RAG 질의 (셀 5)</span></div>
-<pre><code><span class="code-hl" data-tip="`MarkItDown`이 파워포인트 앞에 붙이는 `&lt;!-- Slide number: 1 --&gt;` 주석을 가볍게 정리한 뒤 분할하면 불필요한 주석 전용 빈 청크 없이 깔끔한 의미 단위 청크 2개로 나뉩니다.">clean_pptx = re.sub(r"&lt;!--\s*Slide number:\s*\d+\s*--&gt;\s*", "", md_pptx).strip()</span>
+<pre><code># 파워포인트 앞에 붙는 &lt;!-- Slide number: 1 --&gt; 주석을 가볍게 걷어 내 불필요한 빈 청크를 막습니다.
+<span class="code-hl" data-tip="`MarkItDown`이 파워포인트 앞에 붙이는 `&lt;!-- Slide number: 1 --&gt;` 주석을 가볍게 정리한 뒤 분할하면 불필요한 주석 전용 빈 청크 없이 깔끔한 의미 단위 청크 2개로 나뉩니다.">clean_pptx = re.sub(r"&lt;!--\s*Slide number:\s*\d+\s*--&gt;\s*", "", md_pptx).strip()</span>
 combined_md = f"# 파트너 정산 단가표\n\n{md_xlsx}\n\n# 고객센터 운영 브리핑\n\n{clean_pptx}"
+# 글자 수로 무작정 자르지 않고 #, ## 제목 경계별로 나누면서 상위 제목을 metadata에 자동 보존합니다.
 <span class="code-hl" data-tip="글자 수로 무작정 자르지 않고 `#`, `##` 제목 경계별로 분할하면서 상위 제목을 `metadata`에 자동으로 달아 줍니다.">header_splitter = MarkdownHeaderTextSplitter(headers_to_split_on=[("#", "doc_section"), ("##", "sheet_or_sub")])</span>
 md_docs = header_splitter.split_text(combined_md)
 for idx, d in enumerate(md_docs, 1):
     print(f"청크 {idx} | 메타데이터={d.metadata} | 본문 첫 줄={d.page_content.splitlines()[0][:55]}")
 
-office_vs = Chroma.from_documents(md_docs, OpenAIEmbeddings(model="text-embedding-3-small"), collection_name="office_md_rag_v2")
-hits = office_vs.similarity_search("FP-100 정산 주기와 5만 원 초과 보상 처리 규칙", k=2)
+# 같은 셀을 다시 실행해도 문서가 중복되지 않도록 청크별 ID를 고정합니다.
+office_vs = Chroma.from_documents(md_docs, OpenAIEmbeddings(model="text-embedding-3-small"),
+                                  collection_name="office_md_rag_v2", ids=["fees", "policy"])
 rag_llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
-ctx = "\n\n".join(f"[{h.metadata}] {h.page_content}" for h in hits)
-rag_ans = rag_llm.invoke(f"아래 오피스 문서 근거만 사용해 답하세요.\n{ctx}\n\n질문: FP-100 등급 정산 주기와 50,000원 초과 보상 규칙은 무엇인가요?")
-print("\n오피스 RAG 응답:", rag_ans.content)
-soft_check("D+1" in str(rag_ans.content) and "50,000" in str(rag_ans.content), "XLSX + PPTX 복합 근거 정확 인용")</code></pre>
+
+def ask_office(question, k):
+    hits = office_vs.similarity_search(question, k=k)
+    ctx = "\n\n".join(f"[{h.metadata}] {h.page_content}" for h in hits)
+    print("질문:", question)
+    print("검색한 문서:", [h.metadata["doc_section"] for h in hits])
+    reply = rag_llm.invoke(f"아래 오피스 문서 근거만 사용해 답하세요.\n{ctx}\n\n질문: {question}")
+    print("오피스 RAG 응답:", reply.content)
+    return str(reply.content)
+
+rag_answer = ask_office("FP-100 등급 정산 주기와 50,000원 초과 보상 규칙은 무엇인가요?", 2)
+_ = soft_check("D+1" in rag_answer and "50,000" in rag_answer, "XLSX + PPTX 복합 근거 정확 인용")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (08_multiformat_markitdown_and_voice_agent_workshop.ipynb · 셀 5 stdout)</span></div>
 <pre class="nb-output-pre"><code>청크 1 | 메타데이터={'doc_section': '파트너 정산 단가표', 'sheet_or_sub': '파트너정산기준'} | 본문 첫 줄=| 등급코드 | 배송유형 | 정산주기 | 수수료율 | 보냉백분실차감 |
 청크 2 | 메타데이터={'doc_section': '야간 고액 보상 HITL 이관 지침'} | 본문 첫 줄=50,000원 초과 신선식품 보상은 자동 환불하지 않고 매니저 HITL 승인 큐로 이관합니다.
-
-오피스 RAG 응답: FP-100 등급의 정산 주기는 D+1 영업일입니다. 50,000원 초과 신선식품 보상은 자동 환불하지 않고 매니저 HITL 승인 큐로 이관됩니다.
+질문: FP-100 등급 정산 주기와 50,000원 초과 보상 규칙은 무엇인가요?
+검색한 문서: ['야간 고액 보상 HITL 이관 지침', '파트너 정산 단가표']
+오피스 RAG 응답: FP-100 등급의 정산 주기는 **D+1 영업일**입니다. **50,000원 초과 신선식품 보상은 자동 환불하지 않고 매니저 HITL 승인 큐로 이관합니다.**
 [✅ PASS] XLSX + PPTX 복합 근거 정확 인용
 </code></pre>
       </div>
       <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 엑셀 단가표(<code>D+1 영업일</code>)와 파워포인트 슬라이드(<code>50,000원 초과 HITL 이관</code>)처럼 형식이 서로 다른 두 오피스 문서의 근거를 정확히 결합해 답변했습니다.</div>
+      <p>이번에는 정산표만으로 답할 수 있는 질문입니다. 기존 색인은 그대로 두고 노트북의 새 코드 셀에 아래 한 줄만 넣으세요. <code>k=1</code>로 검색하면 어느 문서가 뽑힐까요? 이 선택 실습에는 임베딩과 모델 사용료가 추가됩니다.</p>
+<pre><code>_ = ask_office("TB-200 등급의 정산 주기와 수수료율은 얼마인가요?", 1)</code></pre>
+      <div class="nb-output"><div class="nb-output-header"><span>▶ TB-200 질문으로 별도 실행</span></div>
+<pre class="nb-output-pre"><code>질문: TB-200 등급의 정산 주기와 수수료율은 얼마인가요?
+검색한 문서: ['파트너 정산 단가표']
+오피스 RAG 응답: TB-200 등급의 정산 주기는 **D+3 영업일**, 수수료율은 **6.8%**입니다.
+</code></pre></div>
+      <div class="output-note">두 번째 질문은 정산표의 TB-200 한 행에서 주기와 수수료율을 모두 찾았습니다. 첫 질문처럼 정산과 보상을 함께 물으면 한 문서만으로는 두 근거를 다 제시할 수 없습니다.</div>
 
       <h2 id="sec-2">2. 멀티모달 음성 AI 왕복 구현과 직렬 파이프라인 vs 실시간(Realtime) API 선택 기준</h2>
       <p>금융·커머스 콜센터에서 단계별 연쇄 파이프라인(<code>STT → Agent → TTS</code>)과 네이티브 실시간 음성 API 중 무엇을 골라야 할지 장단점을 먼저 비교한 뒤, 실제 음성 왕복 코드를 실행해 보겠습니다.</p>
@@ -359,6 +379,8 @@ print(md_converter.convert(str(notice_file)).text_content.strip())</code></pre>
         <p>터미널에서 <code>cd appendix &amp;&amp; uv run streamlit run apps/multimodal_office_voice_studio.py</code> 명령을 실행해 보세요. 브라우저에서 오피스 마크다운 변환 미리보기와 <code>st.write_stream</code> 실시간 답변, 그리고 텍스트 가드레일을 통과해 합성된 상담원 음성을 <code>st.audio</code> 플레이어로 직접 들어 볼 수 있습니다!</p>
       </div>
 
+
+      <p>앱의 오피스 탭에서는 한 번에 문서 하나를 골라 근거를 확인합니다. 무료 모드에서 정산수수료표의 <strong>FP-100</strong>과 <strong>TB-200</strong> 예시를 차례로 선택하고 매번 실행 버튼을 누르세요. 최근 두 결과에 남은 문서명과 질문을 보고 D+1·4.5%와 D+3·6.8%가 어느 행에서 왔는지 대조하세요. 운영브리핑으로 바꾸면 해동 사진 접수 기한과 50,000원 초과 보상 이관을 따로 찾을 수 있습니다. 직접 쓴 질문도 같은 버튼으로 실행합니다. 무료 모드는 일치하는 원문 줄을 보여 주며 실제 모드에서만 모델이 답합니다.</p>
 
       <div class="callout callout-blank-drill">
         <div class="callout-title">✍️ 백지 훈련 코딩 — 다형식 오피스 문서(MarkItDown) 헤더 청킹 & STT→가드레일→TTS 음성 상담 파이프라인 설계</div>

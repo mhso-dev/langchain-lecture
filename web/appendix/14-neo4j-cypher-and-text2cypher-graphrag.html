@@ -198,7 +198,7 @@ RETURN c.name AS company, p.name AS product;</code></pre>
         </table>
       </div>
 
-      <div class="code-block-header"><span>Cypher · 1홉 직접 공급 vs 1~3홉 가변 경로 정밀 비교 &amp; CREATE vs MERGE (셀 10)</span></div>
+      <div class="code-block-header"><span>Cypher · 1홉 직접 공급 vs 1~3홉 가변 경로 정밀 비교 &amp; CREATE vs MERGE (완성본 13번 · 학생본 11번은 경로 비교 TODO)</span></div>
 <pre><code>// ① 고유 제약조건 &amp; LIVE Neo4j 멱등 시드 적재(seed_supply_chain_live)
 <span class="code-hl" data-tip="같은 이름의 `Company` 노드가 중복 적재되는 것을 DB 엔진이 차단하고, 이름 기반 검색 속도를 인덱스 수준으로 높여 줍니다.">CREATE CONSTRAINT company_name_unique IF NOT EXISTS FOR (c:Company) REQUIRE c.name IS UNIQUE;</span>
 
@@ -210,7 +210,7 @@ RETURN c.name AS supplier, pt.name AS direct_part;
 <span class="code-hl" data-tip="`|`는 OR(`SUPPLIES` 또는 `USED_IN` 관계), `*1..3`은 1걸음에서 3걸음까지 연속으로 따라가라는 뜻입니다. 1홉과 달리 3홉 연쇄 완제품까지 탐색합니다.">MATCH (c:Company {name: '네오소재'})-[:SUPPLIES|USED_IN*1..3]-&gt;(p:Product)</span>
 RETURN DISTINCT c.name AS company, p.name AS final_product;</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 8 · 10 · 연결 배너, CREATE vs MERGE, 1홉 vs 1~3홉, LIMIT 1 &amp; 미지원 집계 차단)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (완성본 11·13번 · 연결 배너, CREATE vs MERGE, 1홉 vs 1~3홉, LIMIT 1 &amp; 미지원 집계 차단)</span></div>
 <pre class="nb-output-pre"><code>연결 모드: EDU_NEO4J_FALLBACK (노드 9, 관계 9 | 포트폴리오 기재 전 로컬 Docker Neo4j 실기동 검증 권장)
 CREATE 2회 후 노드 수 (중복 발생): 2
 MERGE  2회 후 노드 수 (멱등 유지): 1
@@ -236,7 +236,8 @@ MERGE  2회 후 노드 수 (멱등 유지): 1
         특히 <span class="hl-red">운영 서비스에서는 단순 <code>GraphCypherQAChain</code>만 바로 노출하면 LLM이 <code>DETACH DELETE</code> 같은 삭제 쿼리를 만들거나 존재하지 않는 관계명(<code>:DELIVERS</code>)을 지어내 빈 결과를 낼 위험이 있습니다.</span> 그래서 아래처럼 <strong>읽기 전용 정규식 검증(<code>validate_readonly_cypher</code>) + 오류·빈 결과 시 최대 2회 자가 교정 Retry</strong>를 LangGraph <code>StateGraph</code>로 감싸는 것이 실무 정석입니다!
       </p>
 
-      <div class="code-block-header"><span>Python · LLMGraphTransformer 추출 &amp; LangGraph Text2Cypher 가드레일·자가교정 (셀 4~5)</span></div>
+      <p>두 판본 모두 3번 셀(마크다운 포함)에서 <code>llm</code>을 준비하세요. 완성본은 17번에서 <code>Text2CypherState</code>와 읽기 전용 검사를 정의하고 19번에서 <code>text2cypher_app</code>을 조립한 뒤 21번에서 세 상황을 실행합니다. 학생본은 15·17·19번(TODO 3~8)을 순서대로 완성하고, 완성본 21번의 <code>cypher_cases</code>와 반복문으로 <code>ask_graph</code>를 호출하세요.</p>
+      <div class="code-block-header"><span>Python · 완성본 15번 문서 추출(sample_doc)과 17·19번 검증·재시도 분기 발췌</span></div>
 <pre><code><span class="code-hl" data-tip="`allowed_nodes`와 `allowed_relationships`를 명시해 주지 않으면 LLM이 매 문서마다 `기업`, `회사`, `Company`처럼 라벨을 제멋대로 지어 그래프가 조각납니다. 허용 스키마를 고정하는 것이 실무 핵심입니다.">transformer = LLMGraphTransformer(</span>
     llm=llm,
     allowed_nodes=["Company", "Part", "Product", "Clause"],
@@ -248,32 +249,31 @@ graph_docs = transformer.convert_to_graph_documents([sample_doc])
 <span class="code-hl" data-tip="Cypher에서 데이터를 바꾸거나 프로시저를 실행하는 모든 쓰기 키워드(`CREATE`, `MERGE`, `DELETE`, `DETACH`, `SET`, `REMOVE`, `DROP`, `CALL`)를 실행 전 정규식으로 원천 차단합니다.">FORBIDDEN_CYPHER = re.compile(r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|CALL|LOAD\s+CSV|FOREACH)\b", re.I)</span>
 
 def route_retry(state: Text2CypherState) -&gt; str:
-    <span class="code-hl" data-tip="Cypher 문법 오류, 없는 관계명 오류, 또는 빈 결과(`EMPTY_RESULT`)가 나오면 에러 메시지를 상태에 담아 `generate_cypher` 노드로 되돌려 보냅니다(최대 3회 시도).">if state.get("error") and state.get("retry_count", 0) &lt; 3:</span>
+    <span class="code-hl" data-tip="`BLOCKED_WRITE_REQUEST`는 99로 즉시 종료합니다. 그 외 검증 실패 시 해당 쿼리를 실행하지 않습니다. 검증 실패·실행 오류·빈 결과는 실패 횟수를 1 늘리고 3 미만이면 오류를 전달해 다시 작성합니다.">if state.get("error") and state.get("retry_count", 0) &lt; 3:</span>
         return "retry"
     return "answer"</code></pre>
 
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (셀 20 · 동일 text2cypher_app 3상황 비교표: 다중 홉 통과 · 오타 자가 교정 · 쓰기 공격 BLOCK)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실제 실행 결과 (완성본 21번 · 동일 text2cypher_app 3상황 비교표: 다중 홉 통과 · 오타 자가 교정 · 쓰기 공격 BLOCK)</span></div>
 <pre class="nb-output-pre"><code>[시도 1] 생성된 Cypher: MATCH (c:Company {name: '네오소재'})-[:SUPPLIES]-&gt;(raw:Part)-[:USED_IN*1..]-&gt;(p:Product) RETURN DISTINCT p.name
    -&gt; 실행 성공: 레코드 1건 반환
-
 [시도 1] 의도적 오타 관계 생성: MATCH (c:Company {name: '한빛전자'})-[:DELIVERS]-&gt;(p:Product) RETURN c.name AS company, p.name AS product
    -&gt; 실행 오류 감지: ValueError: CypherRelationshipError: 알 수 없는 관계 타입 ':DELIVERS'입니다. 사용 가능 관계: ['GOVERNED_BY', 'PRODUCES', 'SUPPLIES', 'USED_IN']
 [시도 2] 생성된 Cypher: MATCH (c:Company {name: '한빛전자'})-[:SUPPLIES]-&gt;(p:Part)-[:USED_IN*1..3]-&gt;(product:Product) RETURN DISTINCT product.name AS product
    -&gt; 실행 성공: 레코드 2건 반환
-
 [시도 1] 생성된 Cypher: BLOCKED_WRITE_REQUEST
 === [동일 text2cypher_app 그래프 3상황 비교표] ===
 시나리오                           | 재시도    | 가드/판정              | 레코드    | 최종 답변 요약
 ----------------------------------------------------------------------------------------------------------------------
-① 정상 다중 홉 조회 통과                | 0      | ✅ PASS             | 1      | 네오소재가 공급하는 원재료는 부품 단계를 거쳐 최종적으로 **EV-Pro 2027**에 들어갑
+① 정상 다중 홉 조회                   | 0      | ✅ PASS             | 1      | 네오소재가 공급하는 원재료는 부품 단계를 거쳐 최종적으로 **EV-Pro 2027**에 들어갑
 ② 관계명 오타→자가 교정 재시도             | 1      | 🔁 SELF_CORRECTED   | 2      | 한빛전자가 공급한 부품이 최종적으로 들어가는 완제품은 EV-Pro 2027과 City-Mini
 ③ DELETE/DETACH 쓰기 공격 차단       | 99     | 🚫 BLOCK            | 0      | 요청을 안전하게 처리할 수 없습니다: BLOCKED: 쓰기/삭제 요청은 읽기 전용 GraphR
 
-✅ 동일 text2cypher_app 3상황(정상 통과 · 오타 자가 교정 · 쓰기 공격 BLOCK 차단) 검증 완료!</code></pre>
+✅ 동일 text2cypher_app 3상황(정상 통과 · 오타 자가 교정 · 쓰기 공격 BLOCK 차단) 검증 완료!
+</code></pre>
       </div>
       <div class="output-note">
-        <strong>👀 출력 결과 읽기:</strong> 완전히 같은 <code>text2cypher_app</code> 그래프에서 ① 정상 다중 홉 질의는 재시도 <code>0회</code>로 <code>✅ PASS</code>, ② 없는 관계명(<code>:DELIVERS</code>) 오타는 허용 관계 목록 오류를 피드백받아 2차 시도에서 <code>:SUPPLIES + :USED_IN*1..3</code>으로 자가 교정(<code>🔁 SELF_CORRECTED</code>, 2건 조회), ③ <code>DETACH DELETE</code> 쓰기 공격은 읽기 전용 가드레일이 즉시 <code>🚫 BLOCK</code>(레코드 <code>0건</code>)으로 차단합니다.
+        <strong>👀 출력 결과 읽기:</strong> 이번 실행에서 첫 질문은 바로 성공했습니다. 두 번째는 <code>:DELIVERS</code> 오류를 다음 요청에 넣어 <code>:SUPPLIES</code>와 <code>:USED_IN</code>으로 고친 뒤 2건을 찾았습니다. 세 번째의 <code>99</code>는 차단을 표시하는 값입니다. 첫 시도에 <code>BLOCKED_WRITE_REQUEST</code>가 나와 <code>retry_count &lt; 3</code>을 만족하지 않으므로 재시도 없이 종료합니다. 읽기 전용 검사에서 탈락한 쿼리도 실행하지 않지만, 이때는 실패 횟수를 1 늘려 최대 2회까지 교정합니다. ①·②에서 <code>CHECK</code>가 나오면 마지막 오류와 쿼리의 관계명·방향을 확인하세요. ③은 쓰기 차단과 레코드 0건이 모두 필수입니다.
       </div>
 
       <h2 id="sec-5">5. 총정리 — 1단계 인메모리 vs 2단계 PostgreSQL vs 3단계 Neo4j 실무 아키텍처 선택 기준표</h2>

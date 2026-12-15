@@ -124,6 +124,11 @@ def main() -> None:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
+    if not st.session_state["messages"]:
+        st.caption("첫 답변을 하나씩 보내고 ‘새 면접 시작’으로 대화를 나눠 보세요.")
+        st.write("① 열심히 개발했습니다.")
+        st.write("② BM25+Vector RRF를 적용해 평가셋 100건 기준 Hit@5를 62%에서 89%로 높였습니다.")
+
     # TODO 8: st.chat_input() 블록 안에서만 client.responses.create()를 호출해 중복 과금을 차단하세요.
     # 흐름: build_api_input() → client.responses.create(model=DEFAULT_MODEL, ...) → 성공 시에만 대화·usage 토큰 누적
     if prompt := st.chat_input("면접관에게 답변을 입력하세요..."):

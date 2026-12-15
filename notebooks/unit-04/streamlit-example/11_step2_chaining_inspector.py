@@ -123,16 +123,24 @@ def main() -> None:
     st.set_page_config(page_title="Unit 04-11 Step 2 · 체이닝 인스펙터", page_icon="🧭", layout="wide")
     st.title("🧭 Step 2 · 실시간 3단계 프롬프트 체이닝 인스펙터")
 
-    memo = st.text_area("모임 원시 메모", value=DEFAULT_MEMO, height=90, key="memo_input")
-    kw_raw = st.text_input("보존 필수 키워드(쉼표 구분)", value=DEFAULT_KEYWORDS, key="keywords_input")
+    examples = {
+        "서울숲 피크닉": (DEFAULT_MEMO, DEFAULT_KEYWORDS),
+        "북촌 독서 모임": ("북촌 AUTUMN 독서 모임 회원들에게 참가비 15,000원, 신규 할인코드 AUTUMN5, 우천 시 한옥 마당 대신 실내 북카페 전환 안내를 공지해 주세요.",
+                     "AUTUMN, 15,000원, AUTUMN5, 북카페"),
+    }
+    choice = st.selectbox("모임 예시", list(examples))
+    note, tokens = examples[choice]
+    memo = st.text_area("모임 원시 메모", value=note, height=90, key=f"memo_input_{choice}")
+    kw_raw = st.text_input("보존 필수 키워드(쉼표 구분)", value=tokens, key=f"keywords_input_{choice}")
     keywords = [k.strip() for k in kw_raw.split(",") if k.strip()]
     include_step3 = st.checkbox("3단계(35자 단톡방 요약) 포함", value=True, key="include_step3")
 
     if st.button("🚀 체이닝 실행", type="primary", key="run_chain_btn"):
         with st.spinner("1단계 추출 → 2단계 공지 → 3단계 요약 실행 중..."):
             st.session_state["chain_result"] = run_live_chaining(memo, keywords, include_step3=include_step3)
+            st.session_state["last_inputs"] = (memo, keywords, include_step3)
 
-    if "chain_result" in st.session_state:
+    if st.session_state.get("last_inputs") == (memo, keywords, include_step3):
         render_timeline(st.session_state["chain_result"])
 
 

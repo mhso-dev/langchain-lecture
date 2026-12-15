@@ -96,7 +96,15 @@ for msg in st.session_state["messages"]:
         st.markdown(msg["content"])
 
 # ── 4) 새 질문 입력 → st.write_stream 실시간 출력 → 반환된 전체 문자열을 session_state에 저장 ──
-if prompt := st.chat_input("새벽배송 비밀번호·냉동 해동·보냉백 회수 기준을 물어보세요"):
+prompt = st.chat_input("새벽배송 비밀번호·냉동 해동·보냉백 회수 기준을 물어보세요")
+if mode.startswith("📚"):
+    # 두 예시는 채팅창에서 직접 보낸 질문과 같은 경로로 처리합니다.
+    left, right = st.columns(2)
+    if left.button("공동현관 비밀번호", key="sample_access"):
+        prompt = "새벽배송 비밀번호 입력 유의사항을 알려주세요"
+    if right.button("해동 사진 접수 기한", key="sample_thaw"):
+        prompt = "냉동 만두 해동 사진은 언제까지 접수해야 하나요?"
+if prompt:
     st.session_state["messages"].append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)

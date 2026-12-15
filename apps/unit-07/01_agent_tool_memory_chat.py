@@ -26,14 +26,14 @@ st.set_page_config(page_title="동네 도서관 에이전트", page_icon="📚")
 
 # ── 1) 07-03과 같은 인메모리 도서 장부와 도구 2개 ──
 LIBRARY_CATALOG = {
-    "LIB-101": {"title": "동네 빵집의 사계절", "collection_type": "general", "available": True},
-    "LIB-102": {"title": "주말 미술관 산책", "collection_type": "new_arrival", "available": False},
-    "LIB-103": {"title": "우리 동네 백년 사진첩", "collection_type": "reference_only", "available": True},
+    "LIB-101": {"title": "동네 빵집의 사계절", "collection_type": "general", "available": True, "wait_count": 0},
+    "LIB-102": {"title": "주말 미술관 산책", "collection_type": "new_arrival", "available": False, "wait_count": 1},
+    "LIB-103": {"title": "우리 동네 백년 사진첩", "collection_type": "reference_only", "available": True, "wait_count": 0},
 }
 LOAN_POLICIES = {
     "general": "일반 도서: 14일 대출, 예약자가 없으면 1회(7일) 연장 가능",
     "new_arrival": "신간: 7일 대출(연장 불가), 대출 중이면 최대 2명 예약 가능",
-    "reference_only": "향토 보존자료: 관외 대출 불가, 열람실에서만 열람",
+    "reference_only": "향토 보존자료: 관외 대출 불가, 2층 열람실 내 당일 열람만 가능",
 }
 
 
@@ -70,6 +70,14 @@ with st.sidebar:
     if st.button("🔄 새 대화 시작 (기억 초기화)"):
         st.session_state.clear()
         st.rerun()
+    if st.button("세 권 대출 규정 비교", key="compare_loans"):
+        st.caption("두 도구만 직접 실행합니다. 채팅 기록에는 남지 않습니다.")
+        for book_id in LIBRARY_CATALOG:
+            book = json.loads(get_book_loan_status.invoke({"book_id": book_id}))
+            policy = lookup_loan_policy.invoke({"collection_type": book["collection_type"]})
+            st.markdown(f"**{book_id} 지금 빌릴 수 있나요?**")
+            st.write(f"비치={book['available']} · 대기={book['wait_count']}명")
+            st.write(policy)
 
 
 def show_tool_log(log: dict) -> None:

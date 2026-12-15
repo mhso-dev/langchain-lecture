@@ -71,7 +71,71 @@ print("데이터 폴더:", get_data_dir())</code></pre>
 데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
 </code></pre>
       </div>
-      <!--nb:4:end-->
+      <!--nb:1:end-->
+      <div class="code-block-header"><span>Python · 도서 장부와 자료 구분별 규정</span></div>
+<pre><code>import json
+from typing import Literal
+from langchain_core.tools import tool
+
+# 1) 외부 DB 설정 없이 에이전트 제어 흐름만 비교하기 위한 동네 도서관 도서·대출 규정 사전
+LIBRARY_CATALOG = {
+    "LIB-101": {"title": "동네 빵집의 사계절", "collection_type": "general", "available": True, "wait_count": 0},
+    "LIB-102": {"title": "주말 미술관 산책", "collection_type": "new_arrival", "available": False, "wait_count": 1},
+    "LIB-103": {"title": "우리 동네 백년 사진첩", "collection_type": "reference_only", "available": True, "wait_count": 0},
+}
+LOAN_POLICIES = {
+    "general": "일반 단행본(general): 1인당 최대 14일 관외 대출 가능하며 예약자가 없을 때 1회(7일) 연장 가능",
+    "new_arrival": "신간 도서(new_arrival): 최대 7일 관외 대출 가능(연장 불가), 대출 중일 때 최대 2명까지 예약 가능",
+    "reference_only": "향토 보존자료(reference_only): 관외 대출 불가, 2층 열람실 내 당일 열람만 가능",
+}</code></pre>
+      <p>먼저 도서번호로 검색합니다. 등록되지 않은 번호는 예외를 내므로 아래 비교에는 장부에 있는 세 권만 넣습니다.</p>
+<pre><code># 2) 도서 상태 조회 도구: 미등록 도서번호 입력 시 명시적 ValueError를 던져 에러 전파·복구 동작을 확인합니다.
+@tool
+def get_book_loan_status(book_id: str) -&gt; str:
+    """도서 등록번호(예: LIB-101)로 도서명, 자료 구분(collection_type), 현재 비치 여부, 예약 대기 인원을 조회합니다."""
+    clean_id = book_id.strip().upper()
+    if clean_id not in LIBRARY_CATALOG:
+        raise ValueError(
+            f"도서번호 '{clean_id}'는 등록되지 않은 도서입니다. 추측하지 말고 이용자에게 정확한 도서번호를 다시 확인해 주세요."
+        )
+    return json.dumps({"book_id": clean_id, **LIBRARY_CATALOG[clean_id]}, ensure_ascii=False)</code></pre>
+      <p>등록된 세 권을 지금 빌릴 수 있을까요? 도서번호로 비치 여부를 찾은 뒤, 그 결과의 <code>collection_type</code>을 두 번째 도구에 넘겨 보세요. 비치된 두 권도 대출 규정이 다릅니다.</p>
+      <div class="code-block-header"><span>Python · 도서 상태와 규정 연결</span></div>
+<pre><code># 3) 자료 구분별 대출·예약 규정 조회 도구
+@tool
+def lookup_loan_policy(collection_type: Literal["general", "new_arrival", "reference_only"]) -&gt; str:
+    """자료 구분(general, new_arrival, reference_only)의 공식 관외 대출 기간과 연장·예약 조건을 조회합니다."""
+    return LOAN_POLICIES[collection_type]
+
+
+# 4) 3가지 구현 방식이 공통으로 공유할 도구 리스트와 시스템 프롬프트
+TOOLS = [get_book_loan_status, lookup_loan_policy]
+TOOL_MAP = {t.name: t for t in TOOLS}
+SYSTEM_PROMPT = (
+    "당신은 동네 도서관 대출·예약 안내 에이전트입니다. "
+    "도서번호가 주어지면 get_book_loan_status를 먼저 호출하고, 확인된 collection_type으로 lookup_loan_policy를 호출해 관외 대출 가능 여부와 대출 기한을 안내하세요. "
+    "도구에서 미등록 도서번호 오류가 반환되면 재호출하지 말고 즉시 도서번호 재확인을 정중히 안내하세요."
+)
+print("등록된 공통 도구:", [t.name for t in TOOLS])
+
+# 같은 질문이라도 자료 구분에 따라 적용할 규정이 달라집니다.
+for book_id in ["LIB-101", "LIB-102", "LIB-103"]:
+    book = json.loads(get_book_loan_status.invoke({"book_id": book_id}))
+    policy = lookup_loan_policy.invoke({"collection_type": book["collection_type"]})
+    print(f"{book_id} 지금 빌릴 수 있나요? | 비치={book['available']} | 대기={book['wait_count']}명")
+    print("  ", policy)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>등록된 공통 도구: ['get_book_loan_status', 'lookup_loan_policy']
+LIB-101 지금 빌릴 수 있나요? | 비치=True | 대기=0명
+   일반 단행본(general): 1인당 최대 14일 관외 대출 가능하며 예약자가 없을 때 1회(7일) 연장 가능
+LIB-102 지금 빌릴 수 있나요? | 비치=False | 대기=1명
+   신간 도서(new_arrival): 최대 7일 관외 대출 가능(연장 불가), 대출 중일 때 최대 2명까지 예약 가능
+LIB-103 지금 빌릴 수 있나요? | 비치=True | 대기=0명
+   향토 보존자료(reference_only): 관외 대출 불가, 2층 열람실 내 당일 열람만 가능
+</code></pre>
+      </div>
+      <div class="output-note">LIB-101과 LIB-103은 둘 다 비치 중입니다. 일반 도서는 14일간 빌릴 수 있지만 향토 보존자료는 열람실에서만 읽을 수 있습니다. 대출 중인 LIB-102는 예약 대기 인원과 신간 규정을 함께 보세요.</div>
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> 외부 DB나 색인 설정 없이 <code>get_book_loan_status</code>와 <code>lookup_loan_policy</code> 두 개의 순수 파이썬 도구가 준비되었습니다. 이제 동일한 도구 세트를 3가지 에이전트 구현 계층에 그대로 꽂아 비교합니다.
       </div>
@@ -354,7 +418,7 @@ for step, update in enumerate(stream, start=1):
           <code>stream_mode="updates"</code>로 받은 <code>model</code> ↔ <code>tools</code> 단계가 <code>st.expander</code> 상자로 실시간 표시되어, 에이전트가 어떤 도구를 어떤 인자로 불렀는지 눈으로 확인할 수 있습니다.
         </p>
 <pre><code>uv run streamlit run apps/unit-07/01_agent_tool_memory_chat.py</code></pre>
-        <p>"LIB-101 지금 빌릴 수 있나요?" 다음에 "아까 그 책 연장도 되나요?"라고 물어 같은 <code>thread_id</code> 안에서 앞 대화를 기억하는지 확인하고, <code>🔄 새 대화 시작</code> 후 같은 질문을 하면 왜 못 알아듣는지 생각해 보세요.</p>
+        <p>사이드바의 <strong>세 권 대출 규정 비교</strong>를 눌러 도구 결과를 먼저 확인하세요. 채팅창에 "LIB-101 지금 빌릴 수 있나요?" 다음에 "아까 그 책 연장도 되나요?"라고 물어 같은 <code>thread_id</code> 안에서 앞 대화를 기억하는지 확인하고, <code>🔄 새 대화 시작</code> 후 같은 질문을 하면 왜 못 알아듣는지 생각해 보세요.</p>
       </div>
 
       <footer class="lesson-footer" id="lesson-footer"></footer>

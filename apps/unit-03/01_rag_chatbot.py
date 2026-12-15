@@ -98,7 +98,17 @@ def main():
                 with st.expander(f"📄 {c['source_file']} · {c['version']} · {c['page_num']}쪽 · 유사도 {c['score']}"):
                     st.write(c["text"])
 
-    if question := st.chat_input("예: 프레시패스 P100 개정약관의 단순 변심 반품 기한은?"):
+    sample = st.selectbox("비교할 질문", [
+        "프레시패스 P100 개정약관 v2.0의 단순 변심 반품 신청 기한은 며칠인가요?",
+        "프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료는 얼마인가요?",
+        "프레시패스 P100의 단순 변심 반품 신청 기한은 며칠인가요?",
+        "일반택배 베이직 B200의 무료 배송 최소 주문 금액은 얼마인가요?",
+    ])
+    question = st.chat_input("직접 질문을 입력하세요")
+    if st.button("선택한 질문 보내기", key="send_sample"):
+        question = sample
+
+    if question:
         result = run_rag_turn(vectorstore, question, top_k)
         st.session_state["messages"].append({"role": "user", "content": question})
         st.session_state["messages"].append(
