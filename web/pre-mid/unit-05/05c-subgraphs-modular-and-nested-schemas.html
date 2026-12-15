@@ -332,6 +332,68 @@ for <span class="code-hl" data-tip="subgraphs=True를 켜면 (namespace_tuple, u
       <p>
         노트북 §4에서는 실제 <code>gpt-6-luna</code> 고객 답변 초안 서브그래프(공유 키) 뒤에 앞서 만든 법무 감사 서브그래프(독립 스키마 어댑터)를 이어 붙여, 두 패턴을 한 부모 그래프에서 동시에 쓰는 실전 고객 티켓 라우터를 완성합니다.
       </p>
+
+      <h2>5. 동일 부모+서브그래프 다중 상황 비교: 정책·한도 충족 승인 vs 한도 초과·정책 위반 보류/반려</h2>
+      <p>
+        공유 키 한도 검증 서브그래프(<code>limit_check_sub</code>)와 독립 스키마 법무 감사 서브그래프 어댑터(<code>audit_policy_adapter</code>)를 하나의 부모 그래프(<code>policy_approval_graph</code>)로 컴파일한 뒤, <strong>동일한 그래프</strong>에 정상 요청과 한도 초과·정책 위반 요청을 연속 투입해 서브그래프 출력 매핑이 최종 판정을 어떻게 나누는지 대조합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 동일 부모+서브그래프(policy_approval_graph) 승인 vs 보류/반려 대조 (셀 13)</span></div>
+<pre><code>class LimitSubState(TypedDict, total=False):
+    amount_krw: int
+    within_limit: bool
+    limit_note: str
+
+def check_limit_node(state: LimitSubState) -&gt; dict:
+    amt = state["amount_krw"]
+    ok = amt &lt;= 50_000
+    return {
+        "within_limit": ok,
+        "limit_note": f"한도 내 ({amt:,}원 ≤ 50,000원)" if ok else f"한도 초과 ({amt:,}원 &gt; 50,000원)",
+    }
+
+limit_check_sub = (
+    StateGraph(LimitSubState).add_node("check_limit", check_limit_node)
+    .add_edge(START, "check_limit").add_edge("check_limit", END).compile()
+)
+
+def audit_policy_adapter(state: PolicyApprovalState) -&gt; dict:
+    sub_out = audit_subgraph.invoke({"raw_doc": state["draft_text"]})
+    flag = "HIGH_RISK" if sub_out["risk_score"] &gt;= 50 else "PASS"
+    return {"audit_flag": flag, "audit_score": sub_out["risk_score"]}
+
+def decide_approval(state: PolicyApprovalState) -&gt; dict:
+    if state["within_limit"] and state["audit_flag"] == "PASS":
+        return {"final_decision": "✅ APPROVED (정책·한도 충족 자동 승인)"}
+    reasons = []
+    if not state["within_limit"]:
+        reasons.append(state["limit_note"])
+    if state["audit_flag"] != "PASS":
+        reasons.append(f"법무 감사 {state['audit_flag']}({state['audit_score']}점)")
+    return {"final_decision": f"🚫 HOLD_REJECTED ({' + '.join(reasons)})"}
+
+policy_approval_graph = (
+    StateGraph(PolicyApprovalState)
+    .add_node("limit_sub", limit_check_sub)
+    .add_node("audit_adapter", audit_policy_adapter)
+    .add_node("decide", decide_approval)
+    .add_edge(START, "limit_sub").add_edge("limit_sub", "audit_adapter")
+    .add_edge("audit_adapter", "decide").add_edge("decide", END)
+    .compile()
+)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · 동일 부모+서브그래프 3상황 출력 매핑 비교)</span></div>
+<pre class="nb-output-pre"><code>=== [동일 부모+서브그래프(policy_approval_graph) 다중 상황 출력 매핑 비교] ===
+시나리오                       | 한도 서브그래프                   | 감사 어댑터         | 부모 최종 판정
+------------------------------------------------------------------------------------------------------------
+① 정책·한도 충족 정상 경로           | 한도 내 (35,000원 ≤ 50,000원)   | PASS(0점)    | ✅ APPROVED (정책·한도 충족 자동 승인)
+② 한도 초과 + 정책 위반 경로         | 한도 초과 (120,000원 &gt; 50,000원) | HIGH_RISK(90점)    | 🚫 HOLD_REJECTED (한도 초과 (120,000원 &gt; 50,000원) + 법무 감사 HIGH_RISK(90점))
+③ 한도 충족 · 정책 위반 경로         | 한도 내 (28,000원 ≤ 50,000원)   | HIGH_RISK(90점)    | 🚫 HOLD_REJECTED (법무 감사 HIGH_RISK(90점))
+
+✅ 동일 부모+서브그래프에서 승인 경로(1건)와 보류·반려 경로(2건) 출력 매핑 검증 완료!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>👀 출력 결과 읽기:</strong> 완전히 같은 <code>policy_approval_graph</code>에 입력만 바꿨을 때, ① 한도(35,000원)와 법무 감사(<code>PASS</code>)를 모두 통과하면 <code>✅ APPROVED</code>로 자동 승인되지만, ② 한도 초과(120,000원)와 위험 문구(<code>90점</code>)가 겹치거나 ③ 한도 내(28,000원)라도 법무 감사가 <code>HIGH_RISK</code>를 반환하면 부모 <code>decide</code> 노드가 두 서브그래프의 매핑 출력을 결합해 <code>🚫 HOLD_REJECTED</code>로 안전하게 보류·반려합니다.
+      </div>
       <div class="table-wrap">
         <table>
           <thead>

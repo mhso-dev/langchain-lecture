@@ -470,6 +470,53 @@ print(f"  - 최종 에이전트 응답: {resumed_out['messages'][-1].content}")<
         <strong>🔍 출력 결과 읽기:</strong> 첫 번째 에이전트가 사라진 뒤에도 두 번째 에이전트가 디스크 체크포인트에서 상태를 이어받아 <code>execute_action</code>을 1회 실행했고, 대기 노드도 비워지며(<code>next=()</code>) 최종 안내까지 깔끔하게 마무리되었습니다.
       </div>
 
+      <h3>3-2. 재연결 비교: 별도 스레드(<code>u09_persist_th_reject_02</code>)에서 <code>❌ 거절(reject)</code> 재개 시 원장 0건 보존</h3>
+      <p>
+        똑같은 <code>PostgresSaver</code> 서버 재시작 복원 흐름에서 별도 스레드(<code>u09_persist_th_reject_02</code>)를 띄워 연결을 끊고 재연결한 뒤 <strong><code>❌ 거절(reject)</code></strong>으로 재개하면, 원장 증가량이 정확히 <strong><code>+0건</code></strong>으로 보호되면서도 영속 체크포인트가 <code>next=()</code>로 깔끔히 종료됨을 승인 스레드와 나란히 대조합니다.
+      </p>
+      <div class="code-block-header"><span>Python · PostgresSaver 재연결 복원: 승인(+1건) vs 거절(+0건 보존) 대조 (셀 44)</span></div>
+<pre><code>REJECT_THREAD_ID = "u09_persist_th_reject_02"
+reject_cfg = {"configurable": {"thread_id": REJECT_THREAD_ID, "user_id": "user_alice"}}
+before_reject_log_len = len(EXECUTION_LOG)
+
+with (
+    PostgresSaver.from_conn_string(SCOPED_PG_URI) as saver_r1,
+    PostgresStore.from_conn_string(SCOPED_PG_URI) as store_r1,
+):
+    agent_r1 = build_hitl_agent(checkpointer=saver_r1, store=store_r1)
+    agent_r1.invoke(
+        {"messages": [{"role": "user", "content": "ORD-2026-1002 수제 과일청 세트 42000원 정산 실행을 진행해 주세요."}]},
+        config=reject_cfg,
+    )
+    intr_r1_id = agent_r1.get_state(reject_cfg).tasks[0].interrupts[0].id
+
+with (
+    PostgresSaver.from_conn_string(SCOPED_PG_URI) as saver_r2,
+    PostgresStore.from_conn_string(SCOPED_PG_URI) as store_r2,
+):
+    agent_r2 = build_hitl_agent(checkpointer=saver_r2, store=store_r2)
+    restored_r_id = agent_r2.get_state(reject_cfg).tasks[0].interrupts[0].id
+    reject_out = agent_r2.invoke(
+        Command(resume={"decisions": [{"type": "reject", "message": "정산 계좌 재확인 필요 — 담당자 반려"}]}),
+        config=reject_cfg,
+    )
+    snap_r2_after = agent_r2.get_state(reject_cfg)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 44 · PostgresSaver 재연결 승인 vs 거절 비교표)</span></div>
+<pre class="nb-output-pre"><code>✅ [통과] 재연결 복원: 거절 스레드도 재연결 후 interrupt_id 원형 복원
+✅ [통과] 거절 무결성: 거절 재개 시 원장 증가량 0건 보존 + 영속 체크포인트 완료
+=== [PostgresSaver 서버 재시작 복원: 승인 vs 거절 비교표] ===
+스레드 ID                     | 재개 결정      | 복원 일치    | 원장 증가량     | 재개 후 next
+----------------------------------------------------------------------------------
+u09_persist_th_01          | approve    | True     | +1건        | ()
+u09_persist_th_reject_02   | reject     | True     | +0건        | ()
+
+[거절 스레드 최종 응답] 정산이 담당자에 의해 반려되어 실행이 취소되었습니다. 사유: 정산 계좌 재확인 필요.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>👀 출력 결과 읽기:</strong> 서버 재시작(새 DB 커넥션) 이후 두 스레드 모두 디스크에서 <code>interrupt_id</code>를 100% 원형 복원했지만, <code>approve</code> 스레드는 원장을 <code>+1건</code> 반영한 반면 <code>reject</code> 스레드는 도구를 전혀 실행하지 않아 <code>+0건</code> 무결성을 지키고 영속 체크포인트도 <code>next=()</code>로 깔끔히 마감했습니다.
+      </div>
+
       <h2>4. 대화방을 넘나드는 <code>PostgresStore</code> 기억 유지 vs 다른 고객(<code>user_bob</code>)과의 폴더 분리</h2>
       <p>
         마지막으로 같은 고객(<code>user_alice</code>)이 완전히 새로운 채팅방(<code>u09_persist_th_02</code>)을 열었을 때 카카오 알림톡 선호 기억이 그대로 따라오는지, 그리고 다른 고객(<code>user_bob</code>)의 채팅방과는 섞이지 않고 분리되는지 확인합니다.

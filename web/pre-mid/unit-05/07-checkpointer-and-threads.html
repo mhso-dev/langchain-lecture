@@ -824,6 +824,71 @@ print(&quot;✅ 정적 HITL 중단 → 수정 → 재개 검증 통과:&quot;, f
         </details>
       </div>
 
+      <h3>4-4. 동일 정적 HITL 그래프 2분기 비교 (<code>Approve</code> 원장 +1건 vs <code>Reject</code> 원장 0건 보존)</h3>
+      <p>
+        똑같은 <code>hitl_graph</code>에 동일한 예약금 결제 요청을 두 독립 스레드로 투입해, 한쪽은 사람 승인(<code>invoke(None)</code>)으로 실제 결제를 집행하고 다른 쪽은 사람 거절(<code>update_state(..., as_node="tools")</code>)로 결제를 차단했을 때 원장 증가량(<code>+1건</code> vs <code>+0건</code>)을 나란히 비교합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 동일 hitl_graph 승인 vs 거절 원장 대조 (셀 39)</span></div>
+<pre><code>deposit_prompt = HumanMessage(content="예약자 박서준 이름으로 4명 성수동 브런치 키친 예약금 결제를 도구로 진행해 주세요.")
+for label, decision in [("① 사람 승인 (Approve)", "approve"), ("② 사람 거절 (Reject)", "reject")]:
+    cfg_cmp = {"configurable": {"thread_id": f"cmp-{decision}-{uuid4().hex[:6]}"}}
+    before = payment_count()
+    hitl_graph.invoke({"messages": [deposit_prompt]}, cfg_cmp)
+    pid = pending_deposit_id(hitl_graph.get_state(cfg_cmp))
+    if decision == "approve":
+        hitl_graph.invoke(None, cfg_cmp)
+    else:
+        reject_msg = ToolMessage(content="담당자가 예약금 결제를 거절했습니다. 결제하지 마세요.", tool_call_id=pid)
+        hitl_graph.update_state(cfg_cmp, {"messages": [reject_msg]}, as_node="tools")
+        hitl_graph.invoke(None, cfg_cmp)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 39 · 동일 hitl_graph 승인 vs 거절 대조표)</span></div>
+<pre class="nb-output-pre"><code>=== [동일 hitl_graph 승인 vs 거절 원장 대조표] ===
+시나리오                     | 중단 시점 next     | 원장 증가량     | 종료 next  | 최종 응답 요약
+--------------------------------------------------------------------------------------------------------
+① 사람 승인 (Approve)        | ('tools',)     | +1건        | ()       | 박서준님 이름으로 4명 예약금 40,000원 결제가 완료되어 좌석이 확정되었습니다.
+② 사람 거절 (Reject)         | ('tools',)     | +0건        | ()       | 예약자 박서준님, 4명 예약금 결제가 거절되어 좌석이 확정되지 않았습니다. 결제는 진행
+✅ [통과] 승인·거절 대조: 승인 시 결제 원장 +1건 vs 거절 시 0건 보존</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>👀 출력 결과 읽기:</strong> 두 요청 모두 도구 실행 직전(<code>next=('tools',)</code>)에서 정확히 멈췄지만, ① 승인 분기는 원장이 <code>+1건</code> 증가하며 좌석이 확정된 반면, ② 거절 분기는 <code>as_node="tools"</code>로 거절 결과를 주입해 결제 도구를 아예 호출하지 않고 원장 증가량 <code>+0건</code>을 지켰습니다.
+      </div>
+
+      <h3>4-5. 🖥️ 화면으로 보기 — Streamlit 3버튼 HITL 앱(<code>00_hitl_time_travel_demo.py</code>) <code>AppTest</code> 허용 vs 거절 실증</h3>
+      <p>
+        <code>apps/unit-05/00_hitl_time_travel_demo.py</code>는 중단 상태(<code>snapshot.next</code>)에서 <strong>✅ 원안 허용·발송 (Approve)</strong> · <strong>✏️ 초안 수정 후 허용 (Edit)</strong> · <strong>❌ 발송 거절·취소 (Reject)</strong> 3버튼 승인 카드와 실시간 발송 원장 패널을 제공합니다. 노트북 안에서 <code>streamlit.testing.v1.AppTest</code>로 버튼 클릭을 자동 실증한 결과입니다.
+      </p>
+      <div class="code-block-header"><span>Python · Streamlit 3버튼 HITL 앱 AppTest 헤드리스 실증 (셀 41)</span></div>
+<pre><code>from streamlit.testing.v1 import AppTest
+
+APP_05_PATH = ROOT / "apps/unit-05/00_hitl_time_travel_demo.py"
+
+def run_hitl_ui_case(action: str, edited_text: str | None = None) -&gt; dict:
+    at = AppTest.from_file(str(APP_05_PATH), default_timeout=15).run()
+    at.button(key="btn_start").click().run()
+    if action == "approve":
+        at.button(key="btn_approve").click().run()
+    elif action == "edit":
+        at.text_area(key="draft_input_demo-thread-1").set_value(edited_text or "[수정 공지]").run()
+        at.button(key="btn_edit_approve").click().run()
+    elif action == "reject":
+        at.button(key="btn_reject").click().run()
+    return {"action": action, "sent_count": len(at.session_state["sent_ledger"]), "rejected_count": len(at.session_state["rejected_ledger"])}</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 41 · AppTest 3버튼 허용/수정/거절 실증)</span></div>
+<pre class="nb-output-pre"><code>=== [Streamlit 3버튼 HITL 앱 AppTest 실증 결과] ===
+버튼 클릭 시나리오       | 발송 원장 건수     | 거절 차단 건수     | 원장 기록 요약
+----------------------------------------------------------------------------------
+approve          | 1            | 0            | [공지] 토요일 11:30 성수동 브런치 키친 4명 예약 — 예약
+edit             | 1            | 0            | [수정 공지] 일요일 12:00 성수동 브런치 4명 확정
+reject           | 0            | 1            | 차단(예약금 안내 문구 보류 — 총무 최종 확인 )
+
+✅ Streamlit 버튼 UI 실증 통과: 허용·수정 허용 시 발송 1건 vs 거절 시 발송 0건 보호!</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>👀 출력 결과 읽기:</strong> 실제 Streamlit 버튼 UI에서도 <code>approve</code>·<code>edit</code> 클릭 시에만 발송 원장에 1건이 기록되고(수정 문구 반영), <code>reject</code> 버튼 클릭 시에는 <code>send_notice</code>가 실행되지 않아 발송 원장 <code>0건</code>·거절 차단 <code>1건</code>으로 보호됩니다.
+      </div>
+
 <h2>5. 진짜 타임 트래블(Time Travel Replay): 과거 <code>checkpoint_id</code>부터 다시 실행하기</h2>
       <p>
         <code>get_state_history(config)</code>로 저장된 체크포인트 목록을 최신순(역순)으로 조회한 뒤, 원하는 과거 시점 스냅샷(<code>to_replay</code>)을 골라 <mark class="hl-yellow"><code>hitl_graph.stream(None, to_replay.config, stream_mode="values")</code></mark>를 호출하면 그 과거 시점부터 그래프 실행을 실제로 재개(새 실행 분기 생성)할 수 있습니다!

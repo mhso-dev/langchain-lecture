@@ -297,6 +297,52 @@ aggregate_reviews({})         # False ✅ (Fail-Closed 안전 보류!)</code></p
         </div>
       </div>
 
+      <h2>5. 동일 파이프라인(<code>run_fail_closed_review</code>) 3상황 비교 실행</h2>
+      <p>
+        무조건 성공하는 해피패스만 보고 끝내지 않고, <strong>똑같은 <code>run_fail_closed_review</code> 파이프라인</strong>에 보완 일정안(<code>CLEAN_DRAFT</code>)을 넣되 장애 조건만 달리해 ① 전원 정상(<code>APPROVED</code>) · ② 일시 장애 1회 후 부분 재시도 복구(<code>APPROVED</code>) · ③ 필수 검토자 영구 실패/누락(<code>Fail-Closed HOLD</code>) 3가지 운영 상황을 연속 실행해 비교합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 동일 run_fail_closed_review 파이프라인 3상황 연속 비교 (셀 17)</span></div>
+<pre><code>async def run_fail_closed_review(
+    draft: str,
+    fail_once: tuple[str, ...] = (),
+    fail_all_on_retry: bool = False,
+) -&gt; dict:
+    report = await run_parallel_review_with_partial_retry(
+        draft, fail_once=fail_once, fail_all_on_retry=fail_all_on_retry
+    )
+    summary = aggregate_reviews(
+        report["final_reviews"], unresolved_failures=report["unresolved_failures"]
+    )
+    return {
+        "status": "APPROVED" if summary["publish_approved"] else "Fail-Closed HOLD",
+        "publish_approved": summary["publish_approved"],
+        "call_counts": report["call_counts"],
+        "retried_only": report["retried_only"],
+        "missing_reviewers": summary["missing_reviewers"],
+        "unresolved_count": len(summary["unresolved_failures"]),
+    }
+
+scenarios = [
+    ("① 전원 정상 (장애 0회)", (), False),
+    ("② 일시 장애 1회 → 부분 재시도 복구", ("budget_discount_check",), False),
+    ("③ 필수 검토자 영구 실패/누락", ("budget_discount_check",), True),
+]
+for label, fail_once, fail_retry in scenarios:
+    res = await run_fail_closed_review(CLEAN_DRAFT, fail_once=fail_once, fail_all_on_retry=fail_retry)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (06b_partial_retry_and_fail_closed.ipynb · 동일 파이프라인 3상황 비교표)</span></div>
+<pre class="nb-output-pre"><code>=== [동일 run_fail_closed_review 파이프라인 3상황 비교표] ===
+시나리오                           | 호출 수(동선/예산/배려)     | 재시도 대상                 | 미해결  | 최종 판정
+------------------------------------------------------------------------------------------------------
+① 전원 정상 (장애 0회)                | (1, 1, 1)          | -                      | 0    | APPROVED
+② 일시 장애 1회 → 부분 재시도 복구         | (1, 2, 1)          | budget_discount_check  | 0    | APPROVED
+③ 필수 검토자 영구 실패/누락              | (1, 2, 1)          | budget_discount_check  | 1    | Fail-Closed HOLD
+✅ [통과] 3상황 비교: 정상·1회 복구 시나리오 모두 APPROVED</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>👀 출력 결과 읽기:</strong> 완전히 같은 <code>run_fail_closed_review</code> 함수에서도 장애 조건에 따라 ① 전원 정상은 <code>(1, 1, 1)</code> 호출로 즉시 <code>APPROVED</code>, ② 1회 장애는 실패한 <code>budget_discount_check</code>만 2회 호출해 <code>(1, 2, 1)</code>로 비용을 아끼며 <code>APPROVED</code>로 복구되고, ③ 끝내 복구되지 않는 영구 실패는 필수 검토 누락(<code>미해결 1건</code>)을 감지해 <code>Fail-Closed HOLD</code>로 자동 차단됨을 한눈에 확인할 수 있습니다.
+      </div>
+
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — 복원력 패턴 4대 주의사항</div>
         <ul>
