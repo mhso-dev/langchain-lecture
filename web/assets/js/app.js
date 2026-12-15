@@ -294,706 +294,61 @@
     }
   ];
 
-  const PY_CTRL_KEYWORDS = new Set([
-    "if", "elif", "else", "for", "while", "try", "except", "finally", "with",
-    "return", "yield", "raise", "break", "continue", "pass", "import", "from",
-    "as", "async", "await", "assert", "match", "case", "del"
-  ]);
-
-  const PY_DECL_KEYWORDS = new Set([
-    "def", "class", "lambda", "and", "or", "not", "in", "is",
-    "global", "nonlocal", "True", "False", "None"
-  ]);
-
-  const PY_BUILTIN_TYPES = new Set([
-    "str", "int", "float", "bool", "dict", "list", "tuple", "set", "bytes",
-    "frozenset", "object", "type", "complex", "slice", "range",
-    "Exception", "BaseException", "ValueError", "KeyError", "TypeError",
-    "RuntimeError", "IndexError", "AttributeError", "ZeroDivisionError",
-    "FileNotFoundError", "AssertionError", "StopIteration"
-  ]);
-
-  const SHELL_COMMANDS = new Set([
-    "uv", "git", "python", "python3", "py", "pip", "jupyter", "streamlit", "pytest",
-    "cd", "mkdir", "cp", "mv", "rm", "ls", "echo", "export", "cat", "gh",
-    "node", "npx", "curl", "source", "lsof",
-    "claude", "codex", "agy", "npm", "tsc", "docker", "uvicorn",
-    "Copy-Item", "Get-NetTCPConnection", "Start-Process"
-  ]);
-
-  const SHELL_SUBCOMMANDS = new Set([
-    "run", "sync", "add", "status", "diff", "log", "branch", "switch",
-    "checkout", "worktree", "commit", "push", "pull", "merge", "pr",
-    "nbconvert", "clone", "init", "restore", "stash",
-    "install", "build", "dev", "test", "compose", "up", "down", "exec", "mcp"
-  ]);
-
   function escapeHtmlText(str) {
-    return str
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-  }
-
-  function escapeHtmlAttr(str) {
+    if (window.CourseSyntaxHL && window.CourseSyntaxHL.escapeHtmlText) {
+      return window.CourseSyntaxHL.escapeHtmlText(str);
+    }
     return String(str || "")
       .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
   }
 
-  function extractTextAndHighlights(codeEl) {
-    let fullText = "";
-    const rawRanges = [];
-    function walk(node) {
-      if (node.nodeType === Node.TEXT_NODE) {
-        fullText += node.nodeValue || "";
-      } else if (node.nodeType === Node.ELEMENT_NODE) {
-        const isHl = node.classList && node.classList.contains("code-hl");
-        const start = fullText.length;
-        for (let i = 0; i < node.childNodes.length; i++) {
-          walk(node.childNodes[i]);
-        }
-        const end = fullText.length;
-        if (isHl && end > start) {
-          rawRanges.push({
-            start: start,
-            end: end,
-            tip: (node.getAttribute("data-tip") || "").trim(),
-            title: (node.getAttribute("data-tip-title") || "").trim(),
-            explicitGroup: (node.getAttribute("data-hl-group") || "").trim()
-          });
-        }
-      }
+  let syntaxHlPromise = null;
+  function ensureSyntaxHighlighterLoaded() {
+    if (window.CourseSyntaxHL) {
+      return Promise.resolve(window.CourseSyntaxHL);
     }
-    walk(codeEl);
+    if (syntaxHlPromise) return syntaxHlPromise;
 
-    let autoGroupSeq = 0;
-    const hlRanges = [];
-    for (let i = 0; i < rawRanges.length; i++) {
-      const cur = rawRanges[i];
-      const prev = i > 0 ? hlRanges[i - 1] : null;
-      let groupId = cur.explicitGroup || "";
-      let tip = cur.tip;
-      let title = cur.title;
-
-      if (!groupId && prev) {
-        const gap = fullText.slice(prev[1], cur.start);
-        const isAdjacentLine = /^[ \t]*\r?\n[ \t]*$/.test(gap);
-        if (isAdjacentLine && ((tip && tip === prev[2]) || (!tip && prev[2]))) {
-          groupId = prev[3];
-          if (!tip) tip = prev[2];
-          if (!title) title = prev[4];
-        }
-      }
-      if (!groupId) {
-        autoGroupSeq += 1;
-        groupId = "hlg-" + autoGroupSeq;
-      }
-      hlRanges.push([cur.start, cur.end, tip, groupId, title]);
-    }
-    return { fullText, hlRanges };
-  }
-
-  function scanPythonStringEnd(text, quoteStart, quote) {
-    const qLen = quote.length;
-    let j = quoteStart + qLen;
-    if (qLen === 3) {
-      while (j < text.length) {
-        if (text[j] === "\\") {
-          j += 2;
-          continue;
-        }
-        if (text.startsWith(quote, j)) {
-          return j + 3;
-        }
-        j++;
-      }
-      return text.length;
-    }
-    while (j < text.length && text[j] !== "\n") {
-      if (text[j] === "\\") {
-        j += 2;
-        continue;
-      }
-      if (text[j] === quote) {
-        return j + 1;
-      }
-      j++;
-    }
-    return j;
-  }
-
-  function tokenizeFStringBody(text, bodyStart, bodyEnd, baseOffset, outTokens) {
-    let segStart = bodyStart;
-    let k = bodyStart;
-    while (k < bodyEnd) {
-      if (text[k] === "{" && k + 1 < bodyEnd && text[k + 1] === "{") {
-        k += 2;
-        continue;
-      }
-      if (text[k] === "}" && k + 1 < bodyEnd && text[k + 1] === "}") {
-        k += 2;
-        continue;
-      }
-      if (text[k] === "{") {
-        if (k > segStart) {
-          outTokens.push([baseOffset + segStart, baseOffset + k, "tok-str"]);
-        }
-        outTokens.push([baseOffset + k, baseOffset + k + 1, "tok-interp"]);
-        let m = k + 1;
-        let depth = 1;
-        let fmtStart = -1;
-        while (m < bodyEnd && depth > 0) {
-          const ch = text[m];
-          if (ch === "'" || ch === '"') {
-            const q = text.startsWith(ch.repeat(3), m) ? ch.repeat(3) : ch;
-            m = scanPythonStringEnd(text, m, q);
-            continue;
-          }
-          if (ch === "{" || ch === "(" || ch === "[") {
-            depth++;
-          } else if (ch === "}" || ch === ")" || ch === "]") {
-            depth--;
-            if (depth === 0) break;
-          } else if (depth === 1 && fmtStart === -1 && ch === ":" && text[m + 1] !== "=") {
-            fmtStart = m;
-          }
-          m++;
-        }
-        const exprEnd = fmtStart !== -1 ? fmtStart : m;
-        if (exprEnd > k + 1) {
-          const inner = tokenizePython(text.slice(k + 1, exprEnd), baseOffset + k + 1);
-          for (let t = 0; t < inner.length; t++) outTokens.push(inner[t]);
-        }
-        if (fmtStart !== -1 && m > fmtStart) {
-          outTokens.push([baseOffset + fmtStart, baseOffset + m, "tok-str-pfx"]);
-        }
-        if (m < bodyEnd && text[m] === "}") {
-          outTokens.push([baseOffset + m, baseOffset + m + 1, "tok-interp"]);
-          k = m + 1;
+    syntaxHlPromise = new Promise((resolve) => {
+      let appScriptSrc = "";
+      try {
+        if (document.currentScript && document.currentScript.getAttribute("src")) {
+          appScriptSrc = document.currentScript.getAttribute("src");
         } else {
-          k = m;
+          const found = document.querySelector('script[src*="app.js"]');
+          if (found) appScriptSrc = found.getAttribute("src") || "";
         }
-        segStart = k;
-        continue;
+      } catch (_) {}
+
+      const hlSrc = appScriptSrc
+        ? appScriptSrc.replace(/app\.js(\?[^#]*)?$/, "syntax-hl.js$1")
+        : "assets/js/syntax-hl.js";
+
+      const existing = document.querySelector('script[src*="syntax-hl.js"]');
+      if (existing) {
+        if (window.CourseSyntaxHL) {
+          resolve(window.CourseSyntaxHL);
+          return;
+        }
+        existing.addEventListener("load", () => resolve(window.CourseSyntaxHL || null), { once: true });
+        existing.addEventListener("error", () => resolve(null), { once: true });
+        return;
       }
-      k++;
-    }
-    if (bodyEnd > segStart) {
-      outTokens.push([baseOffset + segStart, baseOffset + bodyEnd, "tok-str"]);
-    }
+
+      const script = document.createElement("script");
+      script.src = hlSrc;
+      script.async = false;
+      script.onload = () => resolve(window.CourseSyntaxHL || null);
+      script.onerror = () => resolve(null);
+      (document.head || document.documentElement).appendChild(script);
+    });
+    return syntaxHlPromise;
   }
 
-  function tokenizePython(text, baseOffset) {
-    const off = baseOffset || 0;
-    const tokens = [];
-    const n = text.length;
-    let i = 0;
-    let prevSigWord = "";
-    let prevSigChar = "";
-
-    while (i < n) {
-      const ch = text[i];
-
-      // 1. 주석 (# ...)
-      if (ch === "#") {
-        const nl = text.indexOf("\n", i);
-        const end = nl === -1 ? n : nl;
-        tokens.push([off + i, off + end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-
-      // 2. 데코레이터 (@traceable, @st.cache_resource 등 줄 첫 비공백 토큰)
-      if (ch === "@") {
-        const lineStart = text.lastIndexOf("\n", i - 1) + 1;
-        if (/^[ \t]*$/.test(text.slice(lineStart, i))) {
-          const dm = /^@[A-Za-z_][A-Za-z0-9_.]*/.exec(text.slice(i));
-          if (dm) {
-            tokens.push([off + i, off + i + dm[0].length, "tok-dec"]);
-            i += dm[0].length;
-            prevSigWord = "";
-            prevSigChar = "@";
-            continue;
-          }
-        }
-      }
-
-      // 3. 문자열 리터럴 (접두사 f/r/b/u + 단일/삼중 따옴표)
-      const prevChar = i > 0 ? text[i - 1] : "";
-      if (!/[A-Za-z0-9_]/.test(prevChar)) {
-        const pm = /^([fFrRbBuU]{1,2})?(?:("""|''')|("|'))/.exec(text.slice(i));
-        if (pm) {
-          const pfx = pm[1] || "";
-          const quote = pm[2] || pm[3];
-          const quoteStart = i + pfx.length;
-          const strEnd = scanPythonStringEnd(text, quoteStart, quote);
-          if (pfx.length > 0) {
-            tokens.push([off + i, off + quoteStart, "tok-str-pfx"]);
-          }
-          if (pfx.toLowerCase().indexOf("f") !== -1) {
-            const qLen = quote.length;
-            const hasClosing = strEnd >= quoteStart + qLen * 2 && text.slice(strEnd - qLen, strEnd) === quote;
-            const bodyStart = quoteStart + qLen;
-            const bodyEnd = hasClosing ? strEnd - qLen : strEnd;
-            tokens.push([off + quoteStart, off + bodyStart, "tok-str"]);
-            tokenizeFStringBody(text, bodyStart, bodyEnd, off, tokens);
-            if (hasClosing) {
-              tokens.push([off + bodyEnd, off + strEnd, "tok-str"]);
-            }
-          } else {
-            tokens.push([off + quoteStart, off + strEnd, "tok-str"]);
-          }
-          i = strEnd;
-          prevSigWord = "";
-          prevSigChar = '"';
-          continue;
-        }
-      }
-
-      // 4. 숫자 리터럴
-      if (/[0-9]/.test(ch) && !/[A-Za-z0-9_]/.test(prevChar)) {
-        const nm = /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d[\d_]*)?)/.exec(text.slice(i));
-        if (nm) {
-          tokens.push([off + i, off + i + nm[0].length, "tok-num"]);
-          i += nm[0].length;
-          prevSigWord = "";
-          prevSigChar = "0";
-          continue;
-        }
-      }
-
-      // 5. 식별자 · 키워드 · 함수 · 클래스/타입 · 변수
-      if (/[A-Za-z_]/.test(ch)) {
-        const im = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i));
-        if (im) {
-          const word = im[0];
-          const end = i + word.length;
-          let look = end;
-          while (look < n && (text[look] === " " || text[look] === "\t")) look++;
-          const nextCh = look < n ? text[look] : "";
-
-          let cls = "tok-var";
-          if (prevSigWord === "def" && prevSigChar !== ".") {
-            cls = "tok-fn";
-          } else if (prevSigWord === "class" && prevSigChar !== ".") {
-            cls = "tok-type";
-          } else if (prevSigChar !== "." && PY_CTRL_KEYWORDS.has(word)) {
-            cls = "tok-kw-ctrl";
-          } else if (prevSigChar !== "." && PY_DECL_KEYWORDS.has(word)) {
-            cls = "tok-kw";
-          } else if (prevSigChar !== "." && (word === "self" || word === "cls")) {
-            cls = "tok-self";
-          } else if (PY_BUILTIN_TYPES.has(word) || (/^[A-Z][A-Za-z0-9_]*$/.test(word) && /[a-z]/.test(word))) {
-            cls = "tok-type";
-          } else if (nextCh === "(") {
-            cls = "tok-fn";
-          } else if (/^[A-Z][A-Z0-9_]+$/.test(word) && word.length >= 2) {
-            cls = "tok-const";
-          }
-
-          tokens.push([off + i, off + end, cls]);
-          prevSigWord = word;
-          prevSigChar = "";
-          i = end;
-          continue;
-        }
-      }
-
-      if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") {
-        prevSigChar = ch;
-        prevSigWord = "";
-      }
-      i++;
-    }
-    return tokens;
-  }
-
-  function tokenizeShell(text) {
-    const tokens = [];
-    const n = text.length;
-    let i = 0;
-    let atCmdStart = true;
-
-    while (i < n) {
-      const ch = text[i];
-      if (ch === "\n") {
-        atCmdStart = true;
-        i++;
-        continue;
-      }
-      if (ch === " " || ch === "\t") {
-        i++;
-        continue;
-      }
-      if (ch === "#") {
-        const nl = text.indexOf("\n", i);
-        const end = nl === -1 ? n : nl;
-        tokens.push([i, end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        const end = scanPythonStringEnd(text, i, ch);
-        tokens.push([i, end, "tok-str"]);
-        atCmdStart = false;
-        i = end;
-        continue;
-      }
-      if (ch === "-" && (i === 0 || /\s/.test(text[i - 1]))) {
-        const fm = /^--?[A-Za-z0-9_-]+/.exec(text.slice(i));
-        if (fm) {
-          tokens.push([i, i + fm[0].length, "tok-var"]);
-          atCmdStart = false;
-          i += fm[0].length;
-          continue;
-        }
-      }
-      if (ch === "|" || ch === ";" || (ch === "&" && text[i + 1] === "&")) {
-        atCmdStart = true;
-        i += ch === "&" ? 2 : 1;
-        continue;
-      }
-      const wm = /^[A-Za-z0-9_./:-]+/.exec(text.slice(i));
-      if (wm) {
-        const w = wm[0];
-        if (atCmdStart && SHELL_COMMANDS.has(w)) {
-          tokens.push([i, i + w.length, "tok-fn"]);
-          atCmdStart = false;
-        } else if (SHELL_SUBCOMMANDS.has(w)) {
-          tokens.push([i, i + w.length, "tok-kw"]);
-          atCmdStart = false;
-        } else if (/^[A-Z_][A-Z0-9_]*=/.test(text.slice(i))) {
-          const eqIdx = text.indexOf("=", i);
-          tokens.push([i, eqIdx, "tok-var"]);
-          i = eqIdx + 1;
-          continue;
-        } else {
-          atCmdStart = false;
-        }
-        i += w.length;
-        continue;
-      }
-      i++;
-    }
-    return tokens;
-  }
-
-  function tokenizeJson(text) {
-    const tokens = [];
-    const n = text.length;
-    let i = 0;
-    while (i < n) {
-      const ch = text[i];
-      if ((ch === "<" || ch === "=" || ch === ">") && (i === 0 || text[i - 1] === "\n")) {
-        const cm = /^(?:<<<<<<<|=======|>>>>>>>)[^\n]*/.exec(text.slice(i));
-        if (cm) {
-          tokens.push([i, i + cm[0].length, "tok-conflict"]);
-          i += cm[0].length;
-          continue;
-        }
-      }
-      if (ch === '"') {
-        const end = scanPythonStringEnd(text, i, '"');
-        let look = end;
-        while (look < n && (text[look] === " " || text[look] === "\t")) look++;
-        tokens.push([i, end, text[look] === ":" ? "tok-var" : "tok-str"]);
-        i = end;
-        continue;
-      }
-      if (/[0-9-]/.test(ch)) {
-        const nm = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i));
-        if (nm) {
-          tokens.push([i, i + nm[0].length, "tok-num"]);
-          i += nm[0].length;
-          continue;
-        }
-      }
-      if (/[tfn]/.test(ch)) {
-        const bm = /^(?:true|false|null)\b/.exec(text.slice(i));
-        if (bm) {
-          tokens.push([i, i + bm[0].length, "tok-kw"]);
-          i += bm[0].length;
-          continue;
-        }
-      }
-      i++;
-    }
-    return tokens;
-  }
-
-  function tokenizeTraceback(text) {
-    const tokens = [];
-    const n = text.length;
-    let i = 0;
-    while (i < n) {
-      const ch = text[i];
-      if (ch === "#") {
-        const nl = text.indexOf("\n", i);
-        const end = nl === -1 ? n : nl;
-        tokens.push([i, end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-      if (i === 0 || text[i - 1] === "\n") {
-        const tm = /^Traceback \(most recent call last\):/.exec(text.slice(i));
-        if (tm) {
-          tokens.push([i, i + tm[0].length, "tok-kw-ctrl"]);
-          i += tm[0].length;
-          continue;
-        }
-        const em = /^[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception):/.exec(text.slice(i));
-        if (em) {
-          tokens.push([i, i + em[0].length, "tok-conflict"]);
-          i += em[0].length;
-          continue;
-        }
-      }
-      if (ch === '"') {
-        const end = scanPythonStringEnd(text, i, '"');
-        tokens.push([i, end, "tok-str"]);
-        i = end;
-        continue;
-      }
-      const lm = /^line \d+/.exec(text.slice(i));
-      if (lm) {
-        tokens.push([i, i + lm[0].length, "tok-num"]);
-        i += lm[0].length;
-        continue;
-      }
-      i++;
-    }
-    return tokens;
-  }
-
-  const JS_TS_KEYWORDS = new Set([
-    "import", "from", "export", "default", "const", "let", "var", "function",
-    "async", "await", "return", "if", "else", "for", "while", "try", "catch",
-    "finally", "throw", "new", "typeof", "instanceof", "in", "of", "switch",
-    "case", "break", "continue", "interface", "type", "enum", "implements",
-    "extends", "class", "true", "false", "null", "undefined", "void"
-  ]);
-
-  const SQL_KEYWORDS = new Set([
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "ON", "GROUP",
-    "BY", "HAVING", "ORDER", "ASC", "DESC", "LIMIT", "OFFSET", "INSERT", "INTO",
-    "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "SCHEMA", "INDEX",
-    "DROP", "ALTER", "IF", "NOT", "EXISTS", "PRIMARY", "KEY", "FOREIGN",
-    "REFERENCES", "CHECK", "DEFAULT", "NULL", "AND", "OR", "IN", "IS", "AS",
-    "RETURNING", "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "FOR", "CASCADE",
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NOW", "TRUE", "FALSE"
-  ]);
-
-  function tokenizeJsTs(text) {
-    const tokens = [];
-    const n = text.length;
-    let i = 0;
-    while (i < n) {
-      const ch = text[i];
-      if (ch === "/" && text[i + 1] === "/") {
-        const nl = text.indexOf("\n", i);
-        const end = nl === -1 ? n : nl;
-        tokens.push([i, end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-      if (ch === "/" && text[i + 1] === "*") {
-        const closeIdx = text.indexOf("*/", i + 2);
-        const end = closeIdx === -1 ? n : closeIdx + 2;
-        tokens.push([i, end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-      if (ch === '"' || ch === "'" || ch === "`") {
-        let j = i + 1;
-        while (j < n) {
-          if (text[j] === "\\") {
-            j += 2;
-            continue;
-          }
-          if (ch !== "`" && text[j] === "\n") break;
-          if (text[j] === ch) {
-            j++;
-            break;
-          }
-          j++;
-        }
-        tokens.push([i, j, "tok-str"]);
-        i = j;
-        continue;
-      }
-      const prevChar = i > 0 ? text[i - 1] : "";
-      if (/[0-9]/.test(ch) && !/[A-Za-z0-9_$]/.test(prevChar)) {
-        const nm = /^\d[\d_]*(?:\.[\d_]+)?/.exec(text.slice(i));
-        if (nm) {
-          tokens.push([i, i + nm[0].length, "tok-num"]);
-          i += nm[0].length;
-          continue;
-        }
-      }
-      if (/[A-Za-z_$]/.test(ch)) {
-        const im = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(text.slice(i));
-        if (im) {
-          const word = im[0];
-          const end = i + word.length;
-          let look = end;
-          while (look < n && (text[look] === " " || text[look] === "\t")) look++;
-          const nextCh = look < n ? text[look] : "";
-          let cls = "tok-var";
-          if (JS_TS_KEYWORDS.has(word)) {
-            cls = /^(?:if|else|for|while|try|catch|finally|return|throw|await|async|switch|case|break|continue)$/.test(word)
-              ? "tok-kw-ctrl"
-              : "tok-kw";
-          } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
-            cls = "tok-type";
-          } else if (nextCh === "(") {
-            cls = "tok-fn";
-          }
-          tokens.push([i, end, cls]);
-          i = end;
-          continue;
-        }
-      }
-      i++;
-    }
-    return tokens;
-  }
-
-  function tokenizeSql(text) {
-    const tokens = [];
-    const n = text.length;
-    let i = 0;
-    while (i < n) {
-      const ch = text[i];
-      if (ch === "-" && text[i + 1] === "-") {
-        const nl = text.indexOf("\n", i);
-        const end = nl === -1 ? n : nl;
-        tokens.push([i, end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-      if (ch === "/" && text[i + 1] === "*") {
-        const closeIdx = text.indexOf("*/", i + 2);
-        const end = closeIdx === -1 ? n : closeIdx + 2;
-        tokens.push([i, end, "tok-cmt"]);
-        i = end;
-        continue;
-      }
-      if (ch === "'") {
-        let j = i + 1;
-        while (j < n) {
-          if (text[j] === "'" && text[j + 1] === "'") {
-            j += 2;
-            continue;
-          }
-          if (text[j] === "'") {
-            j++;
-            break;
-          }
-          j++;
-        }
-        tokens.push([i, j, "tok-str"]);
-        i = j;
-        continue;
-      }
-      const prevChar = i > 0 ? text[i - 1] : "";
-      if (/[0-9]/.test(ch) && !/[A-Za-z0-9_]/.test(prevChar)) {
-        const nm = /^\d+(?:\.\d+)?/.exec(text.slice(i));
-        if (nm) {
-          tokens.push([i, i + nm[0].length, "tok-num"]);
-          i += nm[0].length;
-          continue;
-        }
-      }
-      if (/[A-Za-z_]/.test(ch)) {
-        const im = /^[A-Za-z_][A-Za-z0-9_]*/.exec(text.slice(i));
-        if (im) {
-          const word = im[0];
-          if (SQL_KEYWORDS.has(word.toUpperCase())) {
-            tokens.push([i, i + word.length, "tok-kw"]);
-          }
-          i += word.length;
-          continue;
-        }
-      }
-      i++;
-    }
-    return tokens;
-  }
-
-  function buildCodeHlOpenTag(hlTuple) {
-    const tip = hlTuple[2] || "";
-    const groupId = hlTuple[3] || "";
-    const title = hlTuple[4] || "";
-    let attrs = tip ? ' class="code-hl code-hl-interactive"' : ' class="code-hl"';
-    if (groupId) {
-      attrs += ` data-hl-group="${escapeHtmlAttr(groupId)}"`;
-    }
-    if (tip) {
-      attrs += ` data-tip="${escapeHtmlAttr(tip)}" tabindex="0" role="button" aria-haspopup="dialog"`;
-    }
-    if (title) {
-      attrs += ` data-tip-title="${escapeHtmlAttr(title)}"`;
-    }
-    return `<span${attrs}>`;
-  }
-
-  function renderTokensWithHighlights(text, tokens, hlRanges) {
-    const ptsSet = new Set([0, text.length]);
-    for (let i = 0; i < tokens.length; i++) {
-      ptsSet.add(tokens[i][0]);
-      ptsSet.add(tokens[i][1]);
-    }
-    for (let i = 0; i < hlRanges.length; i++) {
-      ptsSet.add(hlRanges[i][0]);
-      ptsSet.add(hlRanges[i][1]);
-    }
-    const pts = Array.from(ptsSet).sort((a, b) => a - b);
-
-    let htmlOut = "";
-    let openHlIdx = -1;
-    let tokIdx = 0;
-    let hlIdx = 0;
-
-    for (let p = 0; p < pts.length - 1; p++) {
-      const a = pts[p];
-      const b = pts[p + 1];
-      if (a >= b) continue;
-
-      while (hlIdx < hlRanges.length && hlRanges[hlIdx][1] <= a) hlIdx++;
-      const activeIdx = hlIdx < hlRanges.length && hlRanges[hlIdx][0] <= a && b <= hlRanges[hlIdx][1] ? hlIdx : -1;
-
-      if (openHlIdx !== activeIdx) {
-        if (openHlIdx !== -1) {
-          htmlOut += "</span>";
-        }
-        if (activeIdx !== -1) {
-          htmlOut += buildCodeHlOpenTag(hlRanges[activeIdx]);
-        }
-        openHlIdx = activeIdx;
-      }
-
-      while (tokIdx < tokens.length && tokens[tokIdx][1] <= a) tokIdx++;
-      const tokCls =
-        tokIdx < tokens.length && tokens[tokIdx][0] <= a && b <= tokens[tokIdx][1]
-          ? tokens[tokIdx][2]
-          : null;
-
-      const escaped = escapeHtmlText(text.slice(a, b));
-      if (tokCls) {
-        htmlOut += `<span class="${tokCls}">${escaped}</span>`;
-      } else {
-        htmlOut += escaped;
-      }
-    }
-
-    if (openHlIdx !== -1) {
-      htmlOut += "</span>";
-    }
-    return htmlOut;
-  }
+  // 즉시 syntax-hl.js 로드 시작 (DOMContentLoaded 이전 프리로드)
+  ensureSyntaxHighlighterLoaded();
 
   function detectCodeMode(pre, text) {
     if (pre.classList.contains("nb-output-pre") || pre.closest(".nb-output")) {
@@ -1002,6 +357,12 @@
     const header = pre.previousElementSibling;
     if (header && header.classList.contains("code-block-header")) {
       const label = (header.textContent || "").toLowerCase();
+      if (label.includes("cypher") || label.includes("neo4j")) {
+        return "cypher";
+      }
+      if (label.includes("yaml") || label.includes("yml") || label.includes("compose") || label.includes("github actions")) {
+        return "yaml";
+      }
       if (
         label.includes("shell") ||
         label.includes("bash") ||
@@ -1011,7 +372,7 @@
       ) {
         return "shell";
       }
-      if (label.includes("json") && !label.includes("bash")) {
+      if (label.includes("json") && !label.includes("bash") && !label.includes("python")) {
         return "json";
       }
       if (label.includes("typescript") || label.includes("javascript") || label.includes("tsx") || label.includes("jsx")) {
@@ -1040,81 +401,22 @@
     return null;
   }
 
-  function normalizePlainCodeHighlights(codeEl) {
-    let seq = 0;
-    const spans = Array.from(codeEl.querySelectorAll("span.code-hl"));
-    for (let i = 0; i < spans.length; i++) {
-      const el = spans[i];
-      const tip = (el.getAttribute("data-tip") || "").trim();
-      const prev = i > 0 ? spans[i - 1] : null;
-      let groupId = (el.getAttribute("data-hl-group") || "").trim();
-      if (!groupId && prev) {
-        const prevTip = (prev.getAttribute("data-tip") || "").trim();
-        let between = "";
-        let curNode = prev.nextSibling;
-        while (curNode && curNode !== el) {
-          between += curNode.textContent || "";
-          curNode = curNode.nextSibling;
-        }
-        if (/^[ \t]*\r?\n[ \t]*$/.test(between) && ((tip && tip === prevTip) || (!tip && prevTip))) {
-          groupId = prev.getAttribute("data-hl-group") || "";
-          if (!tip && prevTip) {
-            el.setAttribute("data-tip", prevTip);
-          }
-        }
-      }
-      if (!groupId) {
-        seq += 1;
-        groupId = "hlg-plain-" + seq;
-      }
-      el.setAttribute("data-hl-group", groupId);
-      if ((el.getAttribute("data-tip") || "").trim()) {
-        el.classList.add("code-hl-interactive");
-        el.setAttribute("tabindex", "0");
-        el.setAttribute("role", "button");
-        el.setAttribute("aria-haspopup", "dialog");
-      }
-    }
-  }
-
   function applyVsCodeSyntaxHighlighting() {
+    const hl = window.CourseSyntaxHL;
+    if (!hl) return;
     document.querySelectorAll("pre > code").forEach((codeEl) => {
       if (codeEl.dataset.vscodeHighlighted === "1") return;
       const pre = codeEl.parentElement;
       if (!pre) return;
-      const { fullText, hlRanges } = extractTextAndHighlights(codeEl);
+      const { fullText } = hl.extractTextAndHighlights(codeEl);
       if (!fullText) return;
 
       const mode = detectCodeMode(pre, fullText);
       if (!mode) {
-        normalizePlainCodeHighlights(codeEl);
+        hl.normalizePlainCodeHighlights(codeEl);
         return;
       }
-
-      let tokens = [];
-      if (mode === "python") {
-        tokens = tokenizePython(fullText, 0);
-      } else if (mode === "shell") {
-        tokens = tokenizeShell(fullText);
-      } else if (mode === "json") {
-        tokens = tokenizeJson(fullText);
-      } else if (mode === "jsts") {
-        tokens = tokenizeJsTs(fullText);
-      } else if (mode === "sql") {
-        tokens = tokenizeSql(fullText);
-      } else if (mode === "traceback") {
-        tokens = tokenizeTraceback(fullText);
-      }
-
-      const rendered = renderTokensWithHighlights(fullText, tokens, hlRanges);
-      const probe = document.createElement("code");
-      probe.innerHTML = rendered;
-      if (probe.textContent === fullText) {
-        codeEl.innerHTML = rendered;
-        codeEl.dataset.vscodeHighlighted = "1";
-      } else {
-        normalizePlainCodeHighlights(codeEl);
-      }
+      hl.highlightCodeElement(codeEl, mode);
     });
   }
 
@@ -1998,21 +1300,98 @@
 
     initSyncedAgentTabs();
     initSyncedOsTabs();
-    applyVsCodeSyntaxHighlighting();
-    initCodeHighlightPopovers();
+    ensureSyntaxHighlighterLoaded().then(() => {
+      applyVsCodeSyntaxHighlighting();
+      initCodeHighlightPopovers();
+      // 강조 줄 힌트 배지 보강
+      document.querySelectorAll("pre").forEach((pre) => {
+        const header = pre.previousElementSibling;
+        if (header && header.classList.contains("code-block-header")) {
+          const actionsWrap = header.querySelector(".code-header-actions");
+          const hasInteractiveHl = !!pre.querySelector("span.code-hl.code-hl-interactive[data-tip]");
+          if (actionsWrap && hasInteractiveHl && !actionsWrap.querySelector(".code-hl-hint")) {
+            const hint = document.createElement("span");
+            hint.className = "code-hl-hint";
+            hint.title = "노란색으로 표시된 중요 코드 줄을 클릭하면 상세 해설 팝업이 열립니다";
+            hint.textContent = "💡 강조 줄 클릭 시 해설";
+            actionsWrap.insertBefore(hint, actionsWrap.firstChild);
+          }
+        }
+      });
+    });
     initDiagramLightbox();
     initWorkflowSimulators();
 
-    // 각 강의·단원 개요 상단(.lesson-meta)에 1:1 강의 슬라이드 바로가기 배지 자동 주입
-    if (
+    // 슬라이드 딥링크(#sec-1, #sec-2 ...) 자동 ID 부여 및 각 <h2> 역방향 슬라이드 점프 배지
+    const isSlideMapped =
       /^\/(pre-mid|post-mid|appendix)\/.+\.html$/.test(currentPath) &&
-      !currentPath.endsWith("/reading-guide.html")
-    ) {
+      !currentPath.endsWith("/reading-guide.html");
+    const slideBaseHref = isSlideMapped
+      ? resolveRelativeHref(currentPath, "/slides" + currentPath)
+      : null;
+
+    const mainHeadings = Array.from(document.querySelectorAll("main.content-wrap h2"));
+    mainHeadings.forEach((h2, idx) => {
+      const secId = h2.id || ("sec-" + (idx + 1));
+      if (!h2.id) h2.id = secId;
+      if (slideBaseHref && !h2.querySelector(".h2-slide-jump")) {
+        const jump = document.createElement("a");
+        jump.className = "h2-slide-jump";
+        jump.href = slideBaseHref + "#" + secId;
+        jump.textContent = "🎬 슬라이드";
+        jump.title = "이 섹션에 대응하는 16:9 강의 슬라이드 장표로 바로 이동";
+        h2.appendChild(jump);
+      }
+    });
+
+    // 동적 부여된 #sec-N 앵커로 초기 스크롤 보정
+    if (window.location.hash && /^#sec-\d+$/.test(window.location.hash)) {
+      const anchorTarget = document.getElementById(window.location.hash.slice(1));
+      if (anchorTarget) {
+        setTimeout(() => anchorTarget.scrollIntoView({ behavior: "auto", block: "start" }), 40);
+      }
+    }
+
+    // 슬라이드 시뮬레이터 모달 iframe 모드 (?sim-modal=1) 지원
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get("sim-modal") === "1") {
+      document.body.classList.add("in-sim-modal");
+      const scrollToSim = (anchor) => {
+        let target = document.querySelector(".micro-lab, .wf-sim");
+        if (!target && anchor && /^#/.test(anchor)) {
+          target = document.getElementById(anchor.slice(1));
+        }
+        if (!target) {
+          target = document.querySelector(".diagram-card, main.content-wrap h2");
+        }
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+      setTimeout(() => scrollToSim(window.location.hash), 80);
+      window.addEventListener("message", (ev) => {
+        if (ev.data && ev.data.type === "hk_toss_scroll_sim") {
+          scrollToSim(ev.data.anchor || "");
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+        if (e.key === "Escape" || e.key === "m" || e.key === "M") {
+          e.preventDefault();
+          try {
+            window.parent.postMessage({ type: "hk_toss_close_sim_modal" }, "*");
+          } catch (_) {}
+        }
+      });
+    }
+
+    // 각 강의·단원 개요 상단(.lesson-meta)에 1:1 강의 슬라이드 바로가기 배지 자동 주입
+    if (isSlideMapped) {
       const metaEl = document.querySelector(".lesson-meta");
       if (metaEl && !metaEl.querySelector(".badge-slide-link")) {
         const slideLink = document.createElement("a");
         slideLink.className = "badge badge-slide-link";
-        slideLink.href = resolveRelativeHref(currentPath, "/slides" + currentPath);
+        slideLink.href = slideBaseHref;
         slideLink.textContent = "🎬 강의 슬라이드 열기";
         slideLink.title = "이 강의의 16:9 SVG 애니메이션·핵심 코드·#TODO 실습 전환 웹 슬라이드 열기";
         metaEl.appendChild(slideLink);

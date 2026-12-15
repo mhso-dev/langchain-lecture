@@ -1,80 +1,38 @@
 /* ==========================================================================
    2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정
-   16:9 인터랙티브 웹 강의 슬라이드 런타임 (slides.js)
+   16:9 인터랙티브 웹 강의 슬라이드 런타임 v2 (slides.js)
    - 키보드: ←/→/Space/PageUp/PageDown/Home/End 이동
-   - 단축키: N 또는 S (발표자 노트), P (듀얼 모니터 발표자 창), Z (SVG 확대·휠 줌/드래그 팬),
+   - 단축키: R (예측 퀴즈 정답 공개), M (교재 시뮬레이터 모달), N 또는 S (발표자 노트),
+             P (듀얼 모니터 발표자 창), Z (SVG 확대·휠 줌/드래그 팬),
              C (코드 전체 폭 확대), B (블랙스크린 토글), O 또는 G (전체 슬라이드 그리드),
              F (전체화면), L (레이저 포인터), T (라이트/다크 테마)
-   - 실습 타이머 위젯 · VS Code 문법 하이라이팅 · code-hl[data-tip] 해설 팝업 · 3탭 동기화
+   - 공용 구문 강조기(CourseSyntaxHL) · 학생용 노트북 원클릭 동선 · 딥링크(#sec-N) · 실습 타이머
    ========================================================================== */
 (function () {
   "use strict";
 
-  const PY_KW = new Set([
-    "import", "from", "as", "def", "class", "return", "yield", "async", "await",
-    "if", "elif", "else", "for", "while", "break", "continue", "pass", "in", "not",
-    "and", "or", "is", "with", "try", "except", "finally", "raise", "assert",
-    "lambda", "True", "False", "None", "match", "case", "SELECT", "FROM", "WHERE",
-    "JOIN", "LEFT", "GROUP", "BY", "ORDER", "LIMIT", "WITH", "RECURSIVE", "MATCH",
-    "RETURN", "MERGE", "CREATE", "const", "let", "function", "export"
-  ]);
-
   function escapeHtml(s) {
-    return String(s)
+    if (window.CourseSyntaxHL && window.CourseSyntaxHL.escapeHtmlText) {
+      return window.CourseSyntaxHL.escapeHtmlText(s);
+    }
+    return String(s || "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
   }
 
-  function highlightSegment(raw) {
-    const tokenRe = /(#[^\n]*|\/\/[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_.]*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-    let out = "";
-    let last = 0;
-    let m;
-    while ((m = tokenRe.exec(raw)) !== null) {
-      out += escapeHtml(raw.slice(last, m.index));
-      const tok = m[0];
-      if (tok.startsWith("#") || tok.startsWith("//")) {
-        out += '<span class="tok-com">' + escapeHtml(tok) + "</span>";
-      } else if (tok.startsWith('"') || tok.startsWith("'")) {
-        out += '<span class="tok-str">' + escapeHtml(tok) + "</span>";
-      } else if (tok.startsWith("@")) {
-        out += '<span class="tok-dec">' + escapeHtml(tok) + "</span>";
-      } else if (/^\d/.test(tok)) {
-        out += '<span class="tok-num">' + escapeHtml(tok) + "</span>";
-      } else if (PY_KW.has(tok)) {
-        out += '<span class="tok-kw">' + escapeHtml(tok) + "</span>";
-      } else {
-        const after = raw.slice(m.index + tok.length);
-        if (/^\s*\(/.test(after)) {
-          out += '<span class="tok-fn">' + escapeHtml(tok) + "</span>";
-        } else {
-          out += escapeHtml(tok);
-        }
-      }
-      last = m.index + tok.length;
-    }
-    out += escapeHtml(raw.slice(last));
-    return out;
-  }
-
   function highlightCodeBlocks() {
-    document.querySelectorAll(".sl-code-panel pre code").forEach((codeEl) => {
-      if (codeEl.dataset.highlighted === "1") return;
-      codeEl.dataset.highlighted = "1";
-      const children = Array.from(codeEl.childNodes);
-      let html = "";
-      children.forEach((node) => {
-        if (node.nodeType === Node.TEXT_NODE) {
-          html += highlightSegment(node.nodeValue || "");
-        } else if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains("code-hl")) {
-          const tip = (node.getAttribute("data-tip") || "").replace(/"/g, "&quot;");
-          html += '<span class="code-hl" data-tip="' + tip + '">' + highlightSegment(node.textContent || "") + "</span>";
-        } else {
-          html += highlightSegment(node.textContent || "");
-        }
-      });
-      codeEl.innerHTML = html;
+    const hl = window.CourseSyntaxHL;
+    document.querySelectorAll(".sl-code-panel pre code, .predict-code-panel pre code").forEach((codeEl) => {
+      if (codeEl.dataset.highlighted === "1" || codeEl.dataset.vscodeHighlighted === "1") return;
+      const panel = codeEl.closest(".sl-code-panel, .predict-code-panel");
+      const headEl = panel ? panel.querySelector(".sl-code-head > span") : null;
+      const langHint = codeEl.getAttribute("data-lang") || (headEl ? headEl.textContent : "") || "python";
+      if (hl && hl.highlightCodeElement) {
+        hl.highlightCodeElement(codeEl, langHint);
+      } else {
+        codeEl.dataset.highlighted = "1";
+      }
     });
   }
 
@@ -135,11 +93,18 @@
       }
     });
 
+    const topTextbookLink = document.getElementById("btn-textbook-link") || document.querySelector(".deck-chrome-top a.chrome-btn[href]");
+    const baseTextbookHref = topTextbookLink ? (topTextbookLink.getAttribute("href") || "").split("#")[0] : "";
+
     let currentIdx = 0;
     const hashMatch = location.hash.match(/^#slide-(\d+)$/);
     if (hashMatch) {
       const n = parseInt(hashMatch[1], 10) - 1;
       if (n >= 0 && n < slides.length) currentIdx = n;
+    } else if (/^#sec-\d+$/.test(location.hash)) {
+      const secTarget = location.hash;
+      const foundIdx = slides.findIndex((s) => (s.getAttribute("data-source-anchor") || "") === secTarget);
+      if (foundIdx >= 0) currentIdx = foundIdx;
     }
 
     function fitStage() {
@@ -221,6 +186,10 @@
       if (notesBodyEl) {
         notesBodyEl.innerHTML = getSlideNotesHtml(slides[currentIdx]);
       }
+      if (topTextbookLink && baseTextbookHref) {
+        const anchor = slides[currentIdx].getAttribute("data-source-anchor") || "";
+        topTextbookLink.setAttribute("href", baseTextbookHref + anchor);
+      }
       history.replaceState(null, "", "#slide-" + (currentIdx + 1));
       if (overviewGrid) {
         Array.from(overviewGrid.children).forEach((c, i) => c.classList.toggle("current", i === currentIdx));
@@ -236,6 +205,8 @@
       const d = ev.data;
       if (d && d.type === "hk_toss_slides_sync") {
         handleSyncMessage(d);
+      } else if (d && d.type === "hk_toss_close_sim_modal") {
+        closeSimModal();
       }
     });
 
@@ -713,6 +684,223 @@
       touchStartX = 0;
     }, { passive: true });
 
+    // 토스트 알림 헬퍼
+    const toastEl = document.createElement("div");
+    toastEl.className = "sl-toast";
+    toastEl.setAttribute("role", "status");
+    document.body.appendChild(toastEl);
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("visible");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("visible"), 2200);
+    }
+
+    // 학생용 노트북 원클릭 동선 버튼 자동 생성 (.cover-file-pill, .todo-file-bar)
+    function extractStudentNbPath(el) {
+      const explicit = (el.getAttribute("data-nb-path") || "").trim();
+      if (explicit) return explicit;
+      const m = (el.textContent || "").match(/((?:appendix\/)?notebooks-student\/[^\s,)"']+\.ipynb)/);
+      return m ? m[1] : null;
+    }
+
+    function attachNotebookLaunchButtons(el) {
+      if (!el || el.querySelector(".nb-launch-actions")) return;
+      const nbPath = extractStudentNbPath(el);
+      if (!nbPath) return;
+
+      const wrap = document.createElement("span");
+      wrap.className = "nb-launch-actions";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "nb-launch-btn";
+      copyBtn.textContent = "📋 경로 복사";
+      copyBtn.title = "학생용 노트북 상대 경로를 클립보드에 복사";
+      copyBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(nbPath).then(() => {
+            copyBtn.textContent = "✅ 복사됨";
+            showToast("경로 복사됨: " + nbPath);
+            setTimeout(() => (copyBtn.textContent = "📋 경로 복사"), 1400);
+          }).catch(() => showToast(nbPath));
+        } else {
+          showToast(nbPath);
+        }
+      });
+
+      const jupLink = document.createElement("a");
+      jupLink.className = "nb-launch-btn";
+      jupLink.href = "http://localhost:8888/lab/tree/" + nbPath.replace(/^\/+/, "");
+      jupLink.target = "_blank";
+      jupLink.rel = "noopener";
+      jupLink.textContent = "🪐 Jupyter 열기";
+      jupLink.title = "로컬 JupyterLab(localhost:8888)에서 바로 열기";
+      jupLink.addEventListener("click", (e) => e.stopPropagation());
+
+      const vsBtn = document.createElement("button");
+      vsBtn.type = "button";
+      vsBtn.className = "nb-launch-btn";
+      vsBtn.textContent = "💻 VS Code";
+      vsBtn.title = "클릭 시 'code " + nbPath + "' 명령 복사 (로컬 루트 설정 시 vscode:// 바로 열기)";
+      vsBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const wsRoot = (localStorage.getItem("hk_toss_workspace_root") || "").replace(/\/+$/, "");
+        if (wsRoot) {
+          window.location.href = "vscode://file/" + wsRoot.replace(/^\/+/, "") + "/" + nbPath.replace(/^\/+/, "");
+          return;
+        }
+        const cmd = "code " + nbPath;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(cmd).then(() => {
+            showToast("VS Code 열기 명령 복사됨: " + cmd);
+          }).catch(() => showToast("터미널에서 실행: " + cmd));
+        } else {
+          showToast("터미널에서 실행: " + cmd);
+        }
+      });
+
+      wrap.appendChild(copyBtn);
+      wrap.appendChild(jupLink);
+      wrap.appendChild(vsBtn);
+      el.appendChild(wrap);
+    }
+
+    document.querySelectorAll(".cover-file-pill, .todo-file-bar").forEach(attachNotebookLaunchButtons);
+
+    // Predict 퀴즈 슬라이드 정답 공개 인터랙션 (클릭 또는 R 키)
+    function setPredictRevealed(slideEl, reveal, clickedIdx) {
+      if (!slideEl || !slideEl.classList.contains("slide-predict")) return;
+      const quizEl = slideEl.querySelector(".predict-quiz-panel");
+      if (!quizEl) return;
+      const ansIdx = parseInt(quizEl.getAttribute("data-answer-index") || "0", 10);
+      const choices = Array.from(quizEl.querySelectorAll(".predict-choice"));
+      const revealBtn = quizEl.querySelector(".predict-reveal-btn");
+      const expBox = quizEl.querySelector(".predict-explanation");
+
+      quizEl.dataset.revealed = reveal ? "1" : "0";
+      choices.forEach((btn) => {
+        const idx = parseInt(btn.getAttribute("data-choice-idx") || "-1", 10);
+        btn.classList.remove("is-correct", "is-wrong");
+        if (reveal) {
+          if (idx === ansIdx) {
+            btn.classList.add("is-correct");
+          } else if (typeof clickedIdx === "number" && idx === clickedIdx) {
+            btn.classList.add("is-wrong");
+          }
+        }
+      });
+      if (revealBtn) {
+        revealBtn.classList.toggle("revealed", reveal);
+        revealBtn.textContent = reveal ? "🙈 정답 숨기기 (R)" : "💡 정답 및 이유 공개 (R)";
+      }
+      if (expBox) {
+        expBox.classList.toggle("revealed", reveal);
+      }
+    }
+
+    function toggleCurrentPredictReveal() {
+      const activeSlide = slides[currentIdx];
+      if (!activeSlide || !activeSlide.classList.contains("slide-predict")) return;
+      const quizEl = activeSlide.querySelector(".predict-quiz-panel");
+      if (!quizEl) return;
+      const nextState = quizEl.dataset.revealed !== "1";
+      setPredictRevealed(activeSlide, nextState, null);
+    }
+
+    document.querySelectorAll(".slide-predict").forEach((sl) => {
+      sl.querySelectorAll(".predict-choice").forEach((choiceBtn) => {
+        choiceBtn.addEventListener("click", () => {
+          const cIdx = parseInt(choiceBtn.getAttribute("data-choice-idx") || "-1", 10);
+          setPredictRevealed(sl, true, cIdx);
+        });
+      });
+      const rBtn = sl.querySelector(".predict-reveal-btn");
+      if (rBtn) {
+        rBtn.addEventListener("click", () => {
+          const quizEl = sl.querySelector(".predict-quiz-panel");
+          const nextState = !quizEl || quizEl.dataset.revealed !== "1";
+          setPredictRevealed(sl, nextState, null);
+        });
+      }
+    });
+
+    // M키 교재 시뮬레이터 모달 시연 (#sim-modal)
+    let simModal = document.getElementById("sim-modal");
+    let simIframe = document.getElementById("sim-modal-iframe");
+    let simOpenNew = document.getElementById("btn-sim-open-new");
+    let simLoadedUrl = "";
+
+    function ensureSimModal() {
+      if (simModal) return;
+      simModal = document.createElement("div");
+      simModal.className = "sim-modal";
+      simModal.id = "sim-modal";
+      simModal.setAttribute("aria-label", "교재 라이브 시뮬레이터 시연");
+      simModal.innerHTML =
+        '<div class="sim-modal-frame">' +
+          '<div class="sim-modal-head">' +
+            '<span>🎛️ 웹 교재 라이브 시뮬레이터 · 인터랙티브 시연 (Esc / M 닫기)</span>' +
+            '<div class="sim-modal-head-actions">' +
+              '<a class="chrome-btn" id="btn-sim-open-new" href="#" target="_blank" rel="noopener">↗ 새 탭 열기</a>' +
+              '<button type="button" class="chrome-btn" id="btn-sim-close">✕ 닫기 (Esc)</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="sim-modal-body">' +
+            '<iframe id="sim-modal-iframe" src="about:blank" title="웹 교재 시뮬레이터"></iframe>' +
+          '</div>' +
+        '</div>';
+      document.body.appendChild(simModal);
+      simIframe = document.getElementById("sim-modal-iframe");
+      simOpenNew = document.getElementById("btn-sim-open-new");
+      const closeBtn = document.getElementById("btn-sim-close");
+      if (closeBtn) closeBtn.addEventListener("click", closeSimModal);
+      simModal.addEventListener("click", (e) => {
+        if (e.target === simModal) closeSimModal();
+      });
+    }
+
+    function openSimModal() {
+      if (!baseTextbookHref) return;
+      ensureSimModal();
+      const anchor = slides[currentIdx] ? (slides[currentIdx].getAttribute("data-source-anchor") || "") : "";
+      const sep = baseTextbookHref.includes("?") ? "&" : "?";
+      const modalUrl = baseTextbookHref + sep + "sim-modal=1" + anchor;
+      if (simOpenNew) simOpenNew.setAttribute("href", baseTextbookHref + anchor);
+      if (simIframe) {
+        if (simLoadedUrl !== modalUrl) {
+          simIframe.setAttribute("src", modalUrl);
+          simLoadedUrl = modalUrl;
+        } else {
+          try {
+            simIframe.contentWindow.postMessage({ type: "hk_toss_scroll_sim", anchor: anchor }, "*");
+          } catch (_) {}
+        }
+      }
+      simModal.classList.add("open");
+      const simBtn = document.getElementById("btn-sim-modal");
+      if (simBtn) simBtn.classList.add("active");
+    }
+
+    function closeSimModal() {
+      if (!simModal) return;
+      simModal.classList.remove("open");
+      const simBtn = document.getElementById("btn-sim-modal");
+      if (simBtn) simBtn.classList.remove("active");
+    }
+
+    function toggleSimModal() {
+      if (simModal && simModal.classList.contains("open")) closeSimModal();
+      else openSimModal();
+    }
+
+    const simBtn = document.getElementById("btn-sim-modal");
+    if (simBtn) simBtn.addEventListener("click", toggleSimModal);
+
     // 키보드 단축키
     document.addEventListener("keydown", (e) => {
       if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
@@ -721,6 +909,10 @@
       if (e.key === "Escape") {
         if (document.body.classList.contains("blackout-on")) {
           toggleBlackout(false);
+          return;
+        }
+        if (simModal && simModal.classList.contains("open")) {
+          closeSimModal();
           return;
         }
         if (lightbox && lightbox.classList.contains("open")) {
@@ -748,6 +940,20 @@
       }
 
       if (document.body.classList.contains("blackout-on")) return;
+
+      if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        toggleSimModal();
+        return;
+      }
+
+      if (simModal && simModal.classList.contains("open")) return;
+
+      if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        toggleCurrentPredictReveal();
+        return;
+      }
 
       if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
         e.preventDefault();

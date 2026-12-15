@@ -113,14 +113,17 @@ def main() -> int:
         slides = spec.get("slides", [])
         total_slides += len(slides)
         min_slides = 6 if is_index else 8
-        if len(slides) < min_slides or len(slides) > 16:
-            errors.append(f"[SLIDE_COUNT] {rel}: {len(slides)} slides (expected {min_slides}..16)")
+        max_slides = 14 if is_index else 18
+        if len(slides) < min_slides or len(slides) > max_slides:
+            errors.append(f"[SLIDE_COUNT] {rel}: {len(slides)} slides (expected {min_slides}..{max_slides})")
 
         if not slides:
             continue
-        if slides[0].get("kind") != "cover":
+        first_kind = slides[0].get("kind") or slides[0].get("type")
+        last_kind = slides[-1].get("kind") or slides[-1].get("type")
+        if first_kind != "cover":
             errors.append(f"[FIRST_NOT_COVER] {rel}")
-        if slides[-1].get("kind") != "summary":
+        if last_kind != "summary":
             errors.append(f"[LAST_NOT_SUMMARY] {rel}")
 
         page_txt = page.read_text(encoding="utf-8")
@@ -129,11 +132,16 @@ def main() -> int:
         has_todo_slide = False
 
         for s_idx, s in enumerate(slides, 1):
-            kind = s.get("kind")
+            kind = s.get("kind") or s.get("type")
             notes = s.get("speaker_notes", "")
             notes_str = "\n".join(notes) if isinstance(notes, list) else str(notes)
             if len(strip_md(notes_str)) < 50:
                 errors.append(f"[SHORT_NOTES] {rel}#slide-{s_idx}: speaker_notes < 50 chars")
+
+            src_anchor = s.get("source_anchor")
+            if src_anchor is not None and str(src_anchor).strip():
+                if not str(src_anchor).strip().startswith("#"):
+                    errors.append(f"[INVALID_SOURCE_ANCHOR] {rel}#slide-{s_idx}: {src_anchor}")
 
             if kind == "visual":
                 svg_ref = s.get("svg", "")
@@ -153,10 +161,39 @@ def main() -> int:
                     if len(out_lines) > 14:
                         warnings.append(f"[OUTPUT_LONG] {rel}#slide-{s_idx}: {len(out_lines)} lines (>14)")
 
-            elif kind == "todo":
+            elif kind == "predict":
+                choices = s.get("choices") or []
+                if not isinstance(choices, list) or len(choices) < 2:
+                    errors.append(f"[INVALID_PREDICT_CHOICES] {rel}#slide-{s_idx}: need >= 2 choices")
+                ans_idx = s.get("answer_index")
+                if not isinstance(ans_idx, int) or ans_idx < 0 or ans_idx >= len(choices):
+                    errors.append(f"[INVALID_PREDICT_ANSWER] {rel}#slide-{s_idx}: answer_index={ans_idx}")
+                if not strip_md(s.get("explanation", "")):
+                    errors.append(f"[EMPTY_PREDICT_EXPLANATION] {rel}#slide-{s_idx}")
+                p_code = (s.get("code") or "").rstrip("\n")
+                if p_code and len(p_code.splitlines()) > 22:
+                    errors.append(f"[CODE_TOO_LONG] {rel}#slide-{s_idx}: {len(p_code.splitlines())} lines (>22)")
+                for c in choices:
+                    if len(strip_md(c)) > 140:
+                        warnings.append(f"[LONG_CHOICE] {rel}#slide-{s_idx}: {len(strip_md(c))} chars (>140)")
+
+            elif kind == "checkpoint":
+                if not s.get("done_items"):
+                    errors.append(f"[EMPTY_CHECKPOINT_DONE] {rel}#slide-{s_idx}")
+                if not s.get("next_items"):
+                    errors.append(f"[EMPTY_CHECKPOINT_NEXT] {rel}#slide-{s_idx}")
+                if not strip_md(s.get("key_question", "")):
+                    errors.append(f"[EMPTY_CHECKPOINT_QUESTION] {rel}#slide-{s_idx}")
+
+            elif kind in ("todo", "handoff"):
                 has_todo_slide = True
-                if not s.get("todos"):
+                todos_val = s.get("todos") or s.get("steps")
+                if not todos_val:
                     errors.append(f"[EMPTY_TODOS] {rel}#slide-{s_idx}")
+                study_items = s.get("study_items")
+                if study_items is not None:
+                    if not isinstance(study_items, list) or any(not strip_md(it) for it in study_items):
+                        errors.append(f"[INVALID_STUDY_ITEMS] {rel}#slide-{s_idx}")
 
             # 불릿 길이 과밀 방지
             all_bullets: list[str] = list(s.get("bullets", [])) + list(s.get("takeaways", []))

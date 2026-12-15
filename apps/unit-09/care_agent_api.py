@@ -633,6 +633,7 @@ class DeterministicCareChatModel(BaseChatModel):
                 yield ChatGenerationChunk(message=AIMessageChunk(content=tok))
 
 
+# ── [Unit 09-03 대응 구간] Pydantic 입구 요청 계약 (care_agent_api_lite.py L73~80 대응) ──
 class ChatStreamRequest(BaseModel):
     thread_id: str = Field(..., min_length=3, max_length=64)
     message: str = Field(..., min_length=1, max_length=2000)
@@ -646,6 +647,7 @@ class ResumeDecisionRequest(BaseModel):
     reviewer_note: str = Field(default="", max_length=300)
 
 
+# ── [Unit 09-05 대응 구간] 세션 신원 확인(401) & 스레드 소유권 검증(403) (care_agent_api_lite.py L83~93 대응) ──
 def require_user_session(x_user_id: str | None = Header(default=None, alias="X-User-Id")) -> str:
     """헤더 기반 세션 신원 확인 (누락 시 401 — 운영에서는 검증된 JWT/세션 쿠키로 대체)."""
     if not x_user_id or not x_user_id.strip():
@@ -1053,6 +1055,7 @@ async def _hold_stream_lock(mem_lock: asyncio.Lock, release_reservation: Callabl
         release_reservation()
 
 
+# ── [Unit 09-04 대응 구간] 대기 중인 HITL 인터럽트 추출 및 체크포인트 직렬화 (care_agent_api_lite.py L95~99 대응) ──
 def _extract_pending_interrupt(snapshot) -> dict[str, Any] | None:
     """AsyncPostgresSaver 체크포인트 스냅샷에서 표준 HITLRequest(action_requests, review_configs)와 interrupt_id를 추출합니다."""
     if not snapshot or not snapshot.next or not snapshot.tasks:
@@ -1164,6 +1167,7 @@ def _normalize_and_validate_decisions(
     return normalized
 
 
+# ── [Unit 09-03 대응 구간] FastAPI 비동기 lifespan 자원 초기화 & /health (care_agent_api_lite.py L110~113 대응) ──
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     schema = os.environ.get("CARE_API_SCHEMA", DEFAULT_API_SCHEMA)
@@ -1223,6 +1227,7 @@ async def index_page():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+# ── [Unit 09-04 대응 구간] 영속 스레드 상태 조회 엔드포인트 (care_agent_api_lite.py L115~119 대응) ──
 @app.get("/api/threads/{thread_id}/state")
 @app.get("/threads/{thread_id}/state", include_in_schema=False)
 @app.get("/threads/{thread_id}", include_in_schema=False)
@@ -1246,6 +1251,7 @@ async def get_thread_state(thread_id: str, user_id: str = Depends(require_user_s
     }
 
 
+# ── [Unit 09-04 대응 구간] 실시간 SSE 스트리밍 및 HITL 중단점 송출 엔드포인트 (care_agent_api_lite.py L121~154 대응) ──
 @app.post("/api/chat/stream")
 @app.post("/chat/stream", include_in_schema=False)
 async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require_user_session)):
@@ -1374,6 +1380,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
     )
 
 
+# ── [Unit 09-04 / 09-05 대응 구간] HITL 승인·수정·반려 재개 & 3중 중복 클릭 방어 (care_agent_api_lite.py L156~165 대응) ──
 @app.post("/api/threads/{thread_id}/resume")
 @app.post("/threads/{thread_id}/resume", include_in_schema=False)
 async def resume_pending_action(

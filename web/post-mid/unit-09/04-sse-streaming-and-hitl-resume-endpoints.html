@@ -29,7 +29,7 @@
       </p>
 
       <div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 별도 승인 테이블 없이 <code>HumanInTheLoopMiddleware</code> + <code>@tool</code> 트랜잭션으로 완성하는 깔끔한 아키텍처</div>
+        <div class="callout-title">💡 개념 먼저 잡기 — 주방 모니터에 주문이 실시간으로 뜨다가, 고액 환불 주문에서만 '점장 확인 대기' 벨이 울립니다</div>
         <p>
           "환불 승인 대기 중"이라는 상태를 기록하려고 비즈니스 DB에 별도의 임시 승인 테이블을 또 만들면 어떻게 될까요? LangGraph 체크포인터와 임시 테이블 중 한쪽만 갱신되어 두 저장소의 상태가 엇갈리는 문제(이중 상태 불일치, Split-Brain)를 막느라 코드가 불필요하게 복잡해집니다.
         </p>
@@ -54,7 +54,7 @@
 <!-- animated-unit-flow:end -->
 
 
-      <h2>0. 워밍업 — SSE를 <em>보내는</em> 12줄: <code>yield</code> + <code>StreamingResponse</code></h2>
+      <h2 id="sec-1">0. 워밍업 — SSE를 <em>보내는</em> 12줄: <code>yield</code> + <code>StreamingResponse</code></h2>
       <p>
         "SSE 강의"이니 먼저 서버에서 스트림을 <strong>만들어 내보내는</strong> 쪽부터 가볍게 살펴봅시다. 원리는 아주 단순합니다. 함수가 결과 전체를 한 번에 <code>return</code>하는 대신 <code>yield</code>로 <strong>조금씩</strong> 내보내는 비동기 제너레이터를 만들고, 그것을 FastAPI의 <code>StreamingResponse(..., media_type="text/event-stream")</code>에 감싸 넘기면 끝입니다.
         기본 이벤트 프레임 하나의 모양은 <code>data: &lt;JSON&gt;</code> 한 줄과 그 뒤를 잇는 빈 줄(<code>\n\n</code>)입니다.
@@ -114,6 +114,23 @@ async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sse_demo), base_u
       <p>
         이때 실시간 토큰은 도착하는 조각마다 따로 마스킹하면 <code>010-12</code>와 <code>34-5678</code>처럼 전화번호가 두 조각으로 쪼개졌을 때 놓칠 수 있습니다. 그래서 요청마다 생성하는 <code>KoreanPIIStreamMasker</code> 버퍼에 글자를 이어 붙이며 검사합니다. 가장 긴 탐지 패턴 길이(19자)와 오른쪽 경계 확인용 1자를 잠시 보류해 두었다가 안전한 앞부분부터 내보내고, 스트림이 정상 종료될 때만 <code>flush()</code>로 남은 글자를 마스킹해 내보냅니다(도중에 예외나 연결 취소가 발생하면 보류 중이던 원문 조각은 밖으로 내보내지 않고 안전하게 버립니다).
       </p>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔗 축소판 <code>care_agent_api_lite.py</code>(165줄) ↔ 본판 <code>care_agent_api.py</code>(1,480여 줄) SSE·HITL 1:1 대응표</div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>09-04 핵심 동작</th><th>축소판 <code>care_agent_api_lite.py</code></th><th>실전 본판 <code>care_agent_api.py</code> 배너 위치</th><th>본판에서 추가된 운영 안전장치</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>대기 인터럽트 추출</td><td><code>pending_interrupt(cfg)</code> (L95~99)</td><td><code>_extract_pending_interrupt(snapshot)</code> (<code>[Unit 09-04 대응 구간]</code>)</td><td>중첩 <code>HITLRequest</code> 정규화 및 JSON 직렬화 안전 보장</td></tr>
+              <tr><td>스레드 상태 복원</td><td><code>GET /api/threads/{id}/state</code> (L115~119)</td><td><code>get_thread_state()</code> (<code>[Unit 09-04 대응 구간]</code>)</td><td><code>AsyncPostgresSaver</code> 스냅샷 + <code>AsyncPostgresStore</code> 최근 활동 통합 반환</td></tr>
+              <tr><td>SSE 스트리밍 송출</td><td><code>POST /api/chat/stream</code> + <code>sse()</code> (L121~154)</td><td><code>chat_stream()</code> + <code>event_generator()</code> (<code>[Unit 09-04 대응 구간]</code>)</td><td><code>_GuardedStreamingResponse</code> 락 해제 + <code>KoreanPIIStreamMasker</code> 청크 경계 마스킹</td></tr>
+              <tr><td>승인·수정·반려 재개</td><td><code>POST /api/threads/{id}/resume</code> (L156~165)</td><td><code>resume_pending_action()</code> (<code>[Unit 09-04 대응 구간]</code>)</td><td>허용 결정 검증 + 3중 동시성 잠금으로 더블클릭 중복 환불(409) 차단</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <p>실전 서버 소스에서 <code>event_generator</code> 본문을 발췌해 위 12줄 생산자와 비교해 보고, 전화번호·주민번호·카드번호가 어느 위치에서 세 조각으로 쪼개져도 개인정보가 새지 않는지 전수 검사해 보겠습니다.</p>
       <div class="code-block-header"><span>Python · 실전 이벤트 생산자 원문 읽기 (셀 3)</span></div>
@@ -254,7 +271,7 @@ print(f"청크 분할 검증: {checks}건 통과 | 원문 PII 출력=False")</co
         </ol>
       </div>
 
-      <h2>1. 단일 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 듀얼 모드 구조와 SSE 선택 기준</h2>
+      <h2 id="sec-2">1. 단일 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> 듀얼 모드 구조와 SSE 선택 기준</h2>
       <p>
         먼저 <code>apps/unit-09/care_agent_api.py</code>가 API 요금이 들지 않는 오프라인 테스트용 <code>deterministic</code> 모드(<code>DeterministicCareChatModel</code>)와 실제 OpenAI 모델을 호출하는 <code>llm</code> 모드(<code>ChatOpenAI("gpt-6-luna")</code>)에서 에이전트를 어떻게 조립하는지 살펴봅시다. 두 모드는 <strong>모델 객체 한 줄만 바뀔 뿐, 4종 <code>@tool</code> · <code>HumanInTheLoopMiddleware</code> · <code>AsyncPostgresSaver</code> 그래프를 분기 없이 완전히 똑같이 공유</strong>합니다.
       </p>
@@ -325,7 +342,7 @@ print(f"청크 분할 검증: {checks}건 통과 | 원문 PII 출력=False")</co
         </table>
       </div>
 
-      <h2>2. 4대 비즈니스 테이블 초기화 및 읽기 전용 SSE 스트리밍 · 인젝션 방어 검증</h2>
+      <h2 id="sec-3">2. 4대 비즈니스 테이블 초기화 및 읽기 전용 SSE 스트리밍 · 인젝션 방어 검증</h2>
       <p>
         실습용 4대 비즈니스 테이블(<code>customers</code>, <code>orders</code>, <code>service_tickets</code>, <code>thread_sessions</code>)을 먼저 깨끗하게 초기화합니다. 그다음 별도의 강제 실행 스위치 없이 평범한 자연어 문의만 보냈을 때, 읽기 전용 도구(<code>get_order_detail</code>, <code>search_care_manual</code>) 호출 · 실시간 <code>token</code> 스트리밍 · 전화번호 개인정보 마스킹 · 고객 배송 메모에 숨어 있는 악성 지시문(간접 프롬프트 인젝션) 걸러내기(<code>injection_blocked: True</code>)가 차례대로 잘 작동하는지 확인합니다.
       </p>
@@ -454,7 +471,7 @@ print(f"[인젝션 방어 ] tool 이벤트={order_tool_evt}")</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> 일반 조회에서는 읽기 도구 2개만 실행되고 승인 대기 없이 <code>done</code>으로 끝났습니다. 연락처는 <code>010-****-4821</code>로 가려졌고, 악성 메모가 든 주문을 조회했을 때도 에이전트가 속아 환불 도구를 부르지 않고 <code>injection_blocked: True</code> 방어 기록을 남겼습니다.
       </div>
 
-      <h2>3. 표준 <code>HITLRequest</code> 일시 정지(DB 무변경) · 재시작 복원 · 동시 <code>/resume</code> 방어</h2>
+      <h2 id="sec-4">3. 표준 <code>HITLRequest</code> 일시 정지(DB 무변경) · 재시작 복원 · 동시 <code>/resume</code> 방어</h2>
 <!-- section-focus:u09-04:start -->
 <div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">HITL interrupt → 영속 대기 → Command(resume)</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>1. 브라우저 DOM<small>이벤트 · 화면 상태</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>2. Fetch 스트림<small>ReadableStream · 버퍼</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>3. FastAPI<small>수명주기 · 소유권</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>4. LangGraph<small>도구 · 승인 · 재개</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>5. 비동기 연결 풀<small>대여 · 반납</small></div><span class="focus-arrow">↔</span><div class="focus-stage is-next"><span class="focus-stage-tag">연결 맥락</span>6. PostgreSQL<small>RDB · vector · 기억</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>쓰기 도구 실행 직전에 action_requests와 review_configs가 생성됩니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>승인 전에는 쓰기를 멈추고 체크포인트와 interrupt 식별자를 저장합니다. 서버는 재개 결정·정책·경합을 검사합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>허용된 승인만 쓰기 트랜잭션으로 이어집니다. SSE interrupt 프레임은 화면에 대기를 알리는 신호이지 승인 자체가 아닙니다.</p></div></div></div>
 <div class="callout callout-key"><div class="callout-title">코드에서 확인할 연결</div><p>아래 셀 11~21에서는 SSE <code>interrupt</code> 프레임이 도착한 직후에도 PostgreSQL 주문·티켓 원장은 전혀 바뀌지 않은 채(0건) 대기하고, 서버가 재시작된 뒤에도 체크포인트에서 똑같은 대기 카드를 복원하며, 오직 허용된 결정(<code>allowed_decisions</code>)을 담은 <code>/resume</code> 요청 하나만 3중 잠금을 통과해 원장을 갱신하는 과정을 단계별로 확인합니다.</p></div>
@@ -704,7 +721,7 @@ print(f"[reject 원장 보호] ORD-2026-1004 {chloe_status} · 승인 환불 티
         <strong>🔍 출력 결과 읽기:</strong> 도구별 <code>allowed_decisions</code> 설정만으로 <code>edit</code> 허용 여부를 깔끔하게 분리했고, 동시 승인 클릭은 티켓 1건만 반영했으며, 반려된 주문은 원장이 안전하게 보호되었습니다.
       </div>
 
-      <h2>4. 듀얼 모드(<code>CARE_AGENT_MODE="llm"</code>) — 실제 <code>gpt-6-luna</code> 실시간 토큰 스트리밍 &amp; 동일 HITL 검증</h2>
+      <h2 id="sec-5">4. 듀얼 모드(<code>CARE_AGENT_MODE="llm"</code>) — 실제 <code>gpt-6-luna</code> 실시간 토큰 스트리밍 &amp; 동일 HITL 검증</h2>
       <p>
         이제 환경변수 <code>CARE_AGENT_MODE="llm"</code>을 켜서 실제 OpenAI <code>ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)</code>와 <code>pgvector</code> 이용가이드 임베딩 검색을 연결해 봅시다. 방금 오프라인 모드로 검증한 것과 똑같은 엔드포인트·똑같은 <code>HumanInTheLoopMiddleware</code> 위에서 실시간 토큰 스트리밍과 환불 직전 승인 대기가 그대로 재현되는지 확인합니다.
       </p>
@@ -796,7 +813,7 @@ print(f"[수신 SSE 시퀀스] {[e['type'] for e in exp_evts]}")</code></pre>
 <pre class="nb-output-pre"><code>[수신 SSE 시퀀스] ['step', 'step', 'step', 'tool', 'step', 'step', 'tool', 'step', 'interrupt']
 </code></pre>
       </div>
-      <div class="output-note">스트림이 마지막 <code>interrupt</code> 이벤트에서 멈춘 것을 확인한 뒤, 바로 다음 셀을 실행해 선택한 결정을 전달해 보세요.</div>
+      <div class="output-note">스트림이 마지막 <code>interrupt</code> 이벤트에서 멈춘 것을 확인한 뒤, 바로 다음 셀을 실행해 선택한 결정을 전달해 보세요. 👀 수신 SSE 시퀀스 끝이 'interrupt'로 멈춘 점은 HITL 승인 대기가 스트림으로 정확히 전달된 결정론 불변값이며, 중간 step 개수는 모델 호출에 따라 다를 수 있습니다.</div>
 
       <p>멈춰 있는 대화방(<code>th_bob_exp_01</code>)에 위에서 고른 결정(<code>decision_obj</code>)을 보내 재개하고, 바뀌는 주문 상태와 최종 안내 문구를 비교해 봅니다.</p>
       <div class="code-block-header"><span>Python · 선택한 결정의 최종 결과 (셀 26)</span></div>
@@ -873,6 +890,7 @@ print(f"[최종 안내 문구] {exp_out['response_text']}")</code></pre>
         <details class="blank-solution">
           <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
           <div class="blank-solution-body">
+            <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> PostgreSQL 컨테이너 기동 및 <code>.env</code> 로드 후 단독 실행 가능</p>
             <p class="blank-compare-note">SSE 엔드포인트 설계에서는 이벤트 경계(<code>\n\n</code>)와 프록시 버퍼링 방지 헤더(<code>Cache-Control: no-cache</code>), 그리고 <code>/resume</code>의 멱등성(<code>409</code>) 방어가 실무 장애를 가릅니다. 내 설계와 강사 풀이의 에러 상태 코드(<code>400</code> vs <code>409</code>) 분기를 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
 <pre><code>import asyncio
@@ -888,7 +906,7 @@ app = FastAPI(title=&quot;Mini SSE + HITL API&quot;)
 PENDING_HITL: dict[str, dict] = {}
 
 
-def sse_frame(event: str, data: dict) -&gt; str:
+<span class="code-hl" data-tip="SSE 표준 프레임 형식(event 줄, data 줄, 끝 빈 줄 두 개)을 생성하는 헬퍼입니다. 마지막 빈 줄이 브라우저 스트림 파서에서 이벤트 1건의 경계가 됩니다.">def sse_frame(event: str, data: dict) -&gt; str:</span>
     return f&quot;event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n&quot;
 
 
@@ -904,7 +922,7 @@ class ResumeReq(BaseModel):
 
 @app.post(&quot;/chat/stream&quot;)
 async def chat_stream(req: StreamReq):
-    async def event_gen():
+    <span class="code-hl" data-tip="비동기 제너레이터(event_gen)가 토큰 청크를 순서대로 yield하다가 환불·승인 요청을 만나면 대기 상태를 기록하고 interrupt 이벤트를 스트림으로 보냅니다.">async def event_gen():</span>
         for chunk in (&quot;요청을 &quot;, &quot;검토하고 &quot;, &quot;있습니다...&quot;):
             yield sse_frame(&quot;token&quot;, {&quot;text&quot;: chunk})
             await asyncio.sleep(0.02)
@@ -913,7 +931,7 @@ async def chat_stream(req: StreamReq):
             yield sse_frame(&quot;interrupt&quot;, {&quot;thread_id&quot;: req.thread_id, &quot;allowed_decisions&quot;: [&quot;approve&quot;, &quot;reject&quot;]})
         yield sse_frame(&quot;done&quot;, {&quot;thread_id&quot;: req.thread_id})
 
-    return StreamingResponse(
+    <span class="code-hl" data-tip="StreamingResponse에 text/event-stream과 X-Accel-Buffering: no 헤더를 지정해 Nginx 같은 프록시가 스트림을 버퍼링하지 않고 즉시 흘려보내게 합니다.">return StreamingResponse(</span>
         event_gen(),
         media_type=&quot;text/event-stream&quot;,
         headers={&quot;Cache-Control&quot;: &quot;no-cache&quot;, &quot;X-Accel-Buffering&quot;: &quot;no&quot;},
@@ -923,7 +941,7 @@ async def chat_stream(req: StreamReq):
 @app.post(&quot;/chat/resume&quot;)
 async def chat_resume(req: ResumeReq):
     pending = PENDING_HITL.get(req.thread_id)
-    if not pending or pending[&quot;status&quot;] != &quot;PENDING&quot;:
+    <span class="code-hl" data-tip="이미 처리되었거나 대기 요청이 없으면 HTTP 409 Conflict로, 허용 목록에 없는 결정이면 400으로 거절해 중복 승인과 비인가 액션을 방어합니다.">if not pending or pending[&quot;status&quot;] != &quot;PENDING&quot;:</span>
         raise HTTPException(status_code=409, detail=&quot;이미 처리되었거나 대기 중인 승인 요청이 없습니다.&quot;)
     if req.decision not in pending[&quot;allowed_decisions&quot;]:
         raise HTTPException(status_code=400, detail=f&quot;허용되지 않은 결정입니다: {req.decision}&quot;)

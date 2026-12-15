@@ -43,7 +43,7 @@
         <figcaption class="diagram-caption">그림 4-6b. 상용 병렬 파이프라인 4대 복원력 패턴 — ① 성공 결과 보존(<code>return_exceptions=True</code>) → ② 실패 항목만 지수 백오프·지터 재시도 → ③ <code>wait_for</code> 취소 정리(<code>CancelledError</code> 재전파) → ④ <code>all([]) == True</code> 함정을 차단하는 Fail-Closed 게이트.</figcaption>
       </figure>
 
-      <h2>1. 기본 <code>gather()</code> vs <code>return_exceptions=True</code>의 결정적 차이</h2>
+      <h2 id="sec-1">1. 기본 <code>gather()</code> vs <code>return_exceptions=True</code>의 결정적 차이</h2>
       <p>
         기본값 <code>asyncio.gather(*coros)</code>(<code>return_exceptions=False</code>)는 워커 하나만 예외를 던져도 결과 리스트를 아예 돌려주지 않고 즉시 <code>except</code>로 빠져나갑니다. 게다가 나머지 정상 워커는 자동 취소되지 않고 백그라운드에서 계속 돌며 API 토큰만 태워 버립니다!
       </p>
@@ -76,6 +76,7 @@ print("0.30초 뒤 completed_log:", completed_log, "&lt;- 백그라운드에서 
    -&gt; 이 시점에 성공 결과를 돌려받지 못함! (completed_log: [] )
 0.30초 뒤 completed_log: ['ok_task_finished_in_background'] &lt;- 백그라운드에서 이미 실행 완료됨!</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 기본 <code>gather()</code>는 429 예외가 나는 순간 즉시 중단되어 <code>completed_log: []</code>로 성공 결과를 놓치지만, 0.30초 뒤 백그라운드 작업은 이미 완료되어 있습니다. 👀 결정론 타이밍 실험이라 내 화면에서도 빈 리스트 뒤 <code>ok_task_finished_in_background</code>가 똑같이 확인됩니다.</div>
 
       <div class="table-wrap">
         <table>
@@ -90,7 +91,7 @@ print("0.30초 뒤 completed_log:", completed_log, "&lt;- 백그라운드에서 
         </table>
       </div>
 
-      <h2>2. 지수 백오프 + 지터(<code>base * 2**attempt + jitter</code>)와 실패 항목만 부분 재시도</h2>
+      <h2 id="sec-2">2. 지수 백오프 + 지터(<code>base * 2**attempt + jitter</code>)와 실패 항목만 부분 재시도</h2>
       <p>
         서버 과부하(<code>429</code>) 직후 0초 만에 다시 두드리면 똑같이 막히기 쉽습니다.
         시도 횟수(<code>attempt</code>)가 늘 때마다 대기 시간을 <strong>2배씩 늘리고(<code>2 ** attempt</code>)</strong> 작은 무작위 시간(<strong>지터, <code>jitter</code></strong>)을 더해 동시 재요청 몰림(Thundering Herd)을 흩어 줍니다.
@@ -191,7 +192,7 @@ attempt=3 -&gt; 대기 1.215초
         <strong>🔍 출력 결과 읽기:</strong> 먼저 비용 0원 단위 검증에서 <code>first_round()</code>가 <code>CancelledError</code>를 성공 객체로 착각하지 않고 즉시 재전파함을 확인했습니다. 이어 실제 API 호출에서는 <code>최종 호출 횟수</code>가 <code>route: 1, budget: 2, companion: 1</code>로 찍혀, 1차에 성공한 두 검토는 토큰을 다시 쓰지 않고 실패한 <code>budget_discount_check</code> 1건만 지수 백오프(<code>0.19s</code>) 뒤 재호출되어 복구되었습니다.
       </div>
 
-      <h2>3. <code>Semaphore</code> + <code>asyncio.wait_for()</code> 타임아웃 격리와 <code>CancelledError</code> 재전파</h2>
+      <h2 id="sec-3">3. <code>Semaphore</code> + <code>asyncio.wait_for()</code> 타임아웃 격리와 <code>CancelledError</code> 재전파</h2>
       <p>
         실무에서는 에러 응답조차 안 오고 워커 1개가 무한정 멈춰(Hang) 버리는 장애가 더 무섭습니다.
         <span class="hl-blue"><code>asyncio.Semaphore(3)</code></span>으로 동시 소켓 수를 제어하고, 각 워커를 <span class="hl-blue"><code>asyncio.wait_for(coro, timeout=0.10)</code></span>으로 감싸면 멈춘 워커만 <code>TimeoutError</code>로 끊어내고 정상 형제 워커의 결과는 모두 살릴 수 있습니다.
@@ -232,7 +233,7 @@ print("타임아웃 취소 정리 로그:", cleanup_log)</code></pre>
         <strong>🔍 출력 결과 읽기:</strong> 1초간 멈춘 <code>hung_budget</code>만 0.10초 시점에 <code>TimeoutError</code>로 끊기고 취소 정리 로그(<code>['hung_budget:cancelled']</code>)를 남겼으며, 나머지 정상 워커 3개는 블로킹 없이 모두 성공했습니다.
       </div>
 
-      <h2>4. Fail-Closed 승인 게이트: <code>all([]) == True</code> 함정 막기</h2>
+      <h2 id="sec-4">4. Fail-Closed 승인 게이트: <code>all([]) == True</code> 함정 막기</h2>
       <p>
         가장 치명적이면서도 초보자가 놓치기 쉬운 파이썬 함정이 있습니다. 바로 <span class="hl-red"><strong>파이썬에서 <code>all([])</code>의 결과가 <code>True</code></strong></span>라는 사실입니다.
         만약 3개 워커가 모두 영구 실패해 <code>reviews == {}</code>가 되었는데 <code>all(rv.passed for rv in reviews.values())</code>만 검사하면, <strong>검토 결과가 0건인데도 <code>True(승인)</code>로 통과하는 Fail-Open 사고</strong>가 발생합니다.
@@ -277,6 +278,7 @@ print("타임아웃 취소 정리 로그:", cleanup_log)</code></pre>
 일정 공유 승인 여부: ✅ 승인
 발견 이슈: []</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 파이썬 <code>all([]) == True</code> 함정을 확인한 뒤, Fail-Closed 3대 경계 검증 통과·영구 실패 시 <code>승인 여부: False</code>·보완 초안의 부분 재시도 복구가 차례로 찍혔습니다. 👀 보완 초안의 최종 판정은 LLM 호출을 포함하지만, 위쪽 결정론 3대 검증과 영구 실패 <code>False</code>는 반드시 똑같이 나와야 합니다.</div>
 
       <div class="io-grid">
         <div class="io-panel">
@@ -297,7 +299,7 @@ aggregate_reviews({})         # False ✅ (Fail-Closed 안전 보류!)</code></p
         </div>
       </div>
 
-      <h2>5. 동일 파이프라인(<code>run_fail_closed_review</code>) 3상황 비교 실행</h2>
+      <h2 id="sec-5">5. 동일 파이프라인(<code>run_fail_closed_review</code>) 3상황 비교 실행</h2>
       <p>
         무조건 성공하는 해피패스만 보고 끝내지 않고, <strong>똑같은 <code>run_fail_closed_review</code> 파이프라인</strong>에 보완 일정안(<code>CLEAN_DRAFT</code>)을 넣되 장애 조건만 달리해 ① 전원 정상(<code>APPROVED</code>) · ② 일시 장애 1회 후 부분 재시도 복구(<code>APPROVED</code>) · ③ 필수 검토자 영구 실패/누락(<code>Fail-Closed HOLD</code>) 3가지 운영 상황을 연속 실행해 비교합니다.
       </p>
@@ -367,6 +369,7 @@ for label, fail_once, fail_retry in scenarios:
         <details class="blank-solution">
           <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
           <div class="blank-solution-body">
+            <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>async_client</code> / <code>MODEL</code> / <code>asyncio</code> 등) 실행 후 이어서 실행</p>
             <p class="blank-compare-note">프롬프트와 워크플로 설계에는 정해진 단일 정답이 없습니다. 성공한 2개 워커의 호출 횟수가 1회로 유지되는지, <code>return_exceptions=True</code>와 Fail-Closed 조건이 빠짐없이 들어갔는지 강사 풀이 예시와 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
 <pre><code>notice_text = """
@@ -390,7 +393,7 @@ async def run_notice_guard_with_retry(text: str, fail_once_key: str = "schedule_
         if trigger_fail:
             await asyncio.sleep(0.05)
             raise RuntimeError(f"{key} 일시 429 오류")
-        resp = await asyncio.wait_for(
+        <span class="code-hl" data-tip="asyncio.wait_for(..., timeout=15.0)으로 개별 워커 호출에 상한 시간을 걸어 한 API 지연이 전체 파이프라인을 무한 대기시키지 않게 합니다.">resp = await asyncio.wait_for(</span>
             async_client.responses.create(
                 model=MODEL, instructions=notice_checks[key], input=text,
                 reasoning={"effort": "none"}, temperature=0.0,
@@ -400,10 +403,10 @@ async def run_notice_guard_with_retry(text: str, fail_once_key: str = "schedule_
         return key, resp.output_text.strip()
 
     keys = list(notice_checks)
-    first = await asyncio.gather(*(check_one(k, k == fail_once_key) for k in keys), return_exceptions=True)
+    <span class="code-hl" data-tip="return_exceptions=True로 병렬 실행하면 한 워커가 실패해도 나머지 성공 결과를 버리지 않고 회수할 수 있습니다. 기본값(False)이면 1건 실패 시 전체 gather가 중단됩니다.">first = await asyncio.gather(*(check_one(k, k == fail_once_key) for k in keys), return_exceptions=True)</span>
     saved, failed = {}, []
     for k, res in zip(keys, first):
-        if isinstance(res, asyncio.CancelledError):
+        <span class="code-hl" data-tip="asyncio.CancelledError는 일반 Exception으로 삼키지 않고 즉시 재전파(raise)해야 외부 작업 취소가 정상 동작합니다. 이 분기가 없으면 타임아웃·종료 시그널이 무시됩니다.">if isinstance(res, asyncio.CancelledError):</span>
             raise res
         if isinstance(res, Exception):
             failed.append(k)
@@ -412,7 +415,7 @@ async def run_notice_guard_with_retry(text: str, fail_once_key: str = "schedule_
 
     unresolved = {}
     if failed:
-        await asyncio.sleep(compute_backoff_delay(attempt=0))
+        <span class="code-hl" data-tip="실패한 워커(failed)만 골라 백오프 대기 후 부분 재시도해 이미 성공한 워커의 중복 API 비용을 아낍니다. 전체 재실행 대비 비용과 지연시간을 크게 줄입니다.">await asyncio.sleep(compute_backoff_delay(attempt=0))</span>
         second = await asyncio.gather(*(check_one(k, False) for k in failed), return_exceptions=True)
         for k, res in zip(failed, second):
             if isinstance(res, asyncio.CancelledError):
@@ -422,7 +425,7 @@ async def run_notice_guard_with_retry(text: str, fail_once_key: str = "schedule_
             else:
                 saved[k] = res[1]
 
-    approved = (
+    <span class="code-hl" data-tip="모든 검사 키가 완료되고 미해결 오류가 0건이며 전부 '통과'일 때만 승인하는 Fail-Closed 게이트입니다. 검사 1건이라도 빠지거나 실패하면 기본값은 무조건 보류입니다.">approved = (</span>
         set(saved.keys()) == set(keys)
         and len(unresolved) == 0
         and all(v.startswith("통과") for v in saved.values())

@@ -120,6 +120,32 @@ def unit_matches(rel_path: str, units_filter: set[str] | None) -> bool:
     return False
 
 
+def _extract_first_ipynb(text: str | None) -> str:
+    if not text:
+        return ""
+    m = re.search(r"((?:appendix/)?notebooks-student/[^\s,)\"']+\.ipynb)", str(text))
+    return m.group(1) if m else ""
+
+
+def _infer_code_lang(explicit_lang: str | None, code_label: str | None) -> str:
+    if explicit_lang:
+        return str(explicit_lang).strip().lower()
+    lbl = str(code_label or "").lower()
+    if "cypher" in lbl or "neo4j" in lbl:
+        return "cypher"
+    if "yaml" in lbl or "yml" in lbl or "compose" in lbl:
+        return "yaml"
+    if any(k in lbl for k in ("bash", "shell", "terminal", "dockerfile", "powershell")):
+        return "shell"
+    if "json" in lbl and "python" not in lbl and "bash" not in lbl:
+        return "json"
+    if any(k in lbl for k in ("typescript", "javascript", "tsx", "jsx")):
+        return "jsts"
+    if "sql" in lbl and "python" not in lbl:
+        return "sql"
+    return "python"
+
+
 def render_single_slide(
     slide: dict[str, Any],
     idx: int,
@@ -128,10 +154,13 @@ def render_single_slide(
     slide_web_rel: str,
     next_deck_href: str | None,
 ) -> str:
-    kind = slide.get("kind", "concept")
+    kind = str(slide.get("kind") or slide.get("type") or "concept").strip()
     notes_html = format_notes_html(slide.get("speaker_notes", ""))
     step_pill = f'<span class="slide-step-pill">{idx + 1:02d} / {total:02d}</span>'
     textbook_href = rel_url(slide_web_rel, spec["rel_path"])
+    raw_anchor = str(slide.get("source_anchor") or "").strip()
+    source_anchor = (raw_anchor if raw_anchor.startswith("#") else f"#{raw_anchor}") if raw_anchor else ""
+    anchor_attr = f' data-source-anchor="{html.escape(source_anchor)}"' if source_anchor else ""
 
     if kind == "cover":
         badges = [f'<span class="sl-badge sl-badge-brand">{html.escape(spec.get("unit_badge", ""))}</span>']
@@ -150,15 +179,17 @@ def render_single_slide(
         )
         files_pills = [f'<a class="cover-file-pill" href="{html.escape(textbook_href)}">📖 웹 교재 본문 열기</a>']
         if spec.get("notebook_student"):
+            st_nb_path = _extract_first_ipynb(spec["notebook_student"])
+            nb_attr = f' data-nb-path="{html.escape(st_nb_path)}"' if st_nb_path else ""
             files_pills.append(
-                f'<span class="cover-file-pill">✏️ 학생용: {html.escape(spec["notebook_student"])}</span>'
+                f'<span class="cover-file-pill"{nb_attr}>✏️ 학생용: {html.escape(spec["notebook_student"])}</span>'
             )
         if spec.get("notebook_complete"):
             files_pills.append(
                 f'<span class="cover-file-pill">📘 완성본: {html.escape(spec["notebook_complete"])}</span>'
             )
 
-        return f"""      <section class="slide slide-cover">
+        return f"""      <section class="slide slide-cover"{anchor_attr}>
         <div class="cover-badges">{''.join(badges)}</div>
         <div class="cover-main">
           <h1 class="cover-title">{inline_md(spec.get("title", ""))}</h1>
@@ -167,19 +198,27 @@ def render_single_slide(
         </div>
         <div class="cover-footer">
           <div class="cover-files">{''.join(files_pills)}</div>
-          <div>방향키(←/→) 이동 · <strong>N</strong> 발표자 노트 · <strong>Z</strong> 그림 확대 · <strong>F</strong> 전체화면</div>
+          <div>방향키(←/→) 이동 · <strong>R</strong> 정답공개 · <strong>M</strong> 시뮬레이터 · <strong>N</strong> 발표노트 · <strong>Z</strong> 그림확대 · <strong>F</strong> 전체화면</div>
         </div>
         <aside class="speaker-notes">{notes_html}</aside>
       </section>"""
 
-    eyebrow = html.escape(slide.get("eyebrow", kind.upper()))
+    eyebrow = html.escape(str(slide.get("eyebrow") or slide.get("kicker") or kind.upper()))
     title_html = inline_md(slide.get("title", ""))
+    source_link_html = (
+        f'<a class="slide-source-link" href="{html.escape(textbook_href + source_anchor)}" title="이 장표에 대응하는 웹 교재 섹션 열기">📖 이 섹션 교재 열기</a>'
+        if source_anchor
+        else ""
+    )
     top_html = f"""        <div class="slide-top">
           <div>
             <div class="slide-eyebrow">{eyebrow}</div>
             <h2 class="slide-title">{title_html}</h2>
           </div>
-          {step_pill}
+          <div class="slide-top-right">
+            {source_link_html}
+            {step_pill}
+          </div>
         </div>"""
 
     banner_html = (
@@ -197,21 +236,27 @@ def render_single_slide(
             svg_web_rel = "assets/images/" + Path(svg_web_rel).name
         svg_src = rel_url(slide_web_rel, svg_web_rel)
         callouts = slide.get("callouts", [])
-        obs_items = "".join(
-            f'<div class="obs-item"><span class="obs-num">{i + 1}</span>'
-            f'<div class="obs-text"><strong>{inline_md(c.get("title", ""))}</strong>{inline_md(c.get("text", ""))}</div></div>'
-            for i, c in enumerate(callouts[:4])
-        )
-        mode = slide.get("mode", "split")
+        mode = str(slide.get("mode") or slide.get("layout") or "split").strip()
         if mode == "full" or not callouts:
+            obs_row_items = "".join(
+                f'<div class="obs-item"><span class="obs-num">{i + 1}</span>'
+                f'<div class="obs-text"><strong>{inline_md(c.get("title", ""))}</strong>{inline_md(c.get("text", ""))}</div></div>'
+                for i, c in enumerate(callouts[:3])
+            )
+            obs_row_html = f'\n            <div class="obs-row">{obs_row_items}</div>' if obs_row_items else ""
             body_inner = f"""          {banner_html}
           <div class="visual-full">
             <div class="svg-stage-box">
               <img class="slide-svg" src="{html.escape(svg_src)}" alt="{html.escape(slide.get('title', 'SVG 애니메이션'))}" />
               <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
-            </div>
+            </div>{obs_row_html}
           </div>"""
         else:
+            obs_items = "".join(
+                f'<div class="obs-item"><span class="obs-num">{i + 1}</span>'
+                f'<div class="obs-text"><strong>{inline_md(c.get("title", ""))}</strong>{inline_md(c.get("text", ""))}</div></div>'
+                for i, c in enumerate(callouts[:4])
+            )
             body_inner = f"""          {banner_html}
           <div class="visual-split">
             <div class="svg-stage-box">
@@ -219,6 +264,68 @@ def render_single_slide(
               <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
             </div>
             <div class="obs-list">{obs_items}</div>
+          </div>"""
+
+    elif kind == "predict":
+        prompt_txt = slide.get("prompt", "")
+        prompt_html = f'<div class="predict-prompt">{inline_md(prompt_txt)}</div>' if prompt_txt else ""
+        code_raw = (slide.get("code") or "").rstrip("\n")
+        lang_attr = _infer_code_lang(slide.get("lang"), slide.get("code_label"))
+        choices = slide.get("choices", [])
+        ans_idx = int(slide.get("answer_index", 0))
+        explanation = slide.get("explanation", "")
+
+        choices_html = "".join(
+            f'<button type="button" class="predict-choice" data-choice-idx="{i}"><span>{inline_md(c)}</span></button>'
+            for i, c in enumerate(choices[:4])
+        )
+        quiz_html = f"""            <div class="predict-quiz-panel" data-answer-index="{ans_idx}">
+              <div class="predict-choices">{choices_html}</div>
+              <div class="predict-actions">
+                <button type="button" class="predict-reveal-btn">💡 정답 및 이유 공개 (R)</button>
+              </div>
+              <div class="predict-explanation"><strong>💡 핵심 이유:</strong> {inline_md(explanation)}</div>
+            </div>"""
+
+        if code_raw:
+            code_html = format_code_with_tips(code_raw, slide.get("highlights"))
+            code_head = html.escape(slide.get("code_label") or f"{lang_attr.upper()} · 실행 결과 예측")
+            body_inner = f"""          {prompt_html}
+          <div class="predict-layout">
+            <div class="predict-code-panel">
+              <div class="sl-code-head"><span>{code_head}</span></div>
+              <pre><code data-lang="{html.escape(lang_attr)}">{code_html}</code></pre>
+            </div>
+{quiz_html}
+          </div>"""
+        else:
+            body_inner = f"""          {prompt_html}
+          <div class="predict-layout predict-no-code">
+{quiz_html}
+          </div>"""
+
+    elif kind == "checkpoint":
+        done_li = "".join(f"<li>{inline_md(it)}</li>" for it in slide.get("done_items", [])[:4])
+        next_li = "".join(f"<li>{inline_md(it)}</li>" for it in slide.get("next_items", [])[:4])
+        kq = inline_md(slide.get("key_question", "지금까지 구현한 핵심 원리를 한 문장으로 설명해 볼까요?"))
+        body_inner = f"""          {banner_html}
+          <div class="checkpoint-layout">
+            <div class="grid-2">
+              <div class="sl-card tone-solution">
+                <div class="sl-card-tag">DONE SO FAR</div>
+                <h3 class="sl-card-title">✅ 여기까지 조립한 부품</h3>
+                <ul class="sl-bullets">{done_li}</ul>
+              </div>
+              <div class="sl-card tone-brand">
+                <div class="sl-card-tag">NEXT UP</div>
+                <h3 class="sl-card-title">🧭 이어서 해결할 문제</h3>
+                <ul class="sl-bullets">{next_li}</ul>
+              </div>
+            </div>
+            <div class="checkpoint-question-box">
+              <div class="checkpoint-question-label">💬 학생 이해도 확인 질문</div>
+              <p class="checkpoint-question-text">{kq}</p>
+            </div>
           </div>"""
 
     elif kind == "code":
@@ -232,6 +339,7 @@ def render_single_slide(
                     f'<button type="button" class="sl-agent-tab-btn{act}" data-agent="{ag}">{html.escape(tab.get("label", ag))}</button>'
                 )
                 t_code = format_code_with_tips(tab.get("code", ""), tab.get("highlights"))
+                t_lang = _infer_code_lang(tab.get("lang") or slide.get("lang"), tab.get("code_label"))
                 t_bullets = "".join(f"<li>{inline_md(b)}</li>" for b in tab.get("bullets", [])[:4])
                 t_out = html.escape((tab.get("output") or "").rstrip("\n"))
                 out_block = (
@@ -250,7 +358,7 @@ def render_single_slide(
                 <div class="{tab_split_cls}">
                   <div class="sl-code-panel">
                     <div class="sl-code-head"><span>{html.escape(tab.get("code_label", "Code"))}</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
-                    <pre><code>{t_code}</code></pre>
+                    <pre><code data-lang="{html.escape(t_lang)}">{t_code}</code></pre>
                   </div>
                   <div class="sl-code-side">
                     <div class="sl-card"><ul class="sl-bullets">{t_bullets}</ul></div>
@@ -266,6 +374,7 @@ def render_single_slide(
           </div>"""
         else:
             code_html = format_code_with_tips(slide.get("code", ""), slide.get("highlights"))
+            code_lang = _infer_code_lang(slide.get("lang"), slide.get("code_label"))
             bullets_html = "".join(f"<li>{inline_md(b)}</li>" for b in slide.get("bullets", [])[:4])
             bullets_card = (
                 f'<div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets">{bullets_html}</ul></div>'
@@ -288,7 +397,7 @@ def render_single_slide(
           <div class="{split_cls}">
             <div class="sl-code-panel">
               <div class="sl-code-head"><span>{html.escape(slide.get("code_label", "Python · 핵심 코드"))}</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
-              <pre><code>{code_html}</code></pre>
+              <pre><code data-lang="{html.escape(code_lang)}">{code_html}</code></pre>
             </div>
             <div class="sl-code-side">
               {bullets_card}
@@ -297,15 +406,52 @@ def render_single_slide(
             </div>
           </div>"""
 
-    elif kind == "todo":
+    elif kind in ("todo", "handoff"):
         st_file = slide.get("student_file") or spec.get("notebook_student") or "학생용 실습 파일"
+        st_nb_path = _extract_first_ipynb(st_file) or _extract_first_ipynb(spec.get("notebook_student"))
+        nb_attr = f' data-nb-path="{html.escape(st_nb_path)}"' if st_nb_path else ""
         mins = int(slide.get("timer_minutes", 10))
-        todos_li = "".join(f"<li>{inline_md(t)}</li>" for t in slide.get("todos", [])[:4])
+        todos_list = slide.get("todos") or slide.get("steps") or []
+        study_items = slide.get("study_items") or []
+        todos_li = "".join(f"<li>{inline_md(t)}</li>" for t in todos_list[:4])
         pitfall_txt = inline_md(slide.get("pitfall", "빈칸 상태로 전체 실행(Run All)하지 말고, 위에서부터 셀 단위로 TODO를 채운 뒤 실행 결과를 확인하세요."))
-        body_inner = f"""          <div class="todo-layout">
+
+        if study_items:
+            study_li = "".join(f"<li>{inline_md(it)}</li>" for it in study_items[:4])
+            body_inner = f"""          <div class="todo-layout todo-2track">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">🏫 수업 중 함께 푸는 핵심 실습 (타이머)</div>
+              <div class="todo-file-bar"{nb_attr}><span class="todo-file-path">📂 {html.escape(st_file)}</span></div>
+              <ul class="todo-steps">{todos_li}</ul>
+              <div class="timer-card timer-compact" data-default-sec="{mins * 60}">
+                <div class="timer-display">{mins:02d}:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+            </div>
+            <div class="todo-side-col">
+              <div class="todo-study-card">
+                <div class="sl-card-tag" style="color:var(--sl-brand);font-size:15px;">📚 스터디 · 자습 완주 미션 (백지 훈련 포함)</div>
+                <ul class="todo-study-steps">{study_li}</ul>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                {pitfall_txt}
+              </div>
+            </div>
+          </div>"""
+        else:
+            body_inner = f"""          <div class="todo-layout">
             <div class="todo-main-card">
               <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
-              <div class="todo-file-bar">📂 {html.escape(st_file)}</div>
+              <div class="todo-file-bar"{nb_attr}><span class="todo-file-path">📂 {html.escape(st_file)}</span></div>
               <ul class="todo-steps">{todos_li}</ul>
             </div>
             <div class="todo-side-col">
@@ -403,7 +549,8 @@ def render_single_slide(
         body_inner = f"""          {banner_html}
           {inner_cards}"""
 
-    return f"""      <section class="slide slide-{html.escape(kind)}">
+    slide_cls = "slide-todo" if kind == "handoff" else f"slide-{html.escape(kind)}"
+    return f"""      <section class="slide {slide_cls}"{anchor_attr}>
 {top_html}
         <div class="slide-body">
 {body_inner}
@@ -423,6 +570,7 @@ def render_deck_file(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     css_href = rel_url(slide_web_rel, "assets/css/slides.css")
+    syntax_hl_href = rel_url(slide_web_rel, "assets/js/syntax-hl.js")
     js_href = rel_url(slide_web_rel, "assets/js/slides.js")
     hub_href = rel_url(slide_web_rel, "slides/index.html")
     textbook_href = rel_url(slide_web_rel, rel_path)
@@ -468,7 +616,8 @@ def render_deck_file(
       <span class="chrome-deck-title">{html.escape(spec.get("unit_badge", ""))} · {html.escape(spec.get("title", ""))}</span>
     </div>
     <div class="chrome-right">
-      <a class="chrome-btn" href="{html.escape(textbook_href)}" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <a class="chrome-btn" id="btn-textbook-link" href="{html.escape(textbook_href)}" title="학생 스터디용 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-sim-modal" title="교재 라이브 시뮬레이터 모달 시연 (M)">🎛️ 시뮬레이터 (M)</button>
       <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
       <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트</button>
       <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창</button>
@@ -495,7 +644,7 @@ def render_deck_file(
       <span class="slide-counter" id="slide-counter">1 / {len(slides_data)}</span>
       <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
     </div>
-    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>C</strong> 코드확대 · <strong>B</strong> 블랙 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>R</strong> 정답공개 · <strong>M</strong> 시뮬레이터 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>C</strong> 코드확대 · <strong>B</strong> 블랙 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
   </footer>
 
   <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
@@ -528,6 +677,7 @@ def render_deck_file(
 
   <div class="blackout-overlay" id="blackout-overlay" aria-hidden="true"><span>화면 가림 모드 (B 또는 Esc로 복귀)</span></div>
   <div class="laser-dot" id="laser-dot"></div>
+  <script src="{html.escape(syntax_hl_href)}"></script>
   <script src="{html.escape(js_href)}"></script>
 </body>
 </html>
@@ -564,7 +714,7 @@ def build_slides_portal_hub(ordered: list[tuple[str, str]]) -> Path:
                 slide_count = len(sp.get("slides", []))
                 unit_badge = sp.get("unit_badge", "")
                 elective_badge = sp.get("elective_badge", "")
-                has_todo = any(s.get("kind") == "todo" for s in sp.get("slides", []))
+                has_todo = any((s.get("kind") or s.get("type")) in ("todo", "handoff") for s in sp.get("slides", []))
             deck_file = SLIDES_ROOT / rel
             if deck_file.exists():
                 total_decks += 1
