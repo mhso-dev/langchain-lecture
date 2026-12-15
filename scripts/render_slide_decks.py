@@ -24,19 +24,23 @@ SLIDES_ROOT = WEB_DIR / "slides"
 
 
 def inline_md(text: str) -> str:
-    """안전하게 HTML 이스케이프한 뒤 **강조**와 `인라인 코드`만 변환합니다."""
+    """안전하게 HTML 이스케이프한 뒤 **강조**(내부 `코드` 포함 가능)와 `인라인 코드`를 변환합니다."""
     if not text:
         return ""
     parts = re.split(r"(`[^`]+`)", str(text))
+    code_slots: list[str] = []
     out: list[str] = []
     for part in parts:
         if len(part) >= 2 and part.startswith("`") and part.endswith("`"):
-            out.append(f"<code>{html.escape(part[1:-1])}</code>")
+            token = f"\x00CODE{len(code_slots)}\x00"
+            code_slots.append(f"<code>{html.escape(part[1:-1])}</code>")
+            out.append(token)
         else:
-            esc = html.escape(part)
-            esc = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc)
-            out.append(esc)
-    return "".join(out)
+            out.append(html.escape(part))
+    merged = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", "".join(out))
+    for idx, code_html in enumerate(code_slots):
+        merged = merged.replace(f"\x00CODE{idx}\x00", code_html)
+    return merged
 
 
 def format_code_with_tips(code: str, highlights: list[dict[str, str]] | None) -> str:
