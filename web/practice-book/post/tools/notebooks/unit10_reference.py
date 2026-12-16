@@ -9,7 +9,7 @@
 # - 모든 명령은 **내 컴퓨터의 Docker**에서 실행했습니다. 노트북 전용 스택(`pb-u10-nb`, 프록시 18099, DB 25459)을 띄웠다가 마지막에 볼륨까지 지웁니다.
 # - AWS와 GitHub Actions는 **실행하지 않았습니다.** 설정 파일을 읽어 점검한 결과만 있습니다(S5, S8).
 # - 컨테이너 안의 API는 Unit 09와 같은 **실제 OpenAI 모델**(채팅 `gpt-6-luna` · 임베딩 `text-embedding-3-small`)을 부릅니다. **OPENAI_API_KEY가 꼭 필요합니다.**
-#   키는 이 노트북 프로세스의 환경변수로만 읽어 `docker compose`에 넘깁니다. 노트북 전용 `.env.nb`에도, 이미지에도, 이 출력에도 남기지 않습니다.
+#   키는 이 노트북 프로세스의 환경 변수로만 읽어 `docker compose`에 넘깁니다. 노트북 전용 `.env.nb`에도, 이미지에도, 이 출력에도 남기지 않습니다.
 # - 토큰 수와 응답 대기 시간은 실제 응답에서 읽고 실제로 잰 값입니다. 금액은 계산하지 않습니다. 모델의 문장은 실행마다 조금씩 다릅니다.
 
 # %%
@@ -36,7 +36,7 @@ ENV_NAME, PROJECT, DB_PORT, PROXY_PORT = ".env.nb", "pb-u10-nb", 25459, 18099
 BASE = f"http://127.0.0.1:{PROXY_PORT}"
 for noisy in ("FORCE_COLOR", "CLICOLOR_FORCE", "PY_COLORS"):  # 노트북 커널이 켜 둔 색상 출력은 끕니다
     os.environ.pop(noisy, None)
-if not ops.ensure_openai_key(HERE / ".env"):  # 환경변수 → 이 폴더 .env → 저장소 루트 .env 순서로 한 값만 읽습니다
+if not ops.ensure_openai_key(HERE / ".env"):  # 환경 변수 → 이 폴더 .env → 저장소 루트 .env 순서로 한 값만 읽습니다
     raise RuntimeError(ops.KEY_HELP)
 RUN_ENV = {**os.environ, "NO_COLOR": "1", "COMPOSE_PROJECT_NAME": PROJECT, "ENV_FILE": ENV_NAME, "PYTHON": sys.executable, "PB_FAULT": "", "PYTHONDONTWRITEBYTECODE": "1"}
 SCHED, MANAGER = {"X-User-Id": "u_sched_taeyang"}, {"X-User-Id": "u_mgr_bora"}
@@ -88,9 +88,9 @@ print("Docker:", subprocess.run("docker version --format '{{.Server.Version}}'",
 # ## S1. 프리플라이트 — 띄우기 전에 걸리는 것부터 찾는다
 #
 # `docker compose up`이 실패한 뒤에 로그를 뒤지는 것보다, 띄우기 전에 세 가지를 확인하는 편이 빠릅니다.
-# 필요한 환경변수가 다 있는가, 예시 비밀번호를 그대로 쓰고 있지 않은가, 쓰려는 포트를 누가 이미 쥐고 있지 않은가.
+# 필요한 환경 변수가 다 있는가, 예시 비밀번호를 그대로 쓰고 있지 않은가, 쓰려는 포트를 누가 이미 쥐고 있지 않은가.
 #
-# 이 서비스는 실제 모델을 부르므로 `OPENAI_API_KEY`도 확인합니다. 키는 `.env` 파일이나 셸 환경변수 **어느 한쪽**에만 있으면 됩니다.
+# 이 서비스는 실제 모델을 부르므로 `OPENAI_API_KEY`도 확인합니다. 키는 `.env` 파일이나 셸 환경 변수 **어느 한쪽**에만 있으면 됩니다.
 # 아래 ①~④는 이 노트북 프로세스에 키가 있는 상태이고, ⑤는 "셸에도 파일에도 없는 상황"을 빈 환경(`{}`)을 넘겨 만든 것입니다.
 
 # %%
@@ -151,7 +151,7 @@ sh("docker run --rm --entrypoint sh dalbit-schedule-api:nb-cache -c 'ls -a | tr 
 sh("docker image inspect dalbit-schedule-api:nb-cache --format 'healthcheck={{json .Config.Healthcheck.Test}}'")
 
 # %%
-# 키는 이미지에 들어가지 않습니다. 이미지에 구워진 환경변수 이름만 뽑아 보고, 키 없이 컨테이너를 켜 봅니다.
+# 키는 이미지에 들어가지 않습니다. 이미지에 구워진 환경 변수 이름만 뽑아 보고, 키 없이 컨테이너를 켜 봅니다.
 names = json.loads(subprocess.run("docker image inspect dalbit-schedule-api:nb-cache --format '{{json .Config.Env}}'", shell=True, capture_output=True, text=True, env=RUN_ENV).stdout)
 print("이미지에 구워진 환경변수 이름:", sorted(n.split("=")[0] for n in names))
 lone = sh("docker run --rm -e OPENAI_API_KEY= --entrypoint python dalbit-schedule-api:nb-cache -c 'import schedule_model as m; m.require_api_key()'", show=1)
@@ -160,8 +160,8 @@ _ = sh("docker image rm -f dalbit-schedule-api:nb-cache", show=0)
 # %% [markdown]
 # `uid=10001(appuser)` — 컨테이너 안의 프로세스가 root가 아닙니다. 폴더에는 앱 파일만 있고 `.env`·`backups/`·`tests/`는 없습니다(`.dockerignore`).
 #
-# 이미지의 환경변수 목록에 `OPENAI_API_KEY`가 없습니다. 키 없이 켠 컨테이너는 `require_api_key()`에서 `RuntimeError`로 멈춥니다.
-# 키가 없을 때 조용히 다른 모델로 넘어가는 길은 없습니다. 키는 **실행할 때** Compose가 환경변수로 넣어 줍니다(S3).
+# 이미지의 환경 변수 목록에 `OPENAI_API_KEY`가 없습니다. 키 없이 켠 컨테이너는 `require_api_key()`에서 `RuntimeError`로 멈춥니다.
+# 키가 없을 때 조용히 다른 모델로 넘어가는 길은 없습니다. 키는 **실행할 때** Compose가 환경 변수로 넣어 줍니다(S3).
 #
 # ## S3. Compose · 프록시 — 세 서비스를 한 번에
 #
@@ -390,7 +390,7 @@ text = (HERE / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 print("\n비밀값을 받는 곳:", sorted({part.split("}}")[0].strip() for part in text.split("${{")[1:] if part.strip().startswith("secrets.")}))
 
 # %% [markdown]
-# `OPENAI_API_KEY`도 `secrets.`에서만 받습니다. 워크플로 파일에는 키 값이 없고, test 작업의 환경변수 → `compose.yaml` → api 컨테이너 순서로 전달됩니다.
+# `OPENAI_API_KEY`도 `secrets.`에서만 받습니다. 워크플로 파일에는 키 값이 없고, test 작업의 환경 변수 → `compose.yaml` → api 컨테이너 순서로 전달됩니다.
 #
 # ## 정리 — 노트북 전용 스택을 볼륨까지 지웁니다
 #

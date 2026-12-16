@@ -193,7 +193,7 @@ SELECT NULL
         "schedule_core.py": [
             {"func": "seed", "stage": "S1", "hint": [
                 "members.csv → users, schedule/broadcast_schedule.csv → slots, schedule/change_requests.csv → change_requests 순서로 넣습니다.",
-                "(change_requests는 slots와 users를 참조하므로 순서가 바뀌면 외래 키 오류가 납니다.)",
+                "(change_requests는 slots와 users를 참조하므로 순서가 바뀌면 외래키 오류가 납니다.)",
                 "date와 start/end 문자열은 _ts(date, hhmm)으로 timestamp로 바꿉니다. 빈 칸(new_date, swap_with)은 None으로 넣습니다.",
                 "값은 SQL 문자열에 끼워 넣지 말고 conn.execute(sql, [값…])의 인자로 넘깁니다.",
                 "마지막에 table_counts(conn)을 돌려줍니다."]},
@@ -257,7 +257,7 @@ SELECT NULL
         ],
         "schedule_api.py": [
             {"func": "lifespan", "stage": "S7", "tail": _GEN_TAIL, "hint": [
-                "① schema = 환경변수 PB_U09_SCHEMA (없으면 core.DEFAULT_SCHEMA), meter = UsageMeter(), model = make_schedule_model(meter)",
+                "① schema = 환경 변수 PB_U09_SCHEMA (없으면 core.DEFAULT_SCHEMA), meter = UsageMeter(), model = make_schedule_model(meter)",
                 "   (키가 없으면 make_schedule_model이 RuntimeError를 냅니다. 잡지 마세요 — 서버가 켜지지 않는 것이 맞습니다.)",
                 "② core.ensure_ready(schema) → async with AsyncPostgresSaver.from_conn_string(core.scoped_uri(schema)) as saver: await saver.setup()",
                 "③ app.state.schema, app.state.meter, app.state.agent(build_agent(model, saver, schema)), app.state.locks = {} 를 채우고 yield",

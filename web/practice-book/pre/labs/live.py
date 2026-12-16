@@ -18,7 +18,7 @@ def record(unit, response, kind='responses'):
     entry = {'unit':unit, 'kind':kind, 'model':getattr(response,'model',MODEL),
              'response_id':getattr(response,'id',None), 'usage':usage,
              'at':datetime.now(timezone.utc).isoformat()}
-    # 응답 본문/프롬프트/환경변수는 감사 기록에 남기지 않는다.
+    # 응답 본문/프롬프트/환경 변수는 감사 기록에 남기지 않는다.
     with (ROOT/'evidence/api-calls.jsonl').open('a',encoding='utf-8') as file:
         file.write(json.dumps(entry,ensure_ascii=False)+'\n')
 

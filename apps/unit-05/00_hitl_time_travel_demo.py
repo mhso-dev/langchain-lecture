@@ -1,4 +1,4 @@
-"""Unit 05-07 HITL 데모: interrupt_before 멈춤 → 허용(Approve)·수정 허용(Edit)·거절(Reject) → 타임 트래블 (LLM·API 키 불필요)
+"""Unit 05-07 HITL 데모: interrupt_before 멈춤 → 허용(Approve)·수정 허용(Edit)·반려(Reject) → 타임 트래블 (LLM·API 키 불필요)
 
 실행:  uv run streamlit run apps/unit-05/00_hitl_time_travel_demo.py
 노트북 05-07 '5-0 워밍업'의 공지 발송 그래프(draft_notice → send_notice)를 3버튼 승인 카드와 실시간 원장으로 조작합니다.
@@ -49,7 +49,7 @@ st.set_page_config(page_title="05-07 HITL 3버튼 승인 데모", page_icon="⏸
 st.title("⏸️ LangGraph 정적 HITL 3버튼 승인 · 타임 트래블 데모")
 st.caption(
     "draft_notice → [⏸️ 멈춤] → send_notice · 같은 그래프에서 "
-    "원안 허용(Approve) · 초안 수정 후 허용(Edit) · 발송 거절(Reject)을 버튼으로 비교합니다 (LLM 호출 0회)"
+    "원안 허용(Approve) · 초안 수정 후 허용(Edit) · 발송 반려(Reject)를 버튼으로 비교합니다 (LLM 호출 0회)"
 )
 
 if "graph_app" not in st.session_state:
@@ -67,14 +67,14 @@ config = {"configurable": {"thread_id": thread_id}}
 snapshot = app.get_state(config)
 
 # ── 상단 실시간 발송 원장 패널 ──
-st.subheader("📊 실시간 발송 원장 패널 (허용 vs 거절 차단 효과)")
+st.subheader("📊 실시간 발송 원장 패널 (허용 vs 반려 효과)")
 m1, m2, m3 = st.columns(3)
 m1.metric("발송 완료 건수", len(st.session_state.sent_ledger))
-m2.metric("거절로 차단된 건수", len(st.session_state.rejected_ledger))
+m2.metric("반려된 건수", len(st.session_state.rejected_ledger))
 m3.metric("현재 스레드", thread_id)
 
 if len(st.session_state.sent_ledger) == 0 and len(st.session_state.rejected_ledger) > 0:
-    st.info("🛡️ 거절(Reject)로 차단 완료 — 실제 발송 원장 0건이 안전하게 보호되었습니다.")
+    st.info("🛡️ 반려(Reject)로 차단 완료 — 실제 발송 원장 0건이 안전하게 보호되었습니다.")
 elif len(st.session_state.sent_ledger) > 0:
     st.success(f"📨 승인된 공지 {len(st.session_state.sent_ledger)}건이 발송 원장에 기록되었습니다.")
 
@@ -102,7 +102,7 @@ with col_btn:
                 key=f"draft_input_{thread_id}",
             )
             reject_reason = st.text_input(
-                "거절 사유 (Reject 시 감사 로그에 기록)",
+                "반려 사유 (Reject 시 감사 로그에 기록)",
                 value="예약금 안내 문구 보류 — 총무 최종 확인 필요",
                 key=f"reject_reason_{thread_id}",
             )
@@ -124,7 +124,7 @@ with col_btn:
                 )
                 st.rerun()
 
-            if b3.button("❌ 발송 거절·취소 (Reject)", key="btn_reject", width="stretch"):
+            if b3.button("❌ 발송 반려 (Reject)", key="btn_reject", width="stretch"):
                 # as_node="send_notice"로 send_notice 본문을 실행하지 않고 종료 상태로 전이 → 원장 0건 보호
                 app.update_state(
                     config,
@@ -149,19 +149,19 @@ with col_state:
     if not snapshot.values:
         st.info("아직 실행 전입니다. [⏸️ 실행 후 멈춤 확인]을 눌러 보세요.")
     elif snapshot.next:
-        st.warning(f"⏸️ 멈춤 — 다음 대기 노드(next) = `{snapshot.next}` · 허용·수정·거절 중 하나를 선택하세요.")
+        st.warning(f"⏸️ 멈춤 — 다음 대기 노드(next) = `{snapshot.next}` · 허용·수정·반려 중 하나를 선택하세요.")
     elif snapshot.values.get("decision") == "rejected":
         st.error(
-            f"❌ 발송 거절 완료 — next = `()` · sent = `False` · 사유: {snapshot.values.get('reject_reason')}"
+            f"❌ 발송 반려 완료 — next = `()` · sent = `False` · 사유: {snapshot.values.get('reject_reason')}"
         )
     else:
         st.success(f"✅ 발송 완료 — next = `()` · decision = `{snapshot.values.get('decision')}` · sent = `True`")
     st.json(snapshot.values or {})
 
-    with st.expander("📋 발송 / 거절 원장 상세", expanded=True):
+    with st.expander("📋 발송 / 반려 원장 상세", expanded=True):
         st.write("**발송 완료 원장 (`sent_ledger`)**")
         st.json(st.session_state.sent_ledger)
-        st.write("**거절 차단 기록 (`rejected_ledger`)**")
+        st.write("**반려 기록 (`rejected_ledger`)**")
         st.json(st.session_state.rejected_ledger)
 
 st.divider()

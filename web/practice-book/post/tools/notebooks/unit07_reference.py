@@ -193,7 +193,7 @@ asked("연체", "s4-overdue", "RN-2704-008의 연체료는 4월 8일 기준 얼�
 # 연체료 30,000원은 모델이 셈한 값이 아니라 `calc_late_fee` 도구의 결과입니다.
 #
 # 연체 질문에서는 실행에 따라 모델이 `load_skill`을 건너뛰고 `calc_late_fee`를 바로 부르기도 합니다. 프롬프트에 "먼저 절차서를 읽어라"라고 적어도
-# 실제 모델이 항상 따르지는 않습니다. 그래서 절차가 꼭 지켜져야 하는 변경 요청은 S10에서 **실행 경로를 따로 검사**합니다.
+# 실제 모델이 항상 따르지는 않습니다. 그래서 절차가 꼭 지켜져야 하는 변경 요청은 S10에서 **실행 궤적을 따로 검사**합니다.
 # 사용량 줄도 비교해 보세요. 인사 한마디에도 시스템 프롬프트와 도구 설명만큼의 입력 토큰이 듭니다. 목차 대신 절차서 본문 4개를 상시로 실었다면 이 숫자가 더 커집니다.
 
 # %% [markdown]
@@ -334,11 +334,11 @@ direct = rd.ask(agent, "s8-direct", "청춘뉴스팀이 4월 12일 하루 삼각
 print("승인 불필요 건 | 멈춤:", direct["paused"], "| 원장", len(ledger.rentals), "행 |", flat(direct["answer"], 70))
 
 # %% [markdown]
-# **읽는 법** — 문장은 모델이 쓴 것이라 실행마다 다릅니다. 원장 숫자는 같아야 합니다. 거절하면 행이 늘지 않고, 수정 승인은 사람이 고친 값(3일 → 2일, 60,000원)으로 기록됩니다.
+# **읽는 법** — 문장은 모델이 쓴 것이라 실행마다 다릅니다. 원장 숫자는 같아야 합니다. 반려하면 행이 늘지 않고, 수정 승인은 사람이 고친 값(3일 → 2일, 60,000원)으로 기록됩니다.
 # 삼각대 하루처럼 규정상 승인이 필요 없는 건은 멈추지 않습니다. 모든 변경을 멈추면 사람이 내용을 보지 않고 승인만 누르게 됩니다.
 
 # %% [markdown]
-# ## S9. 개인정보 가림 · 외부 글 속 지시 차단
+# ## S9. 개인정보 마스킹(가림) · 외부 글 속 지시 차단
 #
 # 전화번호와 이메일은 도구 결과가 모델에 들어가기 전에 가립니다. 모델이 본 적이 없는 값은 답에 쓸 수 없습니다.
 
@@ -383,7 +383,7 @@ other = asked("골목라디오팀 팀장이 청춘뉴스팀 이름으로 신청"
 print("   도구가 돌려준 값:", next((m.content for m in other["messages"] if isinstance(m, ToolMessage) and m.name == "create_rental_request"), "(기록 도구를 부르지 않음)"))
 
 # %% [markdown]
-# ## S10. 실행 경로와 원장 상태 검사
+# ## S10. 실행 궤적과 원장 상태 검사
 #
 # 최종 문장이 그럴듯해도 과정이 틀릴 수 있습니다. 세 가지를 **따로** 판정합니다.
 # ① 도구 순서(절차서를 먼저 읽었는가) ② 승인 전 원장 불변 ③ 최종 원장 행 수.
@@ -391,7 +391,7 @@ print("   도구가 돌려준 값:", next((m.content for m in other["messages"] 
 # %%
 EXPECTED = ["load_skill", "check_rental_request", "create_rental_request"]
 
-# 앞의 S8에서 실제 모델이 남긴 두 실행(승인·거절)을 그대로 검사합니다. 모델을 다시 부르지 않습니다.
+# 앞의 S8에서 실제 모델이 남긴 두 실행(승인·반려)을 그대로 검사합니다. 모델을 다시 부르지 않습니다.
 real_ok = rd.audit_run(done_ok["messages"], ledger_ok, rentals_before=rows0, expected_tools=EXPECTED, expect_created=True, paused_rows=paused_rows_ok)
 real_no = rd.audit_run(done_no["messages"], ledger_no, rentals_before=rows0, expected_tools=EXPECTED, expect_created=False, paused_rows=rows0)
 

@@ -84,7 +84,7 @@ def make_tools(root: Path) -> list:
 
 
 def approval_config() -> dict[str, InterruptOnConfig]:
-    """수정본 쓰기는 사람 승인 뒤에만. 책임자는 승인·인자 수정 후 승인·거절을 고를 수 있습니다."""
+    """수정본 쓰기는 사람 승인 뒤에만. 책임자는 승인·인자 수정 후 승인·반려를 고를 수 있습니다."""
     # TODO(S6): {'write_fixed_subtitles': InterruptOnConfig(allowed_decisions=['approve', 'edit', 'reject'])}
     #   이 dict를 create_deep_agent(interrupt_on=…)에 넘기면 그 도구를 실행하기 직전에 멈춥니다.
     raise NotImplementedError("S6 · approval_config 을(를) 구현하세요")

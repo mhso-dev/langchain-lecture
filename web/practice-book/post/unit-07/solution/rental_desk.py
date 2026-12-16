@@ -11,9 +11,9 @@ DB·웹 서버는 쓰지 않습니다(Unit 08 이후 내용). 원장은 파이�
     S5 대화 압축 + 장기 기억(Store) + 사용자 격리
     S6 MCP로 편성표 도구 연결 + 노출 도구 제한
     S7 서브에이전트에 로그 분석 위임
-    S8 사람 승인(HITL): 승인 · 수정 · 거절
-    S9 개인정보 가림 + 외부 메모 속 지시 차단
-    S10 실행 경로와 원장 상태 검사
+    S8 사람 승인(HITL): 승인 · 수정 · 반려
+    S9 개인정보 마스킹(가림) + 외부 메모 속 지시 차단
+    S10 실행 궤적과 원장 상태 검사
 """
 
 from __future__ import annotations
@@ -632,7 +632,7 @@ def needs_manager_approval(ledger: Ledger, args: dict) -> bool:
 
 
 def approval_middleware(ledger: Ledger) -> HumanInTheLoopMiddleware:
-    """S8: create_rental_request만, 그것도 규정상 승인이 필요한 건만 실행 전에 멈춥니다. 결정은 승인·수정·거절 3가지."""
+    """S8: create_rental_request만, 그것도 규정상 승인이 필요한 건만 실행 전에 멈춥니다. 결정은 승인·수정·반려 3가지."""
     return HumanInTheLoopMiddleware(interrupt_on={
         "create_rental_request": InterruptOnConfig(
             allowed_decisions=["approve", "edit", "reject"],
@@ -670,7 +670,7 @@ def build_desk_agent(ledger: Ledger, model: Any, sub_model: Any, *, registry: di
                      checkpointer: Any = None, store: Any = None, max_model_calls: int = 10):
     """S4~S9를 모두 합친 최종 데스크 에이전트 (조립 코드는 제공됩니다).
 
-    미들웨어 순서: 호출 상한 → 개인정보 가림(전화·이메일) → 사람 승인.
+    미들웨어 순서: 호출 상한 → 개인정보 마스킹(전화·이메일) → 사람 승인.
     """
     registry = registry or build_skill_registry()
     guard = guard if guard is not None else {"tainted": False}
@@ -735,7 +735,7 @@ def pending_request(agent: Any, thread_id: str) -> dict | None:
 
 
 # ===========================================================================
-# S10. 실행 경로와 원장 상태 검사
+# S10. 실행 궤적과 원장 상태 검사
 # ===========================================================================
 def extract_trajectory(messages: list[AnyMessage]) -> list[dict]:
     """모델이 제안한 도구 호출을 순서대로 뽑습니다."""

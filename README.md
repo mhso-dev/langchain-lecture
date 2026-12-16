@@ -1,21 +1,21 @@
 # 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 (전·후반부 통합 교재 및 실습 저장소)
 
-- **라이브 웹 교재 (Vercel 프로덕션 · 총 216페이지: 본선·미니PJT·개념지도 201p + 심화 부록 15p)**: [https://hankyung-tossbank-llm-textbook.vercel.app/](https://hankyung-tossbank-llm-textbook.vercel.app/)
+- **라이브 웹 교재 (Vercel 프로덕션 · 총 216페이지: 본선·미니 프로젝트·개념지도 201p + 심화 부록 15p)**: [https://hankyung-tossbank-llm-textbook.vercel.app/](https://hankyung-tossbank-llm-textbook.vercel.app/)
 - **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 212개 덱 · 2,317장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
-- **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니PJT 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
+- **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니 프로젝트 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
-- **스페셜 단원 · 3대 에이전트 실전 바이브코딩 & DayPilot 풀스택 (`Unit 12 · 13강`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html)
+- **스페셜 단원 · 3대 에이전트 실전 바이브 코딩 & DayPilot 풀스택 (`Unit 12 · 13강`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/unit-12/index.html)
 - **선택 심화 부록 · 프로덕션 · 금융 규제 · 보안 · 3단계 GraphRAG(인메모리 → PostgreSQL → Neo4j) · 취업 완결 핸드북 (`Appendix · 15p · 격리 appendix/ uv 워크스페이스`)**: `web/appendix/index.html` (`appendix/` 독립 실행: 완성본 노트북 14개 · 학생용 TODO 노트북 14개 · 실행 앱 2개 추가 수록)
 
-전반부 일반 수업(`1~42일 · 336시간`, `Unit 01~06`), 후반부 일반 수업(`53~85일 · 264시간`, `Unit 07~11` · `80일차 Unit 10B deepagents` 포함 전 구간 완결), 주간 마일스톤 미니 프로젝트(`MP-01 ~ MP-14` · 14편), 그리고 중간·최종 프로젝트 킥오프 브리지 스페셜 단원(`Unit 12 · 43일차 기초 + 86~87일차 심화 워크숍`)을 아우르는 **초보자 맞춤형 인터랙티브 웹 교재(`web/`, 총 216페이지: 본선·미니PJT·개념지도 201p + 심화 부록 15p, 전 강좌 `<details>` 접이식 백지 훈련 코딩 내장)**, **전 셀 실행 검증 완료 완성본 Jupyter Notebook(`notebooks/`, 173개 + `appendix/notebooks/`, 14개 = 총 187개)**, **수업 직접 타이핑용 학생용 `# TODO` Notebook(`notebooks-student/`, 173개 + `appendix/notebooks-student/`, 14개 = 총 187개 · `# TODO` 1,298개 · 총 374개)**, **슬라이드 연계용 한국어 애니메이션·개념 SVG 다이어그램 326종(`web/assets/images/`)** 및 **풀스택/실행형 애플리케이션·스타터 앱(`apps/` 28개 + `apps-student/mini-projects/` 학생용 스타터 4개)** 통합 저장소입니다.
+전반부 일반 수업(`1~42일 · 336시간`, `Unit 01~06`), 후반부 일반 수업(`53~85일 · 264시간`, `Unit 07~11` · `80일차 Unit 10B deepagents` 포함 전 구간 완결), 주간 마일스톤 미니 프로젝트(`MP-01 ~ MP-14` · 14편), 그리고 중간·최종 프로젝트 킥오프 브리지 스페셜 단원(`Unit 12 · 43일차 기초 + 86~87일차 심화 워크숍`)을 아우르는 **초보자 맞춤형 인터랙티브 웹 교재(`web/`, 총 216페이지: 본선·미니 프로젝트·개념지도 201p + 심화 부록 15p, 전 강좌 `<details>` 접이식 백지 훈련 코딩 내장)**, **전 셀 실행 검증 완료 완성본 Jupyter Notebook(`notebooks/`, 173개 + `appendix/notebooks/`, 14개 = 총 187개)**, **수업 직접 타이핑용 학생용 `# TODO` Notebook(`notebooks-student/`, 173개 + `appendix/notebooks-student/`, 14개 = 총 187개 · `# TODO` 1,298개 · 총 374개)**, **슬라이드 연계용 한국어 애니메이션·개념 SVG 다이어그램 326종(`web/assets/images/`)** 및 **풀스택/실행형 애플리케이션·스타터 앱(`apps/` 28개 + `apps-student/mini-projects/` 학생용 스타터 4개)** 통합 저장소입니다.
 
 ## 주요 특징
 
 1. **중복 없는 전·후반부 단방향 누적 설계 + 프로젝트 브리지 스페셜 단원(`Unit 12`)**:
-   - **전반부(`Unit 01~06`)**: 친숙한 일상 다중 시나리오 기초(Python/Git → OpenAI `Responses API` · Streamlit 입문)에서 출발해, 새벽배송·라이프스타일 마켓 **`프레시마켓(FreshMarket)`** 도메인 위에서 LangChain LCEL 직선형·멀티모달 RAG(한국어 표 마크다운 보존 파싱 · `BM25 + Vector` 하이브리드 검색(`RRF`) · `Contextual Retrieval`(`13c`) · FlashRank 리랭킹 · Vision 표/차트 RAG(`14b`) 포함) → OpenAI SDK 5대 워크플로 패턴 → LangGraph 자기교정 RAG(`StateGraph` · 단일 스레드 체크포인트 기초) → LangSmith RAG LLMOps까지 단계적으로 완성합니다.
+   - **전반부(`Unit 01~06`)**: 친숙한 일상 다중 시나리오 기초(Python/Git → OpenAI `Responses API` · Streamlit 입문)에서 출발해, 새벽배송·라이프스타일 마켓 **`프레시마켓(FreshMarket)`** 도메인 위에서 LangChain LCEL 직선형·멀티모달 RAG(한국어 표 마크다운 보존 파싱 · `BM25 + Vector` 하이브리드 검색(`RRF`) · `Contextual Retrieval`(`13c`) · FlashRank 리랭킹 · Vision 표/차트 RAG(`14b`) 포함) → OpenAI SDK 5대 워크플로 패턴 → LangGraph 검색 교정 RAG(`StateGraph` · 단일 스레드 체크포인트 기초) → LangSmith RAG LLMOps까지 단계적으로 완성합니다.
    - **후반부(`Unit 07~11`)**: 전반부의 프레시마켓(`FreshMarket`) 이용가이드·약관 RAG 자산을 그대로 계승한 **`프레시마켓 × TossPay 고객행복 에이전트 서비스`** 도메인 위에서, 컨텍스트 엔지니어링 4대 축·거버넌스 에이전트(`Unit 07, 53~65일` · 전 노트북 무-DB 인메모리 즉시 실행) → Docker PostgreSQL·트랜잭션·비동기 풀(`Unit 08, 66~68일`) → `pgvector` 이관 검증 및 `AsyncPostgresSaver`·`AsyncPostgresStore`·원자적 승인 트랜잭션 기반 FastAPI·실시간 SSE 스트리밍/승인(HITL) 웹 UI 풀스택 통합(`Unit 09, 69~73일`) → Docker Compose·AWS EC2·GitHub Actions CI/CD 배포 자동화(`Unit 10, 74~79일`) → `Deep Agents` 하네스(`Unit 10B, 80일`) → 프로덕션 LLMOps·`AgentEvals` 배포 차단 게이트(`Unit 11, 81~85일`)로 직결합니다.
-   - **스페셜 단원(`Unit 12 · 실전 바이브코딩 & 에이전틱 공학`)**: `43일차` 중간 프로젝트와 `86~87일차` 최종 프로젝트 킥오프에 맞춰 **`🟣 Claude Code` · `🟢 OpenAI Codex` · `🔵 Google Antigravity` 전역 동기화 3탭**으로 벤더 중립 SSOT(`AGENTS.md` · `specs/` EARS SDD · 5계층 실용 DDD · 변조 방지 에이전틱 TDD · 4대 하네스 `Skills/MCPServer/Hooks/Subagents`)와 **`DayPilot` 풀스택 앱(`apps/daypilot/`: PostgreSQL 16 + FastAPI + LangChain v1 `create_agent` + React 19/TS/Tailwind)**을 완주합니다.
+   - **스페셜 단원(`Unit 12 · 실전 바이브 코딩 & 에이전틱 공학`)**: `43일차` 중간 프로젝트와 `86~87일차` 최종 프로젝트 킥오프에 맞춰 **`🟣 Claude Code` · `🟢 OpenAI Codex` · `🔵 Google Antigravity` 전역 동기화 3탭**으로 벤더 중립 SSOT(`AGENTS.md` · `specs/` EARS SDD · 5계층 실용 DDD · 변조 방지 에이전틱 TDD · 4대 하네스 `Skills/MCPServer/Hooks/Subagents`)와 **`DayPilot` 풀스택 앱(`apps/daypilot/`: PostgreSQL 16 + FastAPI + LangChain v1 `create_agent` + React 19/TS/Tailwind)**을 완주합니다.
 2. **초보자를 위한 '개념 먼저 잡기(Concept Primer)' & 한국어 SVG 다이어그램 326종**: 토큰·자기어텐션, Streamlit Rerun, 하이브리드 검색(`BM25+RRF`), 상태 그래프부터 컨텍스트 엔지니어링 4대 축(`Skill` · `Compaction & Store` · `MCP` · `Subagent`), HITL 체크포인트 복원, TypeSafe `Jev`(System 1) 의사결정 모델 라우팅·위험 판정, PostgreSQL 트랜잭션·비동기 커넥션 풀, SSE 풀스택 시퀀스, `Deep Agents` 하네스, `AgentEvals`, 그리고 3대 코딩 에이전트 SSOT 바인딩 및 `DayPilot` 결정론적 검증 루프까지 326종의 한국어 SVG 다이어그램과 전 과정 개념 의존성 지도(`web/concept-map.html`)로 먼저 설명합니다.
 3. **웹 교재 형광펜 하이라이트 · 전역 에이전트 3탭 동기화 · 실제 실행 결과 내장**:
    - 4색 형광펜 하이라이트(핵심 개념·API 파라미터·실무 판단 기준·초보자 단골 실수) 및 상단 **🖍️ 하이라이트 집중 모드** 제공
@@ -26,7 +26,7 @@
 | 구간 | 편성 및 시수 | 핵심 패러다임 및 실무 엔지니어링 흐름 | 교재 산출물 규모 |
 |---|---|---|---|
 | **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **110페이지**(개요 6 + 강의 94 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 103개(총 206개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
-| **후반부** (`53~120일`) | 일반 수업 `264h`(`53~85일`) + 최종 프로젝트 `248h`(`86~116일`, `86~87일차` Unit 12 심화 연계) + 특강·현장실습 `32h`(`117~120일`) | **컨텍스트 4대 축 · 내장 미들웨어/Jev · 상용/커스텀 MCP · 계층형 에이전트 · 비동기 PostgreSQL/Text-to-SQL · 듀얼모드 풀스택 웹/API · 클라우드 배포 · `Deep Agents`/Pandas EDA · OpenTelemetry/`AgentEvals` + 스페셜 바이브코딩(`Unit 12`)**: 컨텍스트 4대 축·미들웨어(`03a2`)·상용 MCP(`09b`)·계층형 Supervisor(`12d`)·TypeSafe `Jev`(`Unit 07 · 53~65일`) → PostgreSQL·비동기 풀·Text-to-SQL(`Unit 08 · 66~68일`) → `pgvector`·FastAPI SSE·승인 웹 UI(`Unit 09 · 69~73일`) → Docker·AWS·CI/CD(`Unit 10 · 74~79일`) → `Deep Agents`·Pandas EDA(`80일 · Unit 10B`) → OpenTelemetry·`AgentEvals`(`Unit 11 · 81~85일`) → 3대 코딩 에이전트 & `DayPilot` 풀스택(`Unit 12`) + `MP-10~14` | 웹 교재 **89페이지**(개요 6 + 강의 64 + MP 5 + Unit 12 13 + 가이드 1, 포털 홈 1 별도) + 심화 부록 **15페이지** · 완성/학생 노트북 **각 84개(정규·MP 70 + 부록 14 = 총 168개)** · 실행 앱 **17개(+스타터 2개)** |
+| **후반부** (`53~120일`) | 일반 수업 `264h`(`53~85일`) + 최종 프로젝트 `248h`(`86~116일`, `86~87일차` Unit 12 심화 연계) + 특강·현장실습 `32h`(`117~120일`) | **컨텍스트 4대 축 · 내장 미들웨어/Jev · 상용/커스텀 MCP · 계층형 에이전트 · 비동기 PostgreSQL/Text-to-SQL · 듀얼모드 풀스택 웹/API · 클라우드 배포 · `Deep Agents`/Pandas EDA · OpenTelemetry/`AgentEvals` + 스페셜 바이브 코딩(`Unit 12`)**: 컨텍스트 4대 축·미들웨어(`03a2`)·상용 MCP(`09b`)·계층형 Supervisor(`12d`)·TypeSafe `Jev`(`Unit 07 · 53~65일`) → PostgreSQL·비동기 풀·Text-to-SQL(`Unit 08 · 66~68일`) → `pgvector`·FastAPI SSE·승인 웹 UI(`Unit 09 · 69~73일`) → Docker·AWS·CI/CD(`Unit 10 · 74~79일`) → `Deep Agents`·Pandas EDA(`80일 · Unit 10B`) → OpenTelemetry·`AgentEvals`(`Unit 11 · 81~85일`) → 3대 코딩 에이전트 & `DayPilot` 풀스택(`Unit 12`) + `MP-10~14` | 웹 교재 **89페이지**(개요 6 + 강의 64 + MP 5 + Unit 12 13 + 가이드 1, 포털 홈 1 별도) + 심화 부록 **15페이지** · 완성/학생 노트북 **각 84개(정규·MP 70 + 부록 14 = 총 168개)** · 실행 앱 **17개(+스타터 2개)** |
 | **합계** (`1~120일`) | **총 960시간** (`일반 수업 600h 완결` · `프로젝트 328h` · `특강 32h`) | 결정론적 RAG·워크플로 기준선에서 자율 하네스·통제·배포·회귀 검증·3단계 GraphRAG 및 에이전틱 소프트웨어 공학까지 완주 | **웹 교재 총 216페이지** · **슬라이드 212개 덱 · 2,317장** · **노트북 총 374개(완성본 187 + 학생용 `# TODO` 187 · `# TODO` 1,298개)** · **SVG 326종** · **실행 앱 28개(+부록 2 · 스타터 4)** |
 
 ## 폴더 구조
@@ -35,7 +35,7 @@
 .
 ├── .github/workflows/
 │   └── care-agent-ci.yml             # PR/푸시마다 pgvector 서비스 · 스모크 스위트 · 배포 게이트 CLI · Docker 빌드 자동 실행
-├── .dockerignore                     # 로컬 .env 비밀키·가상환경·노트북/교재 아티팩트의 Docker 이미지 유입 원천 차단
+├── .dockerignore                     # 로컬 .env 비밀 키·가상환경·노트북/교재 아티팩트의 Docker 이미지 유입 원천 차단
 ├── web/                              # Vercel 정적 배포용 HTML 웹 교재 루트 (총 216페이지: 본선·MP·개념지도 201편 + 심화 부록 15편)
 │   ├── index.html                    # 과정 통합 포털 홈
 │   ├── concept-map.html              # 전 과정 개념 의존성 지도 (선수/후속 경로 탐색 · 레슨/슬라이드/MP 연결)
@@ -46,12 +46,12 @@
 │   ├── post-mid/
 │   │   ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~11 + Unit 12 Special 매핑)
 │   │   ├── unit-07 ~ unit-11/        # 후반부 정규 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 64 + 마일스톤 MP 5 = 75편)
-│   │   └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브코딩 & 에이전틱 공학 (3탭 동기화 13편)
+│   │   └── unit-12/                  # 스페셜 단원: 3대 에이전트 실전 바이브 코딩 & 에이전틱 공학 (3탭 동기화 13편)
 │   └── appendix/                     # 선택 심화 부록: 프로덕션 · 금융 규제 · 보안 · 3단계 GraphRAG(A-01~14 + 개요 = 15편)
-├── notebooks/                        # 스터디·복습·CI 검증용 완성본 Jupyter Notebook (본선+미니PJT 173개 .ipynb, 실행 결과 및 백지 훈련 참고 풀이 포함)
-│   ├── unit-01 ~ unit-06/            # 전반부 완성본 노트북 (103개: 정규 94 + 마일스톤 미니PJT MP-01~09 9개) + unit-02~05/streamlit-example/
-│   └── unit-07 ~ unit-11/            # 후반부 완성본 노트북 (70개: 정규 65 + 마일스톤 미니PJT MP-10~14 5개) + unit-07/streamlit-example/
-├── notebooks-student/                # 수업 시간 직접 타이핑·과제용 학생용 # TODO 빈칸 Notebook (본선+미니PJT 173개 1:1 미러링, outputs 비움)
+├── notebooks/                        # 스터디·복습·CI 검증용 완성본 Jupyter Notebook (본선+미니 프로젝트 173개 .ipynb, 실행 결과 및 백지 훈련 참고 풀이 포함)
+│   ├── unit-01 ~ unit-06/            # 전반부 완성본 노트북 (103개: 정규 94 + 마일스톤 미니 프로젝트 MP-01~09 9개) + unit-02~05/streamlit-example/
+│   └── unit-07 ~ unit-11/            # 후반부 완성본 노트북 (70개: 정규 65 + 마일스톤 미니 프로젝트 MP-10~14 5개) + unit-07/streamlit-example/
+├── notebooks-student/                # 수업 시간 직접 타이핑·과제용 학생용 # TODO 빈칸 Notebook (본선+미니 프로젝트 173개 1:1 미러링, outputs 비움)
 │   ├── unit-01 ~ unit-06/            # 전반부 학생용 TODO 및 미니 프로젝트 스타터 노트북 (103개)
 │   └── unit-07 ~ unit-11/            # 후반부 학생용 TODO 및 미니 프로젝트 스타터 노트북 (70개)
 ├── apps-student/mini-projects/       # UI·API 마일스톤 미니 프로젝트(MP-03·05·12·13) 학생용 # TODO 스타터 .py 앱 4종
@@ -100,7 +100,7 @@ Copy-Item .env.example .env
 uv sync
 uv run python scripts/doctor.py --stage all --offline
 ```
-> 🩺 `scripts/doctor.py`는 **100% 읽기 전용 자가진단기**입니다(파일·환경변수·Docker 컨테이너를 절대 수정/중지하지 않으며 API 키·비밀번호는 마스킹만 출력합니다). 단계별 점검은 `--stage day1|unit02|unit08|unit09|unit10|unit12|appendix`와 `--json` 옵션을 지원합니다.
+> 🩺 `scripts/doctor.py`는 **100% 읽기 전용 자가진단기**입니다(파일·환경 변수·Docker 컨테이너를 절대 수정/중지하지 않으며 API 키·비밀번호는 마스킹만 출력합니다). 단계별 점검은 `--stage day1|unit02|unit08|unit09|unit10|unit12|appendix`와 `--json` 옵션을 지원합니다.
 
 ### 2) 웹 교재 로컬 미리보기 (`총 216페이지` · 포트 `4000`)
 Unit 09/10 FastAPI(`8000`)와의 포트 충돌을 원천 차단하기 위해 정적 웹 교재는 **`4000`번 포트**를 사용합니다.
@@ -165,7 +165,7 @@ uv run pytest tests/test_care_service_smoke.py -v
 # 3. Unit 09 영속 FastAPI 백엔드 + 실시간 SSE 스트리밍·사람 승인(HITL) 웹 콘솔 실행 (http://localhost:8000)
 uv run uvicorn care_agent_api:app --app-dir apps/unit-09 --reload --port 8000
 #    (DB 없는 축소판: uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --reload --port 8000
-#  HTML/JS 실습 2종 apps/unit-09/static/lab06.html · lab07_sse.html은 서버 없이 더블클릭으로도 열립니다)
+#  HTML/JS 실습 2종 apps/unit-09/static/lab06.html · lab07_sse.html은 서버 없이 더블 클릭으로도 열립니다)
 
 # 3-B. Unit 09-04b A2A 원격 배송 에이전트 서버 (DB 없음, http://localhost:9999/.well-known/agent-card.json)
 uv run uvicorn a2a_shipping_server:app --app-dir apps/unit-09 --port 9999

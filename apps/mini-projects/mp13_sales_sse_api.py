@@ -7,12 +7,12 @@
   1) 다중 테이블 B2B SaaS 로컬 내장 SQLite 분석 엔진 시드 (PostgreSQL 전환은 확장 미션 어댑터로 교체)
   2) 읽기 전용 SQL 가드레일(DDL/DML 차단 + 다중 구문 차단 + LIMIT 강제 + fetchmany(50) 상한 + SQLite mode=ro 2중 방어)
   3) 프로모션 쿠폰 발급 트랜잭션 도구(issue_retention_coupon) + HumanInTheLoopMiddleware 승인 게이트
-  4) FastAPI lifespan + X-User-Id 세션 인증(401) + 스레드 소유권 격리(403)
+  4) FastAPI lifespan + 실습용 사용자 ID 헤더 X-User-Id 확인(401) + 스레드 소유권 격리(403)
   5) text/event-stream SSE 진행·도구·토큰·interrupt 프레임 전송 + 스레드별 asyncio.Lock 원자적 /resume 409 방어
 
 노트북 Step 3~4에서는 서로 다른 thread_id로 세 요청을 비교합니다.
 11월 AT_RISK 고객사 조회는 바로 완료됩니다. SAAS-101의 15% 쿠폰은 승인하고
-SAAS-103의 20% 쿠폰은 거절한 뒤 각 요청 전후의 /api/coupons 건수 차이를 확인하세요.
+SAAS-103의 20% 쿠폰은 반려한 뒤 각 요청 전후의 /api/coupons 건수 차이를 확인하세요.
 """
 
 from __future__ import annotations

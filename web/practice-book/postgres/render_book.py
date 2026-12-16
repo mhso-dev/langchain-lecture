@@ -21,7 +21,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python lab.py start
 .venv/bin/python lab.py reset
 .venv/bin/python lab.py status</pre><p><code>start</code>는 고유한 전용 컨테이너와 임의의 로컬 포트를 만듭니다. <code>reset</code>은 그 컨테이너 안의 workshop 스키마만 CSV로 복원합니다. <code>status</code>의 8개 행 수가 데이터사전과 맞으면 준비 완료입니다. Docker 엔진이 꺼져 있으면 먼저 켜고 다시 실행하세요. 비밀번호 파일 <code>.runtime.json</code>은 공유하지 않습니다.</p><p>VS Code에서 <code>starter/day1.ipynb</code>를 열고 커널을 이 폴더의 <code>.venv/bin/python</code>으로 선택하세요. 준비 셀을 Shift+Enter로 실행하고, 셀 하나씩 결과를 관찰합니다. JupyterLab이 이미 있다면 그 화면에서도 같은 Python 환경의 커널을 선택합니다. 노트북 위치를 임의의 다른 폴더로 옮기면 ROOT 탐색이 실패하므로 폴더 구조를 유지하세요.</p><p>Windows에서는 가상환경 실행 파일이 <code>.venv\\Scripts\\python.exe</code>입니다. Windows 실행은 아직 검증 대기이며, 교실에서는 검증된 macOS 또는 Linux Docker 환경을 권장합니다.</p></section>'''
-    body+='''<section><h2>SQL을 어느 칸에 쓰나요?</h2><p>학생 노트북의 준비 셀에는 <code>query(sql)</code> 함수가 있습니다. SQL 문자열을 받아 PostgreSQL에 보내고, 결과를 Python 사전 목록으로 돌려줍니다. 먼저 새 코드 셀에 아래 세 줄을 적어 보세요. 아래 결과는 초기 CSV의 첫 세 회원을 읽을 때의 기대 모양입니다. 전체 실행 증거는 실행 해설에 있습니다.</p><pre>sql = "SELECT member_id, display_name FROM members ORDER BY member_id LIMIT 3;"
+    body+='''<section><h2>SQL을 어느 칸에 쓰나요?</h2><p>학생용 작성 노트북의 준비 셀에는 <code>query(sql)</code> 함수가 있습니다. SQL 문자열을 받아 PostgreSQL에 보내고, 결과를 Python 사전 목록으로 돌려줍니다. 먼저 새 코드 셀에 아래 세 줄을 적어 보세요. 아래 결과는 초기 CSV의 첫 세 회원을 읽을 때의 기대 모양입니다. 전체 실행 증거는 실행 해설에 있습니다.</p><pre>sql = "SELECT member_id, display_name FROM members ORDER BY member_id LIMIT 3;"
 rows = query(sql)
 print(rows)</pre><pre class="output">[{'member_id': 1, 'display_name': '합성회원001'},
  {'member_id': 2, 'display_name': '합성회원002'},
@@ -34,7 +34,7 @@ print(rows)</pre><pre class="output">[{'member_id': 1, 'display_name': '합성�
                                          └── attendance (0 또는 1행)</pre><p>선의 <code>&lt;</code> 쪽에 여러 행이 올 수 있습니다. 결제와 이력을 동시에 JOIN하면 행이 곱해질 수 있으므로 M07에서 합계 오류를 직접 확인합니다. <a href="dictionary.html">모든 열의 뜻·타입·NULL·키와 제약</a>을 함께 보세요.</p></section>'''
     body+='<section id="missions"><h2>3. 세 날의 미션 지도</h2><div class="grid">'
     for day,label in [(1,'읽기와 관계'),(2,'분석과 무결성'),(3,'동시성과 운영')]:
-        body+=f'<div class="card"><h3>Day {day} · {label}</h3><p>6미션 · 8시간</p><a href="starter/day{day}.ipynb" download>학생 노트북</a> · <a href="answers/day{day}.ipynb" download>실행한 해설</a><ol>'
+        body+=f'<div class="card"><h3>Day {day} · {label}</h3><p>6미션 · 8시간</p><a href="starter/day{day}.ipynb" download>학생용 작성 노트북</a> · <a href="answers/day{day}.ipynb" download>실행된 해설 노트북</a><ol>'
         for m in MISSIONS:
             if m['day']==day: body+=f'<li><a href="#m{m["id"]:02}">M{m["id"]:02} {m["title"]}</a></li>'
         body+='</ol></div>'

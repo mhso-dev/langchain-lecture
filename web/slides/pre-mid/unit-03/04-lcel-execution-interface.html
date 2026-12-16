@@ -58,7 +58,7 @@
           <div class="slide-key-banner">LLM 호출 시간의 90%는 네트워크 대기입니다 — 다건은 <code>batch</code>로 겹쳐 보내고, 대화 UI는 <code>stream</code>으로 첫 글자를 앞당깁니다.</div>
           <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">BEFORE · 순차 invoke()만 사용할 때</div><h3 class="sl-card-title">사용자 이탈과 배치 병목</h3><ul class="sl-bullets"><li><strong>대기 시간 선형 누적</strong>: 1건에 1.3초면 4건 순차 호출은 5.13초, 100건은 2분 이상 소요</li><li><strong>화면 멈춤 체감</strong>: 긴 답변이 완성될 때까지 빈 화면만 보며 사용자가 오류로 착각</li><li><strong>분기·전처리 파편화</strong>: 공백 정제·병렬 추천·원본 질문 전달을 파이프 밖 절차 코드로 덕지덕지 연결</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">AFTER · Runnable 실행 인터페이스 + 배관 3총사</div><h3 class="sl-card-title">체인은 그대로, 실행과 배관만 표준화</h3><ul class="sl-bullets"><li><strong><code>chain.batch(..., max_concurrency=4)</code></strong>: 스레드 풀로 동시 요청해 5.13초 → 1.24초(4.1배) 단축</li><li><strong><code>chain.stream(...)</code></strong>: 회전초밥 레일처럼 토큰 조각을 즉시 흘려 TTFT 0.38초 달성</li><li><strong>배관 3총사</strong>: <code>Lambda</code>(전·후처리), <code>Parallel</code>(동시 분기), <code>Passthrough</code>(원본 통과)로 RAG 골격 완성</li></ul></div></div>
         </div>
-        <aside class="speaker-notes"><p>batch와 stream의 목적 차이를 확실히 구분해 주세요. batch는 &#x27;전체 처리 시간(Throughput)&#x27;을 줄이고, stream은 전체 생성 시간이 아니라 &#x27;첫 글자 도착 시간(TTFT, 체감 속도)&#x27;을 줄이는 기법입니다.</p></aside>
+        <aside class="speaker-notes"><p>batch와 stream의 목적 차이를 확실히 구분해 주세요. batch는 &#x27;전체 처리 시간(Throughput)&#x27;을 줄이고, stream은 전체 생성 시간이 아니라 &#x27;첫 토큰 도달 시간(TTFT)&#x27;을 줄이는 기법입니다.</p></aside>
       </section>
       <section class="slide slide-visual" data-source-anchor="#sec-1">
         <div class="slide-top">
@@ -77,7 +77,7 @@
               <img class="slide-svg" src="../../../assets/images/anim-u03-runnable-exec-config.svg" alt="같은 LCEL 체인의 3가지 실행 방식: invoke · batch · stream" />
               <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
             </div>
-            <div class="obs-row"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>invoke(): 1건 입력 → 완성 1건 반환</strong>배치·테스트·단건 API 처리의 기본 메서드입니다. 응답 전체가 끝날 때까지 대기합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>batch(): 다건 동시 실행 + 입력 순서 보존</strong><code>max_concurrency</code>로 동시 요청 상한을 걸어 Rate Limit(429)을 피하면서 입력 순서를 그대로 돌려받습니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>stream(): 조각 이터레이터 → TTFT 단축</strong>생성되는 토큰을 실시간 방출합니다. 단, 파이프 중간에 스트림을 못 받는 부품이 끼면 막힐 수 있습니다.</div></div></div>
+            <div class="obs-row"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>invoke(): 1건 입력 → 완성 1건 반환</strong>배치·테스트·단건 API 처리의 기본 메서드입니다. 응답 전체가 끝날 때까지 대기합니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>batch(): 다건 동시 실행 + 입력 순서 보존</strong><code>max_concurrency</code>로 동시 요청 상한을 걸어 API 호출 빈도 제한(429)을 피하면서 입력 순서를 그대로 돌려받습니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>stream(): 조각 이터레이터 → TTFT 단축</strong>생성되는 토큰을 실시간 방출합니다. 단, 파이프 중간에 스트림을 못 받는 부품이 끼면 막힐 수 있습니다.</div></div></div>
           </div>
         </div>
         <aside class="speaker-notes"><p>SVG 왼쪽 반쪽에 집중해 세 가지 화살표 패턴을 비교해 주세요. 오른쪽 <code>RunnableConfig</code> 영역은 다음 04b강에서 <code>max_concurrency</code> 외 6대 설정 항목으로 깊게 들어간다고 예고합니다.</p></aside>
@@ -143,12 +143,12 @@ t_seq = time.perf_counter() - t0
 
 # (B) chain.batch 동시 실행 (입력 순서 그대로 list 반환)
 t0 = time.perf_counter()
-batch_results = chain.batch(batch_inputs, <span class="code-hl" data-tip="동시 실행 스레드 상한 — 너무 크게 잡으면 API Rate Limit(429) 발생, 보통 4~8 권장">config={&quot;max_concurrency&quot;: 4}</span>)
+batch_results = chain.batch(batch_inputs, <span class="code-hl" data-tip="동시 실행 스레드 상한 — 너무 크게 잡으면 API 호출 빈도 제한(429) 발생, 보통 4~8 권장">config={&quot;max_concurrency&quot;: 4}</span>)
 t_batch = time.perf_counter() - t0
 print(f&quot;순차: {t_seq:.2f}초 | batch(4): {t_batch:.2f}초 (약 {t_seq/t_batch:.1f}배 빠름)&quot;)</code></pre>
             </div>
             <div class="sl-code-side">
-              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>4.1배 가속 확인</strong>: 4건의 네트워크 대기 시간을 겹쳐 5.13초에서 1.24초로 단축</li><li><strong>입력 순서 100% 보장</strong>: 3번 요청이 먼저 끝나도 반환 리스트 인덱스는 입력과 1:1 일치</li><li><strong>Rate Limit 방어</strong>: 100건을 한 번에 던지지 말고 <code>max_concurrency</code>로 동시성 상한을 반드시 지정</li></ul></div>
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>4.1배 가속 확인</strong>: 4건의 네트워크 대기 시간을 겹쳐 5.13초에서 1.24초로 단축</li><li><strong>입력 순서 100% 보장</strong>: 3번 요청이 먼저 끝나도 반환 리스트 인덱스는 입력과 1:1 일치</li><li><strong>API 호출 빈도 제한 대응</strong>: 100건을 한 번에 던지지 말고 <code>max_concurrency</code>로 동시성 상한을 반드시 지정</li></ul></div>
               <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (04_lcel_execution_interface.ipynb)</div><pre>순차 invoke 4건: 5.13초
 batch(max_concurrency=4) 4건: 1.24초 (약 4.1배 빠름)
 - [퇴근길 지하철에서...] &#x27;여름의 끝자락&#x27;이라는 단편소설을 추천합니다.
@@ -159,7 +159,7 @@ batch(max_concurrency=4) 4건: 1.24초 (약 4.1배 빠름)
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>실습 중 네트워크 상태에 따라 3~4.5배 사이로 배속이 달라질 수 있음을 미리 안내하세요. 그리고 &#x27;왜 <code>max_concurrency</code>를 1000으로 안 두나요?&#x27;라고 질문해 Rate Limit(429) 개념을 끌어내면 좋습니다.</p></aside>
+        <aside class="speaker-notes"><p>실습 중 네트워크 상태에 따라 3~4.5배 사이로 배속이 달라질 수 있음을 미리 안내하세요. 그리고 &#x27;왜 <code>max_concurrency</code>를 1000으로 안 두나요?&#x27;라고 질문해 API 호출 빈도 제한(429) 개념을 끌어내면 좋습니다.</p></aside>
       </section>
       <section class="slide slide-code" data-source-anchor="#sec-1">
         <div class="slide-top">
@@ -178,7 +178,7 @@ batch(max_concurrency=4) 4건: 1.24초 (약 4.1배 빠름)
               <div class="sl-code-head"><span>Python · chain.stream() &amp; AIMessageChunk 누적</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
               <pre><code data-lang="python">from langchain_core.messages import AIMessageChunk
 
-# 1) stream()으로 첫 글자 도착 시간(TTFT) 측정
+# 1) stream()으로 첫 토큰 도달 시간(TTFT) 측정
 t0, ttft, chunks = time.perf_counter(), None, []
 for chunk in chain.stream({&quot;theme&quot;: &quot;새해 첫날 다이어리와 함께 보기 좋은 성장 영화&quot;}):
     if chunk and ttft is None:
@@ -356,7 +356,7 @@ A: 확인할 수 없습니다.</pre></div>
               </div>
               <div class="pitfall-mini">
                 <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
-                파이프 뒤에 일반 <code>RunnableLambda</code>를 붙이면 <code>stream()</code> 조각이 모일 때까지 화면이 멈추는 현상이 생깁니다. 또한 <code>max_concurrency</code>를 과도하게 높이면 API Rate Limit(429) 오류가 발생하니 4~8 범위로 조절하세요.
+                파이프 뒤에 일반 <code>RunnableLambda</code>를 붙이면 <code>stream()</code> 조각이 모일 때까지 화면이 멈추는 현상이 생깁니다. 또한 <code>max_concurrency</code>를 과도하게 높이면 API 호출 빈도 제한(429) 오류가 발생하니 4~8 범위로 조절하세요.
               </div>
             </div>
           </div>
@@ -418,7 +418,7 @@ A: 확인할 수 없습니다.</pre></div>
             <div class="sl-card tone-brand">
               <div class="sl-card-tag">KEY TAKEAWAYS</div>
               <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
-              <ul class="sl-bullets"><li><strong>3대 실행 인터페이스</strong>: <code>invoke</code>(단건), <code>batch(max_concurrency)</code>(다건 4배 가속+순서 보존), <code>stream</code>(TTFT 0.38초 단축)을 체인 수정 없이 전환합니다.</li><li><strong>스트리밍 정산과 비동기</strong>: <code>AIMessageChunk</code> <code>+</code> 누적으로 토큰 메타를 합산하고, 서버에서는 <code>ainvoke</code>/<code>abatch</code>/<code>astream</code>을 씁니다.</li><li><strong>RAG 배관 골격</strong>: <code>{&quot;context&quot;: 검색기, &quot;question&quot;: RunnablePassthrough()} | prompt | llm | parser</code> 구조를 체득했습니다.</li></ul>
+              <ul class="sl-bullets"><li><strong>3대 실행 인터페이스</strong>: <code>invoke</code>(단건), <code>batch(max_concurrency)</code>(다건 4배 가속+순서 보존), <code>stream</code>(TTFT 0.38초 측정)을 체인 수정 없이 전환합니다.</li><li><strong>스트리밍 정산과 비동기</strong>: <code>AIMessageChunk</code> <code>+</code> 누적으로 토큰 메타를 합산하고, 서버에서는 <code>ainvoke</code>/<code>abatch</code>/<code>astream</code>을 씁니다.</li><li><strong>RAG 배관 골격</strong>: <code>{&quot;context&quot;: 검색기, &quot;question&quot;: RunnablePassthrough()} | prompt | llm | parser</code> 구조를 체득했습니다.</li></ul>
             </div>
             <div class="sl-card tone-solution">
               <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
@@ -461,7 +461,7 @@ A: 확인할 수 없습니다.</pre></div>
 
   <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
     <div class="svg-lightbox-bar">
-      <span>🔍 휠 확대(100~250%) · 드래그 이동 · 더블클릭 리셋</span>
+      <span>🔍 휠 확대(100~250%) · 드래그 이동 · 더블 클릭 리셋</span>
       <button type="button" id="btn-lb-zoom-out" title="축소">−</button>
       <span class="svg-lightbox-zoom-pct" id="svg-lightbox-zoom-pct">100%</span>
       <button type="button" id="btn-lb-zoom-in" title="확대">+</button>

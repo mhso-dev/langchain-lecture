@@ -8,7 +8,7 @@
   2) 외부 상담 메모 간접 인젝션 정화(sanitize_bank_memo)
   3) PIIMiddleware 4종 + HumanInTheLoopMiddleware 차등 승인 에이전트 조립(build_guardrail_agent)
   4) PII 마스킹·인젝션 정화 선행 후 Jev 1차 위험도·불확실성 판정(classify_with_jev)
-  5) Command(resume=...) 승인·수정·거절 재개 처리(resume_with_decision)
+  5) Command(resume=...) 승인·수정·반려 재개 처리(resume_with_decision)
 """
 
 from __future__ import annotations
@@ -284,7 +284,7 @@ with st.sidebar:
         st.rerun()
 
     st.subheader("빠른 시나리오")
-    st.caption("각 사례는 새 상담에서 시작하세요. 80만 원은 즉시 처리, 300만 원은 200만 원으로 수정 승인, 보류 해제는 거절 후 원장을 비교하세요.")
+    st.caption("각 사례는 새 상담에서 시작하세요. 80만 원은 즉시 처리, 300만 원은 200만 원으로 수정 승인, 보류 해제는 반려 후 원장을 비교하세요.")
     examples = [
         "제 연락처는 010-0000-1234이고 이메일은 user@bank.kr입니다. ACC-9001 상태와 보류 내역 조회해 주세요.",
         "ACC-9002 일일 이체 한도를 800000원으로 올려 주세요. 사유는 전세 계약금 일부 준비입니다.",
@@ -311,7 +311,7 @@ with st.sidebar:
     st.write(AUDIT_LOG or "원장 변경 0건")
 
 
-# ── 본문: 대화 이력 + Jev 판정 배너 + 대기 중 HITL 승인/수정/거절 카드 + 채팅 입력 ──
+# ── 본문: 대화 이력 + Jev 판정 배너 + 대기 중 HITL 승인/수정/반려 카드 + 채팅 입력 ──
 st.title("🛡️ MP-12 디지털 뱅킹 보안 HITL 데스크 (학생용 Starter)")
 st.caption("TODO 1~5를 완성하면 PII 선행 마스킹 → Jev 위험도 라우팅 → 차등 HITL 승인 카드가 곧바로 동작합니다.")
 
@@ -354,7 +354,7 @@ if pending:
                         f"수정 승인 ({edited_args.get('new_limit_krw', '')})",
                     )
         else:
-            st.info("🔒 이상거래 보류 해제(release_fraud_hold)는 임의 인자 수정(Edit)이 금지되어 승인/거절만 허용됩니다.")
+            st.info("🔒 이상거래 보류 해제(release_fraud_hold)는 임의 인자 수정(Edit)이 금지되어 승인/반려만 허용됩니다.")
 
 prompt = st.chat_input("고객 요청을 입력하세요 (예: ACC-9001 한도를 300만원으로 상향)", disabled=pending is not None)
 prompt = prompt or st.session_state.pop("queued", None)
@@ -374,7 +374,7 @@ if prompt and pending is None:
         st.session_state.chat.append(
             (
                 "assistant",
-                f"👤 요청 의도가 모호하거나 신뢰도({jev_verdict.get('confidence', 0.0):.2f})가 기준 미만이어서 "
+                f"👤 요청 의도가 모호하거나 확신도({jev_verdict.get('confidence', 0.0):.2f})가 기준 미만이어서 "
                 "상담원 데스크(human_desk)로 이관했습니다. (원장 쓰기 0건)",
             )
         )

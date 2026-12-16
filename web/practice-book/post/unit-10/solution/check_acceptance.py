@@ -181,7 +181,7 @@ def s1() -> list[Check]:
             probe.close()
             out.append(("port_in_use: 듣고 있는 포트는 True, 빈 포트는 False", ops.port_in_use(busy_port) is True and ops.port_in_use(free_port) is False,
                         f"사용 중 {busy_port} · 빈 포트 {free_port}"))
-            shell = {"OPENAI_API_KEY": "shell-value"}  # 셸 환경변수에 키가 있는 상황(검사용 가짜 값)
+            shell = {"OPENAI_API_KEY": "shell-value"}  # 셸 환경 변수에 키가 있는 상황(검사용 가짜 값)
             ok = ops.preflight(good, (free_port,), shell)
             out.append(("preflight: 값이 갖춰지고 포트가 비어 있으면 통과", ok == {"ok": True, "problems": []}, json.dumps(ok, ensure_ascii=False)))
             nokey = ops.preflight(good, (free_port,), {})

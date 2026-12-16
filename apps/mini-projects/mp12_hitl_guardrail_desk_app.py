@@ -276,7 +276,7 @@ with st.sidebar:
         st.session_state.clear()
         st.rerun()
     st.subheader("빠른 시나리오")
-    st.caption("각 사례는 새 상담에서 시작하세요. 80만 원은 즉시 처리, 300만 원은 200만 원으로 수정 승인, 보류 해제는 거절 후 원장을 비교하세요.")
+    st.caption("각 사례는 새 상담에서 시작하세요. 80만 원은 즉시 처리, 300만 원은 200만 원으로 수정 승인, 보류 해제는 반려 후 원장을 비교하세요.")
     examples = [
         "제 연락처는 010-0000-1234이고 이메일은 user@bank.kr입니다. ACC-9001 상태와 보류 내역 조회해 주세요.",
         "ACC-9002 일일 이체 한도를 800000원으로 올려 주세요. 사유는 전세 계약금 일부 준비입니다.",
@@ -338,7 +338,7 @@ if pending:
                         f"수정 승인 ({edited_args.get('new_limit_krw', '')})",
                     )
         else:
-            st.info("🔒 이상거래 보류 해제(release_fraud_hold)는 임의 인자 수정(Edit)이 금지되어 승인/거절만 허용됩니다.")
+            st.info("🔒 이상거래 보류 해제(release_fraud_hold)는 임의 인자 수정(Edit)이 금지되어 승인/반려만 허용됩니다.")
 
 prompt = st.chat_input("고객 요청을 입력하세요 (예: ACC-9001 한도를 300만원으로 상향)", disabled=pending is not None)
 prompt = prompt or st.session_state.pop("queued", None)
@@ -358,7 +358,7 @@ if prompt and pending is None:
         st.session_state.chat.append(
             (
                 "assistant",
-                f"👤 요청 의도가 모호하거나 신뢰도({jev_verdict['confidence']:.2f})가 기준 미만이어서 "
+                f"👤 요청 의도가 모호하거나 확신도({jev_verdict['confidence']:.2f})가 기준 미만이어서 "
                 "상담원 데스크(human_desk)로 이관했습니다. 에이전트 쓰기 도구는 실행되지 않았습니다. (원장 쓰기 0건)",
             )
         )

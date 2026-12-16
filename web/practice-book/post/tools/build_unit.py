@@ -248,7 +248,7 @@ def _fill(body: str, unit: str) -> str:
             z = POST / unit / "downloads" / f"post-{unit}-{kind}.zip"
             if z.exists():
                 items.append(f'<a class="{cls}" href="downloads/{z.name}" download>⬇ {label} <small>{z.name} · {max(1, z.stat().st_size // 1024)} KB</small></a>')
-        for rel, label in (("starter/workbook.ipynb", "빈 실습 노트북"), ("solution/reference.ipynb", "실행된 참조 노트북")):
+        for rel, label in (("starter/workbook.ipynb", "학생용 작성 노트북"), ("solution/reference.ipynb", "실행된 해설 노트북")):
             if (POST / unit / rel).exists():
                 items.append(f'<a href="{rel}" download>⬇ {label} <small>{rel}</small></a>')
         items.append('<a href="../data/index.html">📂 실습 데이터 안내</a>')

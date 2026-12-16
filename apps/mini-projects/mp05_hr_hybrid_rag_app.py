@@ -487,7 +487,7 @@ def main() -> None:
             ["Hybrid + FlashRank 2단 앙상블", "Hybrid RRF (재정렬 없음)", "Vector 단독"],
         )
         top_k = st.slider("LLM 전달 근거 문단 수 (top_k)", 1, 5, 3)
-        min_sim = st.slider("보류(Abstain) 최소 벡터 유사도", 0.10, 0.70, 0.32, 0.02)
+        min_sim = st.slider("답변 보류 기준 · 벡터 유사도 하한", 0.10, 0.70, 0.32, 0.02)
         st.divider()
         usage = st.session_state["mp05_last_usage"]
         st.metric("직전 턴 총 토큰", usage["total_tokens"] if usage else 0)
@@ -511,7 +511,7 @@ def main() -> None:
                 cited_clauses = msg.get("cited_clauses", [])
                 ambiguous_articles = msg.get("ambiguous_articles", [])
                 if msg.get("abstained"):
-                    st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
+                    st.warning(f"🛡️ 근거 부족으로 답변 보류(Abstain) — {msg.get('reason', '')}")
                 elif len(cited_clauses) >= 1:
                     st.success(f"✅ 근거 인용 완료 ({len(cited_clauses)}건 확정)")
                 else:
@@ -537,7 +537,7 @@ def main() -> None:
                         f"판본 미특정(후보 참조): {', '.join(ambiguous_articles)} — 복수 판본 조항에 판본 표기가 없어 아래 검색 후보를 참고하세요."
                     )
                 else:
-                    st.caption("실제 인용 확정 조항 없음 (근거 부족 보류 또는 출처 미표기)")
+                    st.caption("실제 인용 확정 조항 없음 (근거 부족으로 답변 보류 또는 출처 미표기)")
 
                 st.markdown(f"**🔎 검색된 후보 조항 (`retrieved_candidates`, {len(retrieved_candidates)}건)**")
                 if retrieved_candidates:

@@ -26,7 +26,7 @@ python -m jupyter lab notebooks
 
 Windows PowerShell은 `py -3.12 -m venv .venv`, `.venv\Scripts\Activate.ps1`로 환경을 만듭니다. Windows와 깨끗한 환경 설치는 검증 대기입니다. 보안 환경변수 입력은 수업 운영 환경의 안내를 따르세요.
 
-학생 노트북은 TODO 과제입니다. 시작 셀에서 키 유무를 확인하고 미션별로 코드를 작성합니다. `NotImplementedError`는 아직 작성하지 않은 미션의 표시입니다. 해설의 저장 출력은 실제 API로 실행한 결과이며 재실행 시 문장이 달라질 수 있습니다.
+학생용 작성 노트북은 TODO 과제입니다. 시작 셀에서 키 유무를 확인하고 미션별로 코드를 작성합니다. `NotImplementedError`는 아직 작성하지 않은 미션의 표시입니다. 해설의 저장 출력은 실제 API로 실행한 결과이며 재실행 시 문장이 달라질 수 있습니다.
 
 ## 단원별 실제 호출과 결과 사용
 

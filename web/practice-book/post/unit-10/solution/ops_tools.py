@@ -28,7 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REQUIRED_ENV = ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB")
-API_KEY_NAME = "OPENAI_API_KEY"  # 파일(.env)과 셸 환경변수 어느 쪽에 있어도 됩니다
+API_KEY_NAME = "OPENAI_API_KEY"  # 파일(.env)과 셸 환경 변수 어느 쪽에 있어도 됩니다
 KEY_HELP = ("OPENAI_API_KEY가 없습니다. 이 미션의 API는 실제 OpenAI 모델을 부릅니다. 셸에서 export OPENAI_API_KEY=... 하거나 "
             "저장소 루트 .env(또는 이 폴더의 .env)에 OPENAI_API_KEY=... 한 줄을 넣은 뒤 다시 실행하세요.")
 WEAK_PASSWORDS = {"", "change-me-before-use", "password", "postgres", "1234"}
@@ -57,7 +57,7 @@ def ensure_openai_key(*env_files: Path) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# S1. 프리플라이트 — 포트 · 프로세스 · 환경변수
+# S1. 프리플라이트 — 포트 · 프로세스 · 환경 변수
 # ---------------------------------------------------------------------------
 def load_env_file(path: Path) -> dict[str, str]:
     """KEY=VALUE 줄만 읽습니다. 빈 줄과 # 주석은 건너뜁니다. 파일이 없으면 빈 dict."""

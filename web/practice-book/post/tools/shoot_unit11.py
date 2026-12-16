@@ -88,7 +88,7 @@ with streamlit_app(SOL / "app_quality_board.py", 8675, env=ENV) as url:
         at(page, "4. 승인 전후의 원장")
         shot(page, OUT / "u11-09-no-approval-row-without-pause.png")
 
-        at(page, "5. 후보 비교")                                          # 저장된 실측: 다섯 후보 비교와 파레토 앞선
+        at(page, "5. 후보 비교")                                          # 저장된 실측: 다섯 후보 비교와 파레토 경계
         shot(page, OUT / "u11-10-compare-pareto-and-gates.png")
 
         at(page, "6. 카나리")                                             # 카나리 요청 기록 → ROLLBACK

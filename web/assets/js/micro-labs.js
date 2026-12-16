@@ -639,7 +639,7 @@
           <input type="checkbox" data-in="skill-filter" checked />
           <span class="ml-switch-slider"></span>
           <span class="ml-switch-label">
-            <strong>ACTIVE_SKILL 동적 필터 (Allowlist)</strong>
+            <strong>ACTIVE_SKILL 동적 필터 (허용 목록)</strong>
             <small>현재 활성 스킬(<code>pickup_and_center_skill</code>)에 필요한 도구만 LLM에 바인딩</small>
           </span>
         </label>
@@ -788,7 +788,7 @@
         <input type="checkbox" data-in="err" checked />
         <span class="ml-switch-slider"></span>
         <span class="ml-switch-label">
-          <strong>💥 2단계 쿼리 예외 주입 (예: 적립 계좌 제약조건 위반 / 네트워크 오류)</strong>
+          <strong>💥 2단계 쿼리 예외 주입 (예: 적립 계좌 제약 조건 위반 / 네트워크 오류)</strong>
           <small>1단계 출금 UPDATE 성공 직후 2단계 입금 INSERT에서 예외가 터졌을 때의 트랜잭션·커넥션 풀 상태 대조</small>
         </span>
       </label>
@@ -1098,7 +1098,7 @@
 
       <div class="ml-gauge-card">
         <div class="ml-gauge-head">
-          <span>메인 에이전트 컨텍스트 윈도우 사용량 (운영 안전 예산 ${formatInt(WINDOW_BUDGET)} tok 기준)</span>
+          <span>메인 에이전트 컨텍스트 창 사용량 (운영 안전 예산 ${formatInt(WINDOW_BUDGET)} tok 기준)</span>
           <strong data-out="pct"></strong>
         </div>
         <div class="ml-gauge-track">
@@ -1148,7 +1148,7 @@
 
       const subagentStatus =
         mode === "inline" && sizeKb >= 16
-          ? `<span class="ml-chip is-danger">🔴 서브에이전트 컨텍스트 오염</span><p>원문 ${formatInt(rawTokens)} 토큰이 대화 이력에 그대로 쌓여, 후속 추론 집중력 저하(Context Rot) 및 서브에이전트 위임 시 불필요한 비용 폭증이 발생합니다.</p>`
+          ? `<span class="ml-chip is-danger">🔴 서브에이전트 컨텍스트 오염</span><p>원문 ${formatInt(rawTokens)} 토큰이 대화 이력에 그대로 쌓여, 문맥 누적에 따른 성능 저하(Context Rot) 및 서브에이전트 위임 시 불필요한 비용 폭증이 발생합니다.</p>`
           : mode === "inline"
           ? `<span class="ml-chip is-warn">🟠 소규모라 통과 중 (누적 시 위험)</span><p>단일 호출은 작지만 도구를 4~5회만 반복 호출해도 히스토리가 빠르게 비대해집니다.</p>`
           : `<span class="ml-chip is-ok">🟢 서브에이전트 컨텍스트 청결 유지</span><p>메인 대화창에는 <strong>180 tok 포인터</strong>만 남기고, ${sizeKb}KB 원본은 <code>/workspace/result.json</code>에 무손실 보관하여 필요한 서브에이전트만 부분 열람합니다.</p>`;

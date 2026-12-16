@@ -1,9 +1,9 @@
-"""Unit 07-13b · 버튼으로 승인·수정·거절하는 HITL 챗봇 (DB 없음 · InMemorySaver)
+"""Unit 07-13b · 버튼으로 승인·수정·반려하는 HITL 챗봇 (DB 없음 · InMemorySaver)
 
 실행:  uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py
 
 07-13에서 print()로 확인한 4대 결정 중 3가지를 클릭 버튼으로 만듭니다.
-  ✅ 승인(approve) · ✏️ 인자 수정 후 승인(edit) · ❌ 거절 및 재지시(reject)
+  ✅ 승인(approve) · ✏️ 인자 수정 후 승인(edit) · ❌ 반려 및 재지시(reject)
 """
 
 import os
@@ -140,10 +140,10 @@ elif pending:
                 if st.button("수정한 내용으로 승인"):
                     resume({"type": "edit", "edited_action": {"name": action["name"], "args": new_args}}, "수정 후 승인")
         else:
-            st.info("🔒 금전 발주 도구는 수동 Edit가 금지되어 승인/거절만 표시됩니다")
+            st.info("🔒 금전 발주 도구는 수동 Edit가 금지되어 승인/반려만 표시됩니다")
         reason = st.text_input("반려 사유 입력 (예: 예산을 45,000원 이하 간식으로 낮춰 주세요)")
-        if st.button("❌ 거절 및 재지시 (Reject)") and reason:
-            resume({"type": "reject", "message": reason}, f"거절 — {reason}")
+        if st.button("❌ 반려 및 재지시 (Reject)") and reason:
+            resume({"type": "reject", "message": reason}, f"반려 — {reason}")
 
 # ── 7) 입력창: 승인 대기 중에는 잠급니다 ──
 prompt = st.chat_input("총무 비서에게 부탁해 보세요", disabled=pending is not None)

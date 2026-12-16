@@ -4,7 +4,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import streamlit as st
 from labs.unit06 import evaluate,gate,diagnose,DATA
 st.title('평가와 실패 진단실')
-st.caption('Unit 06 · 실제 생성 API + 실제 LLM Judge · 합성 골든셋/진단 자료 · LangSmith 업로드 미실행')
+st.caption('Unit 06 · 실제 생성 API + 실제 LLM-as-a-Judge · 합성 골든 데이터셋/진단 자료 · LangSmith 업로드 미실행')
 from labs.live import require_key
 try:require_key()
 except RuntimeError as exc:st.error(str(exc));st.stop()

@@ -5,7 +5,7 @@
    uv run uvicorn care_agent_api:app --app-dir apps/unit-09 --port 8000        # 본판 (PostgreSQL 컨테이너 필요)
 ② 앱 켜기 (터미널 2):  uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py
    백엔드를 아직 띄우지 않았더라도 사이드바의 [🧪 로컬 시뮬레이션 모드]가 켜져 있으면
-   SSE 스트림 → interrupt 수신 → 허용(Approve)·수정 허용(Edit)·거절(Reject) 3버튼 흐름과 원장 변화를 즉시 체험할 수 있습니다.
+   SSE 스트림 → interrupt 수신 → 허용(Approve)·수정 허용(Edit)·반려(Reject) 3버튼 흐름과 원장 변화를 즉시 체험할 수 있습니다.
 같은 일을 하는 브라우저 코드: apps/unit-09/static/index.html 의 sendChat() · submitResumeDecisions()
 """
 
@@ -21,12 +21,12 @@ st.set_page_config(page_title="케어 에이전트 SSE + HITL 클라이언트", 
 with st.sidebar:
     st.header("⚙️ 연결 · 시뮬레이션 설정")
     api_base = st.text_input("API 주소", "http://127.0.0.1:8000")
-    user_id = st.text_input("X-User-Id (로그인 사용자)", "user_alice")
+    user_id = st.text_input("X-User-Id (실습용 사용자 ID)", "user_alice")
     thread_id = st.text_input("thread_id (대화방 번호)", "th_streamlit_001")
     demo_mode = st.toggle(
         "🧪 로컬 시뮬레이션 모드 (서버 미기동 체험)",
         value=True,
-        help="켜면 FastAPI 서버 없이도 SSE 스트림 + HITL 3버튼 승인/수정/거절과 원장 변화를 즉시 체험합니다.",
+        help="켜면 FastAPI 서버 없이도 SSE 스트림 + HITL 3버튼 승인/수정/반려와 원장 변화를 즉시 체험합니다.",
     )
     st.divider()
     st.subheader("🎯 원클릭 시나리오 프리셋")
@@ -116,7 +116,7 @@ def iter_sse_events(message: str):
 
 
 def send_decision(decision: dict) -> None:
-    """[✅ 허용]/[✏️ 수정 허용]/[❌ 거절] 버튼 → POST /api/threads/{thread_id}/resume."""
+    """[✅ 허용]/[✏️ 수정 허용]/[❌ 반려] 버튼 → POST /api/threads/{thread_id}/resume."""
     pending = st.session_state.pending or {}
     action = pending.get("hitl_request", {}).get("action_requests", [{}])[0]
     orig_args = dict(action.get("args", {}))
@@ -241,7 +241,7 @@ def dispatch_prompt(prompt_text: str) -> None:
 
 st.title("🛎️ 케어 에이전트 — SSE 스트리밍 + 3버튼 HITL 승인 콘솔")
 st.caption(
-    "SSE 스트림에서 interrupt(HITLRequest) 수신 시 허용(Approve)·금액·사유 수정 허용(Edit)·거절(Reject) 버튼으로 "
+    "SSE 스트림에서 interrupt(HITLRequest) 수신 시 허용(Approve)·금액·사유 수정 허용(Edit)·반려(Reject) 버튼으로 "
     "`POST /api/threads/{thread_id}/resume`을 호출합니다."
 )
 
@@ -249,7 +249,7 @@ st.caption(
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("모드", "🧪 로컬 시뮬레이션" if demo_mode else "🌐 FastAPI 서버")
 m2.metric("환불 승인 원장 건수", len(st.session_state.refund_ledger))
-m3.metric("거절 차단 건수", len(st.session_state.rejected_ledger))
+m3.metric("반려 건수", len(st.session_state.rejected_ledger))
 m4.metric("주문 원장 상태", st.session_state.order_status)
 
 if preset_read_clicked and st.session_state.pending is None:
@@ -297,7 +297,7 @@ if st.session_state.pending:
             key="edit_amount",
         )
         edit_reason = c_rsn.text_input(
-            "수정/거절 사유 (Edit·Reject 시 반영)",
+            "수정/반려 사유 (Edit·Reject 시 반영)",
             value=str(args.get("reason", "반품 배송비 3,000원 차감 부분 환불")),
             key="edit_reason",
         )
@@ -328,7 +328,7 @@ if st.session_state.pending:
             )
             st.rerun()
         if b3.button(
-            "❌ 거절 (Reject)",
+            "❌ 반려 (Reject)",
             key="btn_reject",
             disabled="reject" not in allowed_decisions,
             width="stretch",
@@ -336,10 +336,10 @@ if st.session_state.pending:
             send_decision({"type": "reject", "message": edit_reason or "담당자 반려: 단순 문의로 전환"})
             st.rerun()
 
-with st.expander("📋 환불 원장 / 거절 기록 · 최근 SSE 이벤트 로그", expanded=False):
+with st.expander("📋 환불 원장 / 반려 기록 · 최근 SSE 이벤트 로그", expanded=False):
     st.write("**승인된 환불 원장 (`refund_ledger`)**")
     st.json(st.session_state.refund_ledger)
-    st.write("**거절 차단 이력 (`rejected_ledger`)**")
+    st.write("**반려 이력 (`rejected_ledger`)**")
     st.json(st.session_state.rejected_ledger)
     st.write("**최근 SSE 프레임**")
     events = st.session_state.last_sse_events

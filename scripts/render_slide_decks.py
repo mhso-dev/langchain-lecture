@@ -670,7 +670,7 @@ def render_deck_file(
 
   <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
     <div class="svg-lightbox-bar">
-      <span>🔍 휠 확대(100~250%) · 드래그 이동 · 더블클릭 리셋</span>
+      <span>🔍 휠 확대(100~250%) · 드래그 이동 · 더블 클릭 리셋</span>
       <button type="button" id="btn-lb-zoom-out" title="축소">−</button>
       <span class="svg-lightbox-zoom-pct" id="svg-lightbox-zoom-pct">100%</span>
       <button type="button" id="btn-lb-zoom-in" title="확대">+</button>
@@ -836,7 +836,7 @@ def build_slides_portal_hub(ordered: list[tuple[str, str]]) -> Path:
   <main class="wrap">
     <section class="hero">
       <div style="font-size:13px;font-weight:800;color:var(--brand);">16:9 LIVE SVG ANIMATION &amp; HANDS-ON LAB SLIDES</div>
-      <h1>전·후반부 · 바이브코딩 · 심화 부록 강의 슬라이드 ({total_decks}개 덱 · {total_slides}장)</h1>
+      <h1>전·후반부 · 바이브 코딩 · 심화 부록 강의 슬라이드 ({total_decks}개 덱 · {total_slides}장)</h1>
       <p>교재의 모든 한국어 SVG 애니메이션 실시간 재생, 핵심 코드(15줄 이내) &amp; 실행 출력 비교, 학생용 <code># TODO</code> 노트북 타이머 전환 장표, 강사용 발표자 노트가 1:1로 연동되어 있습니다.</p>
       <div class="shortcuts">
         <span>발표 단축키:</span>

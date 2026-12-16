@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     이미 있는 데이터와 체크포인트는 지우지 않습니다. 그래야 재시작 뒤에 승인 대기를 이어 갈 수 있습니다.
     OPENAI_API_KEY가 없으면 make_schedule_model()이 RuntimeError를 내고 서버가 켜지지 않습니다.
     """
-    # TODO(S7): ① schema = 환경변수 PB_U09_SCHEMA (없으면 core.DEFAULT_SCHEMA), meter = UsageMeter(), model = make_schedule_model(meter)
+    # TODO(S7): ① schema = 환경 변수 PB_U09_SCHEMA (없으면 core.DEFAULT_SCHEMA), meter = UsageMeter(), model = make_schedule_model(meter)
     #      (키가 없으면 make_schedule_model이 RuntimeError를 냅니다. 잡지 마세요 — 서버가 켜지지 않는 것이 맞습니다.)
     #   ② core.ensure_ready(schema) → async with AsyncPostgresSaver.from_conn_string(core.scoped_uri(schema)) as saver: await saver.setup()
     #   ③ app.state.schema, app.state.meter, app.state.agent(build_agent(model, saver, schema)), app.state.locks = {} 를 채우고 yield

@@ -114,7 +114,7 @@ print(claude.strip())
 # ## S2. 명세 — EARS 문장과 명세 검사
 #
 # 요구사항 한 줄은 `- **[REQ-05 | If]** IF …, 시스템은 … 해야 한다. (출처: R4)` 꼴입니다. 유형은 EARS의 다섯 가지이고 문장의 첫 낱말이 유형을 드러냅니다
-# (늘 그런 것 Ubiquitous · 사건 WHEN · 상태 WHILE · 원치 않는 상황 IF · 선택 기능 WHERE). 틀이 있으면 **기계가 검사**할 수 있습니다.
+# (상시 적용 규칙 Ubiquitous · 사건 WHEN · 상태 WHILE · 원치 않는 상황 IF · 선택 기능 WHERE). 틀이 있으면 **기계가 검사**할 수 있습니다.
 
 # %%
 spec = spec_tools.parse_spec(spec_tools.SPEC_PATH.read_text(encoding="utf-8"))
@@ -580,7 +580,7 @@ print("INC-2704-08을 완료한 뒤 지금 보드의 지문:", briefing.board_sh
 
 # %% [markdown]
 # 마지막은 REQ-17입니다. **키가 없는 프로세스**에서 같은 함수를 부르면 미리 써 둔 문장을 돌려주는 것이 아니라 멈춰야 합니다.
-# 환경변수에서 키를 빼고, `.env`가 없는 임시 폴더에서 실행합니다.
+# 환경 변수에서 키를 빼고, `.env`가 없는 임시 폴더에서 실행합니다.
 
 # %%
 no_key_code = f"""

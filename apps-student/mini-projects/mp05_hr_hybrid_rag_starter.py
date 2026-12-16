@@ -274,7 +274,7 @@ def main() -> None:
             ["Hybrid + FlashRank 2단 앙상블", "Hybrid RRF (재정렬 없음)", "Vector 단독"],
         )
         top_k = st.slider("LLM 전달 근거 문단 수 (top_k)", 1, 5, 3)
-        min_sim = st.slider("보류(Abstain) 최소 벡터 유사도", 0.10, 0.70, 0.32, 0.02)
+        min_sim = st.slider("답변 보류 기준 · 벡터 유사도 하한", 0.10, 0.70, 0.32, 0.02)
 
     st.title("📘 [스타터] 넥스트핀테크 취업규칙 하이브리드 RAG 챗봇")
     engine = build_hr_search_engine()
@@ -288,7 +288,7 @@ def main() -> None:
             if msg["role"] == "assistant":
                 cited_clauses = msg.get("cited_clauses", [])
                 if msg.get("abstained"):
-                    st.warning(f"🛡️ 근거 부족 보류(Abstain) 작동 — {msg.get('reason', '')}")
+                    st.warning(f"🛡️ 근거 부족으로 답변 보류(Abstain) — {msg.get('reason', '')}")
                 elif len(cited_clauses) >= 1:
                     st.success(f"✅ 근거 인용 완료 ({len(cited_clauses)}건 확정)")
                 elif msg.get("reason") != "스타터 템플릿":

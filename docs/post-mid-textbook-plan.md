@@ -14,12 +14,12 @@
 
 | 단원 / 슬롯 | 운영 구간 | 시수 | 재정렬 후 핵심 역할과 선후 의존성 해소 | 교재 집필 여부 |
 |---|---|---:|---|---|
-| **Unit 07** | `53~65일` | `104시간` | 중간 프로젝트 검색 함수를 바로 다음 날 도구로 연결하고 무-DB 인메모리 정형 주문 원장 조회 도구와 결합(`02`강)한 뒤, 도구 루프·`ToolNode`·`create_agent`·미들웨어/조합 에이전틱 워크플로우 5단계(16h) 위에서 **컨텍스트 엔지니어링 4대 축**(① `Skill` 10h · ② `Compaction & Store` 16h · ③ `MCP` 12h · ④ `Subagent` 11h + 조합 워크플로·핸드오프/Swarm 6h)과 **거버넌스 축**(① 무-DB `HumanInTheLoopMiddleware` HITL 11h · ② 인젝션 방어/`PIIMiddleware` 5h · `GEV`·타입 안전 계약 5h · ③ TypeSafe `Jev` 의사결정 모델 6h(`15b` 기초 3h · `15c` LangGraph·미들웨어 3h)) 및 무-DB 인메모리 `OrderLedger` 궤적·외부 상태 단언 기초(6h) 세분화 완성 | **집필 (`23편 HTML · 23 노트북(00 브리지 포함) · SVG 6종 · 실행 앱 5개`)** |
-| **Unit 08** | `66~68일` | `24시간` | `Unit 07`에서 완성한 인메모리 에이전트를 바로 다음 날(`69일차 · Unit 09`) 실서비스로 영속화하기 직전 3일간 Docker 기반 로컬 PostgreSQL 위에서 관계형 스키마·SQL 조건/집계 조회(11h), 파라미터 바인딩·트랜잭션 원자성(8h), `psycopg3 AsyncConnectionPool`과 `@asynccontextmanager` 세션 수명주기(5h) 확립 | **집필 (`7편 HTML · 6 노트북 · SVG 1종`)** |
+| **Unit 07** | `53~65일` | `104시간` | 중간 프로젝트 검색 함수를 바로 다음 날 도구로 연결하고 무-DB 인메모리 정형 주문 원장 조회 도구와 결합(`02`강)한 뒤, 도구 루프·`ToolNode`·`create_agent`·미들웨어/조합 에이전틱 워크플로 5단계(16h) 위에서 **컨텍스트 엔지니어링 4대 축**(① `Skill` 10h · ② `Compaction & Store` 16h · ③ `MCP` 12h · ④ `Subagent` 11h + 조합 워크플로·핸드오프/Swarm 6h)과 **거버넌스 축**(① 무-DB `HumanInTheLoopMiddleware` HITL 11h · ② 인젝션 방어/`PIIMiddleware` 5h · `GEV`·타입 안전 계약 5h · ③ TypeSafe `Jev` 의사결정 모델 6h(`15b` 기초 3h · `15c` LangGraph·미들웨어 3h)) 및 무-DB 인메모리 `OrderLedger` 궤적·외부 상태 단언 기초(6h) 세분화 완성 | **집필 (`23편 HTML · 23 노트북(00 브리지 포함) · SVG 6종 · 실행 앱 5개`)** |
+| **Unit 08** | `66~68일` | `24시간` | `Unit 07`에서 완성한 인메모리 에이전트를 바로 다음 날(`69일차 · Unit 09`) 실서비스로 영속화하기 직전 3일간 Docker 기반 로컬 PostgreSQL 위에서 관계형 스키마·SQL 조건/집계 조회(11h), 파라미터 바인딩·트랜잭션 원자성(8h), `psycopg3 AsyncConnectionPool`과 `@asynccontextmanager` 세션 수명 주기(5h) 확립 | **집필 (`7편 HTML · 6 노트북 · SVG 1종`)** |
 | **Unit 09** | `69~73일` | `40시간` | `pgvector` 이관·`PostgresSaver`·`PostgresStore` 영속 메모리 전환(8h) 직후, `create_agent`·`HumanInTheLoopMiddleware`·`AsyncPostgresSaver`·`AsyncPostgresStore` 및 `@tool` 내부 원장 트랜잭션 기반 비동기 FastAPI·`/api/chat/stream` SSE·`/api/threads/{thread_id}/state`·`/api/threads/{thread_id}/resume`·`user_id ↔ thread_id` 권한 검증·A2A 원격 위임(16h)과 바닐라 HTML/CSS/JS 스트리밍·동적 승인 카드 UI(16h)를 연결해 **클라우드 배포 전 로컬 풀스택 웹 서비스를 완결** | **집필 (`11편 HTML · 10 노트북 · SVG 1종`)** |
 | **Unit 10** | `74~79일` | `48시간` | 완성된 풀스택 서비스를 리눅스 네트워크 기초·`.dockerignore`·`Dockerfile`·`Docker Compose`·백업 복원(22h)으로 패키징하고, IAM·보안 그룹·AWS Budgets 과금 가드레일 기반 EC2 배포·런북(10h) 및 `pytest` 스모크 스위트·배포 게이트 CLI(`scripts/run_deploy_gate.py`) 기반 GitHub Actions CI/CD(`.github/workflows/care-agent-ci.yml`, 16h) 구축 | **집필 (`9편 HTML · 8 노트북 · SVG 1종`)** |
-| **Unit 10B** | `80일` | `8시간` | `Unit 07` 컨텍스트 4대 축의 공식 상위 수렴인 `deepagents`(`create_deep_agent` · 무손실 가상 파일시스템 오프로딩 · `CompositeBackend` · `FilesystemPermission` · `AGENTS.md`/`SKILL.md` 자율 코드 패치 · 멀티모달 차트 검수 · `interrupt_on` · $0 결정론적 단위 테스트) 완결 | **집필 (`4편 HTML · 3 노트북 · SVG 1종`)** |
-| **Unit 11** | `81~85일` | `40시간` | OpenTelemetry(`gen_ai.*`)·실서비스 단일 Trace·5대 매니페스트(5h), 시점·개정판 `pgvector` RAG 3분리 평가(5h), `AgentEvals` 결정론/LLM Judge 궤적·승인·DB 부작용 감사 및 멀티턴 시뮬레이션(12h), 파레토 비용 비교·GEPA 최적화·CI 배포 차단 게이트(10h), 카나리 모니터링·회귀 편입·`Holdout` 최종 승인(8h) | **집필 (`11편 HTML · 10 노트북 · SVG 1종`)** |
+| **Unit 10B** | `80일` | `8시간` | `Unit 07` 컨텍스트 4대 축의 공식 상위 수렴인 `deepagents`(`create_deep_agent` · 무손실 가상 파일 시스템 오프로딩 · `CompositeBackend` · `FilesystemPermission` · `AGENTS.md`/`SKILL.md` 자율 코드 패치 · 멀티모달 차트 검수 · `interrupt_on` · $0 결정론적 단위 테스트) 완결 | **집필 (`4편 HTML · 3 노트북 · SVG 1종`)** |
+| **Unit 11** | `81~85일` | `40시간` | OpenTelemetry(`gen_ai.*`)·실서비스 단일 Trace·5대 매니페스트(5h), 시점·개정판 `pgvector` RAG 3분리 평가(5h), `AgentEvals` 결정론/LLM-as-a-Judge 궤적·승인·DB 부수 효과 감사 및 멀티턴 시뮬레이션(12h), 파레토 비용 비교·GEPA 최적화·CI 배포 차단 게이트(10h), 카나리 모니터링·회귀 편입·`Holdout` 최종 승인(8h) | **집필 (`11편 HTML · 10 노트북 · SVG 1종`)** |
 | **후반부 합계** | **`53~85일`** | **`264시간`** | **후반부 정규 수업 `264시간`(`Unit 07~11` · `Unit 10B` 포함) 보류 슬롯 0시간 100% 완결** | **웹 교재 `66편`(단원 `65` + 가이드 `1`) · 노트북 `60개` · SVG `11종`** |
 
 ---
@@ -53,12 +53,12 @@
 | `01` | `01-function-calling-and-tool-loop.html` | Function Calling 원리와 수동 도구 실행 루프 | `01_function_calling_and_tool_loop.ipynb` | 4시간 |
 | `02` | `02-retriever-tool-and-db-read-tools.html` | 프레시마켓 이용가이드 검색(Retriever Tool)과 정형 주문 원장 조회 도구 결합 | `02_retriever_tool_and_db_read_tools.ipynb` *(무-DB 인메모리 정형 원장 + Chroma 결합)* | 4시간 |
 | `03` | `03-toolnode-and-create-agent.html` | 수동 루프 vs ToolNode 그래프 vs create_agent와 실행 정책 | `03_toolnode_and_create_agent.ipynb` (`apps/unit-07/01_agent_tool_memory_chat.py` · `unit07-middleware-hooks.svg`) | 4시간 |
-| `03b` | `03b-agentic-workflows-5stages-with-create-agent.html` | create_agent와 미들웨어·조합으로 구현하는 에이전틱 워크플로우 5단계 | `03b_agentic_workflows_5stages_with_create_agent.ipynb` | 4시간 |
+| `03b` | `03b-agentic-workflows-5stages-with-create-agent.html` | create_agent와 미들웨어·조합으로 구현하는 에이전틱 워크플로 5단계 | `03b_agentic_workflows_5stages_with_create_agent.ipynb` | 4시간 |
 | `04` | `04-skill-progressive-disclosure-basics.html` | [컨텍스트 축 ① 적시 로딩] SKILL.md 구조와 점진적 공개(Progressive Disclosure) | `04_skill_progressive_disclosure_basics.ipynb` (`unit07-skill-progressive-disclosure.svg`) | 5시간 |
 | `05` | `05-skill-routing-and-token-budget.html` | [컨텍스트 축 ① 적시 로딩] 상시 적재(All-in-Prompt) vs 온디맨드 Skill의 토큰 예산·정확도 실측 | `05_skill_routing_and_token_budget.ipynb` | 5시간 |
-| `06` | `06-short-term-compaction-trim-and-summary.html` | [컨텍스트 축 ② 수명주기·압축] 단기 메모리 압축(trim_messages · RemoveMessage · 대화 요약) | `06_short_term_compaction_trim_and_summary.ipynb` | 6시간 |
-| `07` | `07-long-term-memory-store-and-namespaces.html` | [컨텍스트 축 ② 수명주기·압축] 교차 스레드 장기 기억 LangGraph Store와 계층 네임스페이스 | `07_long_term_memory_store_and_namespaces.ipynb` (`unit07-memory-compaction-store.svg`) | 5시간 |
-| `08` | `08-runtime-context-and-3step-isolation-test.html` | [컨텍스트 축 ② 수명주기·압축] 런타임 동적 컨텍스트 주입과 3단계 기억 격리 검증 | `08_runtime_context_and_3step_isolation_test.ipynb` | 5시간 |
+| `06` | `06-short-term-compaction-trim-and-summary.html` | [컨텍스트 축 ② 수명 주기·압축] 단기 기억 압축(trim_messages · RemoveMessage · 대화 요약) | `06_short_term_compaction_trim_and_summary.ipynb` | 6시간 |
+| `07` | `07-long-term-memory-store-and-namespaces.html` | [컨텍스트 축 ② 수명 주기·압축] 교차 스레드 장기 기억 LangGraph Store와 계층 네임스페이스 | `07_long_term_memory_store_and_namespaces.ipynb` (`unit07-memory-compaction-store.svg`) | 5시간 |
+| `08` | `08-runtime-context-and-3step-isolation-test.html` | [컨텍스트 축 ② 수명 주기·압축] 런타임 동적 컨텍스트 주입과 3단계 기억 격리 검증 | `08_runtime_context_and_3step_isolation_test.ipynb` | 5시간 |
 | `09` | `09-mcp-architecture-and-fastmcp-server.html` | [컨텍스트 축 ③ 표준 연결] MCP 프로토콜 구조와 로컬 MCP 서버(MCPServer) 구축·스키마 검사 | `09_mcp_architecture_and_fastmcp_server.ipynb` (`apps/unit-07/mcp_care_server.py`) | 6시간 |
 | `10` | `10-mcp-client-and-tool-exposure-control.html` | [컨텍스트 축 ③ 표준 연결] MCP 클라이언트 예외 처리와 동적 도구 노출 제어 | `10_mcp_client_and_tool_exposure_control.ipynb` (`unit07-mcp-subagent-hitl.svg`) | 6시간 |
 | `11` | `11-subagent-delegation-and-context-isolation.html` | [컨텍스트 축 ④ 컨텍스트 격리] 서브에이전트(Subagent) 위임과 컨텍스트 오염 차단 | `11_subagent_delegation_and_context_isolation.ipynb` | 6시간 |
@@ -66,12 +66,12 @@
 | `12b` | `12b-parallel-and-orchestrator-workflows.html` | [조합 워크플로] 병렬 조사와 서브에이전트 오케스트레이터 | `12b_parallel_and_orchestrator_workflows.ipynb` | 3시간 |
 | `12c` | `12c-multi-agent-handoffs-and-swarm.html` | [조합 워크플로] 멀티에이전트 핸드오프와 Swarm 제어권 이양 | `12c_multi_agent_handoffs_and_swarm.ipynb` (`apps/unit-07/04_handoff_desk_chatbot.py`) | 3시간 |
 | `13` | `13-read-write-separation-and-hitl-interrupt.html` | [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 HumanInTheLoopMiddleware | `13_read_write_separation_and_hitl_interrupt.ipynb` (`unit07-mcp-subagent-hitl.svg`) | 7시간 |
-| `13b` | `13b-hitl-streamlit-approval-chatbot.html` | [거버넌스 실습] Streamlit 승인·수정·거절 버튼형 HITL 챗봇 구현 | `13b_hitl_streamlit_approval_chatbot.ipynb` (`apps/unit-07/02_hitl_approval_chatbot.py`) | 4시간 |
+| `13b` | `13b-hitl-streamlit-approval-chatbot.html` | [거버넌스 실습] Streamlit 승인·수정·반려 버튼형 HITL 챗봇 구현 | `13b_hitl_streamlit_approval_chatbot.ipynb` (`apps/unit-07/02_hitl_approval_chatbot.py`) | 4시간 |
 | `14` | `14-indirect-prompt-injection-and-pii-guardrails.html` | [거버넌스 ② 보안] 간접 프롬프트 인젝션 방어와 PIIMiddleware 가드레일 | `14_indirect_prompt_injection_and_pii_guardrails.ipynb` | 5시간 |
 | `15` | `15-gev-verification-and-typesafe-contracts.html` | [거버넌스 ② 검증] 자체 평가 함정 극복: GEV(Generator–Evaluator–Verification)와 타입 안전 도구 계약 | `15_gev_verification_and_typesafe_contracts.ipynb` | 5시간 |
 | `15b` | `15b-typesafe-jev-basics-and-langchain-decisions.html` | [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API 사용법 | `15b_typesafe_jev_basics_and_langchain_decisions.ipynb` (`src/langchain_lecture/jev_lab.py` · `unit07-typesafe-jev-architecture.svg`) | 3시간 |
 | `15c` | `15c-typesafe-jev-langgraph-and-agent-middleware.html` | [의사결정 모델 ② 실전] LangGraph Jev 조건부 라우팅과 AutoMode · ModelRouter 미들웨어 | `15c_typesafe_jev_langgraph_and_agent_middleware.ipynb` (`apps/unit-07/03_jev_decision_playground.py`) | 3시간 |
-| `16` | `16-agent-trajectory-and-state-assertion-intro.html` | 에이전트 실행 경로(Trajectory) 점검과 외부 상태 단언(State Assertion) 기초 | `16_agent_trajectory_and_state_assertion_intro.ipynb` (무-DB 인메모리 `OrderLedger`) | 6시간 |
+| `16` | `16-agent-trajectory-and-state-assertion-intro.html` | 에이전트 실행 궤적(Trajectory) 점검과 외부 상태 단언(State Assertion) 기초 | `16_agent_trajectory_and_state_assertion_intro.ipynb` (무-DB 인메모리 `OrderLedger`) | 6시간 |
 
 ### 3.2 Unit 08 · PostgreSQL·트랜잭션과 비동기 Python 데이터 접근 (`66~68일 · 24시간`)
 - **산출물**: 웹 교재 **7편** (`web/post-mid/unit-08/index.html` 1편 + 세분화 강의 **6편**) · 실습 노트북 **6개** (`notebooks/unit-08/*.ipynb`, 격리 스키마 `care_u08_01~06`) · 한국어 SVG **1종** (`unit08-postgres-tx-pool.svg`)
@@ -84,7 +84,7 @@
 | `03` | `03-sql-join-and-group-by.html` | JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계 | `03_sql_join_and_group_by.ipynb` | 4시간 |
 | `04` | `04-dml-parameter-binding-and-sql-injection.html` | INSERT · UPDATE · DELETE 파라미터 바인딩과 SQL 인젝션 원천 차단 | `04_dml_parameter_binding_and_sql_injection.ipynb` | 4시간 |
 | `05` | `05-transactions-commit-rollback-isolation.html` | 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구 | `05_transactions_commit_rollback_isolation.ipynb` | 4시간 |
-| `06` | `06-async-psycopg-pool-and-session-lifecycle.html` | 비동기 DB 커넥션 풀(psycopg3 AsyncConnectionPool)과 세션 수명주기 | `06_async_psycopg_pool_and_session_lifecycle.ipynb` | 5시간 |
+| `06` | `06-async-psycopg-pool-and-session-lifecycle.html` | 비동기 DB 커넥션 풀(psycopg3 AsyncConnectionPool)과 세션 수명 주기 | `06_async_psycopg_pool_and_session_lifecycle.ipynb` | 5시간 |
 
 ### 3.3 Unit 09 · 영속 메모리(pgvector · PostgresSaver) · FastAPI 백엔드 · 스트리밍 웹 UI (`69~73일 · 40시간`)
 - **산출물**: 웹 교재 **10편** (`web/post-mid/unit-09/index.html` 1편 + 세분화 강의 **9편**) · 실습 노트북 **9개** (`notebooks/unit-09/*.ipynb`) · 한국어 SVG **1종** (`unit09-fastapi-sse-postgres-arch.svg`)
@@ -108,7 +108,7 @@
 | 강의 | 웹 교재 파일 (`web/post-mid/unit-10/`) | 실제 강의 제목 (`<h1>`) | 대응 노트북 (`notebooks/unit-10/`) 및 배포·CI 파일 | 시수 |
 |---|---|---|---|---:|
 | `00` | `index.html` | 로컬 풀스택에서 컨테이너 · AWS · CI/CD 자동 배포로 | - (`unit10-docker-aws-cicd-pipeline.svg`) | - |
-| `01` | `01-linux-process-port-and-env-basics.html` | Docker 진입 전 리눅스·네트워크·환경변수 기초 체력 | `01_linux_process_port_and_env_basics.ipynb` (`deploy/unit-10/.env.example`) | 5시간 |
+| `01` | `01-linux-process-port-and-env-basics.html` | Docker 진입 전 리눅스·네트워크·환경 변수 기초 체력 | `01_linux_process_port_and_env_basics.ipynb` (`deploy/unit-10/.env.example`) | 5시간 |
 | `02` | `02-dockerfile-layer-caching-and-api-image.html` | 레이어 캐시 · uv.lock 잠금 설치 · 보안을 지키는 FastAPI Dockerfile 설계 | `02_dockerfile_layer_caching_and_api_image.ipynb` (`deploy/unit-10/Dockerfile`, `.dockerignore`) | 5시간 |
 | `03` | `03-docker-compose-api-postgres-and-volumes.html` | Docker Compose 멀티 컨테이너 · 내부 DNS(db:5432) · 영속 볼륨과 Healthcheck | `03_docker_compose_api_postgres_and_volumes.ipynb` (`deploy/unit-10/docker-compose.yml`) | 6시간 |
 | `04` | `04-db-backup-restore-and-restart-drill.html` | 컨테이너 재시작·장애 대비 훈련: PostgreSQL 4대 원장 + PostgresSaver HITL 스냅샷 백업·복원 | `04_db_backup_restore_and_restart_drill.ipynb` | 6시간 |
@@ -126,7 +126,7 @@
 | `01` | `01-service-end-to-end-trace-and-version-manifest.html` | 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트 | `01_service_end_to_end_trace_and_version_manifest.ipynb` | 5시간 |
 | `02` | `02-production-rag-temporal-and-citation-eval.html` | 운영 RAG 심화 평가: 기준일·개정판 분기에서 검색·답변·인용 3분리 채점 | `02_production_rag_temporal_and_citation_eval.ipynb` | 5시간 |
 | `03` | `03-agentevals-trajectory-match-modes.html` | AgentEvals ① 도구 호출 궤적 평가(strict · unordered · subset · superset)와 인자 정합성 | `03_agentevals_trajectory_match_modes.ipynb` | 6시간 |
-| `04` | `04-approval-order-and-db-side-effect-audit.html` | AgentEvals ② HumanInTheLoopMiddleware 승인 선행과 PostgreSQL 부작용 교차 감사 | `04_approval_order_and_db_side_effect_audit.ipynb` | 6시간 |
+| `04` | `04-approval-order-and-db-side-effect-audit.html` | AgentEvals ② HumanInTheLoopMiddleware 승인 선행과 PostgreSQL 부수 효과 교차 감사 | `04_approval_order_and_db_side_effect_audit.ipynb` | 6시간 |
 | `05` | `05-cost-latency-quality-pareto-comparison.html` | 단일 변인 통제 기반 컨텍스트·도구 적재 파레토 비교 실험과 음성 대조군 검증 | `05_cost_latency_quality_pareto_comparison.ipynb` | 5시간 |
 | `06` | `06-ci-regression-gate-and-deploy-blocker.html` | GitHub Actions 연동 실물 CI 배포 차단 게이트(scripts/run_deploy_gate.py)와 종료 코드 검증 | `06_ci_regression_gate_and_deploy_blocker.ipynb` (`scripts/run_deploy_gate.py`, `.github/workflows/care-agent-ci.yml`) | 5시간 |
 | `07` | `07-canary-monitoring-and-feedback-collection.html` | 시험 배포(Canary/Staging) 모니터링: 지연 급증 · 도구 오류율 · 사용자 피드백 집계 | `07_canary_monitoring_and_feedback_collection.ipynb` | 4시간 |
@@ -134,7 +134,7 @@
 
 ### 3.6 후반부 정규 한국어 SVG 개념 다이어그램 11종 명세 (`web/assets/images/` · `6 + 1 + 1 + 1 + 1 + 1 = 11`)
 1. **Unit 07 (6종)**:
-   - `unit07-context-engineering-4pillars.svg`: 컨텍스트 엔지니어링 4대 축(`① Skill 적시 로딩` · `② Compaction & Store 수명주기` · `③ MCP 노출 제어` · `④ Subagent 컨텍스트 격리`) 통합 구조도
+   - `unit07-context-engineering-4pillars.svg`: 컨텍스트 엔지니어링 4대 축(`① Skill 적시 로딩` · `② Compaction & Store 수명 주기` · `③ MCP 노출 제어` · `④ Subagent 컨텍스트 격리`) 통합 구조도
    - `unit07-middleware-hooks.svg`: `create_agent` 미들웨어 훅 생명주기(`@before_agent` · `@wrap_model_call` · `@wrap_tool_call` · `@after_model` · `@after_agent`) 실행 흐름도
    - `unit07-skill-progressive-disclosure.svg`: 상시 메타데이터 카탈로그와 `SKILL.md` 온디맨드 본문 적재(Progressive Disclosure) 비교도
    - `unit07-memory-compaction-store.svg`: 단기 스레드 압축(`trim_messages`·요약)과 스레드 간 사용자 계층 장기 기억(`Store` 네임스페이스) 동작 비교도
@@ -147,9 +147,9 @@
 4. **Unit 10 (1종)**:
    - `unit10-docker-aws-cicd-pipeline.svg`: GitHub Actions CI/CD 테스트·빌드 게이트 · AWS EC2 보안/과금 가드레일 · `Docker Compose`(비루트 API + `pgvector` DB + `pgdata` 볼륨 + 백업 복원) 배포 파이프라인
 5. **Unit 10B (1종)**:
-   - `unit10b-deepagents-harness-arch.svg`: `create_deep_agent` 3계층 위계 · 가상 파일시스템 무손실 컨텍스트 오프로딩 · `CompositeBackend` 라우팅 아키텍처
+   - `unit10b-deepagents-harness-arch.svg`: `create_deep_agent` 3계층 위계 · 가상 파일 시스템 무손실 컨텍스트 오프로딩 · `CompositeBackend` 라우팅 아키텍처
 6. **Unit 11 (1종)**:
-   - `unit11-service-llmops-agentevals.svg`: 실서비스 통합 Trace · 시점별 RAG + `AgentEvals` 경로/DB 부작용 3중 감사 · CI `DEPLOY / BLOCK` 회귀 차단 및 카나리 모니터링 환류 루프
+   - `unit11-service-llmops-agentevals.svg`: 실서비스 통합 Trace · 시점별 RAG + `AgentEvals` 경로/DB 부수 효과 3중 감사 · CI `DEPLOY / BLOCK` 회귀 차단 및 카나리 모니터링 환류 루프
 
 ---
 

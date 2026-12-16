@@ -170,7 +170,7 @@ st.session_state.hash_match = hash_match
 st.title("🧭 Deep Agent 하네스 스튜디오")
 st.caption(
     "create_deep_agent + TodoListMiddleware(write_todos) + 조건부 interrupt_on(edit_file) — "
-    "패치 허용(Approve) · 안전 값 수정 허용(Edit) · 거절(Reject)과 파일 SHA-256 무결성을 실시간 비교합니다"
+    "패치 허용(Approve) · 안전 값 수정 허용(Edit) · 반려(Reject)와 파일 SHA-256 무결성을 실시간 비교합니다"
 )
 render_todos()
 
@@ -184,7 +184,7 @@ c4.metric("현재 SHA-256", cur_sha256[:12])
 
 if hash_match:
     if st.session_state.last_decision == "reject":
-        st.success(f"🛡️ 패치 거절(Reject) 검증 완료 — 원본 SHA-256 100% 일치 (`{cur_sha256[:16]}...`, 변경 0 bytes)")
+        st.success(f"🛡️ 패치 반려(Reject) 검증 완료 — 원본 SHA-256 100% 일치 (`{cur_sha256[:16]}...`, 변경 0 bytes)")
     else:
         st.info(f"🛡️ 원본 무결성 100% 일치 (`{cur_sha256[:16]}...`) — 승인 전까지 파일 바이트는 변경되지 않습니다.")
 else:
@@ -227,7 +227,7 @@ with col_chat:
                     },
                 }
                 st.session_state.last_decision = "edit"
-            if b3.button("❌ 패치 거절 (Reject)", key="btn_reject", width="stretch"):
+            if b3.button("❌ 패치 반려 (Reject)", key="btn_reject", width="stretch"):
                 decision = {"type": "reject", "message": "총회 의결 전에는 한도를 올릴 수 없습니다."}
                 st.session_state.last_decision = "reject"
             if decision:

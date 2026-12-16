@@ -7,7 +7,7 @@
   1) 읽기 전용 SQL 가드레일(DDL/DML 차단 + 다중 구문 차단 + LIMIT <= 50 강제),
   2) SQLite URI mode=ro 읽기 전용 연결,
   3) FastAPI lifespan 로컬 내장 SQLite 시드 DB·에이전트·잠금 초기화,
-  4) X-User-Id 세션 인증(401),
+  4) 실습용 사용자 ID 헤더 X-User-Id 확인(401),
   5) 스레드 소유권 격리(403),
   6) StreamingResponse(media_type='text/event-stream') SSE 프레임 스트리밍,
   7) 스레드별 asyncio.Lock 안에서 원자적으로 pending 검사 -> 상태 전이 -> 쿠폰 발급을 수행하는 /resume(409 방어)
@@ -15,7 +15,7 @@
 
 노트북 Step 3~4에서는 서로 다른 thread_id로 세 요청을 비교합니다.
 11월 AT_RISK 고객사 조회는 바로 완료됩니다. SAAS-101의 15% 쿠폰은 승인하고
-SAAS-103의 20% 쿠폰은 거절한 뒤 각 요청 전후의 /api/coupons 건수 차이를 확인하세요.
+SAAS-103의 20% 쿠폰은 반려한 뒤 각 요청 전후의 /api/coupons 건수 차이를 확인하세요.
 """
 
 from __future__ import annotations
@@ -131,7 +131,7 @@ def sse_frame(payload: dict) -> str:
 
 
 def require_user_session(x_user_id: str | None = Header(default=None)) -> str:
-    """요청 헤더(X-User-Id) 기반 세션 인증을 강제합니다."""
+    """실습용 사용자 ID 헤더(X-User-Id)를 확인합니다."""
     # TODO 4: X-User-Id 헤더가 None이거나 공백뿐이면 HTTPException(401)을 발생시키세요 (기본 구현 제공 · 필요 시 확장).
     if not x_user_id or not x_user_id.strip():
         raise HTTPException(status_code=401, detail="인증 헤더(X-User-Id)가 필요합니다.")

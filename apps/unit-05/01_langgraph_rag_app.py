@@ -105,7 +105,7 @@ def render_app() -> None:
         return build_crag_graph(checkpointer=InMemorySaver())  # 턴마다 상태를 저장하는 체크포인터
 
     graph = get_graph()
-    st.title("🧭 프레시마켓 LangGraph 자기교정 RAG(CRAG) 경로 검증기")
+    st.title("🧭 프레시마켓 LangGraph 검색 교정 RAG(CRAG) 경로 검증기")
 
     with st.sidebar:
         max_retries = st.slider("최대 재검색 횟수 (max_retries)", 0, 2, 1)

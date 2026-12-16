@@ -38,11 +38,11 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | - | `{"status": "ok", ...}` | 서버·스키마·에이전트 모드 상태 점검 (`200`) |
 | `POST` | `/api/goals/decompose` | `GoalDecomposeRequest` | `GoalDecomposeResponse` | 에이전트 목표 분해 후 `Goal` + 하위 `Task` 일괄 저장 (`200`) |
-| `GET` | `/api/tasks` | - | `list[TaskRead]` | 현재 `X-User-Id` 소유 할일 목록 조회 (`200`) |
-| `POST` | `/api/tasks` | `TaskCreate` | `TaskRead` | 단일 할일 직접 생성 (`201`) |
-| `PATCH` | `/api/tasks/{task_id}/status` | `TaskStatusUpdate` | `TaskRead` | 할일 상태 변경 (`200`, 타인 소유 `403`, 미존재 `404`) |
+| `GET` | `/api/tasks` | - | `list[TaskRead]` | 현재 `X-User-Id` 소유 할 일 목록 조회 (`200`) |
+| `POST` | `/api/tasks` | `TaskCreate` | `TaskRead` | 단일 할 일 직접 생성 (`201`) |
+| `PATCH` | `/api/tasks/{task_id}/status` | `TaskStatusUpdate` | `TaskRead` | 할 일 상태 변경 (`200`, 타인 소유 `403`, 미존재 `404`) |
 | `POST` | `/api/tasks/bulk-clear` | `BulkClearRequest` | `BulkClearResponse` | 완료 정리 또는 미완료 `<3` 즉시 삭제 / 미완료 `>=3` 2단계 확인 `PENDING` 생성 (`200`) |
-| `POST` | `/api/confirmations/{confirmation_id}/resolve` | `ConfirmationResolveRequest` | `ConfirmationRead` | 원자적 승인(+대상 할일 삭제) 또는 거절 (`200`, 타인 `403`, 중복/경합 `409`) |
-| `GET` | `/api/time-blocks` | - | `list[TimeBlockRead]` | 현재 사용자 타임블록 목록 조회 (`200`) |
-| `POST` | `/api/time-blocks` | `TimeBlockCreate` | `TimeBlockCheckResponse` | 타임블록 저장 및 기존 일정과의 `conflicts` 목록 동시 반환 (`201`) |
+| `POST` | `/api/confirmations/{confirmation_id}/resolve` | `ConfirmationResolveRequest` | `ConfirmationRead` | 원자적 승인(+대상 할 일 삭제) 또는 거절 (`200`, 타인 `403`, 중복/경합 `409`) |
+| `GET` | `/api/time-blocks` | - | `list[TimeBlockRead]` | 현재 사용자 일정 블록 목록 조회 (`200`) |
+| `POST` | `/api/time-blocks` | `TimeBlockCreate` | `TimeBlockCheckResponse` | 일정 블록 저장 및 기존 일정과의 `conflicts` 목록 동시 반환 (`201`) |
 | `POST` | `/api/agent/briefing/stream` | `BriefingRequest` | `text/event-stream` | `token`, `summary`, `done` SSE 이벤트 실시간 스트리밍 (`200`) |

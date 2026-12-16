@@ -4,7 +4,7 @@
 
 ## Slice 1: 계약 스키마 & 도메인 순수 로직 (TDD)
 - [x] T-101: `backend/src/daypilot/schemas/models.py`에 핵심 Enum 3종 및 요청·응답 Pydantic 모델 정의
-- [x] T-102: `backend/tests/test_domain_tdd.py`에 시간 충돌 경계값(끝점 접촉 vs 1분 겹침, 소수 초 올림), 마감일 검증, 일괄 정리 2단계 확인 임계치(`2` vs `3`) 실패 테스트 선작성
+- [x] T-102: `backend/tests/test_domain_tdd.py`에 시간 충돌 경계값(끝점 접촉 vs 1분 겹침, 소수 초 올림), 마감일 검증, 일괄 정리 2단계 확인 임계값(`2` vs `3`) 실패 테스트 선작성
 - [x] T-103: `backend/src/daypilot/domain/scheduler.py` 구현으로 도메인 단위 테스트 전부 통과
 
 ## Slice 2: PostgreSQL 리포지토리 & 멀티테넌트 · 동시성 원자성

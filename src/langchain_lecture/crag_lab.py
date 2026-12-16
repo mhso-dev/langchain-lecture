@@ -867,7 +867,7 @@ def build_crag_graph(
             answer = f"{body}\n\n검증된 출처: " + ", ".join(tags)
         return {"answer": answer, "outcome": "generated", "visited_nodes": ["generate"]}
 
-    # ---- 노드 ⑥ 안전 보류 ------------------------------------------------------
+    # ---- 노드 ⑥ 답변 보류 ------------------------------------------------------
     def abstain_response(state: CRAGBaseState) -> Dict[str, Any]:
         """재검색 상한까지 근거가 부족하면 LLM 호출 없이 결정론적 보류 답변을 돌려줍니다."""
         missing = list(state.get("missing_aspects") or [])

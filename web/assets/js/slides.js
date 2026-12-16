@@ -410,7 +410,7 @@
     const presenterBtn = document.getElementById("btn-presenter");
     if (presenterBtn) presenterBtn.addEventListener("click", openPresenterPopup);
 
-    // SVG 확대 라이트박스 (클릭 또는 Z 키 · 휠 줌 100%~250% · 더블클릭 리셋 · 드래그 팬)
+    // SVG 확대 라이트박스 (클릭 또는 Z 키 · 휠 줌 100%~250% · 더블 클릭 리셋 · 드래그 팬)
     let lbZoom = 1;
     let lbPanX = 0;
     let lbPanY = 0;

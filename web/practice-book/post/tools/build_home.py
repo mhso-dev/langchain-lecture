@@ -26,13 +26,13 @@ UNITS = [
     ("unit-07", "53~65일차", "묻는 말에 답하고, 승인이 필요한 신청은 실행 전에 멈추는 대여 데스크 에이전트", "OpenAI API 키", 8671, "u07-02-pending-before-approval.png",
      "도구 13개 · 미들웨어 4종 · HITL · MCP 서버", "가드 시험 4개는 〔대본 주입〕(모델 아님). 규정 검색은 임베딩 대신 글자 2-gram 점수. 기억은 프로세스 메모리"),
     ("unit-09", "69~73일차", "편성 변경 요청을 PostgreSQL 위에서 심사하고 FastAPI·SSE로 내놓는 승인 API. 서버가 죽어도 그 자리에서 재개", "실습 PostgreSQL 컨테이너 · OpenAI API 키", 8672, "u09-03-manager-inbox-pending.png",
-     "pgvector · PostgresSaver · FastAPI · SSE · 사용자별 격리", "가드 시험 2개는 〔대본 주입〕(모델 아님). 인증은 X-User-Id 헤더. 모델 · 임베딩 · DB · 서버 · 재시작은 실제"),
+     "pgvector · PostgresSaver · FastAPI · SSE · 사용자별 격리", "가드 시험 2개는 〔대본 주입〕(모델 아님). 사용자 구분은 실습용 X-User-Id 헤더. 모델 · 임베딩 · DB · 서버 · 재시작은 실제"),
     ("unit-10", "74~79일차", "Unit 09의 API를 이미지로 만들어 DB·프록시와 묶어 띄우고, 망가뜨렸다가 복구하고, 결함 버전의 배포를 막기", "Docker Desktop · OpenAI API 키", 8673, "u10-05-restored-pending-kept.png",
      "Dockerfile · compose · 헬스체크 · 백업/복구 · 배포 게이트 · 런북", "전부 내 컴퓨터의 Docker. AWS는 만들지 않았고 GitHub Actions는 실행하지 않음. 키는 이미지에 넣지 않고 실행 환경으로만 넘김"),
     ("unit-10b", "80일차", "작업 폴더·운영 지침·절차서·서브에이전트를 가진 자막 검수 Deep Agent. 원본은 못 고치고 수정본은 승인 뒤에만", "OpenAI API 키", 8674, "u10b-02-pending-approval-before.png",
      "deepagents 파일 도구 · 권한 · 스킬 · 서브에이전트 · HITL", "금지된 도구 호출을 넣어 보는 가드 시험은 〔대본 주입〕(모델 아님). 승인 대기는 프로세스 메모리"),
     ("unit-11", "81~85일차", "Unit 07의 데스크를 고치지 않고 바깥에서 채점하고, 후보 다섯 개를 실제로 재어 나빠진 후보의 배포를 막기", "OpenAI API 키", 8675, "u11-05-gate-no-approval-critical.png",
-     "실행 기록 · 답/궤적/부작용 채점 · 파레토 · 회귀 게이트 · 카나리", "후보별 전체 측정은 〔저장된 실측〕 보고서를 읽음(다시 재면 후보마다 호출 43~56회). 채점 함수 시험은 〔손으로 쓴 기록〕. LangSmith 전송·CI 실행 없음"),
+     "실행 기록 · 답/궤적/부수 효과 채점 · 파레토 · 회귀 게이트 · 카나리", "후보별 전체 측정은 〔저장된 실측〕 보고서를 읽음(다시 재면 후보마다 호출 43~56회). 채점 함수 시험은 〔손으로 쓴 기록〕. LangSmith 전송·CI 실행 없음"),
     ("unit-12", "86~87일차", "회의 메모 12줄에서 명세·테스트·가드를 거쳐 인수인계 보드까지. Claude Code · Codex에게 일을 맡기는 쪽에 서고, 인수 브리핑은 실제 모델이 씀", "OpenAI API 키 (S9 · 보드 화면)", 8676, "u12-12-brief-real-model-saved.png",
      "AGENTS.md · EARS 명세 · RED 잠금 · PreToolUse/Stop 훅 · HANDOFF.md · 모델의 글 검증", "코딩 에이전트 세션은 실행하지 않음(훅은 같은 형식의 입력으로 시험). 틀린 브리핑은 〔손으로 쓴 브리핑〕 · 〔대본 주입〕"),
 ]
@@ -48,7 +48,7 @@ DATA_FILES = [
     ("policy/subtitle_style_guide.md", "자막 표기 지침 — 글자 수, 표시 시간, 금지 표현, 개인정보", "10B"),
     ("skills/*/SKILL.md", "절차서 4종 — 대여 승인 심사, 연체 후속 조치, 사고 분류, 편성 변경 절차", "07 · 10B · 11"),
     ("schedule/broadcast_schedule.csv", "방송 편성표 24칸 — 날짜, 시각, 채널, 프로그램, 팀, 스튜디오", "07 · 09 · 10 · 11"),
-    ("schedule/change_requests.csv", "편성 변경 요청 8건(CR-) — 시간 이동 · 맞바꾸기 · 취소. 승인/반려 기대값은 기준값 파일에", "09 · 10"),
+    ("schedule/change_requests.csv", "편성 변경 요청 8건(CR-) — 시간 이동 · 맞바꾸기 · 취소. 승인/반려 기댓값은 기준값 파일에", "09 · 10"),
     ("subtitles/ep12_rough.csv · ep12_rough.srt", "골목라디오 12화 가편집 자막 48줄 — 일부러 넣은 표기 위반과 연락처 포함", "10B"),
     ("incidents/incidents.csv", "운영 사고 9건(INC-) — 심각도, 영역, 원인, 연결 번호", "07 · 11"),
     ("incidents/postmortem_INC-2704-06.md", "사고 회고 1건 — 승인 전에 '확정'으로 보인 사고의 원인과 재발 방지 기준", "11"),
@@ -126,7 +126,7 @@ def build_home(numbers: dict) -> None:
   <li><strong>데이터부터 봅니다.</strong> <a href="data/index.html">실습 데이터 안내</a>에서 파일 구성과 기준일(2027-04-08)을 확인합니다. 모든 미션이 같은 <code>data/</code> 폴더를 읽기만 합니다.</li>
   <li><strong>단원의 "개요"</strong>에서 상황과 단계 구성, 무엇이 실제 모델의 결과이고 무엇이 아닌지 읽고 뼈대 묶음을 받습니다. 저장소 루트의 <code>.env</code>에 <code>OPENAI_API_KEY=...</code>를 넣어 둡니다.</li>
   <li><strong>"미션"</strong>의 단계를 순서대로 진행합니다. 단계마다 인수 기준과 확인 명령이 있고, 검사기는 한 단계씩 돌릴 수 있습니다(<code>--stage S3</code>).</li>
-  <li>막히면 <strong>"해설"</strong>의 해당 단계를 봅니다. 실행된 참조 노트북의 출력과 화면 캡처가 있습니다.</li>
+  <li>막히면 <strong>"해설"</strong>의 해당 단계를 봅니다. 실행된 해설 노트북의 출력과 화면 캡처가 있습니다.</li>
 </ol>
 <div class="callout callout-key">
   <p><strong>뼈대와 완성본은 따로 있습니다.</strong> 각 단원 폴더의 <code>starter/</code>는 함수 이름·인자·설명만 남기고 본문을 <code>TODO</code> 힌트로 바꾼 학생용이고, <code>solution/</code>은 해설용 완성본입니다. 뼈대는 완성본에서 자동으로 만들어지므로(<code>tools/make_starter.py</code>) 둘의 함수 목록이 어긋나지 않습니다. 검사기(<code>check_acceptance.py</code>)는 두 폴더에 같은 파일이 들어 있고, 뼈대에서는 모든 단계가 "미구현"으로 나옵니다.</p>

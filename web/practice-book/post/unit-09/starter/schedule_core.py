@@ -144,7 +144,7 @@ def _ts(date: str, hhmm: str) -> datetime | None:
 def seed(conn: psycopg.Connection, data_dir: Path = DATA_DIR) -> dict:
     """CSV 3개를 테이블에 올립니다. 날짜·시각 문자열은 timestamp로 바꿔 넣습니다(문자열 비교로는 겹침을 못 잽니다)."""
     # TODO(S1): members.csv → users, schedule/broadcast_schedule.csv → slots, schedule/change_requests.csv → change_requests 순서로 넣습니다.
-    #   (change_requests는 slots와 users를 참조하므로 순서가 바뀌면 외래 키 오류가 납니다.)
+    #   (change_requests는 slots와 users를 참조하므로 순서가 바뀌면 외래키 오류가 납니다.)
     #   date와 start/end 문자열은 _ts(date, hhmm)으로 timestamp로 바꿉니다. 빈 칸(new_date, swap_with)은 None으로 넣습니다.
     #   값은 SQL 문자열에 끼워 넣지 말고 conn.execute(sql, [값…])의 인자로 넘깁니다.
     #   마지막에 table_counts(conn)을 돌려줍니다.

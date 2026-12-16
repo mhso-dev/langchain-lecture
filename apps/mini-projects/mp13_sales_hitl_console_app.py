@@ -2,7 +2,7 @@
 
 실행: uv run streamlit run apps/mini-projects/mp13_sales_hitl_console_app.py
 - 별도 uvicorn 서버를 띄우지 않아도 `apps/mini-projects/mp13_sales_sse_api.py`의 FastAPI 앱을
-  `httpx.ASGITransport`로 인프로세스 호출하여 SSE 스트리밍 + HITL 허용/거절 + SQLite 쿠폰 원장을 실시간 체험합니다.
+  `httpx.ASGITransport`로 인프로세스 호출하여 SSE 스트리밍 + HITL 허용/반려 + SQLite 쿠폰 원장을 실시간 체험합니다.
 - 기본은 $0 결정적 인프로세스 모드(RuleChatModel + 실제 SQLite DB + 실제 FastAPI SSE/HITL 라우트),
   사이드바 토글로 실제 gpt-6-luna LLM 모드로도 전환할 수 있습니다.
 """
@@ -152,7 +152,7 @@ def _build_deterministic_mp13_agent(db_path: Path):
                 return "📊 읽기 전용 매출 Top 3 조회 완료 (HITL 중단 없이 즉시 통과):\n" + "\n".join(top_lines)
             if last.name == "issue_retention_coupon":
                 if "rejected" in content_str.lower() or "반려" in content_str or "거절" in content_str or not content_str.strip().startswith("{"):
-                    return f"❌ 담당자가 VIP 쿠폰 발급을 거절했습니다. DB 원장(`promo_coupons`) 변경 0건을 유지합니다. ({content_str})"
+                    return f"❌ 담당자가 VIP 쿠폰 발급을 반려했습니다. DB 원장(`promo_coupons`) 변경 0건을 유지합니다. ({content_str})"
                 data = json.loads(content_str)
                 if data.get("ok"):
                     return (
@@ -282,7 +282,7 @@ async def _call_list_coupons(ctx: dict, user_id: str) -> list[dict]:
 
 with st.sidebar:
     st.header("⚙️ MP-13 인프로세스 콘솔 설정")
-    user_id = st.text_input("X-User-Id (세션 인증)", value="sales_mgr_hana")
+    user_id = st.text_input("X-User-Id (실습용 사용자 ID)", value="sales_mgr_hana")
     use_live_llm = st.toggle(
         "실제 LLM (gpt-6-luna)",
         value=False,
@@ -290,7 +290,7 @@ with st.sidebar:
     )
     st.divider()
     st.subheader("🎯 원클릭 프리셋 질문")
-    st.caption("매출 조회에는 승인 카드가 뜨지 않습니다. SAAS-101의 20% 쿠폰을 승인한 뒤 새 세션에서 같은 요청을 거절해 발급 건수를 비교하세요.")
+    st.caption("매출 조회에는 승인 카드가 뜨지 않습니다. SAAS-101의 20% 쿠폰을 승인한 뒤 새 세션에서 같은 요청을 반려해 발급 건수를 비교하세요.")
     btn_read = st.button("📊 읽기 전용 매출 Top 조회 — 즉시 통과", key="btn_preset_read", width="stretch")
     btn_coupon = st.button("🎟️ 고액 VIP 할인 쿠폰 발급 — HITL 승인 대기", key="btn_preset_coupon", width="stretch")
     btn_reset = st.button("🔄 새 세션 초기화", key="btn_reset", width="stretch")
@@ -355,14 +355,14 @@ if btn_coupon and st.session_state.pending is None:
 st.title("🎟️ MP-13 B2B SaaS Text-to-SQL & 쿠폰 HITL 콘솔")
 st.caption(
     "`mp13_sales_sse_api.py`를 `ASGITransport`로 인프로세스 구동합니다 · "
-    "읽기 전용 SQL은 즉시 통과하고, 고액 VIP 쿠폰 발급은 허용/거절 버튼 승인 후에만 DB 원장에 반영됩니다."
+    "읽기 전용 SQL은 즉시 통과하고, 고액 VIP 쿠폰 발급은 허용 버튼을 눌러야 DB 원장에 반영됩니다."
 )
 
 # ── 상단 메트릭 ──
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("구동 방식", "⚡ 인프로세스 ASGI ($0)" if not use_live_llm else "🌐 인프로세스 ASGI (LLM)")
 m2.metric("발급 쿠폰 원장 (issued_coupons)", len(st.session_state.issued_coupons))
-m3.metric("거절 차단 건수", st.session_state.rejected_count)
+m3.metric("반려 건수", st.session_state.rejected_count)
 m4.metric("HITL 대기 상태", "⏸️ 승인 대기" if st.session_state.pending else "✅ 대기 없음")
 
 col_chat, col_db = st.columns([1.2, 1])
@@ -380,7 +380,7 @@ with col_chat:
             if b1.button("✅ 쿠폰 발급 허용 (Approve)", key="btn_approve", type="primary", width="stretch"):
                 submit_hitl({"type": "approve"})
                 st.rerun()
-            if b2.button("❌ 쿠폰 발급 거절 (Reject)", key="btn_reject", width="stretch"):
+            if b2.button("❌ 쿠폰 발급 반려 (Reject)", key="btn_reject", width="stretch"):
                 submit_hitl({"type": "reject", "message": "VIP 쿠폰 발급 기준 재검토 필요 — 반려"})
                 st.rerun()
 
@@ -391,7 +391,7 @@ with col_db:
         st.dataframe(st.session_state.issued_coupons, width="stretch")
     else:
         if st.session_state.rejected_count > 0:
-            st.info("🛡️ 쿠폰 발급 거절(Reject) 처리 완료 — DB 원장 0건이 안전하게 보호되었습니다.")
+            st.info("🛡️ 쿠폰 발급 반려(Reject) 처리 완료 — DB 원장 0건이 안전하게 보호되었습니다.")
         else:
             st.info("아직 발급된 쿠폰이 없습니다 (`issued_coupons = 0건`).")
 

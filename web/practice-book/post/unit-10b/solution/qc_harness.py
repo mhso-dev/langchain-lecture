@@ -96,7 +96,7 @@ def make_tools(root: Path) -> list:
 
 
 def approval_config() -> dict[str, InterruptOnConfig]:
-    """수정본 쓰기는 사람 승인 뒤에만. 책임자는 승인·인자 수정 후 승인·거절을 고를 수 있습니다."""
+    """수정본 쓰기는 사람 승인 뒤에만. 책임자는 승인·인자 수정 후 승인·반려를 고를 수 있습니다."""
     return {"write_fixed_subtitles": InterruptOnConfig(allowed_decisions=["approve", "edit", "reject"])}
 
 

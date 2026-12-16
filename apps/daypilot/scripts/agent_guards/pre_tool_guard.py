@@ -160,7 +160,7 @@ def evaluate_guard_rules(payload: dict[str, Any], env: dict[str, str] | None = N
     lower_tool = tool_name.lower()
     joined_text = "\n".join(all_texts)
 
-    # 규칙 1: .env 및 비밀키 파일 열람 / 셸 유출 차단
+    # 규칙 1: .env 및 비밀 키 파일 열람 / 셸 유출 차단
     for candidate in all_texts:
         if _contains_secret_target(candidate):
             return "[Security Guard] .env 및 비밀키(.pem, .key, secrets.*) 파일 접근·출력은 금지됩니다."
