@@ -35,6 +35,7 @@ def compute_course_stats() -> dict[str, Any]:
     pre_pages = sorted((WEB_DIR / "pre-mid").rglob("*.html"))
     post_pages = sorted((WEB_DIR / "post-mid").rglob("*.html"))
     app_pages = sorted((WEB_DIR / "appendix").rglob("*.html"))
+    app_c_pages = sorted((WEB_DIR / "appendix-c").glob("*.html"))
     app_b_pages = sorted((WEB_DIR / "appendix-b").rglob("*.html"))
     has_index = (WEB_DIR / "index.html").exists()
     has_concept_map = (WEB_DIR / "concept-map.html").exists()
@@ -45,6 +46,7 @@ def compute_course_stats() -> dict[str, Any]:
         + len(pre_pages)
         + len(post_pages)
         + len(app_pages)
+        + len(app_c_pages)
     )
 
     spec_files = sorted(SPEC_DIR.rglob("*.json"))
@@ -58,8 +60,10 @@ def compute_course_stats() -> dict[str, Any]:
     sol_app = sorted((ROOT / "appendix" / "notebooks").glob("*.ipynb"))
     stu_app = sorted((ROOT / "appendix" / "notebooks-student").glob("*.ipynb"))
 
-    solution_notebooks = len(sol_main) + len(sol_app)
-    student_notebooks = len(stu_main) + len(stu_app)
+    sol_c = sorted((ROOT / "notebooks" / "appendix-c").glob("*.ipynb"))
+    stu_c = sorted((ROOT / "notebooks-student" / "appendix-c").glob("*.ipynb"))
+    solution_notebooks = len(sol_main) + len(sol_app) + len(sol_c)
+    student_notebooks = len(stu_main) + len(stu_app) + len(stu_c)
     total_notebooks = solution_notebooks + student_notebooks
 
     mini_projects = len(sorted((ROOT / "notebooks").glob("unit-*/mp*.ipynb")))
@@ -67,7 +71,7 @@ def compute_course_stats() -> dict[str, Any]:
 
     student_code_todos = 0
     student_todo_cells = 0
-    for nb_path in [*stu_main, *stu_app]:
+    for nb_path in [*stu_main, *stu_app, *stu_c]:
         nb = json.loads(nb_path.read_text(encoding="utf-8"))
         for cell in nb.get("cells", []):
             if cell.get("cell_type") != "code":
@@ -94,6 +98,7 @@ def compute_course_stats() -> dict[str, Any]:
             "appendix": len(app_pages),
             "main_textbook_total": main_web_pages,
             "appendix_b": len(app_b_pages),
+            "appendix_c": len(app_c_pages),
             "total_main_html_incl_appendix_b": main_web_pages + len(app_b_pages),
         },
         "slides": {
@@ -102,6 +107,8 @@ def compute_course_stats() -> dict[str, Any]:
         },
         "notebooks": {
             "solution_main": len(sol_main),
+            "solution_appendix_c": len(sol_c),
+            "student_appendix_c": len(stu_c),
             "solution_appendix": len(sol_app),
             "solution_total": solution_notebooks,
             "student_main": len(stu_main),
@@ -277,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             print("=== 전 과정 통계 SSOT · 내부 링크 · 고아 SVG 검증 결과 ===")
             print(
                 f"  - 웹 교재 페이지 : {wp['main_textbook_total']}p "
-                f"(홈 {wp['portal_home']} + 개념지도 {wp['concept_map']} + 전반부 {wp['pre_mid']} + 후반부 {wp['post_mid']} + 부록 {wp['appendix']} | 부록B {wp['appendix_b']})"
+                f"(홈 {wp['portal_home']} + 개념지도 {wp['concept_map']} + 전반부 {wp['pre_mid']} + 후반부 {wp['post_mid']} + 부록 A {wp['appendix']} + 부록 C {wp['appendix_c']} | 부록B {wp['appendix_b']})"
             )
             print(f"  - 강의 슬라이드  : {sl['deck_count']}개 덱 · {sl['total_slides']:,}장")
             print(

@@ -18,9 +18,14 @@ from labs.live import require_key
 require_key()
 print('데이터 준비:', (DATA/'lost-items.csv').exists())
 """
+unit01_guide = '**첫날에는 두 결과를 따로 기록합니다.** 본 교재 전체·전반부 ZIP의 학생용 01강 첫 셀은 API 키 없이 `데이터 폴더 존재 여부: True`를 확인합니다. 커널이 준비되지 않았어도 1,199 · 1,200 · 1,201 중 1,200을 **초과**하는 값과 **이상**인 값을 종이에 표시하세요. 이 별책의 시작 셀은 별도 CSV를 찾아 `데이터 준비: True`를 출력합니다.\n\n**공통 실습** · 11b까지 익힌 뒤 미션 1~4를 키 없이 실행합니다. 미션 5는 실제 API를 사용합니다. 키를 나중에 등록한다면 저장 후 환경 변수를 설정한 터미널에서 Jupyter를 다시 열고 시작 셀부터 순서대로 실행하세요.\n\n**도전 실습** · 미션 2 뒤에 수량이 각각 "0"과 "1"인 서로 다른 접수 건을 만들어 clean_items에 전달하세요. 거절된 ID와 이유를 예상한 뒤 동료에게 설명하세요. 더 연습하려면 본 교재 부록 C-03에서 접수 기록 저장 방식을 교체해 보세요.'
 for u in U:
     n=u['n']; cells=[nb.v4.new_markdown_cell(f"# Unit {n:02d} · {u['title']}\n\n{u['goal']}\n\n선수 범위: {u['scope']}\n\n예상 시간: {sum(m['minutes'] for m in u['missions'])}분 + 쉬는 시간. 각 코드 셀을 Shift+Enter로 하나씩 실행합니다. 모든 단원은 실제 OpenAI API 키가 필요합니다. 저장 출력은 새로 실행한 결과이며 재실행 시 달라질 수 있습니다. 생성 결과를 직접 읽고 검수하세요."),nb.v4.new_code_cell(setup),nb.v4.new_code_cell(f'from labs.unit{n:02d} import *')]
     student=[nb.v4.new_markdown_cell(f"# 학생 과제 · Unit {n:02d} · {u['title']}\n\n{u['goal']}\n\n이 파일은 미완성 과제입니다. NotImplementedError는 TODO를 채우기 전의 의도된 중단입니다. 전체 실행 대신 미션별로 작성하고 Shift+Enter로 확인하세요. `unit{n:02d}-solution.ipynb`는 막혔을 때 해당 미션만 비교합니다.\n\n{u['scope']}"),nb.v4.new_code_cell(setup),nb.v4.new_code_cell(f'from labs.unit{n:02d} import *')]
+    if n == 1:
+        for book_cells in (cells, student):
+            book_cells[0].source = book_cells[0].source.replace("모든 단원은 실제 OpenAI API 키가 필요합니다. ", "") + "\n\n" + unit01_guide + '\n\n### 7일 공통 실습\n\n- 1일차 · 예산 1,200과 같은 값이 초과에 해당하는지 종이에 적고, 환경 확인은 따로 기록합니다.\n- 2일차 · 우산 한 건을 이름과 수량이 있는 딕셔너리로 만듭니다. 수량 "2"와 2의 자료형을 비교하세요.\n- 3일차 · 수량 목록 [2, 0, 1]에서 양수만 더합니다. 통과한 행 수와 수량 합계가 다른 이유를 설명하세요.\n- 4일차 · 숫자 문자열을 정수로 바꾸는 함수를 빈 셀에 쓰고 "많음"을 넣어 보세요. 예외로 중단된 줄을 찾고 처리합니다.\n- 5일차 · 11b까지 마치면 아래 분실물 미션을 풉니다. 미션 5는 키를 준비한 뒤 실행합니다.\n- 6일차 · 본 교재 12강 임시 저장소에서 브랜치 병합 전후의 설정값을 동료와 대조합니다.\n- 7일차 · 13강에서 충돌을 합의한 뒤 MP-01 정산기의 분담금 합계와 원금이 같은지 각자 한 사례씩 시연합니다.'
+            book_cells[1].source = setup.replace("from labs.live import require_key\nrequire_key()\n", "")
     for i,m in enumerate(u['missions'],1):
         desc=f"## 미션 {i}. {m['title']} · {m['minutes']}분\n\n**먼저 이해하기**: {m['concept']}\n\n**할 일**: {m['task']}\n\n**완료 기준**: {m['expected']}\n\n**회복 체크포인트**: {m['recovery']}"
         cells.extend([nb.v4.new_markdown_cell(desc),nb.v4.new_code_cell(m['code']),nb.v4.new_markdown_cell('출력 읽기: '+m['expected'])])

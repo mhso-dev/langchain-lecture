@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""완성본 187개 ↔ 학생용 187개(총 374개) 노트북 전수 무결성·문법·TODO 규격 검증기.
+"""완성본 ↔ 학생용 노트북 전수 무결성·문법·TODO 규격 검증기.
 
 사용법:
     uv run python scripts/validate_student_notebooks.py
@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PAIR_ROOTS: list[tuple[str, Path, Path, str]] = [
     ("main", ROOT / "notebooks", ROOT / "notebooks-student", "unit-*/*.ipynb"),
+    ("main", ROOT / "notebooks", ROOT / "notebooks-student", "appendix-c/*.ipynb"),
     ("appendix", ROOT / "appendix" / "notebooks", ROOT / "appendix" / "notebooks-student", "*.ipynb"),
 ]
 
@@ -401,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.strict and s["strict_failures"]:
         return 1
     if not args.json:
-        print("\n✅ 374개(187쌍) 노트북 전수 무결성·문법·TODO 규격 검증을 통과했습니다.")
+        print("\n✅ 전체 노트북 전수 무결성·문법·TODO 규격 검증을 통과했습니다.")
     return 0
 
 

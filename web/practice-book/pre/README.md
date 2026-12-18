@@ -1,6 +1,8 @@
 # 전반부 실습교재 · Unit 01–06
 
-30개 미션을 해당 단원 학습 후 진행합니다. **모든 단원에서 실제 OpenAI API 키와 네트워크가 필수**입니다. API 호출에는 비용이 발생합니다. 키가 없으면 명확한 오류로 중단하며 모의 응답으로 진행하지 않습니다.
+30개 미션을 해당 단원 학습 후 진행합니다. Unit 01 미션 1~4는 키 없이 실행합니다. **미션 5와 Unit 02~06은 실제 OpenAI API 키와 네트워크가 필요**합니다. API 호출에는 비용이 발생합니다. 키가 없으면 명확한 오류로 중단하며 모의 응답으로 진행하지 않습니다.
+
+첫날에는 본 교재 01강 첫 셀의 `데이터 폴더 존재 여부: True`와 경계값 문제를 따로 확인합니다. 커널이 준비되지 않아도 1,199 · 1,200 · 1,201 중 1,200을 초과하는 값과 이상인 값을 골라 보세요. 별책의 첫 셀은 별도 CSV를 찾아 `데이터 준비: True`를 표시합니다.
 
 ## 학생 실행 순서
 
@@ -13,7 +15,7 @@ python -m pip install -r requirements.txt
 python -m ipykernel install --user --name pre-practice --display-name "Python (pre-practice)"
 ```
 
-`OPENAI_API_KEY`를 터미널 환경에 먼저 설정한 뒤 같은 터미널에서 `python -m jupyter lab notebooks`를 실행하세요. 값을 코드·노트북·로그에 넣거나 출력하지 마세요. 기본 생성 모델은 `gpt-6-luna`(추론 강도 `none`), 임베딩은 `text-embedding-3-small`입니다. 필요하면 `OPENAI_MODEL`로 생성 모델을, `OPENAI_REASONING_EFFORT`로 추론 강도를 바꿀 수 있지만 출력과 평가 결과도 달라질 수 있습니다.
+모델을 호출하는 실습에서는 `OPENAI_API_KEY`를 터미널 환경에 먼저 설정한 뒤 같은 터미널에서 `python -m jupyter lab notebooks`를 실행하세요. 값을 코드·노트북·로그에 넣거나 출력하지 마세요. 기본 생성 모델은 `gpt-6-luna`(추론 강도 `none`), 임베딩은 `text-embedding-3-small`입니다. 필요하면 `OPENAI_MODEL`로 생성 모델을, `OPENAI_REASONING_EFFORT`로 추론 강도를 바꿀 수 있지만 출력과 평가 결과도 달라질 수 있습니다.
 
 키를 명령 기록에 남기지 않는 입력 예시입니다.
 
@@ -26,7 +28,7 @@ python -m jupyter lab notebooks
 
 Windows PowerShell은 `py -3.12 -m venv .venv`, `.venv\Scripts\Activate.ps1`로 환경을 만듭니다. Windows와 깨끗한 환경 설치는 검증 대기입니다. 보안 환경변수 입력은 수업 운영 환경의 안내를 따르세요.
 
-학생용 작성 노트북은 TODO 과제입니다. 시작 셀에서 키 유무를 확인하고 미션별로 코드를 작성합니다. `NotImplementedError`는 아직 작성하지 않은 미션의 표시입니다. 해설의 저장 출력은 실제 API로 실행한 결과이며 재실행 시 문장이 달라질 수 있습니다.
+학생용 작성 노트북은 TODO 과제입니다. Unit 01은 미션 5에서, 나머지는 시작 셀에서 키 유무를 확인하고 미션별로 코드를 작성합니다. `NotImplementedError`는 아직 작성하지 않은 미션의 표시입니다. 해설의 저장 출력은 실제 API로 실행한 결과이며 재실행 시 문장이 달라질 수 있습니다.
 
 ## 단원별 실제 호출과 결과 사용
 

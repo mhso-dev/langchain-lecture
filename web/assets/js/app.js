@@ -1,4 +1,4 @@
-/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 216페이지(본선·미니 프로젝트·개념지도 201페이지 + 선택 심화 부록 15페이지) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
+/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 220페이지(본선·미니 프로젝트·개념지도 199페이지 + 부록 A·C 21페이지) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
 (function () {
   const COURSE_NAV = [
     {
@@ -10,7 +10,7 @@
       ]
     },
     {
-      group: "Unit 01 · Python과 Git 협업 (17강 + 미니 프로젝트 1)",
+      group: "Unit 01 · Python과 Git 협업 (공통 14강 + MP-01)",
       items: [
         { title: "00. 왜 Python 기초 체력과 Git부터 배울까?", path: "/pre-mid/unit-01/index.html" },
         { title: "01. 변수와 기본 자료형·타입 변환", path: "/pre-mid/unit-01/01-variables-and-types.html" },
@@ -25,10 +25,8 @@
         { title: "10. 클래스(class)·self와 인스턴스 상태 격리", path: "/pre-mid/unit-01/10-classes-and-instance-state.html" },
         { title: "11. 모듈·패키지·환경 변수와 타입 힌트(TypedDict)", path: "/pre-mid/unit-01/11-modules-typing-async-intro.html" },
         { title: "11b. 파이썬 읽기 브리지 (상속 · lambda · 정규식 · with)", path: "/pre-mid/unit-01/11b-python-reading-bridge.html" },
-        { title: "12. [과정 B 선택] 코드 진단과 Strategy · Factory", path: "/pre-mid/unit-01/12-track-b-strategy-factory.html" },
-        { title: "13. [과정 B 선택] Adapter · Decorator와 리팩터링", path: "/pre-mid/unit-01/13-track-b-adapter-decorator-refactoring.html" },
-        { title: "14. Git 기초부터 브랜치 · 협업 흐름까지", path: "/pre-mid/unit-01/14-git-basics-branch-worktree.html" },
-        { title: "15. GitHub PR · 코드 리뷰 · 노트북 충돌과 재현", path: "/pre-mid/unit-01/15-github-pr-conflict-repro.html" },
+        { title: "12. Git으로 변경 저장하기 · 브랜치와 복구", path: "/pre-mid/unit-01/12-git-basics-branch.html" },
+        { title: "13. GitHub CLI와 웹에서 PR 검토하기 · 충돌과 재현", path: "/pre-mid/unit-01/13-github-pr-conflict-repro.html" },
         { title: "🚀 [미니 프로젝트 01] Python CLI 모임 정산 매니저 & Git 충돌 해결", path: "/pre-mid/unit-01/mp01-cli-expense-splitter-and-git-mission.html" }
       ]
     },
@@ -290,6 +288,18 @@
         { title: "A-12. [선택] GraphRAG ② (1단계: 인메모리) 커뮤니티 요약(Global)과 라우팅", path: "/appendix/12-graphrag-community-summary-and-hybrid-routing.html" },
         { title: "A-13. [선택] GraphRAG ③ (2단계: PostgreSQL) pgvector + WITH RECURSIVE 실무 그래프", path: "/appendix/13-postgresql-pgvector-recursive-graphrag.html" },
         { title: "A-14. [선택] GraphRAG ④ (3단계: Neo4j 컨테이너) Cypher · Text2Cypher와 3단계 비교", path: "/appendix/14-neo4j-cypher-and-text2cypher-graphrag.html" }
+      ]
+    },
+    {
+      group: "부록 C · Python 설계와 리팩터링 · Git 심화",
+      isAppendix: true,
+      items: [
+        { title: "C-00. Python 설계와 리팩터링 · Git 심화", path: "/appendix-c/index.html" },
+        { title: "C-01. Strategy와 Factory로 처리 방식 바꾸기", path: "/appendix-c/01-strategy-factory.html" },
+        { title: "C-02. Adapter와 Decorator로 외부 기능 연결하기", path: "/appendix-c/02-adapter-decorator.html" },
+        { title: "C-03. Protocol과 의존성 주입", path: "/appendix-c/03-protocol-injection.html" },
+        { title: "C-04. 리팩터링과 계약 테스트", path: "/appendix-c/04-contract-tests.html" },
+        { title: "C-05. Git worktree로 두 브랜치 함께 열기", path: "/appendix-c/05-git-worktree.html" }
       ]
     }
   ];
@@ -754,7 +764,15 @@
 
   function getCompletedSet() {
     try {
-      return new Set(JSON.parse(localStorage.getItem("hk_toss_done_v2") || "[]"));
+      // 기존 수강생의 완료 표시를 개편된 강의 경로로 이어 줍니다.
+      const moved = {
+        "/pre-mid/unit-01/12-track-b-strategy-factory.html": "/appendix-c/01-strategy-factory.html",
+        "/pre-mid/unit-01/13-track-b-adapter-decorator-refactoring.html": "/appendix-c/02-adapter-decorator.html",
+        "/pre-mid/unit-01/14-git-basics-branch-worktree.html": "/pre-mid/unit-01/12-git-basics-branch.html",
+        "/pre-mid/unit-01/15-github-pr-conflict-repro.html": "/pre-mid/unit-01/13-github-pr-conflict-repro.html",
+      };
+      const done = JSON.parse(localStorage.getItem("hk_toss_done_v2") || "[]");
+      return new Set(done.map(path => moved[path] || path));
     } catch (_) {
       return new Set();
     }
@@ -1223,7 +1241,7 @@
     if (topbar) {
       const homeHref = resolveRelativeHref(currentPath, "/index.html");
       const isSlideMappedPage =
-        (/^\/(pre-mid|post-mid|appendix)\/.+\.html$/.test(currentPath)) &&
+        (/^\/(pre-mid|post-mid|appendix|appendix-c)\/.+\.html$/.test(currentPath)) &&
         !currentPath.endsWith("/reading-guide.html");
       const topSlideHref = isSlideMappedPage
         ? resolveRelativeHref(currentPath, "/slides" + currentPath)
@@ -1233,7 +1251,7 @@
           <button class="btn-ghost menu-toggle" id="sidebar-toggle" type="button" aria-label="목차 열기">☰ 목차</button>
           <a class="topbar-brand" href="${homeHref}">
             <span class="brand-badge">한경 × 토스뱅크</span>
-            <span>LLM 개발자·엔지니어 웹 교재 (본선·미니 프로젝트·개념지도 201p + 심화 부록 15p · 총 216페이지)</span>
+            <span>LLM 개발자·엔지니어 웹 교재 (본선·미니 프로젝트·개념지도 199p + 부록 A·C 21p · 총 220페이지)</span>
           </a>
         </div>
         <div class="topbar-actions">
@@ -1373,7 +1391,7 @@
 
     // 슬라이드 딥링크(#sec-1, #sec-2 ...) 자동 ID 부여 (강사 모드 ?instructor=1 에서만 섹션별 슬라이드 배지 표시)
     const isSlideMapped =
-      /^\/(pre-mid|post-mid|appendix)\/.+\.html$/.test(currentPath) &&
+      /^\/(pre-mid|post-mid|appendix|appendix-c)\/.+\.html$/.test(currentPath) &&
       !currentPath.endsWith("/reading-guide.html");
     const slideBaseHref = isSlideMapped
       ? resolveRelativeHref(currentPath, "/slides" + currentPath)

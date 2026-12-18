@@ -70,6 +70,8 @@ def norm_lines(text: str) -> list[str]:
 
 
 def unit_of_path(path: str) -> str | None:
+    if "appendix-c/" in path:
+        return "appendix-c"
     if "appendix/" in path:
         return "appendix"
     m = re.search(r"(unit-\d+b?)", path)
@@ -100,6 +102,7 @@ def iter_notebooks(unit: str | None) -> list[Path]:
     if unit:
         return sorted(NB_DIR.glob(f"{unit}/*.ipynb"))
     nbs = sorted(NB_DIR.glob("unit-*/*.ipynb"))
+    nbs.extend(sorted(NB_DIR.glob("appendix-c/*.ipynb")))
     if app_nb_dir.exists():
         nbs.extend(sorted(app_nb_dir.glob("*.ipynb")))
     return nbs
@@ -995,7 +998,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = ap.parse_args(list(argv) if argv is not None else None)
 
     unit = args.unit
-    if unit and unit != "appendix" and not unit.startswith("unit-"):
+    if unit and unit not in ("appendix", "appendix-c") and not unit.startswith("unit-"):
         unit = f"unit-{unit}"
     checks = {"cells", "parity", "html", "asserts"} if args.check == "all" else {c.strip() for c in args.check.split(",") if c.strip()}
     unknown = checks - {"cells", "parity", "html", "asserts"}

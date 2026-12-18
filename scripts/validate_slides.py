@@ -47,13 +47,13 @@ def strip_md(s: str) -> str:
 
 def expected_pages(units_filter: set[str] | None) -> list[Path]:
     pages: list[Path] = []
-    for sec in ("pre-mid", "post-mid", "appendix"):
+    for sec in ("pre-mid", "post-mid", "appendix", "appendix-c"):
         for p in sorted((WEB_DIR / sec).rglob("*.html")):
             if p.name == "reading-guide.html":
                 continue
             rel = p.relative_to(WEB_DIR).as_posix()
             parts = Path(rel).parts
-            unit = "appendix" if parts[0] == "appendix" else parts[1]
+            unit = parts[0] if parts[0] in ("appendix", "appendix-c") else parts[1]
             if units_filter and unit not in units_filter:
                 continue
             pages.append(p)
@@ -191,7 +191,11 @@ def main() -> int:
                 if not str(src_anchor).strip().startswith("#"):
                     errors.append(f"[INVALID_SOURCE_ANCHOR] {rel}#slide-{s_idx}: {src_anchor}")
 
-            if kind == "visual":
+            if kind == "visual" and s.get("image"):
+                image_ref = s["image"]
+                if not (WEB_DIR / image_ref).is_file():
+                    errors.append(f"[MISSING_IMAGE_ASSET] {rel}#slide-{s_idx}: {image_ref}")
+            elif kind == "visual":
                 svg_ref = s.get("svg", "")
                 svg_name = Path(svg_ref).name
                 deck_svgs.add(svg_name)

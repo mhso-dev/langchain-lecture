@@ -128,6 +128,8 @@ def build_zip(zip_name: str, archive_root: str, targets: list[str]) -> tuple[Pat
 def main() -> None:
     common_root_files = [
         "README.md",
+        "web/roadmap.html",
+        "web/roadmap.pdf",
         "pyproject.toml",
         "uv.lock",
         ".python-version",
@@ -175,6 +177,8 @@ def main() -> None:
                 "data/docs",
                 "data/eval",
                 "web/assets/images",
+                "notebooks/appendix-c",
+                "notebooks-student/appendix-c",
                 *[f"notebooks/{u}" for u in pre_mid_units],
                 *[f"notebooks-student/{u}" for u in pre_mid_units],
                 *[f"apps/{u}" for u in pre_mid_units if (ROOT / "apps" / u).exists()],

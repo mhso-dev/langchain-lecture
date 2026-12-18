@@ -117,8 +117,8 @@ def unit_matches(rel_path: str, units_filter: set[str] | None) -> bool:
     if not units_filter:
         return True
     parts = Path(rel_path).parts
-    if parts[0] == "appendix":
-        return "appendix" in units_filter
+    if parts[0] in ("appendix", "appendix-c"):
+        return parts[0] in units_filter
     if len(parts) >= 2:
         return parts[1] in units_filter
     return False
@@ -225,7 +225,7 @@ def render_single_slide(
     )
 
     if kind == "visual":
-        svg_web_rel = slide.get("svg", "").lstrip("/")
+        svg_web_rel = (slide.get("image") or slide.get("svg", "")).lstrip("/")
         if svg_web_rel.startswith("../../"):
             # 정규화: 항상 web/ 기준 assets/images/... 로 환산
             svg_web_rel = "assets/images/" + Path(svg_web_rel).name
@@ -838,6 +838,7 @@ def build_slides_portal_hub(ordered: list[tuple[str, str]]) -> Path:
       <div style="font-size:13px;font-weight:800;color:var(--brand);">16:9 LIVE SVG ANIMATION &amp; HANDS-ON LAB SLIDES</div>
       <h1>전·후반부 · 바이브 코딩 · 심화 부록 강의 슬라이드 ({total_decks}개 덱 · {total_slides}장)</h1>
       <p>교재의 모든 한국어 SVG 애니메이션 실시간 재생, 핵심 코드(15줄 이내) &amp; 실행 출력 비교, 학생용 <code># TODO</code> 노트북 타이머 전환 장표, 강사용 발표자 노트가 1:1로 연동되어 있습니다.</p>
+      <p><strong>개강 오리엔테이션</strong>　<a href="../roadmap.html">24주 로드맵 발표하기</a>　·　<a href="../roadmap.pdf" download>학생용 PDF</a></p>
       <div class="shortcuts">
         <span>발표 단축키:</span>
         <span><code>←/→/Space</code> 이동</span>

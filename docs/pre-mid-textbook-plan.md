@@ -16,7 +16,7 @@
 작년 과정에서는 **① 기본 모델 호출·메시지·구조화 출력(3회 중복)**, **② 라우팅·병렬화(SDK / LCEL / LangGraph 3회 중복)**, **③ 메모리(v0 14개 노트북 / LangGraph Checkpointer / v1 Memory 3회 중복)**, **④ RAG 기초(v0 RAG에서 배우고 v1 Graph-RAG에서 PDF 로딩·청킹부터 재설명)** 문제가 있었습니다.
 
 이를 해결하기 위해 **단원 간 단방향 누적 구조(Zero-Duplication Progression)**를 엄격히 적용합니다.
-1. **Unit 01 (Python & Git)**: LLM 멀티턴·상태 관리에서 사고가 나는 파이썬 참조·가변 상태(과정 A 필수 / 과정 B 경험자 선택 심화)와 협업용 Git 기초·브랜치·PR(`git worktree` 미리보기 포함)을 집중 학습합니다.
+1. **Unit 01 (Python & Git)**: LLM 멀티턴·상태 관리에서 사고가 나는 파이썬 참조·가변 상태와 협업용 Git 기초·브랜치·PR을 함께 학습합니다. 설계 패턴과 `git worktree`는 부록 C로 분리합니다.
 2. **Unit 02 (LLM 원리 & OpenAI SDK)**: 토큰·트랜스포머 기초와 `Responses API`, 프롬프트 설계, 구조화 출력, 멀티턴, 첫 Streamlit 챗봇을 여기서 **한 번에 끝냅니다**. 이후 단원에서 기본 API 호출법을 다시 기초부터 설명하지 않습니다.
 3. **Unit 03 (LangChain LCEL & 직선형·멀티모달 RAG)**: 레거시 Memory나 LCEL 분기(`RunnableBranch`)를 가르치지 않고, **기본 직선형 RAG(PDF 로딩·한국어 표 보존 파싱·청킹 → 임베딩·Chroma/FAISS → 출처 인용·보류, `01~12강`)를 먼저 완주한 뒤, `Recall@K`/`MRR@K` 평가(`13강`) → `BM25 + Vector` 하이브리드 검색(`RRF`, `13b강`) → `Contextual Retrieval` 문맥 부착 청킹(`13c강`) → FlashRank Reranking(`14강`) → 멀티모달 Vision PDF 표·차트 RAG(`14b강`) → 캐시·챗봇(`15~16강`)** 순서로 선수지식 역전 없이 완성합니다.
 4. **Unit 04 (OpenAI SDK 워크플로 5패턴)**: 프레임워크 없이 순수 Python + OpenAI SDK로 **체이닝·라우팅·비동기 병렬화·오케스트레이터-워커·평가자-최적화** 제어 흐름과 중간 결과 디버깅을 익힙니다.

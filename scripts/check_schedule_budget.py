@@ -4,8 +4,8 @@
 검증 항목:
 1. docs/curriculum.md 단원별 표 합계 및 전반부(336.0h) · 후반부(264.0h) · Unit 12 특별(24.0h 별도) 정합성
 2. 전 정규 단원(Unit 01~06, Unit 07~11 + Unit 10B) HTML 강의·MP 정규 시수 합계 == 단원 배정 시수
-3. 중점 정렬 5개 단원(Unit 05, 06, 07, 09, 11)의 일차별 예산표(data-schedule-budget) 및 단일 일차 배지 합계 <= 8.0h (초과 일수 0일)
-4. 중점 정렬 5개 단원 HTML 배지 시수 ↔ docs/slides-spec/**/*.json 배지 시수 1:1 정합성
+3. 중점 정렬 6개 단원(Unit 01, 05, 06, 07, 09, 11)의 일차별 예산표(data-schedule-budget) 및 단일 일차 배지 합계 <= 8.0h (초과 일수 0일)
+4. 중점 정렬 6개 단원 HTML 배지 시수 ↔ docs/slides-spec/**/*.json 배지 시수 1:1 정합성
 
 사용법:
     uv run python scripts/check_schedule_budget.py
@@ -43,7 +43,7 @@ class UnitSpec:
 
 
 REGULAR_UNITS: list[UnitSpec] = [
-    UnitSpec("unit-01", "pre-mid", 1, 7, 56.0, "1~7일"),
+    UnitSpec("unit-01", "pre-mid", 1, 7, 56.0, "1~7일", require_daily_table=True),
     UnitSpec("unit-02", "pre-mid", 8, 13, 48.0, "8~13일"),
     UnitSpec("unit-03", "pre-mid", 14, 24, 88.0, "14~24일"),
     UnitSpec("unit-04", "pre-mid", 25, 32, 64.0, "25~32일", index_supplemental_hours=4.0),
@@ -139,7 +139,7 @@ def check_curriculum_md(errors: list[str]) -> None:
                 f"[CURRICULUM] {u.unit_id} 제목 시수 불일치: {heading_hours:.1f}h != {u.target_hours:.1f}h"
             )
 
-        # 마크다운 테이블의 두 번째 열(시수) 합산 (대체 과정 B '택일' 제외)
+        # 마크다운 테이블의 두 번째 열(시수) 합산
         table_sum = 0.0
         for line in body.splitlines():
             s = line.strip()
@@ -149,8 +149,6 @@ def check_curriculum_md(errors: list[str]) -> None:
             if len(cols) < 2:
                 continue
             hour_cell = cols[1]
-            if "택일" in hour_cell:
-                continue
             cm = re.search(r"(\d+(?:\.\d+)?)\s*시간", hour_cell)
             if cm:
                 table_sum += float(cm.group(1))
@@ -252,14 +250,14 @@ def check_unit(u: UnitSpec, errors: list[str]) -> tuple[float, int]:
         hours = parse_regular_hours_from_badge(badges[1], is_mp=is_mp, is_elective=is_elective)
         total_regular += hours
 
-        # 단일 일차(범위가 아닌) 배정 누적 검산 (중점 정렬 5개 단원)
+        # 단일 일차(범위가 아닌) 배정 누적 검산 (중점 정렬 6개 단원)
         day_range = parse_day_range(badges[0]) or parse_day_range(badges[1])
         if u.require_daily_table and hours > 0 and day_range is not None:
             d_start, d_end = day_range
             if d_start == d_end:
                 single_day_sums[d_start] = single_day_sums.get(d_start, 0.0) + hours
 
-        # 슬라이드 명세 JSON과 정규 시수 1:1 대조 (중점 정렬 5개 단원)
+        # 슬라이드 명세 JSON과 정규 시수 1:1 대조 (중점 정렬 6개 단원)
         if u.require_daily_table:
             spec_path = SPEC_DIR / u.phase / u.unit_id / (html_path.stem + ".json")
             if not spec_path.exists():
