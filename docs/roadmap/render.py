@@ -19,14 +19,14 @@ def clock(seconds):
 def diagram():
     parts = []
     for i, (label, caption) in enumerate([
-        ("근거 찾기", "검색 전후 비교표"), ("도구 연결", "승인과 실행 기록"), ("서비스 배포", "시연과 복구 안내")
+        ("대화 앱", "Python과 모델 호출"), ("문서 챗봇", "검색과 근거 확인"), ("에이전트", "도구 연결과 배포")
     ]):
         x, y = 12 + 100*i, 354 - 152*i
         parts.append(f'<rect x="{x}" y="{y}" width="350" height="133" rx="14" fill="{["#d4e4ff","#98ebd1","#ffda93"][i]}"/>'
                      f'<text x="{x+18}" y="{y+55}" font-size="28">0{i+1}</text>'
                      f'<text x="{x+80}" y="{y+55}" font-size="38">{label}</text>'
                      f'<text x="{x+80}" y="{y+102}" font-size="31" font-weight="500">{caption}</text>')
-    return '<svg viewBox="0 0 570 540" role="img" aria-label="검색 결과 비교, 승인 확인, 서비스 배포" fill="#10294a" font-weight="800">' + "".join(parts) + "</svg>"
+    return '<svg viewBox="0 0 570 540" role="img" aria-label="대화 앱, 문서 챗봇, 에이전트 개발과 배포" fill="#10294a" font-weight="800">' + "".join(parts) + "</svg>"
 
 
 def content(s):
@@ -43,17 +43,12 @@ def content(s):
             offset += width
         assert offset == 960
         parts.append('<svg viewBox="0 0 960 16" role="img" aria-label="전체 960시간 중 각 구간의 시간 비율">' + "".join(bars) + "</svg>")
-    elif layout == "jobs":
-        parts.append('<div class="labels"><span>공고 원문 ↗</span><span>업무와 지원 요건 일부</span><span>수업에서 준비할 자료</span></div>')
     for idx, row in enumerate(s["rows"]):
         a, b, c, *d = [escape(str(cell)) for cell in row]
         if layout == "case":
             fields = f'<div class="num">{a}</div><strong>{b}</strong><b>{c}</b><div>{d[0]}</div>'
         elif layout == "timeline":
             fields = f'<b style="border-color:var(--c{idx})">{a}</b><strong>{b}</strong><div>{c}</div><b>{d[0]}</b>'
-        elif layout == "jobs":
-            label, url = s["sources"][idx]
-            fields = f'<div><a href="{escape(url)}" target="_blank" rel="noopener" aria-label="{escape(label)}">{a} ↗</a><small>{b}</small></div><div>{c}</div><div>{d[0]}</div>'
         elif layout == "diagnose":
             fields = f'<div class="num">{a}</div><div><strong>{b}</strong>{c}</div><div class="solution"><strong>수정할 부분</strong>{d[0]}</div>'
         else:
