@@ -6,7 +6,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 deck = json.loads((HERE / "deck.json").read_text())
 slides = deck["slides"]
-weeks = [row[0] for s in slides if s["layout"] == "weeks" for row in s["rows"]]
+weeks = [s["week"] for s in slides if s["layout"] == "week"]
 assert weeks == list(range(1, 25))
 total = sum(s["seconds"] for s in slides)
 assert 1200 <= total <= 1500
@@ -43,16 +43,11 @@ def content(s):
             offset += width
         assert offset == 960
         parts.append('<svg viewBox="0 0 960 16" role="img" aria-label="전체 960시간 중 각 구간의 시간 비율">' + "".join(bars) + "</svg>")
-    elif layout == "weeks":
-        parts.append('<div class="labels"><span>주차 · 수업일</span><span>배울 내용</span><span>직접 보여 줄 결과</span></div>')
     elif layout == "jobs":
         parts.append('<div class="labels"><span>공고 원문 ↗</span><span>업무와 지원 요건 일부</span><span>수업에서 준비할 자료</span></div>')
     for idx, row in enumerate(s["rows"]):
         a, b, c, *d = [escape(str(cell)) for cell in row]
-        if layout == "weeks":
-            start = int(a)*5-4
-            fields = f'<div class="week">{a}주<small>{start}~{start+4}일</small></div><div><b>{b}</b>{c}</div><div>{d[0]}</div>'
-        elif layout == "case":
+        if layout == "case":
             fields = f'<div class="num">{a}</div><strong>{b}</strong><b>{c}</b><div>{d[0]}</div>'
         elif layout == "timeline":
             fields = f'<b style="border-color:var(--c{idx})">{a}</b><strong>{b}</strong><div>{c}</div><b>{d[0]}</b>'
@@ -71,6 +66,7 @@ def content(s):
 
 pages = []
 options = []
+week_links = []
 elapsed = 0
 for i, slide in enumerate(slides, 1):
     kind = slide["layout"]
@@ -80,6 +76,16 @@ for i, slide in enumerate(slides, 1):
         foot += f'<a href="{escape(url)}" target="_blank" rel="noopener">{escape(label)}</a>'
     duration = slide["seconds"]
     title_short = title.replace("\n", " ")
+    if kind == "week":
+        week = slide["week"]
+        title_short = f"{week}주 · {title_short}"
+        week_links.append(f'<a href="#s{i}">{week}주</a>')
+        links = "".join(f'<a href="{escape(url)}" target="_blank" rel="noopener">{escape(label)} ↗</a>'
+                        for label, url in slide["lessons"])
+        note += (f'<div class="extra"><details><summary>{escape(slide["question"])}</summary>'
+                 f'{escape(slide["answer"])}<pre><b>설명용 예시</b>{escape(slide["sample"])}</pre>'
+                 f'</details><div class="lessons">관련 교재{links}</div>'
+                 f'<a href="#weeks">↑ 주차 선택</a></div>')
     options.append(f'<option value="{i}">{i:02}　{title_short}</option>')
     pages.append(f'''<section class="{kind} count{len(slide["rows"])}" id="s{i}">
 <header><span>{tag}</span><span>{i:02} / {len(slides)}</span></header>
@@ -92,4 +98,5 @@ for i, slide in enumerate(slides, 1):
 template = (HERE / "template.html").read_text()
 output = HERE.parents[1] / "web" / "roadmap.html"
 output.write_text(template.replace("@TITLE@", escape(deck["title"])).replace("@PAGES@", "\n".join(pages))
+                  .replace("@WEEKS@", "".join(week_links))
                   .replace("@OPTIONS@", "\n".join(options)).replace("@TOTAL@", clock(total)))
