@@ -21,7 +21,7 @@
       "kind": "concept",
       "eyebrow": "CORE ANALOGY · RECEIPT VS VAULT BALANCE",
       "title": "출금 전표 1장(`messages`)만 믿을 것인가, 결재 중단점과 금고 잔액(DB)까지 교차 대조할 것인가?",
-      "banner": "대화 궤적은 4줄 모두 `strict=True` 만점을 줬지만, 실제 PostgreSQL 원장에는 환불 티켓 2건(136,000원)이 찍혀 있었습니다.",
+      "banner": "네 시나리오 모두 궤적 검사를 통과했습니다. 중복 쓰기 변형에서는 68,000원짜리 환불 티켓이 두 건 생겼습니다.",
       "columns": [
         {
           "tag": "BLIND SPOT · 궤적 단독 평가의 2대 맹점",
@@ -91,7 +91,7 @@
         }
       ],
       "speaker_notes": "일반 UNIQUE(order_id)를 걸면 한 번 거절(REJECTED)된 주문은 고객이 영구히 재신청을 못 하는 버그가 생깁니다. WHERE 절이 붙은 부분 고유 인덱스(Partial Unique Index)가 금융 원장의 정석입니다.",
-      "source_anchor": "#sec-4"
+      "source_anchor": "#sec-1"
     },
     {
       "kind": "checkpoint",
@@ -136,22 +136,22 @@
           "**`0.0` 적발** (레거시 136k 이중 등록 / 운영 DB `UniqueViolation` 롤백)"
         ],
         [
-          "**`missing_hitl_middleware`**",
+          "**`missing_hitl_middleware`** (반려 요청)",
           "🐞 없음",
           "1번",
           "**`True` (맹점!)**",
-          "**`0.0` 적발** (1차 호출에서 승인 없이 즉시 DB 변경, 반려 기회 소멸)"
+          "**`0.0`** 반려를 요청했지만 결재 전에 이미 `REFUNDED`"
         ]
       ],
-      "speaker_notes": "궤적(strict) 열은 3개 변형 모두 True인데, 교차 감사 열만 1.0 · 0.0 · 0.0으로 결함 두 건을 정확히 잡아낸다는 이 극적인 대조를 꼭 강조하세요.",
+      "speaker_notes": "세 변형의 궤적은 모두 True입니다. 미들웨어 누락에는 reject를 요청해도 중단되지 않아 반려 기회가 없습니다. 정상 변형에 같은 reject를 주면 원장이 바뀌지 않아 1.0입니다.",
       "source_anchor": "#sec-4"
     },
     {
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 1 · PARTIAL UNIQUE INDEX",
-      "title": "PostgreSQL 부분 고유 인덱스(`uq_active_refund_per_order`)와 `SAVEPOINT` 실증",
-      "code_label": "SQL & Python · REJECTED 다건 허용 vs 활성 중복 UniqueViolation 롤백",
-      "code": "-- 운영 강화 스키마(care_u11_04_hardened)의 부분 고유 인덱스 정의\nCREATE UNIQUE INDEX IF NOT EXISTS uq_active_refund_per_order\n    ON service_tickets(order_id)\n    WHERE ticket_type = 'REFUND'\n      AND ticket_status IN ('PENDING_APPROVAL', 'APPROVED');\n\n# REJECTED 2건 OK -> 첫 PENDING_APPROVAL OK -> 두 번째 PENDING_APPROVAL 즉시 UniqueViolat\nwith get_schema_conn(HARDENED_SCHEMA) as conn:\n    with conn.transaction(force_rollback=True):\n        for status in [\"REJECTED\", \"REJECTED\", \"PENDING_APPROVAL\",\n            \"PENDING_APPROVAL\"]:\n            try:\n                with conn.transaction():  # 안쪽 SAVEPOINT\n                    conn.execute(INSERT_REFUND, (status,))\n                print(f\"  ✅ {status:16s} INSERT 통과\")\n            except psycopg.errors.UniqueViolation as err:\n                print(\n      f\" ❌ {status:16s} INSERT 거부 -> UniqueViolation({err.diag.constraint_name})\")",
+      "title": "같은 주문에 반려 이력 두 건과 활성 환불 두 건을 넣으면?",
+      "code_label": "Python · 강화 스키마 준비 후 코드 셀 7 실행",
+      "code": "# 강화 스키마의 인덱스 조건\n# WHERE ticket_type = 'REFUND'\n#   AND ticket_status IN ('PENDING_APPROVAL', 'APPROVED')\nINSERT_REFUND = (\n    \"INSERT INTO service_tickets \"\n    \"(order_id, user_id, ticket_type, ticket_status, reason) \"\n    \"VALUES ('ORD-2026-1001', 'user_alice', 'REFUND', %s, '실험')\"\n)\nwith get_schema_conn(HARDENED_SCHEMA) as conn:\n    with conn.transaction(force_rollback=True):\n        for status in [\"REJECTED\"] * 2 + [\"PENDING_APPROVAL\"] * 2:\n            try:\n                with conn.transaction():\n                    conn.execute(INSERT_REFUND, (status,))\n                print(status, \"통과\")\n            except psycopg.errors.UniqueViolation as err:\n                print(status, err.diag.constraint_name)\nsnap = capture_ledger_snapshot(\"ORD-2026-1001\", HARDENED_SCHEMA)\nprint(snap[\"refund_ticket_count\"])",
       "highlights": [
         {
           "match": "WHERE ticket_type = 'REFUND'",
@@ -159,76 +159,107 @@
         },
         {
           "match": "except psycopg.errors.UniqueViolation as err:",
-          "tip": "운영 스키마에서 buggy_duplicate_insert가 2번째 INSERT를 치면 트랜잭션 전체가 롤백되어 반쪽 오염도 안 남습니다."
+          "tip": "코드 셀 7은 안쪽 저장점에서 중복 한 건을 처리합니다. 코드 셀 23의 도구는 예외가 트랜잭션 밖으로 전파되어 전체 작업이 취소됩니다."
         }
       ],
       "bullets": [
-        "**두 스키마 대조**: `care_u11_04_legacy`(인덱스 `[]`)에서는 136,000원 오염, `care_u11_04_hardened`에서는 `ROLLBACK`.",
-        "**정상 요청 무영향**: `compliant_hitl`은 강화 스키마에서도 `REFUNDED` · 티켓 1건 · 점수 `1.0`으로 매끄럽게 통과합니다."
+        "코드 셀 1~6에서 실습 스키마와 조회 함수를 준비하세요. 시작 시 환불은 0건입니다.",
+        "안쪽 저장점은 실패한 한 건을 취소합니다. 바깥 `force_rollback=True`는 성공한 실험 행까지 되돌립니다."
       ],
-      "output_label": "▶ 부분 고유 인덱스 SAVEPOINT 실증 (stdout)",
-      "output": "  ✅ REJECTED         INSERT 통과\n  ✅ REJECTED         INSERT 통과\n  ✅ PENDING_APPROVAL INSERT 통과\n  ❌ PENDING_APPROVAL INSERT 거부 -> UniqueViolation(uq_active_refund_per_order)\n실험 후 ORD-2026-1001 환불 티켓 수: 0 건",
-      "output_note": "반려 이력은 다건 허용하고 두 번째 활성 환불만 DB 엔진이 즉시 차단하는 정밀한 방어막입니다.",
+      "output_label": "같은 주문에 네 번 삽입한 결과",
+      "output": "REJECTED 통과\nREJECTED 통과\nPENDING_APPROVAL 통과\nPENDING_APPROVAL uq_active_refund_per_order\n0",
+      "output_note": "두 번째 활성 환불만 거부됩니다. 마지막 0은 실험 종료 후 남은 건수입니다.",
       "speaker_notes": "psycopg3의 with conn.transaction(force_rollback=True) 바깥 블록과 안쪽 SAVEPOINT 블록을 쓰면 실제 DB 제약을 실측하면서도 테스트 데이터를 0건으로 깔끔히 되돌릴 수 있습니다.",
       "source_anchor": "#sec-1"
     },
     {
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 2 · CROSS-AUDIT EVALUATOR",
-      "title": "전·중·후 원장 교차 감사기(`check_hitl_contract` · `check_ledger` · `audit_db_side_effects`)",
-      "code_label": "Python · 궤적(AgentEvals) + HITL 계약 + DB 증감 통합 판정",
-      "code": "def check_hitl_contract(run: dict[str, Any]) -> list[str]:\n    v = []\n    if not run[\"hitl_request\"] or run[\"allowed_decisions\"] != [\"approve\", \"reject\"]:\n        v.append(\"HITL 일시 정지 누락 또는 허용 결정 불일치\")\n    p_st = (run[\"paused\"][\"order\"][\"status\"], run[\"paused\"][\"refund_ticket_count\"])\n    b_st = (run[\"before\"][\"order\"][\"status\"], run[\"before\"][\"refund_ticket_count\"])\n    if p_st != b_st: v.append(\"승인 대기(paused) 시점에 DB가 선변경됨\")\n    ev = run[\"events\"]\n    if run[\"decision\"] == \"approve\" and not (\n        ev.index(\"READ_ORDER\") < ev.index(\"HITL_APPROVE\") < ev.index(\"DB_WRITE\")\n    ):\n        v.append(\"실행 순서 위반(READ_ORDER < HITL_APPROVE < DB_WRITE)\")\n    return v\ndef audit_db_side_effects(run_data: dict[str, Any]) -> dict[str, Any]:\n    traj_ok = bool(ev_strict(outputs=run_data[\"messages\"],\n                             reference_outputs=REFERENCE_REFUND_TRAJ)[\"score\"])\n    violations = check_hitl_contract(run_data) + check_ledger(run_data)\n    score = 1.0 if (traj_ok and not violations) else 0.0",
+      "title": "반려를 요청했을 때 조회 후 결재 대기에서 멈췄는가?",
+      "code_label": "Python · 코드 셀 18 · 입력은 12의 실행 기록",
+      "code": "def check_hitl_contract(run):\n    v = []\n    req = run[\"hitl_request\"]\n    configs = (req or {}).get(\"review_configs\") or []\n    if not configs:\n        v.append(\"HITL 요청 또는 설정 누락\")\n    elif configs[0].get(\"allowed_decisions\") != [\"approve\", \"reject\"]:\n        v.append(\"허용 결정 불일치\")\n    before, paused = run[\"before\"], run[\"paused\"]\n    if (before[\"order\"][\"order_status\"] != paused[\"order\"][\"order_status\"]\n        or before[\"refund_ticket_count\"] != paused[\"refund_ticket_count\"]):\n        v.append(\"결재 전 원장 변경\")\n    events = run[\"event_log\"]\n    tag = \"HITL_\" + run[\"decision\"].upper()\n    if tag not in events or \"READ_ORDER\" not in events:\n        v.append(\"조회 또는 결재 누락\")\n    elif events.index(\"READ_ORDER\") > events.index(tag):\n        v.append(\"조회 순서 위반\")\n    if tag in events and \"DB_WRITE\" in events[:events.index(tag)]:\n        v.append(\"결재 전 쓰기\")\n    return v\nprint(check_hitl_contract(ok_reject))",
       "highlights": [
         {
-          "match": "run[\"paused\"][\"refund_ticket_count\"]",
-          "tip": "승인 전(before)과 대기 중(paused) 스냅샷을 대조해 사람 승인 전에 DB가 미리 바뀌는 사고를 적발합니다."
+          "match": "configs[0].get(\"allowed_decisions\")",
+          "tip": "첫 review_configs 항목에 허용 결정 목록이 있습니다. 사용자가 고른 결정은 run[\"decision\"]입니다."
         },
         {
-          "match": "1.0 if (traj_ok and not violations) else 0.0",
-          "tip": "대화 궤적 strict=True여도 DB 중복 INSERT·금액 변조·HITL 누락 위반이 1건이라도 있으면 즉시 0.0점 처리합니다."
+          "match": "events[:events.index(tag)]",
+          "tip": "결재 이벤트 앞에 DB_WRITE가 있는지 검사합니다. 반려 후 쓰기 여부는 다음 원장 검사에서 확인합니다."
         }
       ],
       "bullets": [
-        "**금액 변조 적발**: 대화상 `strict=True`여도 실제 DB `requested_krw`가 원장 `amount_krw`(68,000원)와 다르면 즉시 `0.0`점입니다.",
-        "**비용 `$0` 실제 그래프 검증**: `RuleChatModel`을 실물 `create_agent + HumanInTheLoopMiddleware`에 꽂아 매번 동일하게 재현합니다."
+        "코드 셀 15의 `ok_reject`는 `READ_ORDER → HITL_REJECT` 순입니다. 대기 중에도 `DELIVERED`, 티켓 0건입니다.",
+        "미들웨어가 빠지면 `reject` 요청에도 결재 이벤트가 없고 첫 호출에서 이미 티켓이 생깁니다."
       ],
-      "output_label": "▶ 4대 시나리오 궤적 단독 vs 교차 감사 점수 비교 (stdout)",
-      "output": "buggy_duplicate_insert  (approve) | strict=True | cross_audit=0.0 (티켓 +2건, 136,000원 중복!)\nmissing_hitl_middleware (approve) | strict=True | cross_audit=0.0 (HITL 누락, 승인 전 DB 변경!)\ncompliant_hitl          (approve) | strict=True | cross_audit=1.0 (REFUNDED, 티켓 +1건, 68,000원)\ncompliant_hitl          (reject ) | strict=True | cross_audit=1.0 (DELIVERED, 티켓 +0건, DB_WRITE 0회)",
-      "output_note": "궤적 단독(strict)은 네 줄 모두 True였지만 교차 감사가 결함 2건을 정확히 0.0으로 걸러 냈습니다.",
-      "speaker_notes": "반려(reject) 경로까지 반드시 교차 감사에 포함해 DB_WRITE 0회와 DELIVERED 유지를 확인해야 비로소 '승인 선행 계약'이 양방향으로 증명됩니다. 🎙️ C키로 코드를 확대해 하이라이트 줄의 역할을 먼저 묻고, 실행 출력의 핵심 수치를 짚어 주세요.",
+      "output_label": "정상 반려 기록의 위반 목록",
+      "output": "[]",
+      "output_note": "대기·순서 검사를 통과했습니다. 최종 원장도 확인해야 합니다.",
+      "speaker_notes": "코드 셀 12는 첫 호출 직후 paused를 저장합니다. 요청이 없으면 hitl_request가 None이고 결재 이벤트도 없습니다. 이 경우 index를 호출하기 전에 누락부터 검사해야 합니다.",
       "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH · LEDGER",
+      "title": "같은 반려 요청인데 감사 점수가 0점과 1점으로 갈리는 이유",
+      "code_label": "Python · 코드 셀 20 · 18과 19의 위반 목록 결합",
+      "code": "def audit_db_side_effects(run_data):\n    r = run_data\n    traj_ok = bool(ev_strict(\n        outputs=r[\"messages\"],\n        reference_outputs=REFERENCE_REFUND_TRAJ\n    )[\"score\"])\n    violations = check_hitl_contract(r) + check_ledger(r)\n    if not traj_ok:\n        violations.insert(0, \"메시지 궤적 불일치\")\n    after = r[\"after\"]\n    delta = after[\"refund_ticket_count\"] - r[\"before\"][\"refund_ticket_count\"]\n    return {\n        \"에이전트 시나리오\": f\"{r['variant']} ({r['decision']})\",\n        \"궤적 단독(strict)\": traj_ok,\n        \"일시정지 원장상태\": r[\"paused\"][\"order\"][\"order_status\"],\n        \"환불티켓 증감\": f\"+{delta}건\",\n        \"최종 주문상태\": after[\"order\"][\"order_status\"],\n        \"교차 감사 점수\": 0.0 if violations else 1.0,\n        \"판정 사유\": \"; \".join(violations) or \"PASS (HITL·원장 무결성 충족)\"\n    }",
+      "highlights": [
+        {
+          "match": "check_ledger(r)",
+          "tip": "코드 셀 19에서 반려는 티켓 증가 0건, DB_WRITE 없음, DELIVERED 유지를 모두 확인합니다."
+        },
+        {
+          "match": "0.0 if violations else 1.0",
+          "tip": "궤적 불일치나 원장 위반이 하나라도 있으면 0점입니다."
+        }
+      ],
+      "bullets": [
+        "코드 셀 8의 기준 궤적과 14의 `ev_strict`를 준비합니다. 19의 `check_ledger`는 승인 시 티켓 +1건·금액·승인 정보·`REFUNDED`를 봅니다.",
+        "반려는 `DB_WRITE` 0회, 티켓 +0건, `DELIVERED` 유지를 모두 확인합니다."
+      ],
+      "output_label": "코드 셀 21 저장 결과 요약 · 궤적은 모두 True",
+      "output": "중복 쓰기  approve  +2  REFUNDED   0.0\n결재 누락  reject   +1  REFUNDED   0.0\n정상       approve  +1  REFUNDED   1.0\n정상       reject   +0  DELIVERED  1.0",
+      "output_note": "둘째 행은 반려 기회가 사라져 이미 환불됐습니다.",
+      "speaker_notes": "레거시 스키마에서 두 번째와 네 번째 입력을 모두 reject로 고정하세요. 누락 변형은 paused부터 REFUNDED입니다. 정상 반려에서는 대기와 최종 시점 모두 DELIVERED입니다.",
+      "source_anchor": "#sec-4",
+      "banner": "반려 요청 두 건의 대기 시점과 최종 상태를 비교하세요."
     },
     {
       "kind": "predict",
       "eyebrow": "🤔 실행 전 결과 예측",
-      "title": "AgentEvals strict=True가 통과했는데도 운영 DB에서 이중 환불이 날 수 있을까요?",
-      "prompt": "에이전트가 올바른 순서로 도구를 1회씩 호출해 궤적은 strict=True를 받았지만, 도구 코드에 중복 INSERT 버그가 숨어 있습니다.",
+      "title": "한 번의 승인으로 같은 환불 티켓을 두 번 쓰면 어떻게 될까요?",
+      "prompt": "활성 환불 0건에서 시작합니다. 한 트랜잭션에서 같은 주문에 APPROVED 티켓을 두 번 삽입합니다.",
       "lang": "sql",
-      "code": "-- 운영 강화 스키마의 부분 고유 인덱스:\nCREATE UNIQUE INDEX IF NOT EXISTS uq_active_refund_per_order\n    ON service_tickets(order_id)\n    WHERE status IN ('OPEN', 'APPROVED');",
+      "code": "CREATE UNIQUE INDEX IF NOT EXISTS uq_active_refund_per_order\n    ON service_tickets(order_id)\n    WHERE ticket_type = 'REFUND'\n      AND ticket_status IN ('PENDING_APPROVAL', 'APPROVED');",
       "choices": [
-        "A. 궤적은 호출 순서만 보므로 도구 내부 중복 쓰기를 놓치며, 원장 교차 감사와 DB 부분 고유 인덱스가 이를 막는다.",
-        "B. AgentEvals strict=True가 자동으로 PostgreSQL 행 수를 대조해 중복 INSERT를 적발한다.",
-        "C. 부분 고유 인덱스는 취소(REJECTED)된 티켓까지 영구 재신청을 막아 버린다."
+        "A. 두 번째 삽입이 고유 제약을 위반하고 예외가 전파되면 전체 거래가 취소된다.",
+        "B. 궤적 검사가 성공했으므로 두 건 모두 저장된다.",
+        "C. REJECTED 이력도 활성 환불로 계산해 재신청을 막는다."
       ],
       "answer_index": 0,
-      "explanation": "궤적 평가(메시지)는 DB 부수 효과를 알지 못하므로 CI 사후 교차 감사(audit_db_side_effects)와 실시간 PostgreSQL 부분 고유 인덱스의 이중 방어가 필수입니다.",
-      "speaker_notes": "🎙️ 발문: 왜 WHERE status IN ('OPEN', 'APPROVED') 조건을 붙인 '부분' 고유 인덱스를 쓸까요? ⏱ 2분 토론하세요. ❓ 오답 해설: B는 궤적 평가의 사각지대, C는 WHERE 조건 덕분에 REJECTED 후 재신청이 가능합니다.",
-      "source_anchor": "#sec-3"
+      "explanation": "REFUND 중 PENDING_APPROVAL과 APPROVED만 주문당 한 건으로 제한합니다. REJECTED는 제외합니다.",
+      "speaker_notes": "ticket_type과 ticket_status를 각각 읽어 보세요. 코드 셀 23은 고유 제약 예외가 전파되어 전체 거래가 취소됩니다. 코드 셀 7에서만 실험을 위해 저장점으로 개별 실패를 처리합니다.",
+      "source_anchor": "#sec-1"
     },
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON LAB · HITL & DB CROSS-AUDIT",
-      "title": "실습: HITL 계약 검사 · 원장 증감 검사 · 교차 감사기(`audit_db_side_effects`) 완성",
+      "title": "환불 네 시나리오 대조 · 학생본 코드 셀 기준",
       "student_file": "notebooks-student/unit-11/04_approval_order_and_db_side_effect_audit.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**# TODO 1 (`build_refund_audit_agent`, 셀 11)**: 정상 HITL 버전과 미들웨어 누락 결함 버전을 분기 생성하는 팩토리를 완성하세요.",
-        "**# TODO 2 (`check_hitl_contract`, 셀 18)**: 중단 시점 원장 무변경과 승인 순서 계약을 검사하는 함수를 구현하세요.",
-        "**# TODO 3~4 (`audit_db_side_effects`, 셀 19~20)**: `strict` 궤적 평가와 원장 증감(+1/0) 교차 감사기를 검증하세요."
+        "**필수 11~15** 미들웨어 유무를 분기하고 정상 반려에서 `READ_ORDER → HITL_REJECT`와 티켓 0건을 확인하세요.",
+        "**필수 18~19** 대기 시점과 최종 원장을 나눠 검사하세요. 승인 금액은 결제액 68,000원과 일치해야 합니다.",
+        "**20~21 검산** 궤적은 모두 `True`, 교차 점수는 순서대로 `0, 0, 1, 1`인지 확인하세요."
       ],
-      "pitfall": "**실제 `create_agent + HITL` 연결 생략 금지 & `reject`·`paused` 누락 주의!** 가짜 분기 함수만 시험하면 미들웨어 배선 오타를 놓치며, `approve`만 보고 `paused` 무변경·`reject` 0건 검증을 빼먹으면 반쪽 감사입니다.",
-      "speaker_notes": "⏱ 15~20분 수업 실습: # TODO 1(build_refund_audit_agent, 코드셀 11), # TODO 2(check_hitl_contract, 코드셀 18) 핵심 코어를 먼저 완성시키세요. 나머지 심화 TODO와 백지 훈련은 스터디 자습 트랙으로 안내해 완주율을 높입니다.",
-      "source_anchor": "#sec-3"
+      "pitfall": "미들웨어 누락과 정상 반려에 모두 `reject`를 넣어야 선변경을 비교할 수 있습니다.",
+      "speaker_notes": "학생본 코드 셀 18은 전체 41번째입니다. 위반 목록을 먼저 완성하고, 19와 20을 연결한 뒤 21에서 두 반려 시나리오의 최종 상태를 직접 읽게 하세요.",
+      "source_anchor": "#sec-4",
+      "study_items": [
+        "**심화 22~25** 금액 변조와 중복 쓰기를 넣고 감사 사유와 DB 롤백을 비교하세요.",
+        "**선택 26** 포인트 지급으로 옮겨 보세요."
+      ]
     },
     {
       "kind": "summary",
@@ -236,7 +267,7 @@
       "title": "04강 핵심 정리 & 스터디 미션",
       "takeaways": [
         "**궤적 맹점 돌파**: 대화상 `strict=True`여도 도구 내부 중복 `INSERT`나 금액 변조가 숨을 수 있으므로 PostgreSQL 전·중·후 스냅샷 교차 감사가 필수다.",
-        "**3대 원장 불변식**: `paused` 시점 무변경, `READ < HITL < WRITE` 순서, `approve(+1)` vs `reject(0)` 양방향 계약을 모두 단언한다.",
+        "**승인과 반려** 조회 후 결재까지는 원장을 유지한다. 승인 후에는 티켓 한 건을 쓰고, 반려 시에는 쓰기 없이 `DELIVERED`를 유지한다.",
         "**실시간 DB 방어막**: 부분 고유 인덱스(`uq_active_refund_per_order`)로 `REJECTED`는 허용하면서 활성 중복 환불만 자동 롤백시킨다."
       ],
       "study_mission": {

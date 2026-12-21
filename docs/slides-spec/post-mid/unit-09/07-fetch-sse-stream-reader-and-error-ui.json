@@ -3,10 +3,10 @@
   "unit_badge": "Unit 09 · 72~73일차",
   "time_badge": "권장 학습 3시간 (경량화) · 07강",
   "title": "07. 브라우저 fetch + ReadableStream SSE 파서와 2층 오류 UI",
-  "subtitle": "EventSource 대신 POST 헤더를 실어 보내는 fetch + ReadableStream을 선택하는 이유, TextDecoder({stream:true}) + buffer.split(\"\\n\\n\") + parts.pop() 반쪽 프레임 조립, 2층 오류 배너와 AbortController 중지 패턴을 익힙니다.",
+  "subtitle": "EventSource 대신 POST 헤더를 실어 보내는 fetch + ReadableStream을 선택하는 이유, decoder.decode(value, {stream:true}) + buffer.split(\"\\n\\n\") + parts.pop() 반쪽 프레임 조립, 2층 오류 배너와 AbortController 중지 패턴을 익힙니다.",
   "goals": [
     "단순 EventSource(GET 전용·헤더 불가) 대신 fetch + ReadableStream을 쓰는 실무 이유를 설명한다.",
-    "TextDecoder({stream:true})와 buffer.split(\"\\n\\n\") + parts.pop()으로 조각난 한글·반쪽 JSON을 안전하게 조립한다.",
+    "decoder.decode(value, {stream:true})와 buffer.split(\"\\n\\n\") + parts.pop()으로 조각난 한글·반쪽 JSON을 안전하게 조립한다.",
     "1층 HTTP 거부(!resp.ok)와 2층 스트림 도중 오류(evt.type==='error') 분리, AbortController, finally 잠금 해제를 검증한다."
   ],
   "notebook_complete": "notebooks/unit-09/07_fetch_sse_stream_reader_and_error_ui.ipynb",
@@ -36,7 +36,7 @@
         {
           "tone": "solution",
           "tag": "18줄 fetch + ReadableStream 표준 해법",
-          "title": "TextDecoder({stream:true}) + parts.pop() 버퍼",
+          "title": "decoder.decode(value, {stream:true}) + parts.pop()",
           "bullets": [
             "**`POST` + 헤더 자유**: `fetch(\"/api/chat/stream\", { method: \"POST\", headers, body })`로 인증·본문을 전송합니다.",
             "**한글·프레임 안전 조립**: `decoder.decode`로 바이트를 잇고 `buffer.split` 뒤 `buffer = parts.pop()`으로 꼬리를 보존합니다.",
@@ -55,7 +55,7 @@
       "callouts": [
         {
           "title": "① 바이트 복원 (`TextDecoder`)",
-          "text": "3바이트 한글 글자가 패킷 경계에 걸려도 `{ stream: true }` 옵션이 다음 청크와 이어 깨짐(``)을 막습니다."
+          "text": "한글 바이트가 중간에 잘리면 decoder.decode의 `{ stream: true }` 옵션이 남은 바이트를 다음 조각과 이을 때까지 보관합니다."
         },
         {
           "title": "② 프레임 재조립 (`parts.pop()`)",
@@ -84,17 +84,17 @@
         [
           "**1층: HTTP 거부**",
           "스트림 열기 전 (`401`·`403`·`409`·`422`·프록시 `502`)",
-          "`if (!resp.ok)` (`status >= 400`)",
+          "`if (!resp.ok)` (2xx 밖)",
           "`resp.json().catch(() => ({ detail: resp.statusText }))`로 HTML 502 크래시 방지"
         ],
         [
           "**2층: 스트림 도중**",
           "`200 OK` 스트림 시작 후 LLM 타임아웃·도구 장애",
           "`if (evt.type === \"error\")`",
-          "오류 배너 표시 + `reader.cancel()` 정리 후 루프 탈출"
+          "error의 detail을 배너에 표시"
         ],
         [
-          "**사용자 중지**",
+          "**사용자 중지 (확장)**",
           "⏹ [생성 중지] 클릭 (`AbortController.abort()`)",
           "`catch (err)` 내 `err.name === \"AbortError\"`",
           "오류 배너 대신 '중지됨' 안내 표시 + 백엔드 `CancelledError` 해제"
@@ -103,7 +103,7 @@
           "**공통 종료 보장**",
           "정상·1층 오류·2층 오류·사용자 중지 모든 경로",
           "`finally { sendBtn.disabled = false; }`",
-          "전송 버튼 영구 잠금(Dead UI) 방지 & `reader.releaseLock()`"
+          "전송 버튼을 다시 활성화"
         ]
       ],
       "speaker_notes": "🎙️ [설명 멘트] 왜 오류가 1층과 2층 두 군데로 갈리는지 표로 완벽히 정리합니다. 이 표를 그대로 코딩 에이전트 프롬프트에 넣으면 예외 처리가 탄탄한 UI가 나옵니다. ⚠️ [수업·완급 팁] 프록시 502가 JSON이 아닌 `<html>502 Bad Gateway</html>`를 줄 때 `.catch(...)`가 없으면 화면이 멈춤을 꼭 짚어 주세요.",
@@ -112,9 +112,9 @@
     {
       "kind": "code",
       "eyebrow": "CORE CODE 01 · 18-LINE STREAM LOOP",
-      "title": "브라우저 18줄 핵심 스트림 루프 & AbortController 생성 중지 패턴",
-      "code_label": "apps/unit-09/static/index.html & lab07_sse.html 핵심 발췌",
-      "code": "activeController = new AbortController();\nconst resp = await fetch(\"/api/chat/stream\", {\n  method: \"POST\", headers: { \"Content-Type\": \"application/json\", \"X-User-Id\": uid },\n  body: JSON.stringify(payload), signal: activeController.signal,\n});\nif (!resp.ok) {\n  const err = await resp.json().catch(() => ({ detail: resp.statusText }));\n  showError(`요청 거부 (${resp.status}): ${err.detail}`); return;\n}\nconst reader = resp.body.getReader();\nconst decoder = new TextDecoder(\"utf-8\");\nlet buffer = \"\";\nwhile (true) {\n  const { value, done } = await reader.read();\n  if (done) break;\n  buffer += decoder.decode(value, { stream: true });\n  const parts = buffer.split(\"\\n\\n\"); buffer = parts.pop();\n}",
+      "title": "브라우저가 한글 바이트를 잇고 완성된 프레임을 읽는 순서",
+      "code_label": "apps/unit-09/static/index.html · 전송 핸들러의 토큰·오류 처리 발췌",
+      "code": "const resp = await fetch(\"/api/chat/stream\", {\n  method: \"POST\", headers: { \"Content-Type\": \"application/json\", \"X-User-Id\": userId},\n  body: JSON.stringify({ thread_id: threadId, message, order_id: orderId })\n});\nif (!resp.ok) {\n  const err = await resp.json().catch(() => ({ detail: resp.statusText }));\n  showError(err.detail || resp.statusText); return;\n}\nconst reader = resp.body.getReader();\nconst decoder = new TextDecoder(\"utf-8\"); let buffer = \"\";\nwhile (true) {\n  const { value, done } = await reader.read();\n  if (done) break;\n  buffer += decoder.decode(value, { stream: true });\n  const parts = buffer.split(\"\\n\\n\"); buffer = parts.pop();\n  for (const block of parts) {\n    if (!block.startsWith(\"data: \")) continue;\n    const evt = JSON.parse(block.slice(6));\n    if (evt.type === \"token\") outEl.textContent += evt.text;\n    if (evt.type === \"error\") showError(evt.detail);\n  }\n}",
       "highlights": [
         {
           "match": "await resp.json().catch(() => ({ detail: resp.statusText }))",
@@ -130,25 +130,25 @@
         }
       ],
       "bullets": [
-        "**JS 암기 불필요**: 이 18줄에서 3개 하이라이트(502 `.catch`, `{stream: true}`, `split + pop`)가 들어 있는지 리뷰만 하면 됩니다.",
-        "**`stopBtn` 취소**: `activeController?.abort()` 호출 시 백엔드 `event_generator`에도 `CancelledError`가 전달됩니다."
+        "**실제 콘솔**은 바이트를 문자열로 바꾼 뒤 빈 줄로 나눕니다. 먼저 파싱하면 잘린 JSON에서 오류가 납니다.",
+        "**선택 확장** · 교재의 중지 버튼은 AbortController를 추가하는 예입니다. 콘솔은 finally에서 전송 버튼을 다시 엽니다."
       ],
-      "output_label": "▶ 오프라인 브라우저 시연 확인 (lab07_sse.html)",
-      "output": "1) 3조각으로 쪼개진 한글+JSON 청크 -> SyntaxError 0건, 문장 완벽 복원\n2) 1층 HTTP 401/502 및 2층 SSE error 프레임 -> 모두 #error-banner에 표시\n3) ⏹ [중지] 클릭 -> AbortError 안전 분기 + finally에서 #send-btn 잠금 해제",
-      "output_note": "외부 번들러나 리액트 없이 바닐라 JS 18줄만으로 실시간 한글 스트리밍·2층 오류 배너·중지 취소가 모두 완결됩니다.",
-      "speaker_notes": "🎙️ [설명 멘트] 수업 중 `apps/unit-09/static/lab07_sse.html`을 열어 이 18줄이 실제 브라우저에서 어떻게 도는지 보여 주세요. ⚠️ [수업·완급 팁] 비전공자 학생에게는 '이 18줄을 외우지 말고, 코딩 에이전트가 짠 코드에 하이라이트 3곳이 빠졌는지 검수(Steering)하면 합격'이라고 강조하세요.",
-      "source_anchor": "#sec-3"
+      "output_label": "별도 실습 · lab07_sse.html에서 재생 버튼을 누른 결과",
+      "output": "안녕하세요. 환불을 도와드릴게요.\n✅ done 프레임 수신 — 스트림 종료",
+      "output_note": "이 파일은 준비된 문자열 세 조각을 재생합니다. HTTP 오류와 타임아웃은 다음 노트북에서 확인합니다.",
+      "speaker_notes": "콘솔의 reader.read()가 반환하는 done은 바이트 스트림의 끝을 뜻합니다. 서버가 보내는 type이 done인 JSON 이벤트와 구분하세요. 오프라인 실습 파일에는 문자열 조립과 재생 버튼이 들어 있습니다.",
+      "source_anchor": "#sec-1"
     },
     {
       "kind": "code",
       "eyebrow": "CORE CODE 02 · 2-TIER BANNER PROOF",
       "title": "파이썬으로 검증하는 정상 스트림 & 3종 오류(401 · 502 · 스트림 타임아웃)",
-      "code_label": "07_fetch_sse_stream_reader_and_error_ui.ipynb · 셀 12·14",
-      "code": "async def fetch_with_banner(client: httpx.AsyncClient, url: str, headers: dict,\n    body: dict) -> str:\n    resp = await client.post(url, headers=headers, json=body)\n    # 1층 오류: 스트림 시작 전 HTTP 4xx/5xx 거부 (502 HTML 평문 대비 안전 파싱)\n    if resp.status_code >= 400:\n        try:\n            detail = resp.json().get(\"detail\", resp.text)\n        except Exception:\n            detail = resp.text\n        return f\"🚨 배너 (HTTP {resp.status_code}) {detail}\"\n    # 2층 오류: HTTP 200 스트림 도중 도착한 SSE error 이벤트 프레임 감지\n    events = parse_sse(resp.text)\n    for evt in events:\n        if evt[\"type\"] == \"error\":\n            return f\"🚨 배너 (스트림 도중) {evt['detail']}\"\n    return \"✅ 정상: \" + \"\".join(e[\"text\"] for e in events if e[\"type\"] == \"token\")",
+      "code_label": "학생본 전체 29번째 셀 · demo_app과 parse_sse 준비 후",
+      "code": "async def fetch_with_banner(client: httpx.AsyncClient, url: str, headers: dict,\n                            body: dict) -> str:\n    resp = await client.post(url, headers=headers, json=body)\n    if resp.status_code >= 400:\n        return f\"🚨 배너 (HTTP {resp.status_code}) {resp.json()['detail']}\"\n    events = parse_sse(resp.text)\n    for evt in events:\n        if evt[\"type\"] == \"error\":\n            return f\"🚨 배너 (스트림 도중) {evt['detail']}\"\n    return \"✅ 정상: \" + \"\".join(e[\"text\"] for e in events if e[\"type\"] == \"token\")",
       "highlights": [
         {
           "match": "if resp.status_code >= 400:",
-          "tip": "브라우저 JS의 if (!resp.ok)와 1:1 대응하는 1층 HTTP 거부 분기"
+          "tip": "이 실습에서는 401과 502가 JSON으로 도착합니다. HTTP 200이면 이어지는 이벤트도 살펴봅니다."
         },
         {
           "match": "if evt[\"type\"] == \"error\":",
@@ -159,9 +159,9 @@
         "**4가지 경로 전수 확인**: 정상 질문, 헤더 없음(`401`), 프록시 장애(`502`), 생성 중 타임아웃(2층 `error`)을 한 함수로 검증합니다.",
         "**에이전트 지시 문장**: '1층 `!resp.ok`와 2층 SSE `error` 둘 다 배너에 띄우고 `finally`에서 버튼 잠금을 풀어 줘'로 지시합니다."
       ],
-      "output_label": "▶ 실행 결과 (셀 12·14 stdout)",
-      "output": "정상 질문    -> ✅ 정상: 환불 규정을 확인했습니다.\n헤더 없음    -> 🚨 배너 (HTTP 401) X-User-Id 헤더가 필요합니다.\n프록시 장애  -> 🚨 배너 (HTTP 502) Bad Gateway: 업스트림 응답 없음\n생성 타임아웃 -> 🚨 배너 (스트림 도중) 답변 생성 중 시간이 초과되었습니다.",
-      "output_note": "401과 502는 1층 HTTP 거부에서, 생성 타임아웃은 2층 SSE error 프레임에서 각각 누락 없이 오류 배너로 변환됩니다.",
+      "output_label": "완성본 전체 31·33번째 셀",
+      "output": "정상 질문    → ✅ 정상: 환불 규정을 확인했습니다.\n헤더 없음    → 🚨 배너 (HTTP 401) X-User-Id 헤더가 필요합니다.\n프록시 장애   → 🚨 배너 (HTTP 502) Bad Gateway: 업스트림 응답 없음\n생성 타임아웃  → 🚨 배너 (스트림 도중) 답변 생성 중 시간이 초과되었습니다.",
+      "output_note": "실습의 502는 JSON 응답입니다. 브라우저 콘솔은 HTML로 온 502에 대비해 JSON 파싱 실패도 처리합니다.",
       "speaker_notes": "🎙️ [설명 멘트] 브라우저 JS와 똑같은 2층 오류 분기 계약을 파이썬 `httpx` 테스트로 자동 검증하는 패턴입니다. ⚠️ [수업·완급 팁] `09-08` 통합 콘솔의 `click_send()`에서도 바로 이 1층·2층 오류 배너 구조가 그대로 쓰입니다.",
       "source_anchor": "#sec-2"
     },
@@ -191,28 +191,28 @@
     {
       "kind": "code",
       "eyebrow": "CORE CODE 03 · CHUNK REASSEMBLY",
-      "title": "반쪽 JSON 조각 재조립(consume_chunk) & parse_sse_stream 패턴",
-      "code_label": "07_fetch_sse_stream_reader_and_error_ui.ipynb · 셀 10·39",
-      "code": "def consume_chunk(buffer: str, chunk: str) -> tuple[str, list[dict]]:\n    \"\"\"네트워크 조각을 buffer에 붙이고 완성 프레임만 파싱해 반쪽 꼬리는 남깁니다.\"\"\"\n    buffer += chunk\n    parts = buffer.split(\"\\n\\n\")\n    remaining = parts.pop()  # 미완성 꼬리 1조각은 다음 청크 도착까지 보관!\n    events = [json.loads(f[6:]) for f in parts if f.startswith(\"data: \")]\n    return remaining, events\n\n# 3조각 분할 입력 실험: JSON 한가운데서 끊겨도 SyntaxError 0건!\nchunks = [\n    'data: {\"type\":\"token\",\"text\":\"환',     # 반쪽 조각 -> buffer 보관\n    '불 규정\"}\\n\\ndata: {\"type\":\"do',        # 1번째 완성 + 2번째 반쪽 보관\n    'ne\"}\\n\\n',                              # 2번째 완성 -> buffer == ''\n]",
+      "title": "consume_chunk가 다음 호출에 넘기는 값은 무엇일까요?",
+      "code_label": "학생본 전체 10·12·14번째 셀 (코드 셀 2~4) · import json 후",
+      "code": "chunks = [\n    'data: {\"type\":\"token\",\"text\":\"안녕하세요. \"}\\n\\ndata: {\"type\":\"to',\n    'ken\",\"text\":\"환불을 도와드릴게요.\"}\\n\\n',\n    'data: {\"type\":\"done\"}\\n\\n',\n]\ndef consume_chunk(buffer, chunk, step):\n    buffer += chunk\n    parts = buffer.split(\"\\n\\n\")\n    buffer = parts.pop()\n    print(f\"[조각 {step}] 완성 프레임 {len(parts)}개 | 남은 buffer = {buffer!r}\")\n    for frame in parts:\n        evt = json.loads(frame[len(\"data: \"):])\n        print(f\"          → 화면에 그리기: {evt}\")\n    return buffer\n\nbuffer = \"\"\nbuffer = consume_chunk(buffer, chunks[0], 1)\nfor step, chunk in enumerate(chunks[1:], 2):\n    buffer = consume_chunk(buffer, chunk, step)",
       "highlights": [
         {
-          "match": "remaining = parts.pop()",
-          "tip": "배열 마지막 원소는 아직 \\n\\n으로 닫히지 않은 미완성 꼬리(또는 빈 문자열)이므로 버퍼에 되돌립니다."
+          "match": "buffer = parts.pop()",
+          "tip": "마지막 조각은 다음 호출의 첫 입력입니다. 빈 줄로 끝났다면 빈 문자열입니다."
         },
         {
-          "match": "if f.startswith(\"data: \")",
-          "tip": "SSE 표준 접두사 'data: '(6글자)를 제거한 뒤에만 JSON.parse/json.loads를 호출합니다."
+          "match": "return buffer",
+          "tip": "완성된 이벤트는 반복문에서 출력합니다. 다음 호출에는 미완성 문자열만 넘깁니다."
         }
       ],
       "bullets": [
-        "**무손실 재조립**: 1번째 청크는 파싱을 보류하고, 2·3번째 청크가 도착하는 순간 정확히 2개 이벤트를 복원합니다.",
-        "**`AbortController` 중지 연동**: 중지 버튼 클릭 시 `reader.cancel()`과 `finally` 잠금 해제로 깔끔히 빠져나옵니다."
+        "**첫 조각**에서 인사말 하나를 출력하고 다음 token의 앞부분을 남깁니다.",
+        "**두 번째**가 남은 문자열을 완성합니다. 세 번째는 done을 출력하고 빈 문자열을 돌려줍니다."
       ],
-      "output_label": "▶ 단계별 buffer & events 추적 결과",
-      "output": "청크 1 도착 -> events=[]                       | 남은 buffer='data: {\"type\":\"token\",\"text\":\"환'\n청크 2 도착 -> events=[{'type':'token','text':'환불 규정'}] | 남은 buffer='data: {\"type\":\"do'\n청크 3 도착 -> events=[{'type':'done'}]         | 남은 buffer=''",
-      "output_note": "JSON 문자열이 한가운데서 찢겨 도착해도 parts.pop() 꼬리 보관 덕분에 단 한 번의 파싱 에러 없이 복원됩니다.",
-      "speaker_notes": "🎙️ [설명 멘트] 3개 청크가 차례로 들어올 때 `events`와 `remaining`이 어떻게 변하는지 추적해 보여 줍니다. 이 원리 하나만 알면 어떤 언어의 SSE 파서도 5분 만에 짤 수 있습니다. ⚠️ [수업·완급 팁] 바로 셀 10 `consume_chunk` 실습으로 연결하세요.",
-      "source_anchor": "#sec-3"
+      "output_label": "완성본 전체 12·14번째 셀 출력",
+      "output": "[조각 1] 완성 프레임 1개 | 남은 buffer = 'data: {\"type\":\"to'\n          → 화면에 그리기: {'type': 'token', 'text': '안녕하세요. '}\n[조각 2] 완성 프레임 1개 | 남은 buffer = ''\n          → 화면에 그리기: {'type': 'token', 'text': '환불을 도와드릴게요.'}\n[조각 3] 완성 프레임 1개 | 남은 buffer = ''\n          → 화면에 그리기: {'type': 'done'}",
+      "output_note": "step은 로그의 조각 번호입니다. 반환값을 그대로 다음 호출의 buffer로 사용합니다.",
+      "speaker_notes": "첫 조각은 온전한 인사말과 다음 이벤트의 앞부분을 함께 담고 있습니다. 세 인자를 받는 함수가 문자열을 반환해야 다음 호출에서 chunk를 이어 붙일 수 있습니다. 전체 36번째 셀의 read_chunks는 이벤트 목록을 반환하는 별도 함수입니다.",
+      "source_anchor": "#sec-2"
     },
     {
       "kind": "predict",
@@ -234,30 +234,34 @@
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON LAB",
-      "title": "실습: SSE 조각 재조립(consume_chunk) · 2층 오류 라우트 · parse_sse",
+      "title": "실습 · HTTP 200인 두 응답의 마지막 이벤트 비교",
       "student_file": "notebooks-student/unit-09/07_fetch_sse_stream_reader_and_error_ui.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**# TODO 1 (`consume_chunk`, 셀 10)**: 잘린 UTF-8·SSE 청크를 버퍼에 누적해 완전한 이벤트 단위로 재조립하세요.",
-        "**# TODO 2 (`chat_stream`·`broken_proxy`, 셀 19·21)**: 정상 스트림 중 `error` 이벤트 송출과 프록시 오류 응답을 구현하세요.",
-        "**# TODO 3 (`parse_sse`, 셀 24)**: 전체 SSE 문자열에서 이벤트·페이로드를 파싱해 2층 오류 처리를 검증하세요."
+        "**전체 10·12·14번째 셀**에서 `consume_chunk(buffer, chunk, step)`을 완성하세요. token 두 개와 done을 출력하면 남는 문자열은 비어야 합니다.",
+        "**전체 17~24번째 셀**에서 앱을 준비하고 gen, broken_proxy, parse_sse를 채워 정상 응답 ok를 만드세요. boom은 error 직후 종료합니다.",
+        "**전체 36번째 셀**에서 1·7·200글자씩 읽으세요. 정상은 token → token → done, boom은 token → error로 끝납니다."
       ],
-      "pitfall": "① 받은 청크를 버퍼링 없이 바로 `JSON.parse`에 넣기, ② `!resp.ok`일 때 502 HTML 평문에 `.catch(...)` 없이 `resp.json()`만 부르기, ③ `finally`에서 `sendBtn.disabled = false` 잠금 해제를 빼먹기 3가지를 꼭 점검하세요.",
-      "speaker_notes": "⏱ 15~20분 수업 실습: # TODO 1(consume_chunk, 셀 10), # TODO 2(chat_stream, 셀 19) 핵심 코어를 먼저 완성시키세요. 나머지 심화 TODO와 백지 훈련은 스터디 자습 트랙으로 안내해 완주율을 높입니다.",
-      "source_anchor": "#sec-2"
+      "pitfall": "둘 다 HTTP 200입니다. boom은 ‘환불 규정을 ’까지만 보내고 시간 초과를 알립니다. 이때 done을 덧붙이지 마세요.",
+      "speaker_notes": "위 번호는 설명을 포함한 전체 순서입니다. 코드 셀 2에서 준비한 chunks와 코드 셀 8에서 받은 ok가 있어야 코드 셀 13의 read_chunks 실험을 실행할 수 있습니다. 조각 크기를 바꿔도 종료 이벤트가 같은지 확인하세요.",
+      "source_anchor": "#sec-3",
+      "study_items": [
+        "**선택 · 전체 29~33번째 셀**에서 헤더 누락 401과 프록시 502의 배너를 비교하세요.",
+        "전체 39번째 셀에서 미완성 꼬리를 보관하는 파서를 직접 작성하세요."
+      ]
     },
     {
       "kind": "summary",
       "eyebrow": "WRAP-UP & SELF-STUDY",
       "title": "07강 핵심 정리 및 스터디 미션",
       "takeaways": [
-        "**`fetch` + `ReadableStream`**: `POST` 본문과 `X-User-Id` 헤더를 실어 보내며 `TextDecoder({ stream: true })`로 한글 바이트 깨짐을 막습니다.",
+        "**`fetch` + `ReadableStream`**: `POST` 본문과 `X-User-Id` 헤더를 실어 보내며 `decoder.decode(value, { stream: true })`로 한글 바이트 깨짐을 막습니다.",
         "**반쪽 프레임 방어**: `buffer += chunk` → `parts = buffer.split(\"\\n\\n\")` → `buffer = parts.pop()` 패턴으로 잘린 JSON 크래시를 차단합니다.",
         "**2층 오류 & `finally`**: 1층 `!resp.ok` + 2층 `evt.type === \"error\"` + `AbortController` + `finally` 버튼 잠금 해제를 챙깁니다."
       ],
       "study_mission": {
         "reading": "웹 교재 07강 18줄 스트림 루프 해설과 코딩 에이전트 SSE 리뷰 3대 체크포인트를 정독하세요.",
-        "blank_drill": "셀 39 백지 훈련: `parse_sse_stream(chunks)` 조각 재조립 파서와 2층 오류 처리를 백지에서 작성하세요.",
+        "blank_drill": "전체 39번째 셀에서 조각 목록을 받는 파서를 작성해 HTTP 거부와 스트림 도중 오류를 구분하세요.",
         "next_preview": "08강에서는 지금까지 만든 영속 백엔드와 브라우저 콘솔을 하나로 이어 F5 복원 · 403 카드 유지 · 더블 클릭 409 E2E 검증을 완주합니다."
       },
       "speaker_notes": "🎙️ [설명 멘트] 이제 프론트엔드에서 실시간 SSE 스트림을 안전하게 받아 그리는 핵심 원리를 마쳤습니다. 다음 08강에서는 실제 `uvicorn` 서버와 `static/index.html`을 띄워 풀스택 종단(E2E) 검증을 수행합니다. ⚠️ [수업·완급 팁] 73일차 오전 통합 실습으로 연결하세요.",

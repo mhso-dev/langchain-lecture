@@ -79,7 +79,7 @@ def _init_empty_coupons_table(db_path: Path) -> None:
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     """FastAPI 서버 기동·종료 시 내장 SQLite 시드 DB와 에이전트·스레드 상태를 초기화·정리합니다."""
-    # TODO 3: 서버 기동 시 내장 SQLite 4테이블 시드(accounts, subscriptions, usage_events, promo_coupons)와
+    # TODO 3: 서버 기동 시 내장 SQLite 4테이블 시드(accounts, subscriptions, churn_events, promo_coupons)와
     #         Text-to-SQL + HITL 쿠폰 발급 에이전트(app_instance.state.agent)를 초기화하세요.
     # 준비 상태: app_instance.state.seed_counts(4테이블 건수), agent, thread_owners, thread_locks, thread_status, in_flight_threads
     tmp_dir = Path(tempfile.mkdtemp(prefix="mp13_starter_"))

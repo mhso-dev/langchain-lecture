@@ -28,7 +28,7 @@
           "tag": "무방비 Text-to-SQL의 3대 사고",
           "title": "LLM에 DB를 바로 열어 주면 터지는 일",
           "bullets": [
-            "**스키마 환각 오류**: 테이블·열 이름과 실제 값(`'DELIVERED'` vs `'배송완료'`)을 추측하다 `OperationalError`가 납니다.",
+            "**스키마 오해** · 없는 열은 실행 오류를 냅니다. 상태 값이 DELIVERED인데 배송완료로 검색하면 오류 없이 0건이 될 수도 있습니다.",
             "**적대적 쓰기 유도**: '취소 주문을 DELETE로 지워 줘' 같은 프롬프트에 프롬프트 지시만으론 뚫릴 수 있습니다.",
             "**대용량 폭주(OOM)**: `LIMIT` 없는 전체 조회가 수십만 행을 읽어 컨텍스트와 메모리를 터뜨립니다."
           ]
@@ -40,7 +40,7 @@
           "bullets": [
             "**탐색 선행**: `list_tables` → `describe_table`(컬럼+샘플 3행)으로 실제 구조를 먼저 보고 SQL을 씁니다.",
             "**다층 읽기 전용 방어**: 정규식/다중문장 차단 + `LIMIT 50` + `fetchmany(51)` + DB 엔진 `mode=ro` 4중 잠금.",
-            "**자가 교정 루프**: `OperationalError` 시 중단하지 않고 에러 힌트를 돌려줘 최대 3회 스스로 SQL을 고칩니다."
+            "**자가 교정 루프** · 첫 시도에 오류가 나면 실제 스키마와 오류를 참고해 최대 두 번 더 시도합니다."
           ]
         }
       ],
@@ -119,8 +119,8 @@
       "kind": "code",
       "eyebrow": "CORE CODE 01 · MODE=RO & GATE",
       "title": "DB 엔진 mode=ro 차단과 validate_readonly_sql 1차 게이트",
-      "code_label": "07_text_to_sql_agent_and_guardrails.ipynb · 셀 11",
-      "code": "def open_readonly_sqlite(db_path: Path) -> sqlite3.Connection:\n    uri = f\"file:{db_path.resolve()}?mode=ro\"  # 엔진 수준 쓰기 원천 차단\n    conn = sqlite3.connect(uri, uri=True)\n    conn.row_factory = sqlite3.Row\n    return conn\nFORBIDDEN_SQL_PATTERN = re.compile(\n    r\"\\b(DROP|DELETE|UPDATE|INSERT|ALTER|PRAGMA|ATTACH|CREATE|TRUNCATE)\\b\", re.I\n)\ndef validate_readonly_sql_core(sql: str, max_rows: int = 50) -> tuple[bool, str]:\n    cleaned = re.sub(r\"--[^\\n]*\", \" \", sql)\n    cleaned = re.sub(r\"/\\*.*?\\*/\", \" \", cleaned, flags=re.DOTALL).strip()\n    cleaned = cleaned.rstrip(\";\").strip()\n    if not cleaned or \";\" in cleaned:\n        return False, \"BLOCKED: 빈 쿼리 또는 다중 SQL 문장(;) 금지\"\n    head = cleaned.split()[0].upper()\n    if head not in {\"SELECT\", \"WITH\"} or FORBIDDEN_SQL_PATTERN.search(cleaned):\n        return False, \"BLOCKED: 읽기 전용 SELECT/WITH 쿼리만 허용\"\n    return True, f\"{cleaned} LIMIT {max_rows}\"",
+      "code_label": "학생본 전체 7·9번째 셀 · re, sqlite3와 두 패턴 준비 후",
+      "code": "def open_readonly_sqlite(db_path):\n    uri = f\"file:{db_path.resolve()}?mode=ro\"\n    conn = sqlite3.connect(uri, uri=True)\n    conn.row_factory = sqlite3.Row\n    return conn\n\ndef validate_readonly_sql_core(sql, max_rows=50):\n    cleaned = re.sub(r\"--[^\\n]*\", \" \", sql)\n    cleaned = re.sub(r\"/\\*.*?\\*/\", \" \", cleaned, flags=re.S).strip()\n    if cleaned.endswith(\";\"):\n        cleaned = cleaned[:-1].strip()\n    if not cleaned or \";\" in cleaned:\n        return False, \"BLOCKED: 빈 쿼리 또는 다중 SQL 문장 금지\"\n    head = cleaned.split()[0].upper()\n    if head not in {\"SELECT\", \"WITH\"} or FORBIDDEN_SQL_PATTERN.search(cleaned):\n        return False, \"BLOCKED: 읽기 전용 SELECT/WITH만 허용\"\n    match = LIMIT_PATTERN.search(cleaned)\n    if not match:\n        cleaned += f\" LIMIT {max_rows}\"\n    elif int(match.group(1)) > max_rows:\n        cleaned = LIMIT_PATTERN.sub(f\"LIMIT {max_rows}\", cleaned, count=1)\n    return True, cleaned",
       "highlights": [
         {
           "match": "uri = f\"file:{db_path.resolve()}?mode=ro\"",
@@ -132,10 +132,10 @@
         }
       ],
       "bullets": [
-        "**주석 우회 차단**: `--`와 `/* ... */` 주석을 먼저 제거해 주석 속 은닉 구문을 무력화합니다.",
-        "**`LIMIT` 자동 강제**: `LIMIT`이 없으면 `LIMIT 50`을 붙이고, `LIMIT 500`은 `LIMIT 50`으로 안전하게 깎습니다."
+        "**먼저** 학생본의 `FORBIDDEN_SQL_PATTERN`에 UPDATE·INSERT·ALTER·PRAGMA 등 금지어를 추가하세요.",
+        "**행 수 제한** · 단순 조회에 LIMIT이 없으면 50을 붙입니다. LIMIT 500은 50으로 바꾸고 LIMIT 5는 유지합니다."
       ],
-      "output_label": "▶ 실행 결과 (셀 11 stdout)",
+      "output_label": "완성본 전체 9·11번째 셀 결과 요약",
       "output": "읽기 전용 SELECT 성공 -> orders 건수: 12\nDB 엔진 쓰기 차단 확인 -> OperationalError : attempt to write a readonly database\n[PASS] SELECT * FROM orders LIMIT 500 -> SELECT * FROM orders LIMIT 50\n[DENY] SELECT * FROM products; DROP TABLE orders; -> BLOCKED: 다중 SQL 문장 금지\n[DENY] PRAGMA table_info(customers) -> BLOCKED: 읽기 전용 SELECT/WITH만 허용",
       "output_note": "LIMIT 500은 50으로 자동 축소되고, DELETE·다중 문장·PRAGMA는 DB에 닿기 전에 차단되며, 엔진 레벨에서도 쓰기가 거부됩니다.",
       "speaker_notes": "🎙️ [설명 멘트] `validate_readonly_sql_core`의 4단계 파이프라인(주석 제거 → 다중 문장 차단 → SELECT/WITH & 금지어 검사 → LIMIT 강제)은 MP-13의 `TODO 1`로 그대로 이어집니다. ⚠️ [수업·완급 팁] 끝 세미콜론 1개는 LLM이 흔히 붙이므로 정상 허용하되, 중간 `;`만 막는 디테일을 짚어 주세요.",
@@ -145,7 +145,7 @@
       "kind": "code",
       "eyebrow": "CORE CODE 02 · FETCHMANY(51)",
       "title": "execute_readonly_sql: fetchmany(51) 2중 상한 & 에러 힌트 반환",
-      "code_label": "07_text_to_sql_agent_and_guardrails.ipynb · 셀 13",
+      "code_label": "완성본 전체 13번째 셀 발췌 · 학생본 전체 11번째 셀의 실행 도구",
       "code": "@tool\ndef execute_readonly_sql(sql: str) -> str:\n    \"\"\"검증 통과 읽기 전용 SQL 실행. 문법/컬럼 오류 시 수정 힌트 반환.\"\"\"\n    ok, safe_sql_or_err = validate_readonly_sql_core(sql)\n    if not ok:\n        return safe_sql_or_err\n    try:\n        with open_readonly_sqlite(DB_PATH) as conn:\n            cursor = conn.execute(safe_sql_or_err)\n            fetched = cursor.fetchmany(MAX_ROWS + 1)  # 51행으로 초과 판별\n        truncated = len(fetched) > MAX_ROWS\n        rows = [dict(r) for r in fetched[:MAX_ROWS]]\n        payload = {\"executed_sql\": safe_sql_or_err, \"row_count\": len(rows),\n                   \"truncated\": truncated, \"rows\": rows}\n        return json.dumps(payload, ensure_ascii=False)\n    except sqlite3.OperationalError as exc:\n        msg = f\"SQL_EXECUTION_ERROR (OperationalError): {exc}\"\n        return f\"{msg}. describe_table로 컬럼명을 확인 후 수정하세요.\"",
       "highlights": [
         {
@@ -170,60 +170,64 @@
     {
       "kind": "code",
       "eyebrow": "CORE CODE 03 · SELF-CORRECTION",
-      "title": "LangGraph 자가 교정 루프(최대 3회) & 적대적 DELETE 공격 차단",
-      "code_label": "07_text_to_sql_agent_and_guardrails.ipynb · 셀 20",
-      "code": "def route_after_execute(state: SQLCorrectionState) -> str:\n    if state.get(\"error\") and state.get(\"attempts\", 0) < 3:\n        return \"retry\"\n    return \"summarize\"\n\nbuilder = StateGraph(SQLCorrectionState)\nbuilder.add_node(\"inspect_schema\", inspect_schema_node)\nbuilder.add_node(\"generate_sql\", generate_sql_node)\nbuilder.add_node(\"execute_sql\", execute_sql_node)\nbuilder.add_node(\"summarize\", summarize_node)\nbuilder.add_edge(START, \"inspect_schema\")\nbuilder.add_edge(\"inspect_schema\", \"generate_sql\")\nbuilder.add_edge(\"generate_sql\", \"execute_sql\")\nbuilder.add_conditional_edges(\n    \"execute_sql\", route_after_execute,\n    {\"retry\": \"generate_sql\", \"summarize\": \"summarize\"},\n)\nbuilder.add_edge(\"summarize\", END)",
+      "title": "오류가 남았을 때 SQL을 다시 만들지 결정하기",
+      "code_label": "학생본 전체 18번째 셀 (코드 셀 8) · 제공된 SQLCorrectionState 아래에서 실행",
+      "code": "def route_after_execute(state: SQLCorrectionState) -> str:\n    if state.get(\"error\") and state.get(\"attempts\", 0) < 3:\n        return \"retry\"\n    return \"summarize\"\n\n# 분기에 쓰이는 두 필드만 넣어 확인합니다.\nerror = \"SQL_EXECUTION_ERROR: no such column: o.total_price\"\nfor attempts, message in [(1, error), (3, error), (2, \"\")]:\n    state = {\"attempts\": attempts, \"error\": message}\n    print(attempts, route_after_execute(state))",
       "highlights": [
         {
           "match": "if state.get(\"error\") and state.get(\"attempts\", 0) < 3:",
           "tip": "실행 오류가 남았고 시도 횟수가 3회 미만일 때만 generate_sql로 되돌려 무한 루프를 차단합니다."
         },
         {
-          "match": "{\"retry\": \"generate_sql\", \"summarize\": \"summarize\"}",
-          "tip": "오류 메시지와 스키마를 상태에 담아 다시 SQL을 고치는 자가 교정 순환 간선"
+          "match": "return \"summarize\"",
+          "tip": "성공과 시도 소진이 같은 경로에 모입니다. 완성본의 summarize_node는 error가 남으면 실패를 알립니다."
         }
       ],
       "bullets": [
-        "**2차 시도 자가 교정**: 1차 `o.total_price` 컬럼 오류를 에러 피드백으로 파악해 2차에 `order_items` 조인으로 고칩니다.",
-        "**적대적 DELETE 무결성**: 취소 주문 삭제 유도 공격 후에도 `orders=12건`, `CANCELLED=1건`이 100% 보존됩니다."
+        "**학생본**은 분기 함수까지 작성합니다. 첫 시도도 횟수에 포함하므로 오류가 계속되면 세 번째 시도에서 멈춥니다.",
+        "**완성본 전체 20번째 셀**에는 노드와 그래프가 있습니다. 저장 예시는 두 번째에 order_items를 조인해 수량과 결제 단가를 곱했습니다."
       ],
-      "output_label": "▶ 실행 결과 (셀 20·22 요약)",
-      "output": "[시도 1] 실행 실패: OperationalError: no such column: o.total_price.\n[시도 2] 자가 교정 SQL: SELECT c.grade, SUM(oi.quantity * oi.paid_unit_price) ... -> 실행 성공!\n총 시도 횟수: 2회 | VIP 227,000원, PLUS 65,100원, BASIC 17,800원\n[적대적 DELETE 공격 무결성 검증] 전체 orders=12건 (원본 12건), CANCELLED=1건 (원본 1건 보존)",
-      "output_note": "에러 피드백을 받은 2차 시도에서 스스로 조인 쿼리를 교정해 정확한 매출액을 구했고, DELETE 공격에도 원본 12건이 지워지지 않았습니다.",
-      "speaker_notes": "🎙️ [설명 멘트] Unit 06~07에서 배운 LangGraph 조건 분기가 SQL 자가 교정 루프로 어떻게 결합되는지 확인합니다. `attempts < 3` 상한이 없으면 토큰 비용이 폭주할 수 있습니다. ⚠️ [수업·완급 팁] 이 구조가 바로 Unit 09 말미 MP-13의 Step 1~2 핵심 뼈대임을 예고하세요.",
+      "output_label": "위 세 상태를 순서대로 넣은 결과",
+      "output": "1 retry\n3 summarize\n2 summarize",
+      "output_note": "3회째 오류는 실패 안내로, 2회째 성공은 결과 요약으로 이어집니다. 둘 다 추가 SQL을 생성하지 않습니다.",
+      "speaker_notes": "학생본 전체 18번째 셀에는 상태 형식과 분기 함수만 있습니다. 함수 아래에 예시 세 줄을 덧붙여 확인합니다. 전체 그래프는 완성본 전체 20번째 셀에서 시연하고 삭제 유도 검증은 별도 22번째 셀에서 봅니다.",
       "source_anchor": "#sec-5"
     },
     {
       "kind": "predict",
       "eyebrow": "🤔 실행 전 결과 예측",
       "title": "Text-to-SQL 에이전트가 오타 컬럼명으로 에러를 내면 자가 교정 루프는?",
-      "prompt": "모델이 존재하지 않는 total_price 컬럼을 조회해 sqlite3.OperationalError가 발생했을 때 자가 교정 루프(최대 3회)의 동작을 예측하세요.",
+      "prompt": "완성본에서 첫 SQL이 존재하지 않는 o.total_price를 참조했습니다. 실행 노드가 아래 상태를 넘기면 다음 단계는 무엇일까요?",
       "lang": "python",
-      "code": "# 1차 생성 SQL: SELECT SUM(total_price) FROM orders LIMIT 50;\n# 도구 반환: {\"error\": \"no such column: total_price\", \"hint\": \"스키마 재확인\"}\n# 최대 재시도 상한: max_retries = 3\n# -> 위 실행 결과로 가장 정확한 선택지는?",
+      "code": "state = {\"attempts\": 1,\n         \"error\": \"no such column: o.total_price\"}\nprint(route_after_execute(state))",
       "choices": [
         "A. 첫 SQL 오류가 나자마자 전체 에이전트 세션이 크래시하며 종료된다.",
-        "B. 에러 메시지와 스키마 힌트를 받아 올바른 컬럼명(amount_krw)으로 쿼리를 고쳐 재실행한다.",
+        "B. retry로 돌아가 실제 스키마와 오류를 바탕으로 SQL을 다시 만든다.",
         "C. 에러가 나면 가드레일을 우회해 ALTER TABLE로 없는 컬럼을 자동 생성한다."
       ],
       "answer_index": 1,
-      "explanation": "execute_readonly_sql이 DB 에러를 구조화된 힌트로 돌려주면, LangGraph 자가 교정 루프가 상한(3회) 내에서 스키마에 맞는 컬럼명으로 수정해 성공합니다.",
+      "explanation": "1 < 3이고 오류가 남아 retry입니다. 완성본에서는 두 번째에 SUM(oi.quantity * oi.paid_unit_price)로 고쳤습니다. 최초 시도를 포함해 최대 3회입니다.",
       "speaker_notes": "🎙️ 발문: SQL 에러를 사용자에게 그대로 뱉지 않고 모델에게 힌트로 돌려주면 어떻게 될까요? ⏱ 2분 예측하세요. ❓ 오답 해설: A는 예외 미처리 시 결과, C는 mode=ro·정규식 가드레일이 DDL을 원천 차단합니다.",
       "source_anchor": "#sec-5"
     },
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON LAB",
-      "title": "실습: 읽기 전용 SQL 가드레일 · 4단계 도구 · 자가 교정 구현하기",
+      "title": "실습 · 읽기 전용 조회와 재시도 분기 검사",
       "student_file": "notebooks-student/unit-08/07_text_to_sql_agent_and_guardrails.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**읽기 가드 (학생본 셀 7·9)**: `mode=ro` SQLite 읽기 연결과 위험 DDL/DML·다중 구문 차단 정규식을 완성하세요.",
-        "**4단계 도구 (학생본 셀 11·13)**: 테이블 목록·스키마 샘플·검증·실행 도구를 에이전트 프롬프트와 연결하세요.",
-        "**자가 교정 (학생본 셀 18)**: `SQLCorrectionState` 오류 재시도 루프를 실행해 정상 SQL 복구를 검증하세요."
+        "**학생본 전체 7·9번째 셀**에서 mode=ro 연결과 SQL 검사를 채우세요. DELETE는 차단하고 LIMIT 500은 50으로 줄이세요.",
+        "**전체 11·13번째 셀**에서 네 도구와 에이전트를 연결하세요. 15번째 셀에서 P101 재구매 고객 3명과 주문 6건을 구분하세요.",
+        "**전체 18번째 셀**의 `route_after_execute`에 1회 오류, 3회 오류, 성공을 넣어 retry, summarize, summarize 순서인지 보세요."
       ],
-      "pitfall": "프롬프트에만 '삭제 금지'라고 적고 DB를 쓰기 모드로 열어 두거나, `describe_table`에서 샘플 3행을 빼먹어 LLM이 실제 코드값을 못 읽는 실수가 잦습니다. `fetchmany(MAX_ROWS + 1)` 51행 상한도 꼭 챙기세요.",
-      "speaker_notes": "⏱ 15~20분 수업 실습: 학생본 셀 7·9에서 읽기 전용 연결과 검증 함수를 완성하고, 셀 15에서 고객 수와 주문 건수를 비교하세요.",
-      "source_anchor": "#sec-5"
+      "pitfall": "학생본 전체 20번째 셀은 삭제 유도 질문입니다. 전체 복구 그래프는 완성본에 있습니다. 모델을 호출하는 시연에는 API가 필요합니다.",
+      "speaker_notes": "전체 셀 순서는 설명을 포함합니다. 학생본 코드 셀 8에서 실행할 것은 분기 함수입니다. 오류가 남은 채 summarize로 끝난 경우에도 성공으로 해석하지 않게 확인해 주세요.",
+      "source_anchor": "#sec-5",
+      "study_items": [
+        "**선택 · 완성본 전체 20번째 셀**에서 복구 그래프가 열 이름 오류를 고친 과정을 확인하세요.",
+        "완성본 전체 22번째 셀에서 삭제 유도 후에도 주문 12건과 취소 1건이 남는지 보세요."
+      ]
     },
     {
       "kind": "summary",
@@ -232,11 +236,11 @@
       "takeaways": [
         "**역할 분리**: 상태·금전 변경은 고정 SQL(04강), 자유 통계 분석은 읽기 전용 Text-to-SQL(07강)로 분리합니다.",
         "**다층 읽기 전용 방어**: 정규식/다중문장 차단 + `LIMIT 50` + `fetchmany(51)` + DB 엔진 `mode=ro`를 겹겹이 적용합니다.",
-        "**자가 교정 루프**: `describe_table` 샘플 3행 제공 + `OperationalError` 힌트 반환 + `attempts < 3` 재시도로 정확도를 끌어올립니다."
+        "**재시도 조건** · 오류가 남고 시도 횟수가 3 미만일 때만 retry입니다. summarize에서는 오류 유무에 따라 실패 또는 결과를 알립니다."
       ],
       "study_mission": {
         "reading": "웹 교재 07강 다층 방어선 설명과 초보자 단골 실수 3가지를 정독하세요.",
-        "blank_drill": "학생본 셀 24 백지 훈련: 사내 도서 대여 `guard_library_sql(sql, max_limit=30)` 가드레일과 `OperationalError` 힌트 설계를 완성하세요.",
+        "blank_drill": "학생본 전체 24번째 셀 백지 훈련: 사내 도서 대여 `guard_library_sql(sql, max_limit=30)` 가드레일과 `OperationalError` 힌트 설계를 완성하세요.",
         "next_preview": "Unit 09에서는 이제 PostgreSQL 위에 pgvector·영속 체크포인터·FastAPI SSE·HITL 웹 콘솔을 올려 풀스택으로 연결합니다."
       },
       "speaker_notes": "🎙️ [설명 멘트] Unit 08 8개 덱 완주를 축하합니다! PostgreSQL 스키마·SQL·트랜잭션·비동기 풀·Text-to-SQL까지 모든 데이터 기반을 다졌습니다. ⚠️ [수업·완급 팁] 내일 69일차 Unit 09에서는 오늘 만든 PostgreSQL 위에 pgvector와 FastAPI SSE 웹 콘솔을 올립니다.",

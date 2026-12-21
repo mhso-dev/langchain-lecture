@@ -31,7 +31,7 @@
           "**Slice 1** 순수 도메인",
           "`schemas/models.py` · `domain/scheduler.py`",
           "`sdd-spec` + `DAYPILOT_LOCK_TESTS=1`",
-          "`test_domain_tdd.py` 경계값 10건 GREEN"
+          "`test_domain_tdd.py` 도메인 테스트 6건 통과"
         ],
         [
           "**Slice 2** 비동기 DB",
@@ -52,7 +52,7 @@
           "401 · 403 + 6중 동시 결재 `[200, 409×5]`"
         ]
       ],
-      "speaker_notes": "실습 전 포트 트랙을 명확히 안내하세요. 로컬 개발은 기존 hk-toss-pgvector(:15432)에 daypilot_dev 스키마로 바로 붙고, apps/daypilot/docker-compose.yml은 격리 포트(API :8020 · DB 15434)를 쓰므로 기존 컨테이너를 중지할 필요가 없습니다.",
+      "speaker_notes": "공유 DB의 기본 포트는 15432입니다. Compose DB를 쓰는 호스트 터미널에서는 COURSE_POSTGRES_URI의 포트를 15434로 지정합니다. 컨테이너 내부의 postgres:5432 주소는 호스트에서 사용하지 않습니다.",
       "source_anchor": "#sec-1"
     },
     {
@@ -87,11 +87,11 @@
       "callouts": [
         {
           "title": "DB 계층이 HTTP를 모르는 단방향 설계",
-          "text": "`repository.py`는 `PermissionError`·`NotFoundError`·`ConfirmationConflictError`만 던지고 `app.py`가 HTTP 코드로 매핑합니다."
+          "text": "저장소는 예외를 발생시킵니다. API가 요청 없음은 404, 타인 접근은 403, 중복 결재는 409로 응답합니다."
         },
         {
           "title": "안전한 동적 스키마 식별자 (`sql.SQL`)",
-          "text": "`f\"UPDATE {{}}.pending_confirmations\"` → `.format(sql.Identifier(schema))`로 `daypilot_dev`/`daypilot_test`를 안전 분리합니다."
+          "text": "스키마 이름은 `sql.Identifier`로 감싸고 `sql.SQL`의 빈자리에 넣습니다. 개발용 daypilot_dev와 테스트용 daypilot_test를 구분하세요."
         },
         {
           "title": "데모 헤더 vs 운영 인증 경계 명시",
@@ -105,8 +105,8 @@
       "kind": "code",
       "eyebrow": "SLICE 2 · ATOMIC TRANSACTION & SAFE IDENTIFIER",
       "title": "Slice 2: psycopg3 sql.SQL 안전 스키마 + 단일 조건부 UPDATE 409 방어",
-      "code_label": "Python · infra/repository.py resolve_confirmation() 핵심",
-      "code": "async def resolve_confirmation(\n    self, user_id: str, confirmation_id: str, decision: Literal[\"approve\",\n        \"reject\"],\n) -> ConfirmationRead:\n    next_status = \"APPROVED\" if decision == \"approve\" else \"REJECTED\"\n    async with self.pool.connection() as conn, conn.transaction(), conn.cursor(\n        ) as cur:\n        await cur.execute(\n            sql.SQL(\n                f\"UPDATE {{}}.pending_confirmations SET status = %s \"\n    f\"WHERE id = %s AND user_id = %s AND status = 'PENDING' RETURNING {CONF_COLS}\"\n            ).format(self._s),\n            (next_status, confirmation_id, user_id),)\n        row = await cur.fetchone()\n        if row is None:\n            raise ConfirmationConflictError(\"이미 처리되었거나 동시 경합 차단\")",
+      "code_label": "infra/repository.py · resolve_confirmation 내부, UUID와 next_status 준비 후",
+      "code": "async with self.pool.connection() as db, db.transaction(), db.cursor() as cur:\n    await cur.execute(sql.SQL(\n            f\"UPDATE {{}}.pending_confirmations SET status=%s, resolved_at=NOW() \"\n            \"WHERE id = %s AND user_id = %s AND status = 'PENDING' \"\n            f\"RETURNING {CONF_COLS}\"\n        ).format(self._s), (next_status, c_uuid, user_id))\n    updated = await cur.fetchone()\n    if updated is None:\n        await cur.execute(sql.SQL(\n            \"SELECT user_id, status FROM {}.pending_confirmations WHERE id = %s\"\n        ).format(self._s), (c_uuid,))\n        existing = await cur.fetchone()\n        if existing is None:\n            raise NotFoundError(\"승인 요청 없음\")\n        if existing[0] != user_id:\n            raise PermissionError(\"타인의 승인 요청\")\n        raise ConfirmationConflictError(\"이미 처리된 요청\")\n    if decision == \"approve\" and updated[3]:\n        await cur.execute(sql.SQL(\n            \"DELETE FROM {}.tasks WHERE user_id = %s AND id = ANY(%s)\"\n        ).format(self._s), (user_id, [UUID(tid) for tid in updated[3]]))\n    return _row_to_confirmation(updated)",
       "highlights": [
         {
           "match": "sql.SQL(",
@@ -121,7 +121,7 @@
         "**이중 중괄호 `{{}}` 원리**: 파이썬 f-string이 `{CONF_COLS}`만 컬럼 목록으로 치환하고 `{{}}`는 `psycopg.sql.SQL`에 넘깁니다.",
         "**트랜잭션 원자성**: `APPROVED` 전이와 대상 할 일 일괄 삭제가 같은 `conn.transaction()` 안에서 성공 또는 전체 롤백됩니다."
       ],
-      "speaker_notes": "학생들이 `f\"UPDATE {{}}.pending_confirmations ... RETURNING {CONF_COLS}\"`의 이중 중괄호를 낯설어합니다. ① 소스 `{{}}` → ② f-string `{}` → ③ `psycopg.sql.Identifier(\"daypilot_dev\")` 3단계를 천천히 짚어 주세요.",
+      "speaker_notes": "승인 ID를 UUID로 변환하고 결정에 따라 next_status를 정한 뒤 실행하는 메서드 본문입니다. UPDATE가 0건이면 다시 조회해 없는 요청은 404, 다른 사용자는 403, 같은 사용자의 중복 결재는 409로 구분합니다.",
       "source_anchor": "#sec-2"
     },
     {
@@ -142,11 +142,11 @@
       ],
       "bullets": [
         "**Unit 09 → DayPilot 진화**: `UserIdDep` 별칭, 전역 예외 핸들러, `CORSMiddleware(:5173)`, 이름 있는 SSE(`event: token|summary|done`).",
-        "**테스트 30건 구성**: 도메인 TDD 10건 + 실물 DB 401/403/6중 409 통합 8건 + 레거시·계약 검증 12건."
+        "**테스트 30건** · 도메인 6건, API와 DB 통합 8건, 에이전트 안전장치·MCP·계약 검사 16건입니다."
       ],
-      "output_label": "▶ 백엔드 30건 테스트 & 계약 검증 실측 결과",
+      "output_label": "교재 저장 출력 · apps/daypilot에서 실행한 예",
       "output": "$ DAYPILOT_LOCK_TESTS=1 PYTHONPATH=backend/src uv run pytest backend/tests -q\n..............................                                         [100%]\n30 passed in 2.93s\n\n$ python3 scripts/check_api_types.py\n[OK] API contract check passed: 3 enums & 14 models 100% synchronized.",
-      "output_note": "asyncio.gather 6중 동시 결재 테스트가 [200, 409, 409, 409, 409, 409]를 실물 PostgreSQL에서 2.93초 만에 검증합니다.",
+      "output_note": "같은 소유자가 동시에 6번 결재하면 200 한 번과 409 다섯 번을 기대합니다. 2.93초는 전체 테스트의 예시 시간입니다.",
       "speaker_notes": "`X-User-Id` 헤더는 로컬 데모에서 Alice/Bob 전환을 체험하기 위한 구분용일 뿐 실제 인증이 아니며, 운영 서비스에서는 서명된 JWT나 서버 세션 쿠키를 써야 함을 강조하세요.",
       "source_anchor": "#sec-3"
     },
@@ -172,7 +172,7 @@
           ],
           "bullets": [
             "**스마트 Effort**: Slice 1·3·4는 `sonnet medium`, Slice 2(원자적 DB)와 감사관만 `opus high`를 투입합니다.",
-            "**최종 확정**: 감사 통과 후 6중 동시성 `pytest`로 결함 0건을 확정합니다."
+            "**마지막 확인** · 여섯 요청 중 하나만 승인되고 나머지 다섯 건이 409인지 검사하세요."
           ],
           "output_label": "▶ Slice 1~4 완료 게이트",
           "output": "pytest backend/tests -q -> 30 passed (2.93s) | check_api_types -> OK",
@@ -201,7 +201,7 @@
           "agent": "agy",
           "label": "🔵 Google Antigravity",
           "code_label": "Google Antigravity · /plan 트랜잭션 정렬 → Stop 게이트 + 통합 검증",
-          "code": "# 1) 복잡한 Slice 2·4 진입 전 /plan으로 트랜잭션 경계 먼저 정렬\n# > /plan @specs/SPEC-001-goal-decomposition/spec.md의 REQ-04, REQ-05를\n#   만족하는 repository.py 원자적 쿼리와 6중 동시성 테스트 계획을 세워 줘.\n\n# 2) 승인 후 구현 -> .agents/hooks.json Stop 게이트가\n#    compileall -> check_api_types.py -> 단위 pytest 자동 실행\n\n# 3) DB 통합·동시성 테스트는 명시적 터미널 명령으로 완결 검증!\nPYTHONPATH=backend/src uv run pytest backend/tests -q",
+          "code": "cd apps/daypilot\n# Compose DB 사용 시 호스트의 COURSE_POSTGRES_URI에 15434 지정\n# 1) 복잡한 Slice 2·4 진입 전 /plan으로 트랜잭션 경계 먼저 정렬\n# > /plan @specs/SPEC-001-goal-decomposition/spec.md의 REQ-04, REQ-05를\n#   만족하는 repository.py 원자적 쿼리와 6중 동시성 테스트 계획을 세워 줘.\n\n# 2) 승인 후 구현 -> .agents/hooks.json Stop 게이트가\n#    compileall -> check_api_types.py -> 단위 pytest 자동 실행\n\n# 3) DB 통합·동시성 테스트는 명시적 터미널 명령으로 완결 검증!\nPYTHONPATH=backend/src uv run pytest backend/tests -q",
           "highlights": [
             {
               "match": "PYTHONPATH=backend/src uv run pytest backend/tests -q",
@@ -224,7 +224,7 @@
       "kind": "predict",
       "eyebrow": "🤔 실행 전 결과 예측",
       "title": "DayPilot 백엔드를 한 번에 짜지 않고 Slice 1→4 계층 순서로 드라이빙하는 이유는?",
-      "prompt": "schemas(Slice 1) → domain/infra(Slice 2) → agents(Slice 3) → api(Slice 4) 순서로 각 단계마다 테스트를 통과시키며 쌓습니다.",
+      "prompt": "schemas와 domain을 먼저 검증하고 infra → agents → api로 계층을 하나씩 더합니다. 각 단계마다 테스트를 실행하는 이유를 고르세요.",
       "lang": "text",
       "code": "Slice 1: schemas/ + domain/ (순수 단위 테스트 PASS)\nSlice 2: infra/ PostgreSQL + 409 원자적 UPDATE (DB 테스트 PASS)\nSlice 3: agents/ LangChain v1 듀얼 모드 (에이전트 테스트 PASS)\nSlice 4: api/ FastAPI + SSE + 401/403 (전체 30/30 PASS)",
       "choices": [
@@ -240,17 +240,24 @@
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON MISSION · DAYPILOT BACKEND 30/30 GREEN",
-      "title": "실습: 격리 포트 DB 기동 · 백엔드 30건 테스트 & API 서버 실행",
-      "student_file": "apps/daypilot/ (AGENTS.md · specs/ · 3대 에이전트 터미널 실습)",
+      "title": "실습 · DayPilot 폴더에서 DB 선택부터 계약 검사까지",
+      "student_file": "저장소 루트에서 cd apps/daypilot",
       "timer_minutes": 15,
       "todos": [
-        "**DB 기동(트랙 선택)**: 로컬은 공유 `hk-toss-pgvector(:15432)`를, Compose는 `apps/daypilot` 격리 포트(`:8020` / `:15434`)로 기동하세요.",
-        "**백엔드 30건 테스트**: `DAYPILOT_LOCK_TESTS=1 PYTHONPATH=backend/src uv run pytest backend/tests -q`로 `30 passed`를 확인하세요.",
-        "**API 계약 동기화 검증**: `python3 apps/daypilot/scripts/check_api_types.py`에서 `3 enums & 14 models` 동기화를 확인하세요."
+        "**DB 선택** · 공유 DB 기본 포트는 15432입니다. Compose를 쓰면 `docker compose up -d` 후 오른쪽 두 명령으로 호스트 DB 주소를 설정하세요.",
+        "**같은 폴더에서** `DAYPILOT_LOCK_TESTS=1 PYTHONPATH=backend/src uv run pytest backend/tests -q`를 실행해 30 passed를 확인하세요.",
+        "**계약 검사** · `python3 scripts/check_api_types.py`로 3 enums & 14 models 동기화를 확인하세요.",
+        "**서버 확인** · 로컬 8000 또는 Compose 8020의 `/api/health`가 200이면 완료입니다."
       ],
-      "pitfall": "**포트 혼선 주의!** 로컬 터미널 개발은 `DAYPILOT_DB_SCHEMA=daypilot_dev`로 공유 `:15432`·API `:8000`을 쓰고, `docker compose up -d`는 격리 포트(`:8020` / `127.0.0.1:15434`)로 기존 컨테이너와 공존합니다. `scripts/doctor.py --stage unit12 --offline`으로 포트를 점검하세요.",
-      "speaker_notes": "15분 실습에서 학생들이 가장 많이 헷갈리는 지점이 로컬 개발(:8000 / 공유 :15432)과 Compose 격리 포트(:8020 / :15434) 구분입니다. `doctor.py --stage unit12 --offline` 점검 후 30 passed와 /api/health 200 OK를 확인하고 12강 프론트엔드로 넘어갑니다.",
-      "source_anchor": "#sec-4"
+      "pitfall": "**Compose 사용 시** 컨테이너 내부 주소는 postgres:5432입니다. 호스트의 pytest는 COURSE_POSTGRES_URI를 설정하지 않으면 공유 DB(15432)에 접속합니다.",
+      "speaker_notes": "저장소 루트에서 cd apps/daypilot을 한 번 실행합니다. Compose를 쓰면 DB가 준비된 뒤 호스트 셸에서 URI를 내보내고 같은 셸에서 테스트합니다. 공유 DB로 돌아갈 때는 포트도 15432로 되돌리세요. API 통합 테스트는 daypilot_test 스키마를 사용합니다. 별도 LLM 호출은 선택입니다.",
+      "source_anchor": "#sec-4",
+      "study_items": [
+        "**Compose 선택 시** 호스트 셸에서 아래 두 줄을 순서대로 실행하세요.",
+        "`db=llm_student:llm_pass_local@127.0.0.1:15434`",
+        "`export COURSE_POSTGRES_URI=postgresql://${db}/tossbank_llm`",
+        "**공유 DB 선택 시** 로컬 서버는 `PYTHONPATH=backend/src uv run uvicorn daypilot.api.app:app --port 8000`으로 시작하세요."
+      ]
     },
     {
       "kind": "summary",
@@ -259,14 +266,14 @@
       "takeaways": [
         "**4단계 계층 슬라이스**: 하네스 4대 축(Skills · MCP · Hooks · Subagents)을 슬라이스별로 결합해 300줄 미만 5계층 백엔드를 완주한다.",
         "**원자적 409 & 안전 SQL**: `sql.SQL` 식별자 치환과 단일 조건부 `UPDATE ... WHERE status='PENDING' RETURNING`으로 6중 동시 결재를 막는다.",
-        "**비용 $0 검증 + 실물 DB**: `DAYPILOT_AGENT_MODE=deterministic`과 격리 스키마 `daypilot_test`로 30건 테스트를 2.93초에 검증한다."
+        "**테스트와 계약** · 자동 테스트는 deterministic 모드와 daypilot_test 스키마를 사용합니다. 호스트에서 Compose DB를 쓸 때는 COURSE_POSTGRES_URI의 포트를 15434로 지정합니다."
       ],
       "study_mission": {
         "reading": "웹 교재 11강의 Unit 09 vs DayPilot FastAPI 진화 대조표와 `resolve_confirmation()` 트랜잭션 코드를 정독하세요.",
-        "blank_drill": "`DAYPILOT_AGENT_MODE=llm`으로 전환해 실제 OpenAI 목표 분해와 `/api/agent/briefing/stream` SSE 응답을 curl로 확인해 보세요.",
+        "blank_drill": "선택 실습 · 유료 API를 사용할 때만 DAYPILOT_AGENT_MODE=llm으로 바꿔 목표 분해와 브리핑 SSE를 확인하세요.",
         "next_preview": "12강: DayPilot 실전 ② React·TS 바이브 코딩 지휘 · 브라우저 E2E 완주 & 최종 프로젝트 UI 스택 가이드"
       },
-      "speaker_notes": "백엔드 :8000이 30건 테스트 통과와 함께 살아 숨 쉬고 있습니다! 이제 Unit 12 대망의 마지막 12강에서 React·TS 3계층 프론트엔드 지휘와 브라우저 E2E 완주로 풀스택을 마무리합니다.",
+      "speaker_notes": "계약 검사와 30건 테스트 결과를 확인하고 선택한 서버의 상태를 점검하세요. 로컬 8000 또는 Compose 8020 주소를 다음 강의의 프론트엔드 연결에 사용합니다.",
       "source_anchor": "#sec-5"
     }
   ]
