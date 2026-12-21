@@ -150,6 +150,37 @@ def _infer_code_lang(explicit_lang: str | None, code_label: str | None) -> str:
     return "python"
 
 
+def setup_lines(spec: dict[str, Any]) -> list[str]:
+    """표지, 웹 교재, 노트북이 공유하는 설치 안내. 첫 줄은 패키지, 둘째 줄은 준비 명령."""
+    setup = spec["setup"]
+    if setup.get("tools"):
+        names = setup["tools"]
+        command = setup["command"]
+    else:
+        names = setup["packages"]
+        folder = "`appendix/`" if spec["rel_path"].startswith("appendix/") else "교재 루트"
+        command = f"{folder} 터미널에서 처음 한 번만 `uv sync --locked`"
+    lines = [" · ".join(f"`{name}`" for name in names), command, setup["note"]]
+    if setup.get("extra"):
+        lines.append(setup["extra"])
+    return lines
+
+
+def setup_title(spec: dict[str, Any]) -> str:
+    return "실습 전 · 도구 준비" if spec["setup"].get("tools") else "실습 전 · 설치 라이브러리"
+
+
+def cover_setup(spec: dict[str, Any]) -> str:
+    if not spec.get("setup"):
+        return ""
+    libraries, command, note, *_ = map(inline_md, setup_lines(spec))
+    return f"""
+          <div class="cover-setup">
+            <div><strong>{setup_title(spec)}</strong> {libraries}</div>
+            <div>{command} · {note}</div>
+          </div>"""
+
+
 def render_single_slide(
     slide: dict[str, Any],
     idx: int,
@@ -199,7 +230,7 @@ def render_single_slide(
         return f"""      <section class="slide slide-cover"{anchor_attr}>
         <div class="cover-badges">{''.join(badges)}</div>
         <div class="cover-main">
-          <h1 class="cover-title">{inline_md(spec.get("title", ""))}</h1>
+          <h1 class="cover-title">{inline_md(spec.get("title", ""))}</h1>{cover_setup(spec)}
           <p class="cover-subtitle">{inline_md(spec.get("subtitle", ""))}</p>
           <div class="cover-goals">{goals_html}</div>
         </div>{cover_footer_html}
