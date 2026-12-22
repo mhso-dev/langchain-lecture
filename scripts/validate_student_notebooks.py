@@ -27,6 +27,12 @@ PAIR_ROOTS: list[tuple[str, Path, Path, str]] = [
     ("appendix", ROOT / "appendix" / "notebooks", ROOT / "appendix" / "notebooks-student", "*.ipynb"),
 ]
 
+# Unit 01의 두 Git 실습은 터미널에 직접 입력한다. 양쪽 안내서의 핵심 명령을 검사한다.
+GIT_GUIDES = {
+    "unit-01/12_git_basics_branch.ipynb": ("git diff --staged", "git merge --ff-only add-welcome"),
+    "unit-01/13_github_pr_conflict_repro.ipynb": ("git clone", "git push -u origin add-welcome"),
+}
+
 TODO_RE = re.compile(r"#\s*TODO\b")
 SELF_CHECK_RE = re.compile(
     r"\b(assert|soft_check)\b"
@@ -146,8 +152,30 @@ def collect_pairs() -> tuple[list[tuple[str, Path, Path]], list[dict[str, str]]]
     return pairs, unpaired
 
 
+def git_guide_error(nb: dict[str, Any], required: tuple[str, ...]) -> str | None:
+    cells = nb["cells"]
+    if not cells or any(cell.get("cell_type") != "markdown" for cell in cells):
+        return "Git 안내서는 마크다운 셀로만 구성해야 합니다."
+    lines = [line.strip() for cell in cells for line in "".join(cell.get("source", [])).splitlines()]
+    expected = (
+        "git switch -c add-welcome", "echo Welcome >> hello.txt",
+        "git add hello.txt", "git commit -m", *required,
+    )
+    missing = [
+        cmd for cmd in expected
+        if not any(line == cmd or line.startswith(cmd + " ") for line in lines)
+    ]
+    if missing:
+        return "Git 안내서에 누락된 내용: " + ", ".join(missing)
+    return None
+
+
 def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
     pairs, unpaired = collect_pairs()
+    guide_pairs = {
+        (ROOT / "notebooks" / name, ROOT / "notebooks-student" / name): required
+        for name, required in GIT_GUIDES.items()
+    }
 
     json_errors: list[dict[str, Any]] = []
     dirty_student_cells: list[dict[str, Any]] = []
@@ -155,6 +183,7 @@ def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
     syntax_errors: list[dict[str, Any]] = []
     syntax_warnings: list[dict[str, Any]] = []
     missing_todo_notebooks: list[str] = []
+    git_guide_errors: list[dict[str, str]] = []
     boilerplate_violations: list[dict[str, Any]] = []
 
     total_solution_code_cells = 0
@@ -266,7 +295,11 @@ def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
 
         total_student_todos += nb_todo_count
         u["todos"] += nb_todo_count
-        if nb_todo_count == 0:
+        if required := guide_pairs.get((sol_path, stu_path)):
+            for path, nb in ((sol_path, sol_nb), (stu_path, stu_nb)):
+                if nb is not None and (error := git_guide_error(nb, required)):
+                    git_guide_errors.append({"notebook": rel(path), "error": error})
+        elif nb_todo_count == 0:
             missing_todo_notebooks.append(rel(stu_path))
         if has_blank_drill:
             blank_drill_notebooks += 1
@@ -294,6 +327,7 @@ def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
         + len(solution_error_outputs)
         + len(syntax_errors)
         + len(missing_todo_notebooks)
+        + len(git_guide_errors)
         + len(boilerplate_violations)
     )
     strict_failures: list[str] = []
@@ -322,6 +356,7 @@ def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
             "student_todo_total": total_student_todos,
             "student_todo_cells": total_todo_cells,
             "missing_todo_notebook_count": len(missing_todo_notebooks),
+            "git_guide_error_count": len(git_guide_errors),
             "boilerplate_violation_count": len(boilerplate_violations),
             "blank_drill_notebooks": blank_drill_notebooks,
             "blank_drill_ratio": round(blank_drill_ratio, 4),
@@ -340,6 +375,7 @@ def run_validation(min_self_check_ratio: float = 0.25) -> dict[str, Any]:
             "syntax_errors": syntax_errors,
             "syntax_warnings": syntax_warnings,
             "missing_todo_notebooks": missing_todo_notebooks,
+            "git_guide_errors": git_guide_errors,
             "boilerplate_violations": boilerplate_violations,
         },
     }
@@ -353,7 +389,8 @@ def print_report(report: dict[str, Any]) -> None:
     print(f"  3) Python 3.12 문법  : 전체 코드 셀 {s['solution_code_cells'] + s['student_code_cells']}개 | 오류 {s['syntax_error_count']}건 | SyntaxWarning {s['syntax_warning_count']}건")
     print(f"  4) 완성본 에러 출력  : {s['solution_error_output_count']}건")
     print(
-        f"  5) TODO·자가검증·백지: #TODO {s['student_todo_total']}개 (미보유 노트북 {s['missing_todo_notebook_count']}건 · "
+        f"  5) TODO·자가검증·백지: #TODO {s['student_todo_total']}개 (필수 TODO 누락 {s['missing_todo_notebook_count']}건 · "
+        f"Git 안내서 오류 {s['git_guide_error_count']}건 · "
         f"금지 보일러플레이트 {s['boilerplate_violation_count']}건) | "
         f"백지 훈련 {s['blank_drill_notebooks']}/{s['pairs']} ({s['blank_drill_ratio']:.1%}) | "
         f"인접 자가검증 {s['self_checked_todo_cells']}/{s['student_todo_cells']} ({s['self_check_ratio']:.1%}, 하한 {s['min_self_check_ratio_gate']:.0%})"

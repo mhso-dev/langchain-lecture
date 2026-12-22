@@ -25,8 +25,8 @@
         { title: "10. 클래스(class)·self와 인스턴스 상태 격리", path: "/pre-mid/unit-01/10-classes-and-instance-state.html" },
         { title: "11. 모듈·패키지·환경 변수와 타입 힌트(TypedDict)", path: "/pre-mid/unit-01/11-modules-typing-async-intro.html" },
         { title: "11b. 파이썬 읽기 브리지 (상속 · lambda · 정규식 · with)", path: "/pre-mid/unit-01/11b-python-reading-bridge.html" },
-        { title: "12. Git으로 변경 저장하기 · 브랜치와 복구", path: "/pre-mid/unit-01/12-git-basics-branch.html" },
-        { title: "13. GitHub CLI와 웹에서 PR 검토하기 · 충돌과 재현", path: "/pre-mid/unit-01/13-github-pr-conflict-repro.html" },
+        { title: "12. hello.txt로 배우는 Git 기록과 브랜치", path: "/pre-mid/unit-01/12-git-basics-branch.html" },
+        { title: "13. GitHub에서 Fork부터 PR 병합과 Issue 자동 종료까지", path: "/pre-mid/unit-01/13-github-pr-conflict-repro.html" },
         { title: "🚀 [미니 프로젝트 01] Python CLI 모임 정산 매니저 & Git 충돌 해결", path: "/pre-mid/unit-01/mp01-cli-expense-splitter-and-git-mission.html" }
       ]
     },

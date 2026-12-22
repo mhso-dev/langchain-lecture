@@ -137,6 +137,19 @@ def main() -> None:
         ".dockerignore",
     ]
     pre_mid_units = [f"unit-0{i}" for i in range(1, 7)]
+    # Git 실습은 압축을 푼 뒤 브라우저와 터미널만으로 따라갈 수 있게 한다.
+    git_lessons = [
+        "web/pre-mid/unit-01/12-git-basics-branch.html",
+        "web/pre-mid/unit-01/13-github-pr-conflict-repro.html",
+        "web/slides/pre-mid/unit-01/12-git-basics-branch.html",
+        "web/slides/pre-mid/unit-01/13-github-pr-conflict-repro.html",
+        "web/assets/css/style.css",
+        "web/assets/css/slides.css",
+        "web/assets/js/app.js",
+        "web/assets/js/slides.js",
+        "web/assets/js/syntax-hl.js",
+        "web/assets/js/micro-labs.js",
+    ]
     post_mid_nb_units = ["unit-07", "unit-08", "unit-09", "unit-10", "unit-10b", "unit-11", "unit-12"]
     post_mid_app_units = ["unit-07", "unit-09", "unit-10b", "unit-11", "daypilot"]
 
@@ -151,6 +164,7 @@ def main() -> None:
             "langchain-lecture",
             [
                 *common_root_files,
+                *git_lessons,
                 ".github/workflows/care-agent-ci.yml",
                 "docs/curriculum.md",
                 "docs/post-mid-reorganization.md",
@@ -173,6 +187,7 @@ def main() -> None:
             "langchain-lecture-pre-mid",
             [
                 *common_root_files,
+                *git_lessons,
                 "src",
                 "scripts/doctor.py",
                 "data/docs",

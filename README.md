@@ -1,7 +1,10 @@
 # 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 (전·후반부 통합 교재 및 실습 저장소)
 
 - **개강 오리엔테이션**　[24주 학습 로드맵](web/roadmap.html) · [학생용 PDF](web/roadmap.pdf) · [강사용 진행 원고](https://hankyung-tossbank-llm-textbook.vercel.app/roadmap.html?guide) · 표지와 전체 일정에 이어 1~24주차를 한 장씩 설명하고 질의응답으로 마치는 27장입니다. 수업일 5일을 한 주로 환산했습니다. 질문 2분 30초를 포함한 권장 진행 시간은 22분 42초입니다. 하단 숫자로 주차를 선택하고 주제를 눌러 강조합니다. `A`는 재생과 일시 정지, 방향키는 슬라이드 이동, `F`는 전체화면, `N`은 화면에 강사 노트를 표시합니다.
-- **Git 실습**　[12강 로컬 Git](web/pre-mid/unit-01/12-git-basics-branch.html#cli-lab) → [13강 GitHub CLI와 웹](web/pre-mid/unit-01/13-github-pr-conflict-repro.html#cli-lab). ZIP에서는 전반부 또는 전체 묶음의 `notebooks-student/unit-01`에서 12·13강 노트북 끝의 터미널 실습을 엽니다. 연습 폴더를 13강까지 보관하세요. 계정이 없으면 노트북의 임시 원격에서 연습할 수 있습니다.
+- **Git 실습**　[12. hello.txt로 배우는 Git 기록과 브랜치](web/pre-mid/unit-01/12-git-basics-branch.html) → [13. GitHub에서 Fork부터 PR 병합과 Issue 자동 종료까지](web/pre-mid/unit-01/13-github-pr-conflict-repro.html)
+  - 12강은 Windows의 Git Bash 또는 macOS·Linux 터미널에 직접 입력합니다. 새 폴더에서 `hello.txt`에 `Hello`를 기록하고 브랜치에서 `Welcome`을 한 줄 더한 뒤 `main`에 합칩니다.
+  - 13강은 `Hello` 한 줄만 있는 조별 원본에서 새로 시작합니다. 강의 저장소와 12강 폴더는 올리지 마세요. 동료가 인사말 PR을 승인하고 병합하면 [나눗셈 버그를 Issue로 신고하고 수정합니다](web/pre-mid/unit-01/13-github-pr-conflict-repro.html#git-issue). 계정이 없어도 예시 화면 28장으로 Issue 자동 종료까지 따라갈 수 있습니다.
+  - 전반부·전체 ZIP을 풀고 위 12·13강 HTML 파일을 브라우저에서 여세요. `notebooks-student/unit-01/`의 두 파일은 같은 명령을 읽어 보는 안내서입니다. 실행할 셀은 없습니다.
 - **웹 교재** [온라인 포털](https://hankyung-tossbank-llm-textbook.vercel.app/) · [로컬 수업일별 목차](web/post-mid/reading-guide.html) · [부록 D](web/appendix-d/index.html)
 - **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 219개 덱 · 2,491장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
 - **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니 프로젝트 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
@@ -18,7 +21,7 @@
    - **전반부(`Unit 01~06`)**: 친숙한 일상 다중 시나리오 기초(Python/Git → OpenAI `Responses API` · Streamlit 입문)에서 출발해, 새벽배송·라이프스타일 마켓 **`프레시마켓(FreshMarket)`** 도메인 위에서 LangChain LCEL 직선형·멀티모달 RAG(한국어 표 마크다운 보존 파싱 · `BM25 + Vector` 하이브리드 검색(`RRF`) · `Contextual Retrieval`(`13c`) · FlashRank 리랭킹 · Vision 표/차트 RAG(`14b`) 포함) → OpenAI SDK 5대 워크플로 패턴 → LangGraph 검색 교정 RAG(`StateGraph` · 단일 스레드 체크포인트 기초) → LangSmith RAG LLMOps까지 단계적으로 완성합니다.
    - **후반부**는 07의 도구 호출과 `create_agent` → 55일차 Deep Agents(10B) → 07의 컨텍스트·승인 → 08 PostgreSQL → 11 모델·도구 평가 → 09 FastAPI 모델 서비스 → 10 Docker Compose와 AWS → 11 운영·회귀 검사 → 10-08 GitHub Actions CI/CD 순서입니다. 66~85일은 4주에 해당합니다. 정규 과제 순서는 MP-10 → MP-11 → MP-14 → MP-13입니다. Jev와 MP-12, A2A, Pandas EDA, GEPA는 부록 D에서 선택합니다.
    - **스페셜 단원(`Unit 12 · 실전 바이브 코딩 & 에이전틱 공학`)**: `43일차` 중간 프로젝트와 `86~87일차` 최종 프로젝트 킥오프에 맞춰 **`🟣 Claude Code` · `🟢 OpenAI Codex` · `🔵 Google Antigravity` 전역 동기화 3탭**으로 벤더 중립 SSOT(`AGENTS.md` · `specs/` EARS SDD · 5계층 실용 DDD · 변조 방지 에이전틱 TDD · 4대 하네스 `Skills/MCPServer/Hooks/Subagents`)와 **`DayPilot` 풀스택 앱(`apps/daypilot/`: PostgreSQL 16 + FastAPI + LangChain v1 `create_agent` + React 19/TS/Tailwind)**을 완주합니다.
-2. **초보자를 위한 '개념 먼저 잡기(Concept Primer)' & 한국어 SVG 다이어그램 326종**: 토큰·자기어텐션, Streamlit Rerun, 하이브리드 검색(`BM25+RRF`), 상태 그래프부터 컨텍스트 엔지니어링 4대 축(`Skill` · `Compaction & Store` · `MCP` · `Subagent`), HITL 체크포인트 복원, TypeSafe `Jev`(System 1) 의사결정 모델 라우팅·위험 판정, PostgreSQL 트랜잭션·비동기 커넥션 풀, SSE API 시퀀스, `Deep Agents` 하네스, `AgentEvals`, 그리고 3대 코딩 에이전트 SSOT 바인딩 및 `DayPilot` 결정론적 검증 루프까지 326종의 한국어 SVG 다이어그램과 전 과정 개념 의존성 지도(`web/concept-map.html`)로 먼저 설명합니다.
+2. **초보자를 위한 '개념 먼저 잡기(Concept Primer)' & 한국어 SVG 다이어그램 336종**: 토큰·자기어텐션, Streamlit Rerun, 하이브리드 검색(`BM25+RRF`), 상태 그래프부터 컨텍스트 엔지니어링 4대 축(`Skill` · `Compaction & Store` · `MCP` · `Subagent`), HITL 체크포인트 복원, TypeSafe `Jev`(System 1) 의사결정 모델 라우팅·위험 판정, PostgreSQL 트랜잭션·비동기 커넥션 풀, SSE API 시퀀스, `Deep Agents` 하네스, `AgentEvals`, 그리고 3대 코딩 에이전트 SSOT 바인딩 및 `DayPilot` 결정론적 검증 루프까지 336종의 한국어 SVG 다이어그램과 전 과정 개념 의존성 지도(`web/concept-map.html`)로 먼저 설명합니다.
 3. **웹 교재 형광펜 하이라이트 · 전역 에이전트 3탭 동기화 · 실제 실행 결과 내장**:
    - 4색 형광펜 하이라이트(핵심 개념·API 파라미터·실무 판단 기준·초보자 단골 실수) 및 상단 **🖍️ 하이라이트 집중 모드** 제공
    - 시선 고정 스크롤 보정과 `localStorage` 영속화가 적용된 **전역 동기화 3탭(`.agent-tabs`)** 및 **📥 입력 조건 ↔ 📤 실제 출력 결과** 비교 카드 내장
@@ -29,7 +32,7 @@
 |---|---|---|---|
 | **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **108페이지**(개요 6 + 강의 92 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 101개(총 202개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
 | **후반부** (53~120일) | 일반 264h + 최종 프로젝트 248h + 특강·현장실습 32h | 에이전트 개발, 모델 평가, FastAPI 서비스와 운영·배포 | 웹 교재 92페이지 · 노트북 73쌍 (바이브 코딩 선택 자료와 부록 D 실습 포함) |
-| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 224페이지 · 슬라이드 219개 덱 · 2,491장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 1,308개 · SVG 326종 |
+| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 224페이지 · 슬라이드 219개 덱 · 2,491장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 1,293개 · SVG 336종 |
 
 ## 폴더 구조
 
@@ -41,7 +44,7 @@
 ├── web/                              # 정적 웹 교재와 실습집
 │   ├── index.html                    # 과정 통합 포털 홈
 │   ├── concept-map.html              # 전 과정 개념 의존성 지도 (선수/후속 경로 탐색 · 레슨/슬라이드/MP 연결)
-│   ├── assets/                       # 공통 CSS(하이라이트·3탭·반응형), JS(아코디언·검색·3탭 동기화·진도), 한국어 애니메이션·개념 SVG 326종
+│   ├── assets/                       # 공통 CSS(하이라이트·3탭·반응형), JS(아코디언·검색·3탭 동기화·진도), 한국어 애니메이션·개념 SVG 336종
 │   ├── pre-mid/
 │   │   ├── reading-guide.html        # 전반부 세분화 목차 및 실습 가이드 (43일차 Unit 12 Part 1 브리지 포함)
 │   │   └── unit-01 ~ unit-06/        # 전반부 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 92 + 마일스톤 MP 9 = 107편)
@@ -56,8 +59,8 @@
 ├── notebooks/                        # 스터디·복습·CI 검증용 완성본 Jupyter Notebook (본선+미니 프로젝트 174개 .ipynb, 실행 결과 및 백지 훈련 참고 풀이 포함)
 │   ├── unit-01 ~ unit-06/            # 전반부 완성본 노트북 (101개: 정규 92 + 마일스톤 미니 프로젝트 MP-01~09 9개) + unit-02~05/streamlit-example/
 │   └── unit-07 ~ unit-12/            # 후반부 완성본과 선택 실습 (73개)
-├── notebooks-student/                # 수업 시간 직접 타이핑·과제용 학생용 # TODO 빈칸 Notebook (본선+미니 프로젝트 174개 1:1 미러링, outputs 비움)
-│   ├── unit-01 ~ unit-06/            # 전반부 학생용 TODO 및 미니 프로젝트 스타터 노트북 (101개)
+├── notebooks-student/                # 학생용 실습 자료 (본선+미니 프로젝트 174개 1:1 미러링, outputs 비움)
+│   ├── unit-01 ~ unit-06/            # 전반부 학생용 TODO, Git 명령 안내서 및 미니 프로젝트 스타터 노트북 (101개)
 │   └── unit-07 ~ unit-12/            # 후반부 학생용 노트북 (73개)
 ├── apps-student/mini-projects/       # UI·API 마일스톤 미니 프로젝트(MP-03·05·12·13) 학생용 # TODO 스타터 .py 앱 4종
 ├── apps/                             # 모델 API와 단원별 실습 앱
@@ -118,7 +121,10 @@ py -3 -m http.server -d web 4000
 # 브라우저에서 http://localhost:4000 접속
 ```
 
-### 3) Jupyter Notebook 실습 실행 (`완성본 193개 + 학생용 #TODO 193개 = 총 386개`)
+### 3) Jupyter Notebook 실습 실행 (`완성본 193개 + 학생용 193개 = 총 386개`)
+
+Unit 01의 Git 12·13강은 Jupyter를 열지 않고 웹 교재만으로 진행할 수 있습니다.
+
 ```bash
 uv run jupyter lab
 ```
