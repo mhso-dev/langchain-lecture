@@ -3,7 +3,7 @@
 - **개강 오리엔테이션**　[24주 학습 로드맵](web/roadmap.html) · [학생용 PDF](web/roadmap.pdf) · [강사용 진행 원고](https://hankyung-tossbank-llm-textbook.vercel.app/roadmap.html?guide) · 표지와 전체 일정에 이어 1~24주차를 한 장씩 설명하고 질의응답으로 마치는 27장입니다. 수업일 5일을 한 주로 환산했습니다. 질문 2분 30초를 포함한 권장 진행 시간은 22분 42초입니다. 하단 숫자로 주차를 선택하고 주제를 눌러 강조합니다. `A`는 재생과 일시 정지, 방향키는 슬라이드 이동, `F`는 전체화면, `N`은 화면에 강사 노트를 표시합니다.
 - **Git 실습**　[12강 로컬 Git](web/pre-mid/unit-01/12-git-basics-branch.html#cli-lab) → [13강 GitHub CLI와 웹](web/pre-mid/unit-01/13-github-pr-conflict-repro.html#cli-lab). ZIP에서는 전반부 또는 전체 묶음의 `notebooks-student/unit-01`에서 12·13강 노트북 끝의 터미널 실습을 엽니다. 연습 폴더를 13강까지 보관하세요. 계정이 없으면 노트북의 임시 원격에서 연습할 수 있습니다.
 - **웹 교재** [온라인 포털](https://hankyung-tossbank-llm-textbook.vercel.app/) · [로컬 수업일별 목차](web/post-mid/reading-guide.html) · [부록 D](web/appendix-d/index.html)
-- **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 219개 덱 · 2,484장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
+- **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 219개 덱 · 2,491장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
 - **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니 프로젝트 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
@@ -29,7 +29,7 @@
 |---|---|---|---|
 | **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **108페이지**(개요 6 + 강의 92 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 101개(총 202개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
 | **후반부** (53~120일) | 일반 264h + 최종 프로젝트 248h + 특강·현장실습 32h | 에이전트 개발, 모델 평가, FastAPI 서비스와 운영·배포 | 웹 교재 92페이지 · 노트북 73쌍 (바이브 코딩 선택 자료와 부록 D 실습 포함) |
-| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 224페이지 · 슬라이드 219개 덱 · 2,484장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 1,306개 · SVG 326종 |
+| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 224페이지 · 슬라이드 219개 덱 · 2,491장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 1,308개 · SVG 326종 |
 
 ## 폴더 구조
 
