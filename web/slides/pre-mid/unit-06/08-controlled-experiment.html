@@ -125,39 +125,40 @@
           
           <div class="code-split code-compact">
             <div class="sl-code-panel">
-              <div class="sl-code-head"><span>Python · make_rag_target(k) 클로저 &amp; retrieval_rank_mrr</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <div class="sl-code-head"><span>Python · 셀 8의 타깃과 평가용 반환값</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
               <pre><code data-lang="python">def make_rag_target(k: int):
-    &quot;&quot;&quot;모든 조건을 고정하고 검색 후보 수 k 하나만 바인딩한 타깃 함수를 반환합니다.&quot;&quot;&quot;
     def _target(inputs: dict) -&gt; dict:
         question = inputs[&quot;question&quot;]
         t0 = time.perf_counter()
-        <span class="code-hl" data-tip="전체 함수에서 실험 변수 k가 실제로 개입하는 유일한 검색 호출 지점입니다.">docs = vectorstore.similarity_search(question, k=k)</span>
+        <span class="code-hl" data-tip="고정된 프롬프트와 모델에 같은 질문을 주고 검색 개수만 바꿉니다.">docs = vectorstore.similarity_search(question, k=k)</span>
         context = format_docs_with_citations(docs)
-        ai_msg = llm.invoke([
-            (&quot;system&quot;, FIXED_SYSTEM_PROMPT),
-            (&quot;human&quot;, f&quot;[참고 문서]\n{context}\n\n[질문]\n{question}&quot;),
-        ])
-        usage = ai_msg.usage_metadata or {}
-        return {
-            &quot;answer&quot;: ai_msg.content.strip(), &quot;context&quot;: context, &quot;k&quot;: k,
-            &quot;latency_sec&quot;: round(time.perf_counter() - t0, 3),
-            &quot;input_tokens&quot;: usage.get(&quot;input_tokens&quot;,
-                0), &quot;total_tokens&quot;: usage.get(&quot;total_tokens&quot;, 0),
-            <span class="code-hl" data-tip="1-기반 순위(rank)를 반환해야 retrieval_rank_mrr(RR@K)이 몇 위에서 정답이 나왔는지 계산합니다.">&quot;retrieved_docs_meta&quot;: [{&quot;rank&quot;: i</span>, **d.metadata} for i,
-                d in enumerate(docs, 1)],
-        }
+        human = f&quot;[참고 문서]\n{context}\n\n[질문]\n{question}&quot;
+        msg = llm.invoke([(&quot;system&quot;, FIXED_SYSTEM_PROMPT), (&quot;human&quot;, human)])
+        elapsed = round(time.perf_counter() - t0, 3)
+        answer, usage = msg.content.strip(), msg.usage_metadata or {}
+        meta = [d.metadata for d in docs]
+        ranked = [dict(rank=i, source=m.get(&quot;source_file&quot;),
+            model=m.get(&quot;product_model&quot;), version=m.get(&quot;version&quot;),
+            page=int(m[&quot;page_num&quot;]) if m.get(&quot;page_num&quot;) is not None else None)
+            for i, m in <span class="code-hl" data-tip="첫 검색 문단의 순위는 1입니다. 보류 여부와 출처·쪽수, 입출력 토큰도 별도 필드로 돌려주세요.">enumerate(meta, 1)</span>]
+        keys = (&quot;input_tokens&quot;, &quot;output_tokens&quot;, &quot;total_tokens&quot;)
+        return dict(answer=answer, context=context, k=k, retrieved_docs_meta=ranked,
+            retrieved_sources=[m.get(&quot;source_file&quot;) for m in meta],
+            retrieved_pages=[m.get(&quot;page_num&quot;) for m in meta],
+            abstained=detect_abstain(answer), latency_sec=elapsed,
+            **{key: usage.get(key, 0) for key in keys})
     return _target</code></pre>
             </div>
             <div class="sl-code-side">
               <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>5종 평가자</strong>: 기존 4종 + 검색 계층 지표 <code>retrieval_rank_mrr</code> 추가(보류 문항은 <code>NaN</code> 처리 후 <code>dropna()</code> 집계).</li><li><strong>Summary Evaluator SLA</strong>: <code>check_experiment_sla()</code>로 전체 실행의 <code>p95 &lt;= 4.0s</code>와 보류 정밀도를 일괄 점검합니다.</li></ul></div>
-              <div class="sl-output-box"><div class="sl-output-head">▶ 5종 평가자 등록 &amp; Q02 순위 확인 (셀 5 · 9 stdout)</div><pre>[PASS] 엄격 4요소 인용 · 표준 보류 · 빈 답변/플래그 모순 · 합성 부정 동의어 반례 테스트 통과!
+              <div class="sl-output-box"><div class="sl-output-head">▶ 셀 10 평가자 등록 및 Q02 순위 예시</div><pre>[PASS] 엄격 4요소 인용 · 표준 보류 · 빈 답변/플래그 모순 · 합성 부정 동의어 반례 테스트 통과!
 평가자 5종: [&#x27;keyword_accuracy&#x27;, &#x27;citation_accuracy&#x27;, &#x27;abstain_accuracy&#x27;, &#x27;retrieval_rank_mrr&#x27;, &#x27;llm_groundedness&#x27;]
 === Q02 (k=4) === 정답 순위: 1위 (p1@1, p1@4) (MRR=1.0)</pre></div>
               <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> retrieval_rank_mrr 덕분에 &#x27;정답 문단이 몇 위에서 검색되었는가&#x27;를 생성 답변 점수와 별도로 추적할 수 있습니다.</div>
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>클로저 공장 함수 패턴(<code>def make_rag_target(k): def _target(inputs): ...</code>)을 익혀 두면 나중에 <code>temperature</code>, <code>reranker</code>, <code>prompt_version</code> 단일 변수 실험에도 똑같이 써먹을 수 있습니다.</p></aside>
+        <aside class="speaker-notes"><p>셀 8에서 반환된 함수는 입력의 question을 읽습니다. 셀 10에서 등록한 평가자들은 rank와 출처를 사용하고 셀 12에서는 latency_sec와 abstained를 사용합니다.</p></aside>
       </section>
       <section class="slide slide-table" data-source-anchor="#sec-3">
         <div class="slide-top">
@@ -210,32 +211,38 @@
           
           <div class="code-split code-compact">
             <div class="sl-code-panel">
-              <div class="sl-code-head"><span>Python · check_experiment_sla() &amp; classify_delta() 핵심 구조</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <div class="sl-code-head"><span>Python · 셀 12 요약 평가와 셀 22 문항별 증감</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
               <pre><code data-lang="python">def check_experiment_sla(runs, examples) -&gt; dict:
-    latencies = sorted((r.outputs or {}).get(&quot;latency_sec&quot;, 0.0) for r in runs)
-    p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies)))
-    p95_lat = latencies[p95_idx]
-    # 보류 정밀도(Precision)와 p95 &lt;= 4.0s SLA 충족 여부 동시 점검
-    return {&quot;key&quot;: &quot;sla_p95_under_4s&quot;, &quot;score&quot;: 1.0 if <span class="code-hl" data-tip="개별 문항 평가자와 달리 Summary Evaluator는 전체 runs 묶음의 분포(p95)를 평가합니다.">p95_lat &lt;= 4.0</span> else 0.0,
-            &quot;comment&quot;: f&quot;p95={p95_lat:.3f}s&quot;}
-
+    lat = [(r.outputs or {}).get(&quot;latency_sec&quot;, 0.0) for r in runs]
+    p95 = float(pd.Series(lat).quantile(0.95))
+    pred = [(r.outputs or {}).get(&quot;abstained&quot;, False) for r in runs]
+    gold = [(e.outputs or {}).get(&quot;should_abstain&quot;, False) for e in examples]
+    pred_pos = sum(pred)
+    tp = sum(p and g for p, g in zip(pred, gold))
+    precision = round(<span class="code-hl" data-tip="예측 보류 두 건 중 실제 보류가 한 건이면 0.5입니다. 예측 보류가 없을 때는 실습 규칙에 따라 1.0으로 둡니다.">tp / pred_pos</span>, 3) if pred_pos else 1.0
+    return {&quot;results&quot;: [
+        dict(key=&quot;sla_p95_latency_ok&quot;, score=float(p95 &lt;= 4.0),
+             comment=f&quot;p95={p95:.2f}s (한도 4.0s)&quot;),
+        dict(key=&quot;sla_abstain_precision&quot;, score=precision,
+             comment=f&quot;보류 정밀도 {tp}/{pred_pos}&quot;)]}
 def classify_delta(row) -&gt; tuple[str, str]:
-    diffs = [row[f&quot;{m}_k5&quot;] - row[f&quot;{m}_k2&quot;] for m in (&quot;kw&quot;, &quot;cite&quot;, &quot;abstain&quot;,
-        &quot;ground&quot;)]
-    <span class="code-hl" data-tip="다른 지표가 올랐더라도 1개 지표라도 하락했다면 REGRESSION으로 우선 분류합니다.">if any(d &lt; 0 for d in diffs):</span>
-        return &quot;REGRESSION&quot;, &quot;▼ 회귀 발생&quot;
-    if any(d &gt; 0 for d in diffs):
-        return &quot;IMPROVED&quot;, &quot;▲ 개선&quot;
-    return &quot;UNCHANGED&quot;, &quot;= 유지&quot;</code></pre>
+    d = {m: row[m+&quot;_k5&quot;] - row[m+&quot;_k2&quot;] for m in (&quot;kw&quot;,&quot;cite&quot;,&quot;abstain&quot;,&quot;ground&quot;)}
+    ups = [f&quot;{m}+{v:.2f}&quot; for m, v in d.items() if v &gt; 0]
+    downs = [f&quot;{m}{v:.2f}&quot; for m, v in d.items() if v &lt; 0]
+    <span class="code-hl" data-tip="근거성이 떨어지면 다른 상승 지표가 있어도 VETO입니다. 상승이 함께 있으면 혼합, 없으면 회귀입니다.">if d[&quot;ground&quot;] &lt; 0:</span>
+        label = &quot;혼합 ⚠ (근거성 VETO)&quot; if ups else &quot;회귀 ▼ (근거성 VETO)&quot;
+    elif ups and downs: label = &quot;혼합 ⚠ (일부 회귀)&quot;
+    else: label = &quot;개선 ▲&quot; if ups else &quot;회귀 ▼&quot; if downs else &quot;유지 =&quot;
+    return label, &quot;, &quot;.join(ups + downs) or &quot;변동 없음&quot;</code></pre>
             </div>
             <div class="sl-code-side">
-              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>행별 평가자 vs 요약 평가자</strong>: 개별 문항 5종 채점 + 전체 분포 <code>p95</code> SLA 요약을 함께 씁니다.</li><li><strong>09강 VETO 포석</strong>: <code>classify_delta()</code>에서 <code>any(d &lt; 0)</code> 회귀 탐지 개념이 곧 09강 자동 배포 거부권(VETO)으로 발전합니다.</li></ul></div>
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>셀 12</strong>: <code>results</code>에 지연 통과 점수와 보류 정밀도를 순서대로 담으세요.</li><li><strong>셀 22 → 24</strong>: 근거성만 1 → 0이면 <code>회귀 ▼ (근거성 VETO)</code>가 나와야 합니다.</li></ul></div>
               
               
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>🎙️ 발화 포인트: LangSmith에서 개별 문항마다 도는 <code>evaluators</code>와 전체 실험을 묶어 p95를 재는 <code>summary_evaluators</code>의 차이를 짚어 주세요. ⏱ 시간 배분: 4분(C키 코드 확대 → 하이라이트 클릭 해설 → 출력 대조). ❓ 예상 질문: 핵심 줄을 뺐거나 값을 바꿨을 때 출력이 어떻게 달라지는지 짧게 물어보세요.</p></aside>
+        <aside class="speaker-notes"><p>셀 12는 실험 전체의 p95와 보류 정밀도를 반환하고 셀 22는 각 문항의 지표 차이를 계산합니다. 셀 24가 실패하면 근거성 하락 검사를 일반 회귀 분기 앞으로 옮기세요.</p></aside>
       </section>
       <section class="slide slide-todo" data-source-anchor="#sec-1">
         <div class="slide-top">
@@ -275,7 +282,7 @@ def classify_delta(row) -&gt; tuple[str, str]:
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>🎙️ 발화 포인트: 15분간 Cell 7과 Cell 11을 완성하세요. <code>enumerate(docs, 1)</code>에서 <code>start=1</code>을 놓치는 실수가 가장 잦으니 먼저 안내해 주세요. ⏱ 시간 배분: 10~15분(타이머 가동 · 좌측 핵심 TODO 집중 완성, 우측 항목은 스터디 완주). ❓ 예상 질문: 빈칸 실행 전 assert 검산 통과 여부를 순회하며 확인하세요.</p></aside>
+        <aside class="speaker-notes"><p>셀 8의 검색 순위는 1부터 기록합니다. 셀 10에서 평가자를 등록하고 셀 12의 반환 목록에서 p95 통과 점수와 보류 정밀도가 둘 다 있는지 확인하세요.</p></aside>
       </section>
       <section class="slide slide-todo" data-source-anchor="#sec-2">
         <div class="slide-top">
@@ -292,7 +299,7 @@ def classify_delta(row) -&gt; tuple[str, str]:
             <div class="todo-main-card">
               <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
               <div class="todo-file-bar" data-nb-path="notebooks-student/unit-06/08_controlled_experiment.ipynb"><span class="todo-file-path">📂 notebooks-student/unit-06/08_controlled_experiment.ipynb</span></div>
-              <ul class="todo-steps"><li><strong># TODO 3~4 (셀 16·18)</strong>: 다른 조건은 고정한 채 <code>k=2</code>와 <code>k=5</code> 두 통제 실험을 <code>evaluate()</code>로 실행하세요.</li><li><strong># TODO 5 (셀 22)</strong>: 4대 지표의 상승·하락 폭을 문항별로 집계하고 개선·회귀 사례를 분류하세요.</li></ul>
+              <ul class="todo-steps"><li><strong># TODO 3~4 (셀 16·18)</strong>: 다른 조건은 고정한 채 <code>k=2</code>와 <code>k=5</code> 두 통제 실험을 <code>evaluate()</code>로 실행하세요.</li><li><strong># TODO 5 (셀 22)</strong>: 셀 20의 결과 변환 함수를 준비하고 22에서 증감을 분류하세요. 24의 근거성 VETO 단언을 통과한 뒤 26·28에서 두 실험을 비교하세요.</li></ul>
             </div>
             <div class="todo-side-col">
               <div class="timer-card" data-default-sec="900">
@@ -315,7 +322,7 @@ def classify_delta(row) -&gt; tuple[str, str]:
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>Cell 15·17 실행 후 8대 지표 표에서 <code>ΔCite +0.250</code>과 <code>ΔTotal Tokens +940</code>을 학생 본인 결과로 확인한 뒤 09강 SHIP/HOLD 게이트로 넘어갑니다.</p></aside>
+        <aside class="speaker-notes"><p>셀 16·18에서 k만 바꿔 평가합니다. 22·24의 분류 시험에 실패했을 때는 평가를 반복할 필요가 없습니다. 분류기를 고친 뒤 24와 26·28을 다시 실행하세요.</p></aside>
       </section>
       <section class="slide slide-summary" data-source-anchor="#sec-3">
         <div class="slide-top">

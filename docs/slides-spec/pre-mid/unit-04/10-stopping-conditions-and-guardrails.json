@@ -112,32 +112,47 @@
     {
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 1",
-      "title": "완성형 가드레일 엔진: run_guarded_optimizer() 핵심 구조",
-      "code_label": "Python · 토큰 예산 + 평가 후 3대 종료 판정",
-      "code": "def run_guarded_optimizer(\n    brief, keywords, min_c, max_c,\n    max_iters=3, max_total_tokens=None, stop_on_stagnation=False,\n) -> dict:\n    validate_constraints(min_c, max_c, max_iters, max_total_tokens)  # Fail-Fast!\n    feedback_history, trace, prev_score = [], [], None\n    stop_reason, total_in, total_out = \"max_iters_reached\", 0, 0\n    for attempt in range(1, max_iters + 1):\n        if max_total_tokens and (total_in + total_out) >= max_total_tokens:\n            stop_reason = \"token_budget_exceeded\"; break  # 다음 회차 진입 전 차단\n        draft, g_in, g_out = measured_generate(brief, feedback_history)\n        verdict, e_in, e_out = measured_evaluate(draft, keywords, min_c, max_c)\n        total_in += g_in + e_in; total_out += g_out + e_out\n        reason = stop_after_evaluation(\n            verdict, attempt, stop_on_stagnation, prev_score)\n        if reason:\n            stop_reason = reason; break\n        prev_score = verdict.score\n        fb = f\"[{attempt}차·{verdict.score}점] {draft}\\n피드백: {verdict.feedback}\"\n        feedback_history.append(fb)\n    return {\"stop_reason\": stop_reason, \"attempts\": len(trace),\n            \"total_tokens\": total_in + total_out}",
-      "highlights": [
+      "title": "가드레일 구현 순서 · ① 평가·기록 함수 → ② 반복과 예산 검사",
+      "speaker_notes": "첫 탭의 세 함수를 셀 10에 정의하고 두 번째 탭을 셀 12에 넣습니다. 평가 객체의 specific_feedback을 기록의 feedback 키로 바꿔 셀 16이 읽게 합니다. 통과 여부가 정체보다 우선이며, 예산은 누적량으로 다음 회차 시작만 막습니다.",
+      "source_anchor": "#sec-1",
+      "agent_tabs": [
         {
-          "match": "validate_constraints(min_c, max_c",
-          "tip": "잘못된 설정값은 API 호출 0회 상태에서 즉시 예외로 차단하는 Fail-Fast 관문입니다."
+          "agent": "decision",
+          "label": "① 셀 10 · 판정과 기록 도우미",
+          "code_label": "Python · ① 셀 10 · 판정과 기록 도우미",
+          "code": "def stop_after_evaluation(verdict, attempt, stop_on_stagnation, prev_score):\n    if verdict.passed:\n        return \"pass_first_try\" if attempt == 1 else \"pass_after_revision\"\n    if stop_on_stagnation and prev_score is not None and verdict.score <= prev_score:\n        return \"no_improvement\"\n    return None\n\ndef record_step(trace, attempt, draft, verdict, total):\n    trace.append(dict(attempt=attempt, draft=draft, char_count=len(draft),\n                      passed=verdict.passed, score=verdict.score,\n                      feedback=verdict.specific_feedback, cum_tokens=total))\n\ndef loop_report(reason, trace, limit, tokens_in, tokens_out, start):\n    return dict(stop_reason=reason, attempts=len(trace), max_iters=limit,\n                api_calls=2 * len(trace), trace=trace,\n                input_tokens=tokens_in, output_tokens=tokens_out,\n                total_tokens=tokens_in + tokens_out,\n                elapsed_ms=round((time.perf_counter() - start) * 1000, 1),\n                final_draft=trace[-1][\"draft\"] if trace else \"\")",
+          "bullets": [
+            "셀 8의 계측 함수를 준비하고 셀 10에 세 함수를 정의하세요. 통과를 먼저 보고, 직전 점수가 있을 때만 정체를 봅니다.",
+            "평가 객체의 `specific_feedback`을 셀 16에서 읽는 `feedback` 키로 저장합니다. 이어 ② 탭으로 가세요."
+          ],
+          "output": "통과 1회차 → pass_first_try\n수정 후 통과 → pass_after_revision\n정체 검사 켬 · 실패 60 → 60점 → no_improvement",
+          "output_note": "생성·평가 한 쌍마다 실행 기록 한 줄과 호출 두 건이 쌓입니다.",
+          "highlights": [
+            {
+              "match": "feedback=verdict.specific_feedback",
+              "tip": "평가 객체와 실행 기록의 필드 이름이 다릅니다."
+            }
+          ]
         },
         {
-          "match": "(total_in + total_out) >= max_total_tokens",
-          "tip": "이미 쓴 토큰이 예산 이상이면 다음 회차 호출을 시작하기 전에 즉시 브레이크를 겁니다."
-        },
-        {
-          "match": "stop_after_evaluation(",
-          "tip": "합격(pass_first_try/pass_after_revision) 및 점수 정체(no_improvement) 판정을 캡슐화합니다."
+          "agent": "loop",
+          "label": "② 셀 12 · 반복과 예산",
+          "code_label": "Python · ② 셀 12 · 반복과 예산",
+          "code": "def run_guarded_optimizer(brief, required_keywords, min_chars, max_chars,\n        must_have_bullets=True, max_iters=3, max_total_tokens=None,\n        force_weak_first=False, stop_on_stagnation=False) -> dict:\n    validate_constraints(min_chars, max_chars, max_iters, max_total_tokens)\n    start, history, trace = time.perf_counter(), [], []\n    prev, reason, tin, tout = None, \"max_iters_reached\", 0, 0\n    for n in range(1, max_iters + 1):\n        if max_total_tokens is not None and tin + tout >= max_total_tokens:\n            reason = \"token_budget_exceeded\"\n            break\n        draft, gi, go = measured_generate(brief, history, force_weak_first)\n        verdict, ei, eo = measured_evaluate(\n            draft, required_keywords, min_chars, max_chars, must_have_bullets)\n        tin, tout = tin + gi + ei, tout + go + eo\n        record_step(trace, n, draft, verdict, tin + tout)\n        stop = stop_after_evaluation(verdict, n, stop_on_stagnation, prev)\n        if stop:\n            reason = stop\n            break\n        history.append(f\"{draft}\\n피드백: {verdict.specific_feedback}\")\n        prev = verdict.score\n    return loop_report(reason, trace, max_iters, tin, tout, start)",
+          "bullets": [
+            "셀 10의 도우미를 먼저 정의하세요. `force_weak_first`는 셀 14의 수정 시나리오에서 첫 초안을 약하게 만듭니다.",
+            "셀 26에서 회차당 1,000토큰으로 고정하면 예산 900을 넘긴 뒤 두 번째 생성 직전에 멈춥니다."
+          ],
+          "output": "골격 v1: pass_after_revision | (시도, 점수) = [(1, 65), (2, 90)]\n토큰 예산 900 tok 실험: 1회차 1,000 tok 기록 -> 2회차 시작 직전 token_budget_exceeded 종료!\nFail-Fast 실험(min=180 > max=60): ValueError 즉시 발생 (API 호출 0회)",
+          "output_note": "예산은 다음 회차 진입 기준입니다. 첫 회차의 지출 상한을 보장하지 않습니다.",
+          "highlights": [
+            {
+              "match": "tin + tout >= max_total_tokens",
+              "tip": "다음 생성 호출을 시작하기 전에 누적 토큰을 확인합니다."
+            }
+          ]
         }
-      ],
-      "bullets": [
-        "**골격 v1 → 완성형**: 2개 종료(PASS·MAX_ITERS) 골격에 정체·토큰 예산·Fail-Fast를 점진적으로 얹습니다.",
-        "**계측 투명성**: 매 회차 `trace`에 점수·글자 수·누적 토큰을 남겨 운영 로그와 디버깅에 활용합니다."
-      ],
-      "output_label": "▶ 골격 v1 & 예산 초과(900 tok) 차단 확인 (stdout)",
-      "output": "골격 v1: pass_after_revision | (시도, 점수) = [(1, 65), (2, 90)]\n토큰 예산 900 tok 실험: 1회차 1,000 tok 기록 -> 2회차 시작 직전 token_budget_exceeded 종료!\nFail-Fast 실험(min=180 > max=60): ValueError 즉시 발생 (API 호출 0회)",
-      "output_note": "900토큰 예산 실험에서 1회차 완료 후 2회차 진입 직전에 추가 과금이 깔끔하게 차단되었음을 확인하세요.",
-      "speaker_notes": "골격 v1(PASS + MAX_ITERS)에서 완성형(NO_IMPROVEMENT + TOKEN_BUDGET + Fail-Fast)으로 진화하는 2단계 구조를 비교해 주면 학생들이 코드 흐름을 훨씬 쉽게 따라옵니다.",
-      "source_anchor": "#sec-1"
+      ]
     },
     {
       "kind": "checkpoint",
@@ -160,7 +175,7 @@
       "eyebrow": "CODE WALKTHROUGH 2 · $0 FIXTURE TEST",
       "title": "API 비용 $0 단위 검증: unittest.mock.patch 고정 fixture 테스트",
       "code_label": "Python · 항상 60점 실패 fixture로 MAX_ITERS vs NO_IMPROVEMENT 대조",
-      "code": "from unittest.mock import patch\nfixed_verdict = EvaluationResult(\n    passed=False, score=60,\n    missing_items=[\"검증용 실패\"], specific_feedback=\"고정 실패 fixture\"\n)\ndef fixture_generate(*args, **kwargs): return \"- 고정 실패 초안\", 500, 100\ndef fixture_evaluate(*args, **kwargs): return fixed_verdict, 300, 100\nwith patch.dict(\n    run_guarded_optimizer.__globals__,\n    measured_generate=fixture_generate,\n    measured_evaluate=fixture_evaluate,\n):\n    case3 = run_scenario(*SCENARIOS[2])  # 정체 가드 OFF, max_iters=3\n    case4 = run_scenario(*SCENARIOS[3])  # 정체 가드 ON,  max_iters=5",
+      "code": "from unittest.mock import patch\nfixed_verdict = EvaluationResult(\n    passed=False, score=60, missing_items=[\"검증용 실패\"],\n    specific_feedback=\"고정 실패 fixture\")\ndef fixture_generate(*args, **kwargs): return \"- 고정 실패 초안\", 500, 100\ndef fixture_evaluate(*args, **kwargs): return fixed_verdict, 300, 100\n\nresults = []\nwith patch.dict(run_guarded_optimizer.__globals__,\n                measured_generate=fixture_generate,\n                measured_evaluate=fixture_evaluate):\n    results.append(run_scenario(*SCENARIOS[2]))\n    results.append(run_scenario(*SCENARIOS[3]))\n    results.append(run_guarded_optimizer(\n        BRIEF_NORMAL, KEYWORDS, 70, 190, max_iters=5, max_total_tokens=900))\ncase3, case4, case_budget = results\nassert case3[\"stop_reason\"] == \"max_iters_reached\" and case3[\"attempts\"] == 3\nassert case4[\"stop_reason\"] == \"no_improvement\" and case4[\"attempts\"] == 2\nassert case_budget[\"stop_reason\"] == \"token_budget_exceeded\"\nassert case_budget[\"attempts\"] == 1 and case_budget[\"total_tokens\"] == 1000",
       "highlights": [
         {
           "match": "patch.dict(",
@@ -173,12 +188,12 @@
       ],
       "bullets": [
         "**왜 fixture가 필수인가?**: 실제 LLM 점수는 65점 아래에서도 소폭 변동해 정체 시점이 매번 달라집니다.",
-        "**비용 절감 실측**: 정체 가드를 켜면 `max_iters=5`여도 2회 만에 멈춰 `1,000 tok`(2호출)을 즉시 절약합니다."
+        "**셀 20·26 통합 검산** 패치 밖에 만든 목록에 결과를 남깁니다. 두 셀로 나누면 26에서도 패치를 다시 적용하세요. 토큰과 호출은 모의 값입니다."
       ],
       "output_label": "▶ 시나리오 ③(상한) vs ④(정체) $0 검증 결과 (stdout)",
-      "output": "[시나리오 ③ MAX_ITERS] stop_reason=max_iters_reached | 3/3회 | 6호출 | 3000 tok | 0.0ms\n[시나리오 ④ 정체 가드] stop_reason=no_improvement   | 2/5회 | 4호출 | 2000 tok | 0.0ms\n📊 soft_check 일치율: 4/4 (pass_first_try / pass_after_revision / max_iters / no_improvement)",
+      "output": "③ max_iters_reached    3/3회  모의 호출 6회  3,000 tok\n④ no_improvement       2/5회  모의 호출 4회  2,000 tok\n예산 token_budget_exceeded  1/5회  모의 호출 2회  1,000 tok",
       "output_note": "정체 가드가 켜진 ④번은 최대 5회를 채우지 않고 2회차 같은 점수(60→60)에서 즉시 탈출했습니다.",
-      "speaker_notes": "LLM 앱 테스트에서 '비결정적 모델 호출을 모의(mock)로 바꿔 제어 로직만 $0으로 100% 검증하는 기법'은 실무 엔지니어의 필수 역량입니다. 이 코드 패턴을 꼭 익히게 하세요.",
+      "speaker_notes": "셀 14·16에서 설정과 실행 함수를 준비합니다. 패치가 끝나면 전역 변수도 복원되므로 외부 목록에 결과를 추가합니다. 여기서는 세 경우를 한 번에 검산합니다. 학생 셀 20과 26을 따로 실행할 때도 각각 패치 내부에서 호출하세요.",
       "source_anchor": "#sec-2"
     },
     {
@@ -255,10 +270,11 @@
       "timer_minutes": 10,
       "todos": [
         "**# TODO 1 (셀 6)**: 기본 생성·평가 반복 골격 `run_optimizer_v1()`을 완성해 동작을 확인하세요.",
-        "**# TODO 2 (셀 10)**: 통과·최대 반복·정체·토큰 예산을 판정하는 `stop_after_evaluation()`을 구현하세요."
+        "**셀 8·10 (TODO 2)** 계측 함수를 준비하고 `stop_after_evaluation`에서 통과·정체만 판정하세요. 계속할 때는 `None`입니다.",
+        "**6장 ① 탭** 셀 10에 `record_step`과 `loop_report`도 정의하세요. 다음 생성 전 예산 검사와 반복 상한은 셀 12가 맡습니다."
       ],
       "pitfall": "**1회차 정체 오판 주의!** `attempt == 1`일 때는 `prev_score`가 `None`입니다. `stop_on_stagnation and prev_score is not None and verdict.score <= prev_score` 조건을 정확히 쓰세요.",
-      "speaker_notes": "10분간 Cell 5와 Cell 9를 먼저 구현하세요. `prev_score is not None` 체크를 빼먹어 `TypeError: <= not supported between int and NoneType`가 나는 학생이 많으니 바로 안내하세요.",
+      "speaker_notes": "셀 6 골격은 실제 모델을 호출합니다. 셀 8의 계측 함수와 10의 판정 함수를 구분하고 6장 첫 탭의 도우미 둘도 정의합니다. 첫 시도에서 직전 점수는 None이므로 정체 검사를 건너뜁니다.",
       "source_anchor": "#sec-2"
     },
     {
@@ -268,11 +284,12 @@
       "student_file": "notebooks-student/unit-04/10_stopping_conditions_and_guardrails.ipynb",
       "timer_minutes": 10,
       "todos": [
-        "**# TODO 3 (셀 12)**: 4대 종료 조건과 Fail-Fast 검증을 결합한 `run_guarded_optimizer()`를 완성하세요.",
-        "**# TODO 4 (셀 26)**: `patch.dict`로 $0 fixture를 주입해 `max_iters`·`max_total_tokens` 차단을 검증하세요."
+        "**셀 12 (TODO 3)** 6장 ② 탭으로 반복 상한과 생성 전 예산 검사를 구현하세요. 실패 때 `specific_feedback`을 다음 초안에 넘기세요.",
+        "**셀 14~22** 18의 실제 호출과 20의 모의 결과를 구분하세요. 60점 고정 시 상한은 3회, 정체 검사는 2회에 멈춥니다.",
+        "**셀 26 (TODO 4)** 셀 20의 패치를 다시 적용하세요. 예산 900에서 1회·1,000토큰과 `token_budget_exceeded`를 확인하세요."
       ],
       "pitfall": "**비통과 초안 자동 게시 금지!** 반환 딕셔너리의 `stop_reason`을 반드시 확인하고, `token_budget_exceeded` 검사는 반드시 `measured_generate()` 호출 **직전**에 배치하세요.",
-      "speaker_notes": "Cell 11·25까지 완료하면 4가지 시나리오 `soft_check 4/4`와 Fail-Fast 예외 검증이 모두 통과합니다. 5대 워크플로 패턴의 핵심 이론이 이로써 완성되었습니다!",
+      "speaker_notes": "셀 16은 기록의 feedback을 출력합니다. 속성 오류가 나면 셀 10과 12에서 verdict.specific_feedback을 쓰는지 확인하세요. 셀 26은 두 번째 생성 전에 차단하고 28은 잘못된 길이 범위를 호출 전에 거절합니다.",
       "source_anchor": "#sec-3"
     },
     {

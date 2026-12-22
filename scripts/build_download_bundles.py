@@ -137,7 +137,7 @@ def main() -> None:
         ".dockerignore",
     ]
     pre_mid_units = [f"unit-0{i}" for i in range(1, 7)]
-    post_mid_nb_units = ["unit-07", "unit-08", "unit-09", "unit-10", "unit-10b", "unit-11"]
+    post_mid_nb_units = ["unit-07", "unit-08", "unit-09", "unit-10", "unit-10b", "unit-11", "unit-12"]
     post_mid_app_units = ["unit-07", "unit-09", "unit-10b", "unit-11", "daypilot"]
 
     bundles = [
@@ -153,6 +153,7 @@ def main() -> None:
                 *common_root_files,
                 ".github/workflows/care-agent-ci.yml",
                 "docs/curriculum.md",
+                "docs/post-mid-reorganization.md",
                 "docs/course-manifest.json",
                 "src",
                 "notebooks",
@@ -195,6 +196,7 @@ def main() -> None:
                 *common_root_files,
                 ".github/workflows/care-agent-ci.yml",
                 "docs/curriculum.md",
+                "docs/post-mid-reorganization.md",
                 "docs/course-manifest.json",
                 "src",
                 "data",

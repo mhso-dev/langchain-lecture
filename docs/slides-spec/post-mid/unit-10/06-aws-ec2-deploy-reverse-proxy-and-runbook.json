@@ -1,12 +1,12 @@
 {
   "rel_path": "post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html",
   "title": "06. AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 장애 복구 런북(Runbook)",
-  "subtitle": "Nginx SSE proxy_buffering off · /health & /chat/stream 스모크 · 3대 장애 런북 · IMAGE_TAG 무손실 롤백",
-  "unit_badge": "Unit 10 · 77일차",
-  "time_badge": "5시간 · 06강",
+  "subtitle": "EC2와 HTTPS · 모델 API 인수 · Care SSE 점검 · 장애 대응과 롤백",
+  "unit_badge": "Unit 10 · 82일차",
+  "time_badge": "5시간",
   "goals": [
     "LLM 실시간 스트리밍이 한꺼번에 쏟아지는 원인을 파악하고 Nginx SSE 5대 필수 지시어(`proxy_buffering off` 등)를 감사한다.",
-    "배포 직후 `/health`(v2.0.0·DB·체크포인터·스토어·HITL)와 `/chat/stream` SSE 프레임 18개 수신 스모크 점검을 수행한다.",
+    "배포 주소에서 모델 API의 401·422·200을 확인하고, 로컬 Care의 /health·SSE 검사와 구별한다.",
     "3대 운영 장애(502 크래시·SSE 지연·디스크 85% 포화) 우선순위 런북과 `pgdata` 무손실 `IMAGE_TAG` 롤백을 구현한다."
   ],
   "notebook_complete": "notebooks/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb",
@@ -19,13 +19,47 @@
       "langchain-text-splitters",
       "pypdf"
     ],
-    "note": "실습 DB와 상담 API를 연결해 상태 응답과 스트림 이벤트를 확인하세요."
+    "note": "모델 API에는 MODEL_API_TOKEN과 OPENAI_API_KEY가 필요합니다. 로컬 Care 예제는 실습 DB와 상담 API로 상태와 스트림을 점검합니다."
   },
   "slides": [
     {
       "kind": "cover",
-      "speaker_notes": "77일차 06강(5시간)입니다. 선택 EC2 실습을 진행하는 수강생은 05강 AWS Billing Alarm 생성 확인을 입장권으로 다시 점검하고, 과금 경보는 알림일 뿐 자동 차단이 아니므로 실습 종료 직후 반드시 인스턴스를 정리하도록 안내하세요.",
+      "speaker_notes": "82일차 5시간입니다. 10-05에서 비용 알림과 권한을 먼저 확인합니다. 상대 백엔드에서 Bearer 토큰으로 question을 보내고 answer, model, request_id를 받는지 확인하세요. 로컬 Care 점검 결과와 구분하고 실습용 자원은 종료 후 정리합니다.",
       "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "MODEL API",
+      "title": "배포 주소를 상대 서버에서 호출해 보기",
+      "headers": [
+        "순서",
+        "무엇을 확인하나요?",
+        "판정 근거"
+      ],
+      "rows": [
+        [
+          "서버",
+          "EC2에서 Compose 기동",
+          "127.0.0.1:8010/health"
+        ],
+        [
+          "연결",
+          "사설 HTTPS → Nginx → 8010",
+          "모델 키는 모델 서버에만 보관"
+        ],
+        [
+          "실패",
+          "인증 누락 / 빈 question",
+          "401 / 422 · error.code"
+        ],
+        [
+          "성공",
+          "Bearer 토큰과 POST /api/ask",
+          "200 · answer, model, request_id"
+        ]
+      ],
+      "speaker_notes": "docker compose --env-file .env -f deploy/unit-10/compose.model.yml config --quiet로 설정을 확인하세요. 비공개 모델 API의 인바운드는 호출 서버의 보안 그룹 또는 고정 사설 IP 한 개에서 오는 TCP 443만 허용합니다. 공개 웹 예제의 80과 전 세계 허용 규칙(0.0.0.0/0, ::/0)은 적용하지 않습니다. Nginx는 /health와 /api/ask만 중계하며 /docs와 /openapi.json은 404입니다. X-Request-Id를 전달합니다. 모델 제한 시간 기본값은 20초, 프록시 읽기 대기는 30초입니다. 상대 백엔드에서 MODEL_API_BASE_URL을 설정하고 교재의 httpx 예시를 실행하세요. 실제 모델 호출은 한 번입니다. 서비스 토큰만 상대 서버에 전달하세요. 두 서버의 연결을 확인하지 못하면 검증 대기로 남깁니다.",
+      "source_anchor": "#model-api"
     },
     {
       "kind": "concept",
@@ -209,25 +243,25 @@
       "eyebrow": "CODE WALKTHROUGH 3 · ZERO-LOSS ROLLBACK",
       "title": "장애 우선순위 런북 선택 & `IMAGE_TAG` 기반 `pgdata` 무손실 롤백",
       "code_label": "Python · select_incident_runbook() & simulate_rollback_runbook_flow()",
-      "code": "def select_incident_runbook(health_code: int, sse_delayed: bool,\n    disk_used_pct: int):\n    if health_code != 200:\n        return \"API_CRASH_AFTER_DEPLOY\", RUNBOOK_CATALOG[\"API_CRASH_AFTER_DEPLOY\"]\n    if disk_used_pct >= 85:\n        return \"DISK_SPACE_PRESSURE\", RUNBOOK_CATALOG[\"DISK_SPACE_PRESSURE\"]\n    if sse_delayed:\n        return \"SSE_CHUNK_STALL\", RUNBOOK_CATALOG[\"SSE_CHUNK_STALL\"]\n    return \"HEALTHY_NO_ACTION\", {\"recover\": \"정상 상태 — 조치 불필요\"}\ndef simulate_rollback_runbook_flow(prev_tag: str, target_tag: str,\n    pgdata_orders: int = 5) -> dict:\n    if SIMULATED_RELEASES[target_tag][\"health_status\"] == 200:\n        return {\"rolled_back\": False,\n            \"active_image\": resolve_compose_for_tag(target_tag)[\n                \"api_image\"], \"pgdata_orders\": pgdata_orders}\n    prev_cfg = resolve_compose_for_tag(prev_tag)\n    return {\"rolled_back\": True, \"active_image\": prev_cfg[\"api_image\"],\n        \"pgdata_orders\": pgdata_orders}",
+      "code": "def select_incident_runbook(health_code: int, sse_delayed: bool,\n    disk_used_pct: int):\n    if health_code != 200:\n        return \"API_CRASH_AFTER_DEPLOY\", RUNBOOK_CATALOG[\"API_CRASH_AFTER_DEPLOY\"]\n    if disk_used_pct >= 85:\n        return \"DISK_SPACE_PRESSURE\", RUNBOOK_CATALOG[\"DISK_SPACE_PRESSURE\"]\n    if sse_delayed:\n        return \"SSE_CHUNK_STALL\", RUNBOOK_CATALOG[\"SSE_CHUNK_STALL\"]\n    return \"HEALTHY_NO_ACTION\", {\"recover\": \"정상 상태 — 조치 불필요\"}\ndef simulate_rollback_runbook_flow(prev_tag: str, target_tag: str,\n    pgdata_orders: int = 5) -> dict:\n    rollback = SIMULATED_RELEASES[target_tag][\"health_status\"] != 200\n    if rollback:\n        assert SIMULATED_RELEASES[prev_tag][\"health_status\"] == 200\n    tag = prev_tag if rollback else target_tag\n    _, cfg = resolve_compose_for_tag(tag)\n    return {\"active_image\": cfg[\"services\"][\"api\"][\"image\"],\n            \"rolled_back\": rollback, \"pgdata_orders\": pgdata_orders}",
       "highlights": [
         {
           "match": "if disk_used_pct >= 85:",
           "tip": "디스크 포화가 SSE 지연보다 치명적(PostgreSQL WAL 중단)이므로 502 다음 2순위로 우선 대응합니다."
         },
         {
-          "match": "resolve_compose_for_tag(prev_tag)",
-          "tip": "Compose의 IMAGE_TAG 변수만 v1.2.0 → v1.1.0으로 바꿔 api 이미지만 교체하고 db와 pgdata 5건은 보존합니다."
+          "match": "_, cfg = resolve_compose_for_tag(tag)",
+          "tip": "셀 21은 해석 방식과 설정 사전을 한 쌍으로 돌려줍니다. 200이면 새 태그, 500이면 직전 안정 태그의 api 이미지를 읽습니다."
         }
       ],
       "bullets": [
         "**`--no-deps api` 핵심 플래그**: 롤백 시 의존 `db` 컨테이너는 건드리지 않고 `api` 컨테이너만 직전 태그로 즉시 교체합니다.",
-        "**인수인계 런북 6대 필수 섹션**: `env_permission`, `db_backup`, `rollback`, `nginx_reload`, `disk_prune`."
+        "**셀 28**: `service_url`, `healthcheck_cmd`, `env_permission_rule`, `log_tail_cmd`, `db_backup_cmd`, `rollback_cmd` 누락이 없어야 합니다."
       ],
-      "output_label": "▶ v1.2.0(500) → v1.1.0 무손실 롤백 결과 (stdout)",
+      "output_label": "▶ 셀 19·26·28 장애 판단과 롤백 모의 결과",
       "output": "[v1.2.0 헬스체크 500] 롤백=True | 전환 이미지=care-agent-api:v1.1.0 | pgdata 주문 보존=5건\n[복합 장애: 디스크 88% + SSE 지연] 우선 선택 런북=DISK_SPACE_PRESSURE\n[팀 런북 6대 섹션 검사] 누락 수: 0건 -> 인수인계 준비 완료=True",
-      "output_note": "신규 태그 500 장애 시 DB 주문 5건을 단 1건도 잃지 않고 v1.1.0 이미지로 안전 복구했습니다.",
-      "speaker_notes": "항상 이미지에 :latest만 덮어쓰면 롤백할 직전 안정 버전 태그가 사라집니다. 08강 GitHub Actions에서는 아예 커밋 해시(${{ github.sha }})로 이미지를 태깅해 불변 이력을 남기게 됩니다.",
+      "output_note": "주문 5건은 모의 입력입니다. 셀 22에서 실제 설정의 db 이미지와 pgdata 선언을 확인하고 26에서 반환된 주문 수를 비교하세요.",
+      "speaker_notes": "셀 21의 튜플을 방식과 구성으로 분리합니다. 셀 24의 함수는 500일 때만 직전 태그를 선택합니다. 셀 26은 모의 주문 수를 확인하는 실습이며 DB나 컨테이너를 바꾸지 않습니다.",
       "source_anchor": "#sec-3"
     },
     {
@@ -254,12 +288,13 @@
       "student_file": "notebooks-student/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**# TODO 1 (`audit_nginx_sse_conf`, 셀 3)**: `proxy_buffering off` 등 Nginx SSE 5대 필수 지시어 감사기를 완성하세요.",
-        "**# TODO 2 (`simulate_sse_arrival_times`, 셀 4)**: 버퍼링 ON 시 청크가 마지막 시각에 몰리는 지연 시뮬레이션을 구현하세요.",
-        "**# TODO 3~4 (런북·롤백, 셀 8·11)**: 장애 우선순위 런북 선택기와 헬스체크 실패 시 무손실 롤백 흐름을 검증하세요."
+        "**모델 API 인수** 배포 주소에 보낸 질문의 상태 코드와 요청 번호를 기록하세요. 아래 로컬 Care 검사와 구분하세요.",
+        "**# TODO 1 (`audit_nginx_sse_conf`, 셀 7)**: `proxy_buffering off` 등 Nginx SSE 5대 필수 지시어 감사기를 완성하세요.",
+        "**# TODO 2 (`simulate_sse_arrival_times`, 셀 9)**: 버퍼링 ON 시 청크가 마지막 시각에 몰리는 지연 시뮬레이션을 구현하세요.",
+        "**# TODO 3~4**: 셀 19에서 런북을 고르고 21·22의 태그별 구성을 대조하세요. 24 → 26에서 500이면 v1.1.0·주문 5건, 28에서 누락 0건을 확인하세요."
       ],
       "pitfall": "**`nginx -t` 생략 금지 · `:latest` 덮어쓰기 금지 · EC2 자원 정리!** 설정 반영 전 `sudo nginx -t` 검증 후 `reload`를 실행하고, 선택 EC2 실습을 띄웠다면 AWS Budgets 경보만 믿지 말고 종료 직후 인스턴스 Terminate와 탄력적 IP 해제를 반드시 완료하세요.",
-      "speaker_notes": "⏱ 15~20분 수업 실습: # TODO 1(audit_nginx_sse_conf, 코드셀 3), # TODO 2(simulate_sse_arrival_times, 코드셀 4) 핵심 코어를 먼저 완성시키세요. 나머지 심화 TODO와 백지 훈련은 스터디 자습 트랙으로 안내해 완주율을 높입니다.",
+      "speaker_notes": "셀 7·9의 SSE 설정과 도착 시각을 확인하세요. 19에서 장애 우선순위를 고르고 21·22에서 두 구성을 비교합니다. 26에서 이미지가 다르면 24의 태그 선택과 튜플 해제를 확인하세요.",
       "source_anchor": "#sec-3"
     },
     {
@@ -268,15 +303,16 @@
       "title": "06강 핵심 정리 & 스터디 미션",
       "takeaways": [
         "**Nginx SSE 5대 지시어**: `proxy_buffering off;`, `proxy_cache off;`, `HTTP/1.1`, `Connection \"\"`.",
-        "**배포 직후 스모크**: `/health`로 DB·체크포인터·스토어·HITL 연결을, `/chat/stream`으로 실제 SSE 이벤트 방출을 즉시 확인한다.",
-        "**무손실 롤백 런북**: 불변 `IMAGE_TAG`와 `up -d --no-deps api`로 `pgdata`를 보존하며 복구하고, `down -v`·`volume prune`을 금지한다."
+        "**검증 범위** 배포한 모델 API는 호출 서버에서 질문과 요청 번호로 인수합니다. Care는 DB 상태와 SSE를 별도로 확인합니다.",
+        "**무손실 롤백 런북**: 불변 `IMAGE_TAG`와 `up -d --no-deps api`로 `pgdata`를 보존하며 복구하고, `down -v`·`volume prune`을 금지한다.",
+        "**상대 서버에서 HTTPS 인수** GET /health → POST /api/ask · 401 / 422 / 200과 요청 번호"
       ],
       "study_mission": {
         "reading": "웹 교재 06강의 3대 장애 대응 런북 표와 `sudo nginx -t && reload` 무중단 반영 절차를 정독하세요.",
         "blank_drill": "코드셀 15 백지 훈련: `/translate/stream`용 Nginx SSE 설정과 502 장애 무손실 롤백 런북을 직접 작성하세요.",
-        "next_preview": "07강: CI 자동화를 위한 `pytest` 비동기 API · `HumanInTheLoopMiddleware` · 동시성 스모크 스위트"
+        "next_preview": "10-07 · pytest 스모크 테스트"
       },
-      "speaker_notes": "Part 2 AWS 가드레일·EC2·Nginx·런북을 마쳤습니다. 이제 Part 3(78~79일차)로 넘어가 이 모든 보안·HITL·동시성 계약을 pytest 자동 스모크 스위트와 GitHub Actions 배포 차단 게이트로 고정합니다.",
+      "speaker_notes": "82일차 마지막 2시간에 pytest로 넘어갑니다. 실제 배포 인수와 메모리에서 실행한 Care 테스트 결과를 구분해 주세요.",
       "source_anchor": "#sec-3"
     }
   ]

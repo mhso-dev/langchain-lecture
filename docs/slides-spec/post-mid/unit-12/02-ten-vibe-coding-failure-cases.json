@@ -132,28 +132,21 @@
     },
     {
       "kind": "code",
-      "eyebrow": "CASE 09 DEEP DIVE · TOCTOU RACE CONDITION",
-      "title": "Case 09 동시성 버그: SELECT+UPDATE 분리 vs 원자적 UPDATE RETURNING",
-      "code_label": "Python (psycopg3) · 취약 패턴 vs 원자적 트랜잭션 해법",
-      "code": "# ❌ [취약 패턴] 조회(SELECT)와 갱신(UPDATE) 분리 -> 동시 클릭 시 2건 모두 통과!\nawait cur.execute(\"SELECT status FROM pending_confirmations WHERE id = %s\",\n    (conf_id,))\nif (await cur.fetchone())[0] != \"PENDING\":\n    raise ConfirmationConflictError(\"이미 처리됨\")\nawait cur.execute(\n    \"UPDATE pending_confirmations SET status = 'APPROVED' WHERE id = %s\", (\n        conf_id,))\n\n# ✅ [원자적 해법] 단일 트랜잭션 조건부 UPDATE ... RETURNING (0건이면 즉시 409!)\nasync with conn.transaction(), conn.cursor() as cur:\n    await cur.execute(\n        \"UPDATE pending_confirmations SET status = 'APPROVED' \"\n        \"WHERE id = %s AND status = 'PENDING' RETURNING id\",\n        (conf_id,),\n    )\n    if await cur.fetchone() is None:\n        raise ConfirmationConflictError(\"이미 확정되었거나 동시 경합으로 차단됨\")",
+      "eyebrow": "Case 09 · 실행 순서",
+      "title": "승인 버튼을 두 번 누르면",
+      "code_label": "Case 09 · 실행 순서",
+      "code": "요청 A  대기 상태 확인 →                승인 처리\n요청 B                  대기 상태 확인 →         승인 처리",
       "highlights": [
         {
-          "match": "SELECT status FROM pending_confirmations",
-          "tip": "0.01초 간격 동시 요청 두 개가 모두 PENDING을 읽고 통과하는 TOCTOU 취약 구간입니다."
-        },
-        {
-          "match": "WHERE id = %s AND status = 'PENDING' RETURNING id",
-          "tip": "DB 행 잠금과 조건부 갱신을 한 문장으로 묶어 최초 1건만 성공시키고 나머지는 409로 막습니다."
+          "match": "대기 상태 확인",
+          "tip": "어느 쪽도 아직 상태를 바꾸지 않았으므로 둘 다 대기로 읽습니다."
         }
       ],
       "bullets": [
-        "**43일차 핵심 직관**: SQL 문법보다 \"상태 읽기와 변경이 두 줄로 나뉘면 동시 클릭 시 두 번 실행된다\"는 원리가 핵심입니다.",
-        "**86일차 실전**: Unit 08 PostgreSQL과 Unit 12-11 DayPilot에서 `asyncio.gather`로 `[200, 409]`를 직접 검증합니다."
+        "먼저 확인한 결과만 믿으면 둘 다 실행될 수 있습니다.",
+        "상태 확인과 변경을 한 번에 묶고 성공한 쪽만 실행합니다."
       ],
-      "output_label": "▶ 동시 승인 요청 2건 응답 비교",
-      "output": "[취약 패턴 동시 호출 응답] [200, 200] -> 중복 결재·이중 삭제 사고 발생!\n[원자적 패턴 동시 호출 응답] [200, 409] -> 최초 1건만 승인(200), 중복 요청 충돌 차단(409)!",
-      "output_note": "행 단위 원자적 UPDATE ... RETURNING은 금융·결제·일괄 삭제 승인 API의 표준 방어 패턴입니다.",
-      "speaker_notes": "43일차 수강생에게는 SQL 세부 문법보다 TOCTOU(검사 시점과 사용 시점의 틈새) 원리만 직관적으로 설명해 주세요. 더블 클릭으로 환불이나 대량 삭제가 2번 터지는 이유를 바로 이해합니다.",
+      "speaker_notes": "두 사람이 같은 승인 카드를 동시에 누르는 순서를 따라가세요. 화면의 버튼을 끄는 것만으로는 막을 수 없습니다.",
       "source_anchor": "#sec-2"
     },
     {
@@ -233,25 +226,25 @@
     {
       "kind": "predict",
       "eyebrow": "🤔 실행 전 결과 예측",
-      "title": "SELECT로 상태 확인 후 별도 UPDATE를 실행하는 승인 API에 동시 요청 2건이 오면?",
-      "prompt": "Case 09 동시성(TOCTOU) 취약 패턴에서 status=='PENDING' 확인과 UPDATE 사이에 두 요청이 동시에 진입했습니다.",
+      "title": "두 사람이 모두 대기 상태를 읽었다면?",
+      "prompt": "각 요청이 앞에서 읽은 값만 보고 실행합니다. 처리 직전에 다시 확인하지 않습니다.",
       "lang": "python",
-      "code": "# 취약 패턴 (SELECT + UPDATE 분리):\nrow = await cur.execute(\"SELECT status FROM confirms WHERE id=%s\", (cid,))\nif row[\"status\"] == \"PENDING\":\n    await cur.execute(\"UPDATE confirms SET status='APPROVED' WHERE id=%s\", (cid,))",
+      "code": "first = \"대기\"\nsecond = \"대기\"\nfor status in [first, second]:\n    if status == \"대기\":\n        print(\"실행\")",
       "choices": [
-        "A. 두 요청 모두 PENDING을 읽고 통과해 이중 승인이 발생하므로 단일 조건부 UPDATE ... WHERE status='PENDING' RETURNING이 필수다.",
-        "B. async/await 구문을 쓰면 PostgreSQL이 자동으로 두 요청을 409 Conflict로 분리해 준다.",
-        "C. 두 번째 요청은 status가 같아서 DB가 자동으로 무시하고 409를 반환한다."
+        "A. 두 번 실행됩니다.",
+        "B. 첫 요청만 실행됩니다.",
+        "C. 둘 다 취소됩니다."
       ],
       "answer_index": 0,
-      "explanation": "SELECT와 UPDATE가 분리되면 검사 시점과 갱신 시점 사이(TOCTOU)에 두 요청이 동시에 통과하므로, 원자적 조건부 UPDATE ... WHERE status='PENDING' RETURNING으로 막아야 합니다.",
-      "speaker_notes": "🎙️ 발문: '단일 요청 테스트는 100% 통과했는데 운영에서 중복 결제가 났다'는 Case 09의 원인은? ⏱ 2분 토론하세요. ❓ 오답 해설: B·C는 async가 DB 트랜잭션 원자성을 대신해 주지 못함을 놓친 오해입니다.",
+      "explanation": "두 값이 모두 대기라서 조건이 두 번 참입니다. 실제 서비스는 아직 대기인 상태를 변경한 요청만 실행해야 합니다.",
+      "speaker_notes": "출력 횟수를 먼저 묻고, 중복 클릭을 막기 위해 서버에서 무엇을 확인해야 하는지 설명하게 하세요.",
       "source_anchor": "#sec-2"
     },
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON MISSION · FAILURE AUDIT & PR REJECTION",
       "title": "실습: 우리 팀 실패 위험 자가진단 & PR 반려 지시문 백지 작성",
-      "student_file": "apps/daypilot/ (AGENTS.md · specs/ · 3대 에이전트 터미널 실습)",
+      "student_file": "43일차 팀 문서 RAG 저장소",
       "timer_minutes": 10,
       "todos": [
         "**43일차 RAG 위험 점검**: 데스스파이럴·400줄 `app.py`·골든 데이터셋 완화·State 분열·인젝션 위험을 팀별로 진단하세요.",

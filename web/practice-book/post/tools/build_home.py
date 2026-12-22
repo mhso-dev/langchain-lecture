@@ -23,16 +23,16 @@ DATA = POST / "data"
 
 # (폴더, 일차, 한 줄 소개, 준비물, 포트, 대표 캡처, 쓰는 개념, 모델을 부르지 않는 곳 · 실행하지 않은 것 한 줄)
 UNITS = [
-    ("unit-07", "53~65일차", "묻는 말에 답하고, 승인이 필요한 신청은 실행 전에 멈추는 대여 데스크 에이전트", "OpenAI API 키", 8671, "u07-02-pending-before-approval.png",
+    ("unit-07", "53~54일차 · 56~65일차", "묻는 말에 답하고, 승인이 필요한 신청은 실행 전에 멈추는 대여 데스크 에이전트", "OpenAI API 키", 8671, "u07-02-pending-before-approval.png",
      "도구 13개 · 미들웨어 4종 · HITL · MCP 서버", "가드 시험 4개는 〔대본 주입〕(모델 아님). 규정 검색은 임베딩 대신 글자 2-gram 점수. 기억은 프로세스 메모리"),
-    ("unit-09", "69~73일차", "편성 변경 요청을 PostgreSQL 위에서 심사하고 FastAPI·SSE로 내놓는 승인 API. 서버가 죽어도 그 자리에서 재개", "실습 PostgreSQL 컨테이너 · OpenAI API 키", 8672, "u09-03-manager-inbox-pending.png",
-     "pgvector · PostgresSaver · FastAPI · SSE · 사용자별 격리", "가드 시험 2개는 〔대본 주입〕(모델 아님). 사용자 구분은 실습용 X-User-Id 헤더. 모델 · 임베딩 · DB · 서버 · 재시작은 실제"),
-    ("unit-10", "74~79일차", "Unit 09의 API를 이미지로 만들어 DB·프록시와 묶어 띄우고, 망가뜨렸다가 복구하고, 결함 버전의 배포를 막기", "Docker Desktop · OpenAI API 키", 8673, "u10-05-restored-pending-kept.png",
-     "Dockerfile · compose · 헬스체크 · 백업/복구 · 배포 게이트 · 런북", "전부 내 컴퓨터의 Docker. AWS는 만들지 않았고 GitHub Actions는 실행하지 않음. 키는 이미지에 넣지 않고 실행 환경으로만 넘김"),
-    ("unit-10b", "80일차", "작업 폴더·운영 지침·절차서·서브에이전트를 가진 자막 검수 Deep Agent. 원본은 못 고치고 수정본은 승인 뒤에만", "OpenAI API 키", 8674, "u10b-02-pending-approval-before.png",
+    ("unit-10b", "55일차", "작업 폴더·운영 지침·절차서·서브에이전트를 가진 자막 검수 Deep Agent. 원본은 못 고치고 수정본은 승인 뒤에만", "OpenAI API 키", 8674, "u10b-02-pending-approval-before.png",
      "deepagents 파일 도구 · 권한 · 스킬 · 서브에이전트 · HITL", "금지된 도구 호출을 넣어 보는 가드 시험은 〔대본 주입〕(모델 아님). 승인 대기는 프로세스 메모리"),
-    ("unit-11", "81~85일차", "Unit 07의 데스크를 고치지 않고 바깥에서 채점하고, 후보 다섯 개를 실제로 재어 나빠진 후보의 배포를 막기", "OpenAI API 키", 8675, "u11-05-gate-no-approval-critical.png",
+    ("unit-11", "69~72일차", "Unit 07 데스크를 로컬에서 채점하고 저장된 후보 다섯 개를 비교하기. 운영 평가는 Unit 10에서 이어서 진행", "OpenAI API 키", 8675, "u11-05-gate-no-approval-critical.png",
      "실행 기록 · 답/궤적/부수 효과 채점 · 파레토 · 회귀 게이트 · 카나리", "후보별 전체 측정은 〔저장된 실측〕 보고서를 읽음(다시 재면 후보마다 호출 43~56회). 채점 함수 시험은 〔손으로 쓴 기록〕. LangSmith 전송·CI 실행 없음"),
+    ("unit-09", "73~78일차", "편성 변경 요청을 PostgreSQL 위에서 심사하고 FastAPI·SSE로 내놓는 승인 API. 서버가 죽어도 그 자리에서 재개", "실습 PostgreSQL 컨테이너 · OpenAI API 키", 8672, "u09-03-manager-inbox-pending.png",
+     "pgvector · PostgresSaver · FastAPI · SSE · 사용자별 격리", "가드 시험 2개는 〔대본 주입〕(모델 아님). 사용자 구분은 실습용 X-User-Id 헤더. 모델 · 임베딩 · DB · 서버 · 재시작은 실제"),
+    ("unit-10", "79~85일차", "Unit 09의 API를 이미지로 만들어 DB·프록시와 묶어 띄우고, 망가뜨렸다가 복구하고, 결함 버전의 배포를 막기", "Docker Desktop · OpenAI API 키", 8673, "u10-05-restored-pending-kept.png",
+     "Dockerfile · Compose · API 스모크 테스트 · 복구 · 배포 게이트 · GitHub Actions", "전부 내 컴퓨터의 Docker. AWS는 만들지 않았고 GitHub Actions는 실행하지 않음. 키는 이미지에 넣지 않고 실행 환경으로만 넘김"),
     ("unit-12", "86~87일차", "회의 메모 12줄에서 명세·테스트·가드를 거쳐 인수인계 보드까지. Claude Code · Codex에게 일을 맡기는 쪽에 서고, 인수 브리핑은 실제 모델이 씀", "OpenAI API 키 (S9 · 보드 화면)", 8676, "u12-12-brief-real-model-saved.png",
      "AGENTS.md · EARS 명세 · RED 잠금 · PreToolUse/Stop 훅 · HANDOFF.md · 모델의 글 검증", "코딩 에이전트 세션은 실행하지 않음(훅은 같은 형식의 입력으로 시험). 틀린 브리핑은 〔손으로 쓴 브리핑〕 · 〔대본 주입〕"),
 ]
@@ -112,14 +112,23 @@ def build_home(numbers: dict) -> None:
     data_zip = POST / "downloads" / "post-practice-data.zip"
     body = f"""<p class="pb-kicker">2027 한경 × 토스뱅크 LLM 과정 · 후반부(Unit 07 ~ 12) 별책</p>
 <h1>후반부 별책 · 달빛미디어센터 제작 미션</h1>
-<p class="lead">본 교재가 개념을 하나씩 익히는 책이라면, 이 별책은 <strong>단원이 끝날 때마다 그날까지 배운 것만으로 실제 파일 위에서 무언가를 끝까지 만들어 보는 책</strong>입니다. 가상의 마을 방송국 '달빛미디어센터'의 운영 데이터(장비 대여 · 방송 편성 · 자막 검수 · 사고 · 인수인계 · 회의 메모)를 여섯 단원이 이어서 씁니다. 미션마다 학생용 뼈대와 해설용 완성본이 나뉘어 있고, 해설의 모든 출력과 화면은 완성본을 실제로 실행해 얻은 것입니다. <strong>여섯 미션 모두 실제 OpenAI 모델을 부릅니다</strong> — 에이전트의 답, 도구 호출, 토큰 수, 응답 대기 시간은 그 호출에서 나온 값입니다.</p>
+<p class="lead">본 교재가 개념을 하나씩 익히는 책이라면, 이 별책은 <strong>수업 진도에 맞춰 같은 미션을 나누어 풀고 결과를 검증하는 책</strong>입니다. 가상의 마을 방송국 '달빛미디어센터'의 운영 데이터(장비 대여 · 방송 편성 · 자막 검수 · 사고 · 인수인계 · 회의 메모)를 여섯 단원이 이어서 씁니다. 단원 번호는 기존 자료 주소를 따라갑니다. 미션마다 학생용 뼈대와 해설용 완성본이 나뉘어 있고, 해설의 모든 출력과 화면은 완성본을 실제로 실행해 얻은 것입니다. <strong>여섯 미션 모두 실제 OpenAI 모델을 부릅니다</strong> — 에이전트의 답, 도구 호출, 토큰 수, 응답 대기 시간은 그 호출에서 나온 값입니다.</p>
 
 <div class="pb-facts">
-  <div class="pb-fact"><b>미션</b><span>6개 · 미션당 6~12시간</span></div>
+  <div class="pb-fact"><b>미션</b><span>6개 · 전체 풀이 기준 각 6~12시간</span></div>
   <div class="pb-fact"><b>인수 기준</b><span>검사 {total_checks}개 (단계별 실행)</span></div>
   <div class="pb-fact"><b>화면 캡처</b><span>{total_shots}장 (실제 조작)</span></div>
   <div class="pb-fact"><b>모델</b><span>실제 OpenAI 호출 · API 키 필수 (금액은 표시하지 않음)</span></div>
 </div>
+
+<h2>오늘 할 단계 찾기</h2>
+<ol>
+  <li><strong>53~54일</strong> · <a href="unit-07/mission.html#s1">07 S1~S3</a>에서 도구 호출과 <code>create_agent</code>를 익힙니다. <strong>55일</strong>에는 <a href="unit-10b/index.html">10B Deep Agents</a>에서 자막 파일과 승인 절차를 다루고, <strong>56~65일</strong>에는 <a href="unit-07/mission.html#s4">07 S4~S10</a>으로 돌아옵니다.</li>
+  <li><strong>66~68일</strong> · <a href="../postgres/index.html">08 PostgreSQL 편</a>을 마친 뒤 <strong>69~72일</strong>에 <a href="unit-11/mission.html#s1">11 S1~S5</a>로 로컬 평가를 합니다. <strong>73~78일</strong>에는 <a href="unit-09/index.html">09 FastAPI</a>에서 동료가 같은 요청을 재현할 수 있게 API 계약과 응답을 전달합니다.</li>
+  <li><strong>79~85일</strong> · <a href="unit-10/mission.html#s1">10 S1~S6</a> 뒤에 <a href="unit-11/mission.html#s7">11-07 카나리 → 11-08 사고 분석 → 11-06 회귀 게이트</a>를 연결합니다. <a href="unit-10/mission.html#s7">10 S7~S8</a>에서 배포 판단과 GitHub Actions로 마칩니다.</li>
+  <li><strong>프로젝트 워크숍</strong> · 43일은 Unit 12 기초, 86~87일은 <a href="unit-12/index.html">Unit 12 심화</a>입니다. 풀스택 개발은 이때 본책 DayPilot으로 진행합니다. 정규 실습의 콘솔은 제공 도구입니다.</li>
+</ol>
+<p class="output-note">시간은 미션 전체를 풀 때의 예상치입니다. 오늘 배운 단계만 검사하세요. Jev·MP-12, A2A, Pandas EDA, GEPA는 부록 D의 선택 자료입니다.</p>
 
 <h2>이 별책을 쓰는 순서</h2>
 <ol>
@@ -129,7 +138,7 @@ def build_home(numbers: dict) -> None:
   <li>막히면 <strong>"해설"</strong>의 해당 단계를 봅니다. 실행된 해설 노트북의 출력과 화면 캡처가 있습니다.</li>
 </ol>
 <div class="callout callout-key">
-  <p><strong>뼈대와 완성본은 따로 있습니다.</strong> 각 단원 폴더의 <code>starter/</code>는 함수 이름·인자·설명만 남기고 본문을 <code>TODO</code> 힌트로 바꾼 학생용이고, <code>solution/</code>은 해설용 완성본입니다. 뼈대는 완성본에서 자동으로 만들어지므로(<code>tools/make_starter.py</code>) 둘의 함수 목록이 어긋나지 않습니다. 검사기(<code>check_acceptance.py</code>)는 두 폴더에 같은 파일이 들어 있고, 뼈대에서는 모든 단계가 "미구현"으로 나옵니다.</p>
+  <p><strong>뼈대와 완성본은 따로 있습니다.</strong> 각 단원 폴더의 <code>starter/</code>는 함수 이름·인자·설명만 남기고 본문을 <code>TODO</code> 힌트로 바꾼 학생용이고, <code>solution/</code>은 해설용 완성본입니다. 뼈대는 완성본에서 자동으로 만들어지므로(<code>tools/make_starter.py</code>) 둘의 함수 목록이 어긋나지 않습니다. 검사기(<code>check_acceptance.py</code>)는 두 폴더에 같은 파일이 들어 있고, 각 단계의 구현 여부를 확인합니다.</p>
 </div>
 
 <h2>미션 여섯 개</h2>
@@ -145,9 +154,9 @@ def build_home(numbers: dict) -> None:
 
 <h2>API 키가 꼭 필요합니다</h2>
 <div class="callout callout-pitfall">
-  <p><strong>키 없이 도는 대체 모델은 없습니다.</strong> 여섯 미션의 에이전트 · 앱 · 검사기는 <code>gpt-6-luna</code>(기본값 · <code>PRACTICE_OPENAI_MODEL</code>로 바꿀 수 있음)를 실제로 부릅니다. 키가 없으면 앱은 안내만 띄우고 멈추고, 검사기는 시작하지 않고 종료 코드 2로 끝납니다. 각 단원의 <code>evidence/check_no_key.txt</code>에 그 결과를 남겼습니다. 키는 프로세스 환경으로만 읽고, 노트북 · 로그 · 화면 · 묶음(zip) · Docker 이미지 어디에도 적지 않습니다.</p>
+  <p><strong>키 없이 도는 대체 모델은 없습니다.</strong> 여섯 미션의 에이전트 · 앱 · 검사기는 <code>gpt-6-luna</code>(기본값 · <code>PRACTICE_OPENAI_MODEL</code>로 바꿀 수 있음)를 실제로 부릅니다. 키가 필요한 단계에서 키가 없으면 검사기는 종료 코드 2로 끝납니다. 각 단원의 <code>evidence/check_no_key.txt</code>에 그 결과를 남겼습니다. 키는 프로세스 환경으로만 읽고, 노트북 · 로그 · 화면 · 묶음(zip) · Docker 이미지 어디에도 적지 않습니다.</p>
   <p>기본 모델은 <code>reasoning_effort="none"</code>과 <code>temperature=0</code>을 함께 씁니다. Unit 11의 비교 후보 <code>rc-alt-model</code>은 <code>gpt-6.2-sol</code>을 Responses API로 호출합니다. 이때 <code>reasoning_effort="low"</code>로 두고 <code>temperature</code>는 전달하지 않습니다.</p>
-  <p>해설의 저장 출력과 화면, 검사 기록, Unit 11의 보고서는 모델 전환 전 실측 자료입니다. 지금 실행한 결과와 비교할 때는 모델 이름도 함께 확인하세요.</p>
+  <p>해설의 저장 출력과 화면, 검사 기록, Unit 11의 보고서는 모델 전환 전 실측 자료입니다. Unit 09 S11은 당시 콘솔을 검사했고 지금은 API 경로와 응답을 검사합니다. 지금 실행한 결과와 비교할 때는 모델 이름도 함께 확인하세요.</p>
   <p><strong>금액은 어디에도 적지 않았습니다.</strong> 단가는 모델과 시기에 따라 바뀌므로, 화면과 보고서에는 <strong>실제 응답의 토큰 수와 실제로 잰 응답 대기 시간</strong>만 남깁니다. 필요하면 그날의 단가를 토큰 수에 곱해 보세요. 이 해설을 만들 때 잰 값으로, 단원의 전체 검사 한 번은 Unit 12가 가장 가볍고(모델 호출 1회 · 입력 약 1천 토큰) Unit 07(45회 · 약 18만 토큰)과 Unit 10B(39회 · 약 18만 토큰)가 가장 무겁습니다. Unit 11은 검사 자체는 24회 · 약 5만 토큰이지만, 후보 다섯 개를 처음부터 다시 재면 후보마다 호출 43~56회 · 입력 18만~23만 토큰이 듭니다. 단원별 실제 값은 각 해설과 <code>evidence/check_solution.txt</code>의 마지막 줄에 있습니다.</p>
 </div>
 
@@ -288,7 +297,7 @@ def main() -> None:
     build_data_page()
     print(f"index.html · data/index.html 작성 · {data_zip.name} {kb(data_zip)}")
     for unit, n in numbers.items():
-        print(f"  {unit}: {n['passed']} · 캡처 {n['shots']}장 · 노트북 코드 셀 {n['cells']}개")
+        print(f"  {unit} 저장 로그: {n['passed']} · 캡처 {n['shots']}장 · 노트북 코드 셀 {n['cells']}개")
 
 
 if __name__ == "__main__":

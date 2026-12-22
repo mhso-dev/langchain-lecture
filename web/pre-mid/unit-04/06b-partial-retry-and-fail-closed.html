@@ -98,6 +98,75 @@ print("0.30초 뒤 completed_log:", completed_log, "&lt;- 백그라운드에서 
       </div>
 
       <h2 id="sec-2">2. 지수 백오프 + 지터(<code>base * 2**attempt + jitter</code>)와 실패 항목만 부분 재시도</h2>
+      <details>
+        <summary>먼저 준비할 검토 기준과 워커 · 완성본 6번째 셀</summary>
+        <p>완성본 2·4번째 셀로 환경과 asyncio를 준비한 뒤 실행합니다. 아래에서는 세 검토자의 이름과 기준만 정합니다. 9번째 셀에서 예산 검토에만 장애를 넣고 모델을 호출합니다. 성공한 두 항목은 각각 한 번, 실패했던 항목만 두 번 호출되는지 봅니다.</p>
+        <div class="code-block-header"><span>Python · 완성본 6번째 셀</span></div>
+<pre><code>from pydantic import BaseModel, Field
+from openai import AsyncOpenAI
+
+async_client = AsyncOpenAI()
+MODEL = "gpt-6-luna"
+
+TRIP_REFERENCE = """
+[주말 경주 당일치기 나들이 기준표]
+- 이동 시간 현실성: 서울역→경주역 KTX 이동은 최소 2시간 10분 이상, 불국사 관람은 1시간 이상, 불국사→황리단길 차량 이동은 30분 이상 배정 필수.
+- 예산 및 할인 기준: 4인 총예산 상한 240,000원 이하, KTX 동반석·시티투어 사전 예매 10% 할인 혜택 안내 필수.
+- 동행자 배려 및 문체: 부모님 동반 일정이므로 오후 실내 찻집 휴식 시간(최소 40분) 포함 필수, '대박', '무조건 강행군' 같은 과장 표현 및 연속 느낌표('!!') 금지.
+""".strip()
+
+DRAFT_TO_REVIEW = """
+경주 당일치기 대박 코스!!
+오전 9시 서울역 KTX 출발해서 9시 40분에 불국사 도착 후 10시 정각에 황리단길에서 점심을 먹습니다!
+점심 직후부터 밤 9시까지 쉬는 시간 없이 무조건 강행군 도보 투어로 돌며, 4인 총예산은 380,000원(별도 할인 없음)으로 잡았습니다!!
+""".strip()
+
+class ReviewResult(BaseModel):
+    reviewer: str = Field(description="검토자 ID")
+    passed: bool = Field(description="해당 관점 기준 통과 여부")
+    issues: list[str] = Field(description="발견된 문제점 목록 (문제 없으면 빈 리스트)")
+    suggestion: str = Field(description="핵심 수정 제안 한 줄")
+
+REVIEW_SPECS = {
+    "route_time_check": (
+        "너는 여행 이동 동선·시간 현실성 검토 담당자야. "
+        "서울→경주 2시간 10분 미만, 불국사 관람 1시간 미만, 불국사→황리단길 이동 30분 미만 여부만 검사해. "
+        "모두 최소치 이상이면 passed=True, issues=[]로 반환해."
+    ),
+    "budget_discount_check": (
+        "너는 여행 예산·할인 누락 점검 담당자야. "
+        "4인 총예산 240,000원 초과 여부와 '사전 예매 10% 할인' 언급 누락 여부만 검사해. "
+        "240,000원 이하이고 할인 언급이 있으면 passed=True, issues=[]로 반환해."
+    ),
+    "companion_readability_check": (
+        "너는 동행자 배려 및 안내문 가독성 편집자야. "
+        "실내 찻집 휴식 시간(40분 이상) 누락 여부와 금지 표현('대박', '무조건 강행군', '!!') 포함 여부만 검사해. "
+        "휴식 시간이 있고 금지 표현이 없으면 passed=True, issues=[]로 반환해."
+    ),
+}
+REQUIRED_REVIEW_IDS = tuple(REVIEW_SPECS)
+FAKE_ERRORS = {
+    "route_time_check": "Route-Time API 일시 타임아웃 (504)",
+    "budget_discount_check": "Budget-Check API 일시 과부하 (429)",
+    "companion_readability_check": "Companion-Style API 일시 연결 오류 (503)",
+}
+
+async def review(reviewer: str, draft: str, simulate_failure: bool = False) -&gt; ReviewResult:
+    if simulate_failure:
+        await asyncio.sleep(0.08)
+        raise RuntimeError(f"시뮬레이션 장애: {FAKE_ERRORS[reviewer]}")
+    parsed = await async_client.responses.parse(
+        model=MODEL,
+        instructions=REVIEW_SPECS[reviewer] + f" reviewer 값은 반드시 '{reviewer}'로 넣어.",
+        input=f"{TRIP_REFERENCE}\n\n[검토할 여행 일정안]\n{draft}",
+        text_format=ReviewResult,
+        reasoning={"effort": "none"},
+        temperature=0.0,
+    )
+    return parsed.output_parsed
+
+print("구조화 검토 워커 준비 완료:", REQUIRED_REVIEW_IDS)</code></pre>
+      </details>
       <p>
         서버 과부하(<code>429</code>) 직후 0초 만에 다시 두드리면 똑같이 막히기 쉽습니다.
         시도 횟수(<code>attempt</code>)가 늘 때마다 대기 시간을 <strong>2배씩 늘리고(<code>2 ** attempt</code>)</strong> 작은 무작위 시간(<strong>지터, <code>jitter</code></strong>)을 더해 동시 재요청 몰림(Thundering Herd)을 흩어 줍니다.
@@ -241,6 +310,82 @@ print("타임아웃 취소 정리 로그:", cleanup_log)</code></pre>
       </div>
 
       <h2 id="sec-4">4. fail-closed 승인 게이트: <code>all([]) == True</code> 함정 막기</h2>
+      <details>
+        <summary>오류 수집과 승인 함수 · 전체 흐름 대조</summary>
+        <p>완성본 8~9번째 셀에서 recovery_report를 먼저 만드세요. 검토 결과가 모두 비어 있으면 어떤 문제가 잡히는지 아래 collect_issues부터 확인합니다.</p>
+        <div class="code-block-header"><span>Python · 완성본 9번째 셀</span></div>
+<pre><code># 실측 1: 예산·할인 검토 1건만 1차 장애 발생 -&gt; 나머지 2건은 1회 보존, 실패 1건만 2회 호출!
+recovery_report = await run_parallel_review_with_partial_retry(
+    DRAFT_TO_REVIEW, fail_once=("budget_discount_check",)
+)
+print("\n최종 호출 횟수:", recovery_report["call_counts"])
+soft_check(
+    recovery_report["retried_only"] == ["budget_discount_check"] and not recovery_report["unresolved_failures"],
+    "실패한 budget_discount_check만 재시도 후 복구",
+    label="부분 재시도",
+)
+_ = soft_check(
+    recovery_report["call_counts"] == {"route_time_check": 1, "budget_discount_check": 2, "companion_readability_check": 1},
+    "성공 2건은 1회, 실패 1건만 2회 호출",
+    label="토큰 절감 검증",
+)</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 13번째 셀</span></div>
+<pre><code>def collect_issues(reviews, missing_ids, unexpected_ids, unresolved_list):
+    all_issues = [
+        f"[{reviewer_id}] {issue}"
+        for reviewer_id, rv in reviews.items()
+        for issue in rv.issues
+    ]
+    if missing_ids:
+        all_issues.append(f"[system] 필수 검토 누락: {', '.join(missing_ids)}")
+    if unexpected_ids:
+        all_issues.append(f"[system] 미등록 검토 ID 포함: {', '.join(unexpected_ids)}")
+    for fail_detail in unresolved_list:
+        all_issues.append(f"[unresolved_failure] {fail_detail}")
+    return all_issues
+
+def aggregate_reviews(
+    reviews: dict[str, ReviewResult],
+    required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,
+    unresolved_failures: dict[str, str] | None = None,
+) -&gt; dict:
+    expected_ids = set(required_ids)
+    received_ids = set(reviews.keys())
+    missing_ids = sorted(expected_ids - received_ids)
+    unexpected_ids = sorted(received_ids - expected_ids)
+    unresolved_list = [f"{k}: {v}" for k, v in (unresolved_failures or {}).items()]
+
+    # fail-closed 3중 게이트: all([]) == True 함정 차단!
+    publish_approved = (
+        len(expected_ids) &gt; 0
+        and received_ids == expected_ids
+        and len(unresolved_list) == 0
+        and all(rv.passed for rv in reviews.values())
+    )
+    all_issues = collect_issues(reviews, missing_ids, unexpected_ids, unresolved_list)
+    return {
+        "publish_approved": publish_approved,
+        "missing_reviewers": missing_ids,
+        "unresolved_failures": unresolved_list,
+        "total_issues": len(all_issues),
+        "issues": all_issues,
+    }
+
+# ① 결함 초안 복구 리포트 판정
+summary = aggregate_reviews(recovery_report["final_reviews"], unresolved_failures=recovery_report["unresolved_failures"])
+print("=== [결함 초안 통합 검수 리포트] ===")
+print("승인 여부:", "✅ 승인" if summary["publish_approved"] else "🚫 보류 (수정 필요)", f"| 이슈 {summary['total_issues']}건")
+for item in summary["issues"]:
+    print("  -", item)
+
+# ② fail-closed 경계값 단위 검증 (LLM 호출 0회)
+_pass = {rid: ReviewResult(reviewer=rid, passed=True, issues=[], suggestion="없음") for rid in REQUIRED_REVIEW_IDS}
+print("\n⚠️ 파이썬 기본 all([]) 함정 확인:", all([]))
+assert aggregate_reviews({})["publish_approved"] is False
+assert aggregate_reviews({k: v for k, v in _pass.items() if k != "budget_discount_check"})["publish_approved"] is False
+assert aggregate_reviews(_pass, unresolved_failures={})["publish_approved"] is True
+print("✅ Fail-Closed 3대 경계 검증 통과 (빈 결과 보류 / 부분 누락 보류 / 3종 통과 승인)")</code></pre>
+      </details>
       <p>
         가장 치명적이면서도 초보자가 놓치기 쉬운 파이썬 함정이 있습니다. 바로 <span class="hl-red"><strong>파이썬에서 <code>all([])</code>의 결과가 <code>True</code></strong></span>라는 사실입니다.
         만약 3개 워커가 모두 영구 실패해 <code>reviews == {}</code>가 되었는데 <code>all(rv.passed for rv in reviews.values())</code>만 검사하면, <strong>검토 결과가 0건인데도 <code>True(승인)</code>로 통과하는 Fail-Open 사고</strong>가 발생합니다.
@@ -307,6 +452,24 @@ aggregate_reviews({})         # False ✅ (Fail-Closed 안전 보류!)</code></p
       </div>
 
       <h2 id="sec-5">5. 동일 파이프라인(<code>run_fail_closed_review</code>) 3상황 비교 실행</h2>
+      <details>
+        <summary>비교 입력 · 정상 일정과 단일 복구 실험</summary>
+        <p>세 경우 모두 아래 CLEAN_DRAFT를 씁니다. 이미 실행했다면 이 값만 확인하세요. 아래쪽 단일 복구 실험도 실제 API를 사용합니다.</p>
+        <div class="code-block-header"><span>Python · 완성본 16번째 셀</span></div>
+<pre><code># 🎛️ 아래 CLEAN_DRAFT에서 조건을 일부 지우거나 fail_once 대상을 바꿔 실험해 보세요!
+CLEAN_DRAFT = """
+[주말 경주 당일치기 가족 나들이 일정 안내]
+- 오전 08:00 서울역 KTX 출발 → 10:30 경주역 도착(2시간 30분 소요) 후 차량(40분 이동)으로 11:10~12:30(1시간 20분 관람) 불국사를 여유롭게 둘러봅니다.
+- 12:30 불국사에서 차량으로 45분 이동해 13:15 황리단길 한정식 점심 식사를 하고, 부모님 휴식을 위해 15:00~16:00 한옥 전통 찻집에서 60분간 실내 다과 시간을 갖습니다.
+- 4인 총예산은 220,000원이며, KTX 동반석 및 시티투어 사전 예매 10% 할인 혜택을 적용해 준비했습니다.
+""".strip()
+
+clean_report = await run_parallel_review_with_partial_retry(CLEAN_DRAFT, fail_once=("route_time_check",))
+clean_summary = aggregate_reviews(clean_report["final_reviews"], unresolved_failures=clean_report["unresolved_failures"])
+print("\n호출 횟수:", clean_report["call_counts"])
+print("일정 공유 승인 여부:", "✅ 승인" if clean_summary["publish_approved"] else "🚫 보류")
+print("발견 이슈:", clean_summary["issues"])</code></pre>
+      </details>
       <p>학생용은 TODO 1~6을 마친 뒤 10번째 셀에서 <code>selected = [1, 2]</code>로 두 장애를 골라 실행하세요. 예산 검토가 똑같이 두 번 호출되어도 미해결 건수와 최종 판정은 달라집니다. 전체 세 경우를 실행하려면 <code>[0, 1, 2]</code>를 씁니다. 완성본은 앞에서부터 순서대로 실행해 16번째 셀에서 보완 일정안(<code>CLEAN_DRAFT</code>)을 준비한 뒤 18번째 셀 전체를 실행하세요.</p>
       <p>
         무조건 성공하는 해피패스만 보고 끝내지 않고, <strong>똑같은 <code>run_fail_closed_review</code> 파이프라인</strong>에 보완 일정안(<code>CLEAN_DRAFT</code>)을 넣되 장애 조건만 달리해 ① 전원 정상(<code>APPROVED</code>) · ② 일시 장애 1회 후 부분 재시도 복구(<code>APPROVED</code>) · ③ 필수 검토자 영구 실패/누락(<code>fail-closed HOLD</code>) 3가지 운영 상황을 연속 실행해 비교합니다.

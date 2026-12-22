@@ -2,10 +2,10 @@
   "rel_path": "post-mid/unit-10/03-docker-compose-api-postgres-and-volumes.html",
   "title": "03. Docker Compose 멀티 컨테이너 · 내부 DNS(db:5432) · 영속 볼륨과 Healthcheck",
   "subtitle": "서비스명 내부 DNS · depends_on service_healthy · pgdata 명명 볼륨 · 127.0.0.1:15432 격리",
-  "unit_badge": "Unit 10 · 75일차",
-  "time_badge": "6시간 · 03강",
+  "unit_badge": "Unit 10 · 80일차",
+  "time_badge": "6시간",
   "goals": [
-    "컨테이너 안의 `api`가 `localhost`가 아니라 Compose 내부 DNS(`db:5432`)로 PostgreSQL에 연결하는 원리를 설명한다.",
+    "compose.model.yml로 모델 API를 단독 실행하고, Care에서 db:5432로 연결하는 방식과 비교한다.",
     "`service_started`의 기동 경주(Race Condition)를 `pg_isready` 헬스체크 + `service_healthy`로 해결한다.",
     "`pgdata` 명명 볼륨과 `127.0.0.1:15432:5432` 포트 격리, `down` vs `down -v` 차이를 6대 규칙 감사기로 검증한다."
   ],
@@ -17,14 +17,43 @@
       "psycopg[binary]",
       "psycopg-pool"
     ],
-    "note": "Compose 명세를 읽고 실습 DB에서 PostgreSQL 16과 vector 확장을 확인하세요.",
-    "extra": "기존 실습 DB와 Unit 10 Compose는 호스트 15432를 함께 쓰므로 둘 중 하나만 기동하세요."
+    "note": "단독 모델 API는 Docker와 서버 환경 변수 두 개가 필요합니다. Care 실습에만 PostgreSQL 16과 vector 확장을 준비하세요.",
+    "extra": "기존 실습 DB와 Care Compose는 호스트 15432를 함께 쓰므로 둘 중 하나만 기동하세요."
   },
   "slides": [
     {
       "kind": "cover",
-      "speaker_notes": "75일차 03강(6시간)입니다. 66일차 `hk-toss-pgvector`와 `15432` 포트가 겹치므로 실습 전 `docker stop hk-toss-pgvector`와 `cp deploy/unit-10/.env.example deploy/unit-10/.env`를 안내하고, 종료 후 `docker start hk-toss-pgvector`로 복구시키세요.",
+      "speaker_notes": "80일차 6시간입니다. 단독 모델 API는 호스트 8010만 사용합니다. Care 예제는 15432를 쓰므로 기존 실습 DB와 충돌하지 않게 확인하세요. 기존 .env를 덮어쓰지 않도록 하고 실습 후 이전 DB 상태를 복구하세요.",
       "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "MODEL API",
+      "title": "모델 API만 실행할 때 달라지는 세 가지",
+      "headers": [
+        "순서",
+        "무엇을 확인하나요?",
+        "판정 근거"
+      ],
+      "rows": [
+        [
+          "파일",
+          "deploy/unit-10/compose.model.yml",
+          "model 한 개 · DB 불필요"
+        ],
+        [
+          "기동",
+          "기존 Dockerfile과 model_api:app",
+          "호스트 8010 → 컨테이너 8000"
+        ],
+        [
+          "확인",
+          "GET /health",
+          "두 설정 값이 true여도 실제 질문은 별도 확인"
+        ]
+      ],
+      "speaker_notes": "저장소 루트의 .env에 MODEL_API_TOKEN과 OPENAI_API_KEY를 각각 지정하세요. 실제 .env는 커밋하지 말고 서버에서 chmod 600 .env로 보호합니다. MODEL_API_MODEL은 계정에서 쓸 수 있는 모델명으로 바꿀 수 있고 MODEL_API_TIMEOUT_SECONDS는 양의 초 단위 값입니다(기본 20초). 저장소 루트에서 docker compose --env-file .env -f deploy/unit-10/compose.model.yml up -d --build를 실행합니다. 먼저 같은 명령의 up -d --build를 config --quiet로 바꿔 검사합니다. 8010을 이미 쓰고 있는 로컬 개발 서버는 먼저 종료합니다.",
+      "source_anchor": "#model-api"
     },
     {
       "kind": "concept",
@@ -212,25 +241,25 @@
       "eyebrow": "CODE WALKTHROUGH 3 · 6-POINT COMPOSE AUDIT",
       "title": "Docker Compose 6대 보안 · 볼륨 · 기동 순서 자동 감사기",
       "code_label": "Python · audit_compose_spec() 6대 규칙 검증",
-      "code": "def audit_compose_spec(spec: dict) -> dict[str, bool]:\n    services = spec.get(\"services\", {})\n    db, api = services.get(\"db\", {}), services.get(\"api\", {})\n    top_volumes = spec.get(\"volumes\", {})\n    db_ports, db_env = db.get(\"ports\", []), db.get(\"environment\", {})\n    db_vols, depends = db.get(\"volumes\", []), api.get(\"depends_on\", {})\n    api_uri = api.get(\"environment\", {}).get(\"COURSE_POSTGRES_URI\", \"\")\n    has_pg = (\"pgdata:/var/lib/postgresql/data\" in db_vols\n              and \"pgdata\" in top_volumes)\n    dep_ok = depends.get(\"db\", {}).get(\"condition\") == \"service_healthy\"\n    return {\n        \"pgvector_pg16_image\": db.get(\"image\") == \"pgvector/pgvector:pg16\",\n        \"db_bound_loopback_only\": db_ports == [\"127.0.0.1:15432:5432\"],\n        \"password_fail_fast\": \":?\" in str(db_env.get(\"POSTGRES_PASSWORD\", \"\")),\n        \"named_volume_pgdata\": has_pg,\n        \"depends_service_healthy\": dep_ok,\n        \"internal_dns_db_5432\": \"@db:5432/\" in api_uri,\n    }",
+      "code": "def audit_compose_spec(spec: dict) -> dict[str, bool]:\n    services = spec.get(\"services\", {})\n    db, api = services.get(\"db\", {}), services.get(\"api\", {})\n    top_volumes = spec.get(\"volumes\", {})\n    db_ports, db_env = db.get(\"ports\", []), db.get(\"environment\", {})\n    db_vols, depends = db.get(\"volumes\", []), api.get(\"depends_on\", {})\n    api_uri = api.get(\"environment\", {}).get(\"COURSE_POSTGRES_URI\", \"\")\n    has_pg = (\"pgdata:/var/lib/postgresql/data\" in db_vols\n              and \"pgdata\" in top_volumes)\n    dep = depends.get(\"db\") if isinstance(depends, dict) else None\n    dep_ok = isinstance(dep, dict) and dep.get(\"condition\") == \"service_healthy\"\n    return {\n        \"pgvector_pg16_image\": db.get(\"image\") == \"pgvector/pgvector:pg16\",\n        \"db_bound_loopback_only\": db_ports == [\"127.0.0.1:15432:5432\"],\n        \"password_fail_fast\": \":?\" in str(db_env.get(\"POSTGRES_PASSWORD\", \"\")),\n        \"named_volume_pgdata\": has_pg,\n        \"depends_service_healthy\": dep_ok,\n        \"internal_dns_db_5432\": \"@db:5432/\" in api_uri,\n    }",
       "highlights": [
         {
           "match": "db_ports == [\"127.0.0.1:15432:5432\"]",
           "tip": "단순 \"5432:5432\"는 0.0.0.0으로 외부 개방되므로 반드시 127.0.0.1 접두어를 강제합니다."
         },
         {
-          "match": "\"pgdata:/var/lib/postgresql/data\" in db_vols",
-          "tip": "서비스 마운트와 최상위 volumes 선언 양쪽이 모두 있어야 명명 볼륨이 정상 연결됩니다."
+          "match": "isinstance(depends, dict)",
+          "tip": "[\"db\"]는 시작 순서만 지정합니다. 사전일 때만 db.condition을 읽고 목록이면 대기 규칙을 실패로 기록합니다."
         }
       ],
       "bullets": [
-        "**실제 운영 Compose**: 6개 항목 모두 `PASS`, `pgvector` 확장(`vector`, PostgreSQL 16) 활성까지 확인합니다.",
-        "**반례(`BROKEN_COMPOSE`)**: 이미지 1개만 맞고 포트·비밀번호·볼륨·대기·DNS 5건이 한꺼번에 적발됩니다."
+        "**셀 18 → 20**: 원본이 6/6인지 확인하세요. 셀 25의 PostgreSQL 16·vector 연결은 DB가 필요한 별도 검사입니다.",
+        "**셀 27**: `broken_audit = audit_compose_spec(BROKEN_COMPOSE)` 실행 후 `violations = [k for k, ok in broken_audit.items() if not ok]`로 세세요."
       ],
-      "output_label": "▶ Compose 6대 감사 & pgvector 실연결 확인 (stdout)",
-      "output": "실제 docker-compose.yml 6대 감사: 6/6 PASS\nBROKEN_COMPOSE 위반 적발: 5건 (db_bound_loopback_only, password_fail_fast, ...)\nPostgreSQL 메이저 버전=16 | 활성 확장=vector 확인 완료",
-      "output_note": "정상 Compose 6/6 PASS, 반례 5건 적발, 실제 로컬 pgvector 16 연결까지 한 번에 검증됩니다.",
-      "speaker_notes": "반례에서 위반이 6건이 아니라 5건인 이유는 이미지만 pgvector/pgvector:pg16으로 정상 작성했기 때문입니다. 감사 규칙이 항목별로 독립 판정됨을 학생들과 짚어 보세요.",
+      "output_label": "▶ 설정 파일과 반례의 감사 결과 요약",
+      "output": "원본 6/6 PASS · 반례 5건 위반\ndb_bound_loopback_only, password_fail_fast, named_volume_pgdata,\ndepends_service_healthy, internal_dns_db_5432",
+      "output_note": "반례는 pgvector_pg16_image만 통과합니다. 목록에서 AttributeError가 나면 셀 18의 자료형 분기를 고치고 20·27을 다시 실행하세요.",
+      "speaker_notes": "셀 27의 depends_on은 목록입니다. 형태가 다르더라도 감사가 중단되지 않고 이미지 이외의 다섯 항목이 실패해야 합니다. 셀 25의 실제 DB 접속과 YAML 검사를 구분하세요.",
       "source_anchor": "#sec-4"
     },
     {
@@ -257,12 +286,12 @@
       "student_file": "notebooks-student/unit-10/03_docker_compose_api_postgres_and_volumes.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**# TODO 1 (`resolve_db_route`, 셀 2)**: 호출 주체(`api_container` vs `host_cli`)별 DB 주소(`db:5432` vs `127.0.0.1:15432`) 라우터를 구현하세요.",
-        "**# TODO 2 (`simulate_compose_boot`, 셀 4)**: `service_started` vs `service_healthy` 기동 레이스 시뮬레이터를 완성하세요.",
-        "**# TODO 3~4 (`audit_compose_spec`, 셀 7·11)**: 6대 Compose 보안·볼륨 규칙 감사기로 결함 스펙 위반을 검출하세요."
+        "**# TODO 1 (`resolve_db_route`, 셀 6)**: 호출 주체(`api_container` vs `host_cli`)별 DB 주소(`db:5432` vs `127.0.0.1:15432`) 라우터를 구현하세요.",
+        "**# TODO 2 (`simulate_compose_boot`, 셀 11)**: `service_started` vs `service_healthy` 기동 레이스 시뮬레이터를 완성하세요.",
+        "**# TODO 3~4 (셀 18·27)**: 셀 20에서 원본 6개 통과를 확인하고 27에서 반례 위반 5개를 출력하세요."
       ],
-      "pitfall": "**포트 충돌 & `.env` 준비 체크포인트!** 실제 Compose를 띄울 때는 66일차 `hk-toss-pgvector`와 `15432` 포트가 겹치므로 먼저 `docker stop hk-toss-pgvector`와 `cp deploy/unit-10/.env.example deploy/unit-10/.env`를 수행하세요(종료 후 `docker start hk-toss-pgvector`로 복구). 운영 중 `down -v`는 절대 금지입니다!",
-      "speaker_notes": "⏱ 15~20분 수업 실습: # TODO 1(resolve_db_route, 코드셀 2), # TODO 2(simulate_compose_boot, 코드셀 4) 핵심 코어를 먼저 완성시키세요. 나머지 심화 TODO와 백지 훈련은 스터디 자습 트랙으로 안내해 완주율을 높입니다.",
+      "pitfall": "실습 PC에서 `15432`는 한 DB만 사용합니다. Unit 10 Compose를 썼다면 볼륨을 지우지 말고 종료한 뒤 기존 `hk-toss-pgvector`를 다시 시작하세요. 다음 강의 `PG_CONTAINER`도 실제 대상과 맞추세요.",
+      "speaker_notes": "셀 번호는 설명을 포함합니다. 셀 6·11의 라우팅과 기동을 확인하고 18·20·27에서 설정을 감사하세요. 실제 Compose를 쓸 때만 기존 설정을 보존한 채 비어 있는 포트를 준비하고 down -v는 쓰지 않습니다.",
       "source_anchor": "#sec-2"
     },
     {
@@ -272,12 +301,13 @@
       "takeaways": [
         "**내부 DNS vs 호스트 포트**: 컨테이너 안에서는 `@db:5432`, 호스트 PC에서는 `127.0.0.1:15432`로 정확히 구분한다.",
         "**기동 경주 차단**: `pg_isready` 헬스체크와 `depends_on: condition: service_healthy`로 첫 부팅 충돌을 원천 예방한다.",
-        "**영속 볼륨과 한계**: `pgdata`는 `down`까지 데이터를 지키지만 `down -v`나 삭제 쿼리는 못 막으므로 백업이 필수다."
+        "**영속 볼륨과 한계**: `pgdata`는 `down`까지 데이터를 지키지만 `down -v`나 삭제 쿼리는 못 막으므로 백업이 필수다.",
+        "**모델 서비스 단독 기동** compose.model.yml · model_api:app · 127.0.0.1:8010 → 8000"
       ],
       "study_mission": {
         "reading": "웹 교재 03강의 `docker-compose.yml` 41줄 원문 주석과 `restart`/`down`/`down -v` 비교표를 정독하세요.",
         "blank_drill": "코드셀 14 백지 훈련: 사내 FAQ 챗봇(`faq-api` + `pgvector db` + `redis`)용 `MY_FAQ_COMPOSE`를 직접 설계하세요.",
-        "next_preview": "04강: 컨테이너 재시작·장애 대비 훈련 — 4대 원장 + `PostgresSaver` HITL 체크포인트 8테이블 백업·복원"
+        "next_preview": "10-04 · Care DB 복원"
       },
       "speaker_notes": "Compose로 멀티 컨테이너를 안정적으로 띄웠습니다. 이제 볼륨만으로는 막을 수 없는 데이터 삭제 장애에 대비해 04강에서 8개 테이블 통째 백업과 복구 스키마 리허설을 실전 수행합니다.",
       "source_anchor": "#sec-5"

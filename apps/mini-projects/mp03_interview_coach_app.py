@@ -270,7 +270,7 @@ def main() -> None:
                 st.warning(msg["warning"])
 
     if not st.session_state["messages"]:
-        st.caption("첫 답변을 하나씩 보내고 ‘새 면접 시작’으로 대화를 나눠 보세요.")
+        st.caption("두 답변 사이에 ‘새 면접 시작’을 누르세요. 직접 쓸 때는 ‘슬라이더를 두 번 바꿔도 질문 한 건에 호출 한 번을 유지했습니다’처럼 13강의 결과를 써도 됩니다.")
         st.write("① 열심히 개발했습니다.")
         st.write("② BM25+Vector RRF를 적용해 평가셋 100건 기준 Hit@5를 62%에서 89%로 높였습니다.")
 

@@ -1,6 +1,7 @@
 """MP-13 학생용 스타터 · B2B SaaS 구독 매출·이탈 분석 Text-to-SQL & FastAPI SSE 백엔드
 
-실행: uv run uvicorn mp13_sales_sse_api_starter:app --app-dir apps-student/mini-projects --reload --port 8014
+노트북은 이 앱을 직접 불러옵니다. 먼저 시드와 읽기 전용 검사를 마치세요. 실제 모델을 연결한 요청은 과금됩니다.
+별도 터미널에서 확인할 때만 실행: uv run uvicorn mp13_sales_sse_api_starter:app --app-dir apps-student/mini-projects --reload --port 8014
 확인: http://127.0.0.1:8014/docs · http://127.0.0.1:8014/health · GET /api/coupons
 
 목표: 아래 7개의 `# TODO` 구간(TODO 1~7)을 직접 구현하여

@@ -1,4 +1,4 @@
-/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 220페이지(본선·미니 프로젝트·개념지도 199페이지 + 부록 A·C 21페이지) 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
+/* 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 웹 교재 네비게이션, 검색 필터, 전역 에이전트 3탭 동기화, 하이라이트 집중, 진도 저장 */
 (function () {
   const COURSE_NAV = [
     {
@@ -12,16 +12,16 @@
     {
       group: "Unit 01 · Python과 Git 협업 (공통 14강 + MP-01)",
       items: [
-        { title: "00. 왜 Python 기초 체력과 Git부터 배울까?", path: "/pre-mid/unit-01/index.html" },
+        { title: "00. 우유 두 잔 값부터 계산하기", path: "/pre-mid/unit-01/index.html" },
         { title: "01. 변수와 기본 자료형·타입 변환", path: "/pre-mid/unit-01/01-variables-and-types.html" },
         { title: "02. 문자열 다루기와 f-string 포매팅", path: "/pre-mid/unit-01/02-strings-and-formatting.html" },
         { title: "03. 자료구조 ① 리스트(list)와 튜플(tuple)", path: "/pre-mid/unit-01/03-lists-and-tuples.html" },
-        { title: "04. 자료구조 ② 딕셔너리(dict)·집합(set)·JSON", path: "/pre-mid/unit-01/04-dicts-and-sets.html" },
+        { title: "04. 자료구조 ② 딕셔너리(dict)·집합(set)", path: "/pre-mid/unit-01/04-dicts-and-sets.html" },
         { title: "05. 참조 공유 vs 얕은 복사·깊은 복사", path: "/pre-mid/unit-01/05-reference-vs-copy.html" },
         { title: "06. 조건문(if/elif/else)과 논리·빈 값 점검", path: "/pre-mid/unit-01/06-conditionals.html" },
         { title: "07. 반복문(for/while)과 컴프리헨션", path: "/pre-mid/unit-01/07-loops-and-comprehension.html" },
         { title: "08. 함수(def)와 가변 기본 인자 함정 해결", path: "/pre-mid/unit-01/08-functions-and-mutable-defaults.html" },
-        { title: "09. 예외 처리(try/except)와 안전한 파일 입출력", path: "/pre-mid/unit-01/09-exceptions-and-files.html" },
+        { title: "09. 예외 처리와 파일·JSON 입출력", path: "/pre-mid/unit-01/09-exceptions-and-files.html" },
         { title: "10. 클래스(class)·self와 인스턴스 상태 격리", path: "/pre-mid/unit-01/10-classes-and-instance-state.html" },
         { title: "11. 모듈·패키지·환경 변수와 타입 힌트(TypedDict)", path: "/pre-mid/unit-01/11-modules-typing-async-intro.html" },
         { title: "11b. 파이썬 읽기 브리지 (상속 · lambda · 정규식 · with)", path: "/pre-mid/unit-01/11b-python-reading-bridge.html" },
@@ -147,14 +147,28 @@
       ]
     },
     {
-      group: "Unit 07 · 컨텍스트 엔지니어링 4대 축과 에이전트 (53~65일 · 26강 + 미니 프로젝트 3)",
+      group: "53~54일 · 에이전트 개발 (07)",
       items: [
         { title: "00. 프롬프트 엔지니어링을 넘어 컨텍스트 엔지니어링으로", path: "/post-mid/unit-07/index.html" },
         { title: "01. Function Calling 원리와 수동 도구 실행 루프", path: "/post-mid/unit-07/01-function-calling-and-tool-loop.html" },
         { title: "02. 매뉴얼 검색(Retriever Tool)과 정형 주문 원장 조회 결합", path: "/post-mid/unit-07/02-retriever-tool-and-db-read-tools.html" },
         { title: "03. 수동 루프 vs ToolNode 그래프 vs create_agent 정책", path: "/post-mid/unit-07/03-toolnode-and-create-agent.html" },
         { title: "03a-2. 미들웨어 기초: 6단계 훅 생명주기와 내장 미들웨어(복원력·예산·Todo)", path: "/post-mid/unit-07/03a2-middleware-lifecycle-and-prebuilt.html" },
-        { title: "03b. 미들웨어 체이닝과 5단계 에이전틱 워크플로 구현", path: "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html" },
+        { title: "03b. 미들웨어 체이닝과 5단계 에이전틱 워크플로 구현", path: "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html" }
+      ]
+    },
+    {
+      group: "55일 · Deep Agents (10B)",
+      items: [
+        { title: "00. create_agent에서 Deep Agents로", path: "/post-mid/unit-10b/index.html" },
+        { title: "01. Deep Agents 아키텍처와 가상 파일 시스템 무손실 오프로딩", path: "/post-mid/unit-10b/01-deep-agents-virtual-fs-and-composite-backend.html" },
+        { title: "02. 코딩·데이터 분석 하네스: AGENTS.md · SKILL.md · 멀티모달 검수", path: "/post-mid/unit-10b/02-coding-and-analysis-harness-skills-subagents.html" },
+        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 비용 $0 결정론적 테스팅", path: "/post-mid/unit-10b/03-harness-guardrails-hitl-and-deterministic-testing.html" }
+      ]
+    },
+    {
+      group: "56~65일 · 컨텍스트와 실행 통제 (07)",
+      items: [
         { title: "04. [축 ① 적시 로딩] SKILL.md 구조와 점진적 공개", path: "/post-mid/unit-07/04-skill-progressive-disclosure-basics.html" },
         { title: "05. [축 ① 적시 로딩] 상시 적재 vs 온디맨드 Skill 토큰·정확도", path: "/post-mid/unit-07/05-skill-routing-and-token-budget.html" },
         { title: "06. [축 ② 수명 주기·압축] 단기 기억 압축(trim · 요약)", path: "/post-mid/unit-07/06-short-term-compaction-trim-and-summary.html" },
@@ -171,17 +185,14 @@
         { title: "12d. [조합 워크플로] Supervisor 패턴과 2팀 계층형(Hierarchical) 멀티에이전트", path: "/post-mid/unit-07/12d-supervisor-and-hierarchical-agent-teams.html" },
         { title: "🚀 [미니 프로젝트 11] 상용·커스텀 MCP 연동 멀티에이전트 리서치 팀", path: "/post-mid/unit-07/mp11-mcp-multi-agent-research-team.html" },
         { title: "13. [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 HumanInTheLoopMiddleware", path: "/post-mid/unit-07/13-read-write-separation-and-hitl-interrupt.html" },
-        { title: "13b. [거버넌스 실습] Streamlit 승인·수정·반려 버튼형 HITL 챗봇 구현", path: "/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html" },
+        { title: "13b. 제공된 앱에서 승인·수정·반려 확인", path: "/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html" },
         { title: "14. [거버넌스 ② 보안] 간접 프롬프트 인젝션 차단과 한국어 PII 마스킹", path: "/post-mid/unit-07/14-indirect-prompt-injection-and-pii-guardrails.html" },
         { title: "15. [거버넌스 ② 검증] GEV 루프와 타입 안전 도구 계약", path: "/post-mid/unit-07/15-gev-verification-and-typesafe-contracts.html" },
-        { title: "15b. [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API", path: "/post-mid/unit-07/15b-typesafe-jev-basics-and-langchain-decisions.html" },
-        { title: "15c. [의사결정 모델 ② 실전] LangGraph Jev 라우팅과 AutoMode · ModelRouter 미들웨어", path: "/post-mid/unit-07/15c-typesafe-jev-langgraph-and-agent-middleware.html" },
-        { title: "16. 에이전트 실행 궤적(Trajectory) 점검과 외부 상태 단언 기초", path: "/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html" },
-        { title: "🚀 [미니 프로젝트 12] 한국어 PII 가드레일 & 고액 승인 HITL 상담 데스크", path: "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html" }
+        { title: "16. 에이전트 실행 궤적(Trajectory) 점검과 외부 상태 단언 기초", path: "/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html" }
       ]
     },
     {
-      group: "Unit 08 · PostgreSQL·트랜잭션과 비동기 DB (66~68일 · 8강)",
+      group: "66~68일 · PostgreSQL (08)",
       items: [
         { title: "00. 왜 에이전트에 관계형 DB와 트랜잭션이 필요할까?", path: "/post-mid/unit-08/index.html" },
         { title: "01. 로컬 PostgreSQL 연결과 관계형 스키마(PK · FK · CHECK)", path: "/post-mid/unit-08/01-postgres-setup-and-relational-schema.html" },
@@ -194,65 +205,52 @@
       ]
     },
     {
-      group: "Unit 09 · 영속 메모리 · FastAPI · 스트리밍 웹 UI (11강 + 미니 프로젝트 1)",
+      group: "69~72일 · 모델과 도구 평가 (11)",
       items: [
-        { title: "00. 영속 메모리 · FastAPI 백엔드 · 스트리밍 웹 UI 한눈에 보기", path: "/post-mid/unit-09/index.html" },
-        { title: "01. 전반부 매뉴얼의 pgvector 이관과 Chroma 기준선 대조", path: "/post-mid/unit-09/01-pgvector-migration-and-chroma-comparison.html" },
-        { title: "02. PostgresSaver · PostgresStore 영속 전환과 재연결 복원", path: "/post-mid/unit-09/02-postgressaver-and-postgresstore-persistence.html" },
-        { title: "03. FastAPI 비동기 lifespan 커넥션 풀 공유와 Pydantic 계약", path: "/post-mid/unit-09/03-fastapi-async-lifespan-and-pydantic-contracts.html" },
-        { title: "04. 에이전트 SSE 스트리밍과 /resume 승인 재개 엔드포인트", path: "/post-mid/unit-09/04-sse-streaming-and-hitl-resume-endpoints.html" },
-        { title: "04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출", path: "/post-mid/unit-09/04b-a2a-remote-agent-delegation.html" },
-        { title: "05. 인증 세션(user_id)↔thread_id 소유권 검증과 403 차단", path: "/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html" },
-        { title: "06. 웹 프론트엔드 기초: HTML·CSS·JS 이벤트와 ID 상태 렌더링", path: "/post-mid/unit-09/06-web-dom-events-and-state-rendering.html" },
-        { title: "07. 브라우저 fetch + ReadableStream SSE 파서와 오류 처리", path: "/post-mid/unit-09/07-fetch-sse-stream-reader-and-error-ui.html" },
-        { title: "08. 통합 실습: 스트리밍 + HITL 승인 카드 풀스택 웹 콘솔", path: "/post-mid/unit-09/08-hitl-approval-card-and-end-to-end-ui.html" },
-        { title: "09. 최종 프로젝트 프론트엔드 범위와 스트리밍 보일러플레이트 가이드", path: "/post-mid/unit-09/09-frontend-scope-and-project-boilerplate-guide.html" },
-        { title: "🚀 [미니 프로젝트 13] 매출 분석 Text-to-SQL & FastAPI 실시간 SSE 콘솔", path: "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html" }
-      ]
-    },
-    {
-      group: "Unit 10 · 리눅스 · Docker · AWS · CI/CD (9강)",
-      items: [
-        { title: "00. 로컬 풀스택에서 컨테이너 · AWS · CI/CD 자동 배포로", path: "/post-mid/unit-10/index.html" },
-        { title: "01. Docker 진입 전 리눅스·네트워크·환경 변수 기초 체력", path: "/post-mid/unit-10/01-linux-process-port-and-env-basics.html" },
-        { title: "02. 레이어 캐시와 보안을 지키는 FastAPI Dockerfile 설계", path: "/post-mid/unit-10/02-dockerfile-layer-caching-and-api-image.html" },
-        { title: "03. Docker Compose 멀티 컨테이너 · 내부 DNS · 영속 볼륨", path: "/post-mid/unit-10/03-docker-compose-api-postgres-and-volumes.html" },
-        { title: "04. 컨테이너 장애 대비 훈련: PostgreSQL 스냅샷 백업과 복원", path: "/post-mid/unit-10/04-db-backup-restore-and-restart-drill.html" },
-        { title: "05. AWS 배포 선행 가드레일: IAM · 보안 그룹 · 과금 알림", path: "/post-mid/unit-10/05-aws-iam-security-group-and-billing-alarm.html" },
-        { title: "06. AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 복구 런북", path: "/post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html" },
-        { title: "07. CI 자동화를 위한 pytest 비동기 API · 권한 · 트랜잭션 스위트", path: "/post-mid/unit-10/07-pytest-api-and-agent-smoke-suite.html" },
-        { title: "08. GitHub Actions CI/CD 파이프라인과 실패 변경 배포 자동 차단", path: "/post-mid/unit-10/08-github-actions-cicd-and-deploy-gate.html" }
-      ]
-    },
-    {
-      group: "Unit 10B · Deep Agents와 에이전트 하네스 (5강)",
-      items: [
-        { title: "00. 프롬프트 의존('바이브 코딩')을 넘어 에이전트 하네스로", path: "/post-mid/unit-10b/index.html" },
-        { title: "01. Deep Agents 아키텍처와 가상 파일 시스템 무손실 오프로딩", path: "/post-mid/unit-10b/01-deep-agents-virtual-fs-and-composite-backend.html" },
-        { title: "02. 코딩·데이터 분석 하네스: AGENTS.md · SKILL.md · 멀티모달 검수", path: "/post-mid/unit-10b/02-coding-and-analysis-harness-skills-subagents.html" },
-        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 비용 $0 결정론적 테스팅", path: "/post-mid/unit-10b/03-harness-guardrails-hitl-and-deterministic-testing.html" },
-        { title: "04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인", path: "/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html" }
-      ]
-    },
-    {
-      group: "Unit 11 · 서비스 LLMOps와 AgentEvals 게이트 (11강 + 미니 프로젝트 1)",
-      items: [
-        { title: "00. 왜 에이전트 서비스에는 AgentEvals와 배포 게이트가 필요할까?", path: "/post-mid/unit-11/index.html" },
+        { title: "00. 서비스 품질을 어떻게 평가할까?", path: "/post-mid/unit-11/index.html" },
         { title: "01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트", path: "/post-mid/unit-11/01-service-end-to-end-trace-and-version-manifest.html" },
         { title: "02. 운영 RAG 심화 평가: 기준일·개정판 분기 3분리 채점", path: "/post-mid/unit-11/02-production-rag-temporal-and-citation-eval.html" },
         { title: "03. AgentEvals ① 도구 호출 궤적 4모드와 인자 정합성", path: "/post-mid/unit-11/03-agentevals-trajectory-match-modes.html" },
         { title: "04. AgentEvals ② 조회·HITL 선행과 PostgreSQL 부수 효과 감사", path: "/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html" },
         { title: "04b. AgentEvals 멀티턴 사용자 시뮬레이션과 페르소나 회귀 검증", path: "/post-mid/unit-11/04b-multiturn-user-simulation-openevals.html" },
         { title: "05. 기준선 vs 후보 버전 품질·지연·토큰·비용(USD) 파레토 비교", path: "/post-mid/unit-11/05-cost-latency-quality-pareto-comparison.html" },
-        { title: "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정", path: "/post-mid/unit-11/05b-gepa-reflective-prompt-optimization.html" },
-        { title: "06. GitHub Actions 연동 CI 회귀 검사기와 배포 차단 게이트", path: "/post-mid/unit-11/06-ci-regression-gate-and-deploy-blocker.html" },
-        { title: "07. 시험 배포(Canary) 모니터링: 지연·오류율·피드백 집계", path: "/post-mid/unit-11/07-canary-monitoring-and-feedback-collection.html" },
-        { title: "08. 운영 실패 Trace 재현·수리·회귀 편입과 Holdout 최종 승인", path: "/post-mid/unit-11/08-production-incident-to-regression-loop.html" },
-        { title: "🚀 [미니 프로젝트 14] 최종 프로젝트 리허설: CSV 분석 Deep Agent & AgentEvals 배포 게이트", path: "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
+        { title: "MP-14 · CSV 분석 Deep Agent와 로컬 회귀 검사", path: "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
       ]
     },
     {
-      group: "Unit 12 (Special) · 실전 바이브 코딩 & 에이전틱 공학 (13강)",
+      group: "73~78일 · FastAPI 모델 서비스 (09)",
+      items: [
+        { title: "00. 영속 메모리 · FastAPI 백엔드 · API 계약 인수 한눈에 보기", path: "/post-mid/unit-09/index.html" },
+        { title: "01. 전반부 매뉴얼의 pgvector 이관과 Chroma 기준선 대조", path: "/post-mid/unit-09/01-pgvector-migration-and-chroma-comparison.html" },
+        { title: "02. PostgresSaver · PostgresStore 영속 전환과 재연결 복원", path: "/post-mid/unit-09/02-postgressaver-and-postgresstore-persistence.html" },
+        { title: "03. FastAPI 비동기 lifespan 커넥션 풀 공유와 Pydantic 계약", path: "/post-mid/unit-09/03-fastapi-async-lifespan-and-pydantic-contracts.html" },
+        { title: "03a. 질문 하나에 답 하나 · 첫 JSON 모델 서비스(POST /api/ask)", path: "/post-mid/unit-09/03a-json-model-service.html" },
+        { title: "04. 에이전트 SSE 스트리밍과 /resume 승인 재개 엔드포인트", path: "/post-mid/unit-09/04-sse-streaming-and-hitl-resume-endpoints.html" },
+        { title: "05. 인증 세션(user_id)↔thread_id 소유권 검증과 403 차단", path: "/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html" },
+        { title: "06. 서버 간 인증과 오류 계약 · MODEL_API_TOKEN · 모델 키 보호 · 시간 제한", path: "/post-mid/unit-09/06-service-auth-and-errors.html" },
+        { title: "07. API 계약 인수 · OpenAPI 읽기 · httpx 호출 코드 · 계약 검사", path: "/post-mid/unit-09/07-api-contract-handoff.html" },
+        { title: "MP-13 · 매출 분석 Text-to-SQL & FastAPI SSE API 인수", path: "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html" }
+      ]
+    },
+    {
+      group: "79~85일 · 운영과 배포 (10 · 11)",
+      items: [
+        { title: "10-00 · 모델 API의 운영과 배포", path: "/post-mid/unit-10/index.html" },
+        { title: "10-01 · Docker 진입 전 리눅스·네트워크·환경 변수 기초 체력", path: "/post-mid/unit-10/01-linux-process-port-and-env-basics.html" },
+        { title: "10-02 · 레이어 캐시와 보안을 지키는 FastAPI Dockerfile 설계", path: "/post-mid/unit-10/02-dockerfile-layer-caching-and-api-image.html" },
+        { title: "10-03 · Docker Compose 멀티 컨테이너 · 내부 DNS · 영속 볼륨", path: "/post-mid/unit-10/03-docker-compose-api-postgres-and-volumes.html" },
+        { title: "10-04 · 컨테이너 장애 대비 훈련 · PostgreSQL 스냅샷 백업과 복원", path: "/post-mid/unit-10/04-db-backup-restore-and-restart-drill.html" },
+        { title: "10-05 · AWS 배포 선행 가드레일 · IAM · 보안 그룹 · 과금 알림", path: "/post-mid/unit-10/05-aws-iam-security-group-and-billing-alarm.html" },
+        { title: "10-06 · AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 복구 런북", path: "/post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html" },
+        { title: "10-07 · CI 자동화를 위한 pytest 비동기 API · 권한 · 트랜잭션 스위트", path: "/post-mid/unit-10/07-pytest-api-and-agent-smoke-suite.html" },
+        { title: "11-07 · 시험 배포(Canary) 모니터링 · 지연·오류율·피드백 집계", path: "/post-mid/unit-11/07-canary-monitoring-and-feedback-collection.html" },
+        { title: "11-08 · 운영 실패 Trace 재현·수리·회귀 편입과 Holdout 최종 승인", path: "/post-mid/unit-11/08-production-incident-to-regression-loop.html" },
+        { title: "11-06 · GitHub Actions 연동 CI 회귀 검사기와 배포 차단 게이트", path: "/post-mid/unit-11/06-ci-regression-gate-and-deploy-blocker.html" },
+        { title: "10-08 · GitHub Actions 워크플로로 CI/CD 마무리", path: "/post-mid/unit-10/08-github-actions-cicd-and-deploy-gate.html" }
+      ]
+    },
+    {
+      group: "프로젝트 · 바이브 코딩과 DayPilot (12)",
       items: [
         { title: "00. 프롬프트 요행을 넘어 에이전틱 소프트웨어 공학으로", path: "/post-mid/unit-12/index.html" },
         { title: "01. 바이브 코딩 개요와 유료 플랜 모델 · Effort 전략", path: "/post-mid/unit-12/01-vibe-coding-overview-and-paradigm.html" },
@@ -267,6 +265,28 @@
         { title: "10. 하네스 ④ Subagents & git worktree 적대적 감사", path: "/post-mid/unit-12/10-harness-subagents-and-git-worktree.html" },
         { title: "11. DayPilot 실전 ① PostgreSQL · FastAPI · 에이전트 구축", path: "/post-mid/unit-12/11-daypilot-fullstack-backend-and-agent.html" },
         { title: "12. DayPilot 실전 ② React(TS+Tailwind) 프론트 & E2E 완주", path: "/post-mid/unit-12/12-daypilot-react-frontend-and-browser-e2e.html" }
+      ]
+    },
+    {
+      group: "바이브 코딩 프로젝트 · 화면 실습 (선택)",
+      isAppendix: true,
+      items: [
+        { title: "UI-06 · 웹 프론트엔드 기초: HTML·CSS·JS 이벤트와 ID 상태 렌더링", path: "/post-mid/unit-12/ui-06-web-dom-events-and-state-rendering.html" },
+        { title: "UI-07 · 브라우저 fetch + ReadableStream SSE 파서와 오류 처리", path: "/post-mid/unit-12/ui-07-fetch-sse-stream-reader-and-error-ui.html" },
+        { title: "UI-08 · 통합 실습: 스트리밍 + HITL 승인 카드 풀스택 웹 콘솔", path: "/post-mid/unit-12/ui-08-hitl-approval-card-and-end-to-end-ui.html" },
+        { title: "UI-09 · 바이브 코딩 예시 프로젝트의 화면 범위와 스트리밍 예제", path: "/post-mid/unit-12/ui-09-frontend-scope-and-project-boilerplate-guide.html" }
+      ]
+    },
+    {
+      group: "부록 D · 에이전트 확장 실습 (선택)",
+      isAppendix: true,
+      items: [
+        { title: "15b. [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API", path: "/post-mid/unit-07/15b-typesafe-jev-basics-and-langchain-decisions.html" },
+        { title: "15c. [의사결정 모델 ② 실전] LangGraph Jev 라우팅과 AutoMode · ModelRouter 미들웨어", path: "/post-mid/unit-07/15c-typesafe-jev-langgraph-and-agent-middleware.html" },
+        { title: "🚀 [미니 프로젝트 12] 한국어 PII 가드레일 & 고액 승인 HITL 상담 데스크", path: "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html" },
+        { title: "04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출", path: "/post-mid/unit-09/04b-a2a-remote-agent-delegation.html" },
+        { title: "04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인", path: "/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html" },
+        { title: "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정", path: "/post-mid/unit-11/05b-gepa-reflective-prompt-optimization.html" }
       ]
     },
     {
@@ -766,6 +786,10 @@
     try {
       // 기존 수강생의 완료 표시를 개편된 강의 경로로 이어 줍니다.
       const moved = {
+        "/post-mid/unit-09/06-web-dom-events-and-state-rendering.html": "/post-mid/unit-12/ui-06-web-dom-events-and-state-rendering.html",
+        "/post-mid/unit-09/07-fetch-sse-stream-reader-and-error-ui.html": "/post-mid/unit-12/ui-07-fetch-sse-stream-reader-and-error-ui.html",
+        "/post-mid/unit-09/08-hitl-approval-card-and-end-to-end-ui.html": "/post-mid/unit-12/ui-08-hitl-approval-card-and-end-to-end-ui.html",
+        "/post-mid/unit-09/09-frontend-scope-and-project-boilerplate-guide.html": "/post-mid/unit-12/ui-09-frontend-scope-and-project-boilerplate-guide.html",
         "/pre-mid/unit-01/12-track-b-strategy-factory.html": "/appendix-c/01-strategy-factory.html",
         "/pre-mid/unit-01/13-track-b-adapter-decorator-refactoring.html": "/appendix-c/02-adapter-decorator.html",
         "/pre-mid/unit-01/14-git-basics-branch-worktree.html": "/pre-mid/unit-01/12-git-basics-branch.html",
@@ -1251,21 +1275,24 @@
           <button class="btn-ghost menu-toggle" id="sidebar-toggle" type="button" aria-label="목차 열기">☰ 목차</button>
           <a class="topbar-brand" href="${homeHref}">
             <span class="brand-badge">한경 × 토스뱅크</span>
-            <span>LLM 개발자·엔지니어 웹 교재 (본선·미니 프로젝트·개념지도 199p + 부록 A·C 21p · 총 220페이지)</span>
+            <span>LLM 개발자·엔지니어 웹 교재</span>
           </a>
         </div>
         <div class="topbar-actions">
-          <a class="btn-ghost" href="${topSlideHref}" title="${isSlideMappedPage ? "현재 강의의 16:9 발표용 웹 슬라이드 열기" : "전 단원 강의 슬라이드 포털 열기"}">🎬 슬라이드</a>
-          <a class="btn-ghost" href="${homeHref}#source-download" title="전체 주피터 노트북·앱·데이터셋 ZIP 다운로드">📦 실습코드</a>
-          <button class="btn-ghost" id="highlight-focus-btn" type="button" title="형광펜 하이라이트 문장만 집중해서 봅니다">🖍️ 하이라이트 집중</button>
+          <a class="btn-ghost" href="${topSlideHref}" aria-label="슬라이드" title="${isSlideMappedPage ? "현재 강의의 16:9 발표용 웹 슬라이드 열기" : "전 단원 강의 슬라이드 포털 열기"}">🎬<span>슬라이드</span></a>
+          <a class="btn-ghost" href="${homeHref}#source-download" aria-label="실습코드" title="전체 주피터 노트북·앱·데이터셋 ZIP 다운로드">📦<span>실습코드</span></a>
+          <button class="btn-ghost" id="highlight-focus-btn" type="button" aria-label="하이라이트 집중" title="형광펜 하이라이트 문장만 집중해서 봅니다">🖍️<span>하이라이트 집중</span></button>
           <button class="btn-ghost" id="theme-toggle-btn" type="button">${savedTheme === "dark" ? "☀️ 라이트" : "🌙 다크"}</button>
         </div>
       `;
     }
 
     const sidebar = document.getElementById("course-sidebar");
-    const flatItems = [];
-    COURSE_NAV.forEach((g) => g.items.forEach((it) => flatItems.push(it)));
+    // 정규 과정에서 선택 실습으로 자동 이동하지 않도록 각 목차를 분리합니다.
+    const activeGroup = COURSE_NAV.find(g => g.items.some(it => it.path === currentPath));
+    const flatItems = activeGroup?.isAppendix
+      ? activeGroup.items
+      : COURSE_NAV.filter(g => !g.isAppendix).flatMap(g => g.items);
 
     if (sidebar) {
       const groupsHtml = COURSE_NAV.map((group, gIdx) => {
@@ -1297,6 +1324,7 @@
         <div class="sidebar-search-wrap">
           <input type="search" class="sidebar-search" id="sidebar-search-input" placeholder="🔍 강의 검색 (예: 변수, 위젯, 청킹...)" aria-label="강의 검색" />
         </div>
+        <a href="${resolveRelativeHref(currentPath, "/appendix-d/index.html")}" class="btn-ghost">부록 D · 선택 실습 안내</a>
         <div id="sidebar-groups-container">${groupsHtml}</div>
       `;
 
@@ -1319,7 +1347,7 @@
     }
 
     const footer = document.getElementById("lesson-footer");
-    if (footer) {
+    if (footer && currentPath !== "/appendix-d/index.html") {
       const idx = flatItems.findIndex((it) => it.path === currentPath);
       const prev = idx > 0 ? flatItems[idx - 1] : null;
       const next = idx >= 0 && idx < flatItems.length - 1 ? flatItems[idx + 1] : null;

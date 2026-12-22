@@ -3,9 +3,9 @@
 
 검증 항목:
 1. docs/curriculum.md 단원별 표 합계 및 전반부(336.0h) · 후반부(264.0h) · Unit 12 특별(24.0h 별도) 정합성
-2. 전 정규 단원(Unit 01~06, Unit 07~11 + Unit 10B) HTML 강의·MP 정규 시수 합계 == 단원 배정 시수
-3. 중점 정렬 6개 단원(Unit 01, 05, 06, 07, 09, 11)의 일차별 예산표(data-schedule-budget) 및 단일 일차 배지 합계 <= 8.0h (초과 일수 0일)
-4. 중점 정렬 6개 단원 HTML 배지 시수 ↔ docs/slides-spec/**/*.json 배지 시수 1:1 정합성
+2. 전 정규 단원(Unit 01~06 및 후반부 수업 순서) HTML 강의·MP 정규 시수 합계 == 단원 배정 시수
+3. 중점 정렬 7개 단원(Unit 01, 05, 06, 07, 09, 10, 11)의 일차별 예산표(data-schedule-budget) 및 단일 일차 배지 합계 <= 8.0h (초과 일수 0일)
+4. 중점 정렬 7개 단원 HTML 배지 시수 ↔ docs/slides-spec/**/*.json 배지 시수 1:1 정합성
 
 사용법:
     uv run python scripts/check_schedule_budget.py
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -51,11 +52,20 @@ REGULAR_UNITS: list[UnitSpec] = [
     UnitSpec("unit-06", "pre-mid", 40, 42, 24.0, "40~42일", require_daily_table=True),
     UnitSpec("unit-07", "post-mid", 53, 65, 104.0, "53~65일", require_daily_table=True),
     UnitSpec("unit-08", "post-mid", 66, 68, 24.0, "66~68일"),
-    UnitSpec("unit-09", "post-mid", 69, 73, 40.0, "69~73일", require_daily_table=True),
-    UnitSpec("unit-10", "post-mid", 74, 79, 48.0, "74~79일"),
-    UnitSpec("unit-10b", "post-mid", 80, 80, 8.0, "80일"),
-    UnitSpec("unit-11", "post-mid", 81, 85, 40.0, "81~85일", require_daily_table=True),
+    UnitSpec("unit-11", "post-mid", 69, 72, 32.0, "69~72일", require_daily_table=True),
+    UnitSpec("unit-09", "post-mid", 73, 78, 48.0, "73~78일", require_daily_table=True),
+    UnitSpec("unit-10", "post-mid", 79, 85, 56.0, "79~85일", require_daily_table=True),
 ]
+
+# 자료 경로는 유지하고 실제 수업에 배정된 블록으로 시수를 집계한다.
+def teaching_unit(page: Path) -> str:
+    unit = page.parent.name
+    if unit == "unit-10b":
+        return "unit-07"
+    if unit == "unit-11" and page.name.startswith(("06-", "07-", "08-")):
+        return "unit-10"
+    return unit
+
 
 ELECTIVE_MARKERS = (
     "선택 심화",
@@ -186,6 +196,8 @@ def check_daily_budget_table(u: UnitSpec, index_path: Path, errors: list[str]) -
                 errors.append(
                     f"[DAILY_TABLE] {u.unit_id} {day}일차 항목 합계({item_sum:.1f}h) != 표기 합계({stated_total:.1f}h): {tds[1]}"
                 )
+        if day in day_totals:
+            errors.append(f"[DAILY_TABLE] {u.unit_id} {day}일차 중복")
         if stated_total > DAILY_CAP + EPS:
             errors.append(
                 f"[DAILY_CAP_EXCEEDED] {u.unit_id} {day}일차 정규 배정 {stated_total:.1f}h > {DAILY_CAP:.1f}h"
@@ -231,7 +243,10 @@ def check_unit(u: UnitSpec, errors: list[str]) -> tuple[float, int]:
     single_day_sums: dict[int, float] = {}
     over_cap_days = 0
 
-    for html_path in sorted(unit_dir.glob("*.html")):
+    pages = unit_dir.glob("*.html")
+    if u.phase == "post-mid":
+        pages = (p for p in unit_dir.parent.glob("unit-*/*.html") if teaching_unit(p) == u.unit_id)
+    for html_path in sorted(pages):
         if html_path.name == "index.html":
             continue
         soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "html.parser")
@@ -250,16 +265,18 @@ def check_unit(u: UnitSpec, errors: list[str]) -> tuple[float, int]:
         hours = parse_regular_hours_from_badge(badges[1], is_mp=is_mp, is_elective=is_elective)
         total_regular += hours
 
-        # 단일 일차(범위가 아닌) 배정 누적 검산 (중점 정렬 6개 단원)
+        # 단일 일차(범위가 아닌) 배정 누적 검산 (중점 정렬 7개 단원)
         day_range = parse_day_range(badges[0]) or parse_day_range(badges[1])
         if u.require_daily_table and hours > 0 and day_range is not None:
             d_start, d_end = day_range
+            if u.phase == "post-mid" and not (u.start_day <= d_start <= d_end <= u.end_day):
+                errors.append(f"[BADGE_RANGE] {html_path.name}: {d_start}~{d_end}일차")
             if d_start == d_end:
                 single_day_sums[d_start] = single_day_sums.get(d_start, 0.0) + hours
 
-        # 슬라이드 명세 JSON과 정규 시수 1:1 대조 (중점 정렬 6개 단원)
+        # 슬라이드 명세 JSON과 정규 시수 1:1 대조 (중점 정렬 7개 단원)
         if u.require_daily_table:
-            spec_path = SPEC_DIR / u.phase / u.unit_id / (html_path.stem + ".json")
+            spec_path = SPEC_DIR / html_path.relative_to(WEB_DIR).with_suffix(".json")
             if not spec_path.exists():
                 errors.append(f"[MISSING_SPEC] {spec_path.relative_to(ROOT)}")
             else:
@@ -293,7 +310,7 @@ def check_unit(u: UnitSpec, errors: list[str]) -> tuple[float, int]:
         # 본 작업에서 직접 정렬한 일차(37~39, 40~42, 57~58, 61~65, 73, 85) 및 모든 MP 일차는 단일 배지 합계도 엄격 검사
         strict_single_days = {37, 38, 39, 40, 41, 42, 57, 58, 61, 62, 64, 65, 73, 85}
         for day, h_sum in sorted(single_day_sums.items()):
-            if day in strict_single_days and h_sum > DAILY_CAP + EPS:
+            if (day in strict_single_days or u.phase == "post-mid") and h_sum > DAILY_CAP + EPS:
                 over_cap_days += 1
                 errors.append(
                     f"[BADGE_DAILY_CAP_EXCEEDED] {u.unit_id} {day}일차 단일일차 배지 합계 {h_sum:.1f}h > {DAILY_CAP:.1f}h"
@@ -321,6 +338,60 @@ def check_unit12_special(errors: list[str]) -> float:
     return total
 
 
+def check_post_mid_order(errors: list[str]) -> None:
+    """목차·슬라이드 순서와 수업별 시수, 부록 및 프로젝트 전용 자료의 경계를 검증한다."""
+    nav = (WEB_DIR / "assets/js/app.js").read_text(encoding="utf-8")
+    paths = re.findall(r'path: "/(post-mid/unit-[^"]+\.html)"', nav)
+    files = {p.relative_to(WEB_DIR).as_posix() for p in (WEB_DIR / "post-mid").glob("unit-*/*.html")}
+    if set(paths) != files or len(paths) != len(files):
+        errors.append(f"[NAV] 중복 또는 누락 {set(paths) ^ files}")
+    guide = BeautifulSoup((WEB_DIR / "post-mid/reading-guide.html").read_text(encoding="utf-8"), "html.parser")
+    guide_order = [a["href"].replace("./", "post-mid/", 1) for a in guide.select("table a[href^='./unit-']") if "unit-12/" not in a["href"]]
+    appendix = BeautifulSoup((WEB_DIR / "appendix-d/index.html").read_text(encoding="utf-8"), "html.parser")
+    electives = [a["href"][3:] for a in appendix.select("a[href^='../post-mid/unit-']")]
+    if len(electives) != 6 or len(set(electives)) != 6 or set(electives) - files:
+        errors.append("[APPENDIX] 부록 D 여섯 실습의 경로를 확인하세요.")
+    regular = [p for p in paths if "unit-12/" not in p and p not in electives]
+    if guide_order != regular or paths[:len(regular)] != regular:
+        errors.append("[NAV] 정규 수업 순서와 후반부 학습 가이드가 다릅니다.")
+    if [p for p in paths if p in electives] != electives:
+        errors.append("[NAV] 부록 D의 실습 순서와 메뉴가 다릅니다.")
+    sequence = [(Path(p).parent.name, Path(p).stem.split("-")[0]) for p in regular]
+    deep_agents = [("unit-07", "03b"), *(("unit-10b", n) for n in ("index", "01", "02", "03")), ("unit-07", "04")]
+    if not any(sequence[i:i+len(deep_agents)] == deep_agents for i in range(len(sequence))):
+        errors.append("[NAV] create_agent 03b 다음 Deep Agents를 거쳐 07-04로 복귀해야 합니다.")
+    if sequence[-5:] != [("unit-10", "07"), ("unit-11", "07"), ("unit-11", "08"), ("unit-11", "06"), ("unit-10", "08")]:
+        errors.append("[NAV] API 테스트 → 모니터링 → 회귀 검사 → GitHub Actions 순서를 확인하세요.")
+    elapsed = 0.0
+    for path in paths:
+        if path not in files or path.endswith("/index.html"):
+            continue
+        spec_path = SPEC_DIR / Path(path).with_suffix(".json")
+        if not spec_path.exists():
+            errors.append(f"[SPEC] 누락 {spec_path}")
+            continue
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        label = " ".join(spec.get(k) or "" for k in ("unit_badge", "time_badge", "elective_badge"))
+        optional = path in electives or "/ui-" in path
+        if optional != any(marker in label for marker in ELECTIVE_MARKERS):
+            errors.append(f"[ELECTIVE] {path} 선택 표시 불일치")
+        if path not in regular:
+            continue
+        unit = teaching_unit(WEB_DIR / path)
+        slot = next(u for u in REGULAR_UNITS if u.unit_id == unit)
+        hours = parse_regular_hours_from_badge(spec["time_badge"], Path(path).name.startswith("mp"), False)
+        if hours <= 0 or elapsed < 8 * (slot.start_day - 53) or elapsed + hours > 8 * (slot.end_day - 52):
+            errors.append(f"[ORDER] {path} {elapsed}h 시점의 {hours}h 배정 오류")
+        expected = (53 + math.floor(elapsed / DAILY_CAP), 52 + math.ceil((elapsed + hours) / DAILY_CAP))
+        html = BeautifulSoup((WEB_DIR / path).read_text(encoding="utf-8"), "html.parser")
+        meta = " ".join(b.get_text(" ", strip=True) for b in html.select(".lesson-meta .badge")[:2])
+        if parse_day_range(label) != expected or parse_day_range(meta) != expected:
+            errors.append(f"[DAYS] {path} 시간표={expected}, 웹={parse_day_range(meta)}, 슬라이드={parse_day_range(label)}")
+        elapsed += hours
+    if elapsed != 264 or not regular or not regular[-1].startswith("post-mid/unit-10/08-"):
+        errors.append(f"[ORDER] 정규 시간과 CI/CD 마지막 강의를 확인하세요 ({elapsed}h).")
+
+
 def main() -> int:
     errors: list[str] = []
     check_curriculum_md(errors)
@@ -346,6 +417,7 @@ def main() -> int:
         )
 
     unit12_hours = check_unit12_special(errors)
+    check_post_mid_order(errors)
 
     if abs(pre_sum - 336.0) > EPS:
         errors.append(f"[PHASE_SUM] 전반부 합계 {pre_sum:.1f}h != 336.0h")

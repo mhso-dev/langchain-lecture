@@ -141,14 +141,14 @@ SPECS["unit-07"] = {
 # ---------------------------------------------------------------------------
 # Unit 09 · 편성 변경 승인 API
 # ---------------------------------------------------------------------------
-_U09_CHECK = ("TODO(S1)~TODO(S11) 표시가 있는 곳을 단계 순서대로 채웁니다. 한 단계를 끝낼 때마다\n"
+_U09_CHECK = ("TODO(S1)~TODO(S10)을 채우고 S11에서 API를 인수합니다. 한 단계를 끝낼 때마다\n"
               "    uv run python web/practice-book/post/unit-09/starter/check_acceptance.py --stage S1\n"
               "처럼 검사기를 돌려 인수 기준을 확인하세요.")
 _GEN_TAIL = ["yield  # 구현할 때 이 줄 자리에 실제 yield가 들어갑니다(지금은 함수 모양을 유지하려고 둔 줄)"]
 
 SPECS["unit-09"] = {
     "copy": ["schedule_model.py", "check_acceptance.py", "app_schedule_console.py", "demo_restart_resume.py",
-             "static/console.html"],
+             "static/console.html", "static/console.js"],
     "replace": {
         "schedule_core.py": [
             ("(해설용 완성본)", "(학생용 뼈대)"),
@@ -299,43 +299,6 @@ SELECT NULL
                 "   agent.ainvoke(Command(resume={'decisions': [결정]}), {**thread_config(thread_id), 'callbacks': [meter]}, context=ReviewContext(...))",
                 "   모델 호출이 실패하면 fail(502, 'MODEL_CALL_FAILED', …)",
                 "반환: {'thread_id','status': 'idle','decision','change_request': cr_row(...),'answer','usage': meter.since(0)}"]},
-        ],
-    },
-    "patch": {
-        "static/console.js": [
-            ("(해설용 완성본)", "(학생용 뼈대)"),
-            ('''  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let cut;
-    while ((cut = buffer.indexOf("\\n\\n")) >= 0) {
-      const frame = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      if (frame.startsWith("data: ")) onEvent(JSON.parse(frame.slice(6)));
-    }
-  }''',
-             '''  // TODO(S11): response.body.getReader()로 조각을 읽고 TextDecoder로 글자로 바꿔 buffer에 붙입니다.
-  //   buffer에서 빈 줄("\\n\\n")을 찾을 때마다 그 앞부분이 프레임 하나입니다.
-  //   "data: "로 시작하는 프레임은 JSON.parse(프레임.slice(6))해서 onEvent에 넘깁니다.
-  //   reader.read()가 done을 돌려주면 끝냅니다.
-  throw new Error("S11 · readSse 를 구현하세요");'''),
-            ('''  const card = $("card");
-  if (!pending) { card.hidden = true; return; }
-  card.hidden = false;
-  card.innerHTML = `<strong>편성 책임자 승인 대기</strong>
-    <div>실행을 멈춘 도구: <code>${pending.action}</code> · 요청 <code>${pending.args.cr_id}</code></div>
-    <div class="row"><button class="primary" id="approve">승인</button>
-    <input id="reason" placeholder="반려 사유" size="24" /><button class="danger" id="reject">반려</button></div>`;
-  $("approve").onclick = () => decide({ type: "approve" });
-  $("reject").onclick = () => decide({ type: "reject", message: $("reason").value || "사유 없음" });''',
-             '''  // TODO(S11): pending이 없으면 카드(#card)를 숨깁니다. 있으면 멈춘 도구 이름과 요청 번호를 보여 주고,
-  //   승인 버튼은 decide({ type: "approve" }), 반려 버튼은 decide({ type: "reject", message: 사유 })를 부르게 합니다.
-  //   화면에 보여 줄 값은 서버가 준 pending에서만 가져옵니다(화면이 스스로 '승인됨'이라고 그리지 않습니다).
-  $("card").hidden = true;'''),
         ],
     },
 }

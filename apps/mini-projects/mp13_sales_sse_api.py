@@ -1,6 +1,7 @@
 """MP-13 · B2B SaaS 구독 매출·이탈 분석 Text-to-SQL & FastAPI 실시간 SSE 백엔드 (완성본)
 
-실행: uv run uvicorn mp13_sales_sse_api:app --app-dir apps/mini-projects --reload --port 8013
+노트북은 이 앱을 직접 불러옵니다. 먼저 시드와 읽기 전용 검사를 마치세요. 실제 모델을 연결한 요청은 과금됩니다.
+별도 터미널에서 확인할 때만 실행: uv run uvicorn mp13_sales_sse_api:app --app-dir apps/mini-projects --reload --port 8013
 확인: http://127.0.0.1:8013/docs · http://127.0.0.1:8013/health
 
 핵심 구현 요소 (Unit 08 Text-to-SQL + Unit 09 FastAPI lifespan/SSE/소유권/HITL):

@@ -15,7 +15,7 @@
 1. 원고 파일을 절대 수정하지 마세요(읽기 및 스크래치 검증만 허용). 본문 전면 재작성 제안이나 문체/미사여구 지적도 하지 마세요.
 2. 오직 아래 두 가지 관점만 점검하세요:
    - 소스코드 실행 오류, 버그, 엣지 케이스, deprecated API 여부, HTML 코드 블록과 연동 .ipynb/.py 간 코드·출력 불일치
-   - 설명의 논리적 비약, 누락된 사전 지식(전제 조건), 단원 순서(Unit 01→12)를 어기는 선수지식 역전 여부
+   - 설명의 논리적 비약, 누락된 사전 지식, 수업일 기준으로 아직 배우지 않은 지식을 요구하는지 여부
 3. 코드 블록의 `span.code-hl[data-tip]` 속성과 하단 `.callout-pitfall`에 이미 전제 조건이나 주의사항이 설명되어 있는지 먼저 확인하세요.
 4. 모든 지적 사항은 반드시 아래 한 줄 형식으로만 출력하세요(이상 없으면 "특이사항 없음"):
    [위치(챕터/섹션)] / [분류: 코드오류 또는 논리] / [문제점] / [수정 제안]
@@ -74,7 +74,7 @@
 상세 작성 표준은 `docs/html-authoring-guide.md` 및 `docs/aside-review-instruction.md`를 따르며, 편집 반영 시 아래 핵심 불변식을 반드시 지킵니다.
 
 1. **커리큘럼 단방향 누적 순서 준수**:
-   - `Unit 01(Python·Git)` → `Unit 02(LLM 원리·OpenAI Responses API·Streamlit)` → `Unit 03(LCEL·하이브리드/멀티모달 RAG)` → `Unit 04(순수 SDK 5대 워크플로)` → `Unit 05(LangGraph·CRAG)` → `Unit 06(LangSmith·평가)` → `Unit 07(53~65일 · 컨텍스트 엔지니어링 4대 축·거버넌스 에이전트, 무-DB 인메모리)` → `Unit 08(66~68일 · PostgreSQL·트랜잭션·비동기 데이터 접근)` → `Unit 09~11(69~85일 · 영속 메모리·FastAPI/SSE 풀스택·배포·Deep Agents·AgentEvals)` → `Unit 12(실전 바이브코딩 & DayPilot)`.
+   - [선수지식과 예제 순서](./lesson-sequence.md)를 따라 수업일과 필수 범위를 대조합니다. 후반부의 교차 편성과 프로젝트 수업을 포함합니다.
 2. **표준 API 기준**:
    - OpenAI SDK 직접 호출 단원(`Unit 02`, `Unit 04`)은 레거시 `chat.completions`가 아닌 **`Responses API` (`client.responses.create` / `client.responses.parse`)**를 표준으로 유지합니다.
 3. **HTML 편집 시 서식 주의사항**:

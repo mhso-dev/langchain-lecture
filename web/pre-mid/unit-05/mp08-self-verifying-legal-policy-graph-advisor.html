@@ -23,8 +23,7 @@
 
       <h1>🚀 [미니 프로젝트 08] 환각 자가검증(<code>Self-RAG</code> · <code>CRAG</code>) 법률·약관 상담 그래프</h1>
       <p class="lesson-lead">
-        Unit 05에서 익힌 <mark class="hl-yellow"><code>StateGraph</code> · 조건부 분기 · <code>CRAG</code> 질의 재작성 · <code>Self-RAG</code> 환각 비평 · <code>InMemorySaver</code> 멀티턴 · <code>get_stream_writer()</code> 스트리밍</mark>을
-        프레시마켓이 아닌 새로운 실전 도메인인 <strong>「청년 주택 임대차·전세보증금 보호 가이드 상담 어드바이저」</strong>로 통합 조립합니다.
+        “조항에는 없는 지급액이 초안에 들어갔다면 어떻게 할까요?” 10강에서 검색한 문단이 질문에 맞는지 살폈습니다. 이제 <mark class="hl-yellow">초안의 수치와 조건이 그 문단에 실제로 있는지</mark>도 점검합니다. 청년 임대차 상담 예제에서 이 검사를 통과한 초안만 대화에 남깁니다.
       </p>
 
       <div class="callout callout-pitfall">
@@ -83,7 +82,7 @@
 
       <h2 id="sec-1">📐 프로젝트 요구사항 명세표</h2>
       <p>
-        먼저 <code>notebooks-student/unit-05/mp08_self_verifying_legal_policy_graph_advisor.ipynb</code>의 12개 <code># TODO</code> 빈칸을 스스로 설계해 본 뒤, 각 단계 아래의 접힌 레퍼런스 구현과 비교하세요.
+        먼저 <code>notebooks-student/unit-05/mp08_self_verifying_legal_policy_graph_advisor.ipynb</code>에서 3번째 셀을 준비하고 4·6번째 셀의 <code>TODO 1~8</code>을 완성한 뒤, 각 단계 아래의 접힌 레퍼런스 구현과 비교하세요.
         <strong>열린 설계 원칙</strong>에 따라 프롬프트 표현이나 검색 <code>k</code> 설정은 자유롭게 개선할 수 있으며, 단일 답안을 강제하는 <code>assert</code> 대신 실행 경로와 스트리밍 로그로 검증합니다.
       </p>
       <div class="table-wrap">
@@ -126,6 +125,7 @@
       </div>
 
       <h2 id="sec-2">Step 1 <span class="badge badge-unit">[필수 완주]</span> 청년 임대차 8대 조항 색인 및 4종 Pydantic 구조화 판정기 설계</h2>
+      <p>교재의 연습용 문서만 사용하세요. 색인부터 임베딩 비용이 들며 판정 호출에도 비용이 듭니다. 먼저 <code>LEASE_GUIDES[4].page_content</code>와 “법원이 500만 원을 지급한다”를 대조하세요. 해당 금액을 찾을 수 없으므로 <code>grounded="no"</code>가 기대됩니다. 이를 초안 검증(Self-RAG)이라 부릅니다. 제공된 문서 판정 체인처럼 프롬프트에 <code>{context}</code>와 <code>{answer}</code>를 넣고 <code>HallucinationGrade</code>로 판정과 이유를 받습니다. 진입 경로는 인사·계산이면 direct, 가이드 질문이면 lease_rag, 범위 밖이면 out_of_scope입니다.</p>
       <p>
         <strong>설계 가이드:</strong> 인메모리 Chroma에 8개 조항(<code>제3조 대항력</code>, <code>제3조의2 우선변제권</code>, <code>제8조 최우선변제권</code>, <code>제6조의3 갱신</code>, <code>제3조의3 임차권등기명령</code>, <code>전세보증보험</code>, <code>미납국세열람</code>, <code>피해상담창구</code>)을 색인하고,
         4개의 구조화 판정 체인(<code>router_chain</code>, <code>doc_grader_chain</code>, <code>rewriter_chain</code>, <code>hallucination_chain</code>)을 준비합니다.
@@ -147,6 +147,201 @@
         <div class="blank-solution-body">
           <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 완성본 3·4번째 셀에서 <code>llm</code>과 <code>LEASE_GUIDES</code>를 준비하고 5·6번째 셀을 실행해 네 판정 체인을 만드세요. 학생용은 3번째 셀을 실행한 뒤 4번째 셀의 TODO 1~3을 완성하세요.</p>
           <p class="blank-compare-note">💡 <strong>비교 포인트:</strong> 판정기 필드명이나 프롬프트 어투는 달라도 괜찮습니다. <code>Literal</code> 제약으로 분기 문자열 오타를 막고, <code>hallucination_chain</code>이 근거에 없는 금액·기한을 정확히 <code>no</code>로 걸러내는지 확인하세요.</p>
+      <details>
+        <summary>색인과 판정 입력 · 실제 호출 전 확인</summary>
+        <p>완성본 3~4번째 셀에서 문서를 만들고 색인합니다. 5~6번째 셀에서는 같은 조항에 서로 다른 초안을 넣습니다. 학생용은 3~4번째 셀에서 준비합니다. 아래 비교 예시는 모델을 두 번 호출합니다.</p>
+        <div class="code-block-header"><span>Python · 완성본 3번째 셀</span></div>
+<pre><code>from langchain_lecture import load_course_env
+
+ROOT = load_course_env()
+
+import os
+import operator
+from typing import Annotated, Literal
+from typing_extensions import TypedDict
+from pydantic import BaseModel, Field
+
+from langchain_core.documents import Document
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_chroma import Chroma
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+
+os.environ["LANGSMITH_TRACING"] = "false"
+
+llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
+embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+
+LEASE_GUIDES_PART1 = [
+    Document(
+        page_content=(
+            "[주택임대차보호법 제3조 대항력] 임차인이 주택의 인도(열쇠 수령·입주)와 "
+            "주민등록(전입신고)을 모두 마치면 그 '다음 날 오전 0시'부터 제3자(새 집주인·경매 낙찰자)에게 "
+            "임대차 효력을 주장할 수 있는 대항력이 발생한다. 당일 근저당 설정 시 순위에서 밀릴 수 있으므로 "
+            "잔금 지급 전 등기부등본 변동 여부와 특약(익일까지 권리 변동 금지)을 반드시 확인해야 한다."
+        ),
+        metadata={"article_id": "제3조", "topic": "대항력", "source": "청년_임대차_보호가이드_2026"},
+    ),
+    Document(
+        page_content=(
+            "[주택임대차보호법 제3조의2 우선변제권과 확정일자] 대항요건(주택 인도 + 전입신고)과 "
+            "임대차계약증서상 확정일자를 모두 갖추면, 임차주택이 경매 또는 공매될 때 환가대금에서 "
+            "후순위권리자나 기타 채권자보다 우선하여 보증금을 변제받을 권리(우선변제권)가 생긴다. "
+            "확정일자는 주민센터 방문 또는 인터넷등기소·부동산거래관리시스템에서 온라인으로 부여받을 수 있다."
+        ),
+        metadata={"article_id": "제3조의2", "topic": "우선변제권", "source": "청년_임대차_보호가이드_2026"},
+    ),
+    Document(
+        page_content=(
+            "[주택임대차보호법 제8조 소액임차인 최우선변제권] 보증금이 일정 금액 이하인 소액임차인은 "
+            "선순위 담보물권자보다도 일정 한도의 보증금을 최우선으로 변제받을 수 있다. "
+            "서울특별시 기준(2023.2.21 시행령 기준) 보증금 1억 6,500만 원 이하인 경우 최대 5,500만 원까지 보호된다. "
+            "단, 경매개시결정 등기 전 대항요건을 갖춰야 하며 적용 기준일은 계약일이 아니라 '최선순위 담보물권 설정일'이다."
+        ),
+        metadata={"article_id": "제8조", "topic": "최우선변제권", "source": "청년_임대차_보호가이드_2026"},
+    ),
+    Document(
+        page_content=(
+            "[주택임대차보호법 제6조·제6조의3 묵시적 갱신 및 계약갱신요구권] 임대인이 만료 6개월 전부터 "
+            "2개월 전까지 갱신 거절·조건 변경 통지를 하지 않으면 동일 조건으로 묵시적 갱신(2년)된다. "
+            "묵시적 갱신 후 임차인은 언제든 계약 해지를 통지할 수 있으며, 임대인이 통지를 받은 날부터 3개월이 지나면 해지 효력이 발생한다. "
+            "또한 임차인은 1회에 한해 계약갱신요구권(2년 연장)을 행사할 수 있고, 갱신 시 차임·보증금 증액 상한은 5% 이내다."
+        ),
+        metadata={"article_id": "제6조의3", "topic": "갱신·해지", "source": "청년_임대차_보호가이드_2026"},
+    ),
+]</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 4번째 셀</span></div>
+<pre><code>LEASE_GUIDES_PART2 = [
+    Document(
+        page_content=(
+            "[주택임대차보호법 제3조의3 임차권등기명령] 임대차가 끝난 뒤 보증금을 돌려받지 못한 상태에서 "
+            "다른 집으로 이사(점유 이전)하거나 주민등록을 옮겨야(전출) 한다면, 반드시 임차주택 소재지 관할 법원에 "
+            "'임차권등기명령'을 단독 신청해 등기부에 기입 완료된 것을 확인한 후 이사해야 한다. "
+            "임차권등기가 경료되면 이사·전출 후에도 기존에 취득한 대항력과 우선변제권이 그대로 유지된다."
+        ),
+        metadata={"article_id": "제3조의3", "topic": "임차권등기명령", "source": "청년_임대차_보호가이드_2026"},
+    ),
+    Document(
+        page_content=(
+            "[전세보증금반환보증(HUG·HF·SGI) 가입 요건] 전세보증보험(HUG 기준)은 전체 전세계약 기간의 "
+            "1/2이 경과하기 전까지 신청해야 하며, 보증금 한도는 수도권 7억 원·비수도권 5억 원 이하다. "
+            "선순위 채권과 전세보증금의 합계가 주택가격(공동주택 공시가격의 126% 등 산정 기준) 이내여야 하고, "
+            "전입신고와 확정일자를 갖춘 뒤 신청할 수 있다."
+        ),
+        metadata={"article_id": "보증가이드-04", "topic": "전세보증보험", "source": "청년_임대차_보호가이드_2026"},
+    ),
+    Document(
+        page_content=(
+            "[임대인 미납 국세 열람권] 보증금 1,000만 원을 초과하는 주택 임대차 계약을 체결한 임차인은 "
+            "계약 체결일부터 임차개시일 전까지 임대인의 동의 없이도 전국 세무서에 방문해 임대인의 "
+            "미납 국세 내역을 열람할 수 있다. 보증금 1,000만 원 이하 계약은 임대인 동의가 필요하다."
+        ),
+        metadata={"article_id": "세법가이드-05", "topic": "미납국세열람", "source": "청년_임대차_보호가이드_2026"},
+    ),
+    Document(
+        page_content=(
+            "[전세사기 피해 긴급상담 창구] 보증금 미반환·경매 통지·임대인 연락 두절 등 피해가 의심되면 "
+            "전세피해지원센터(1533-8119), 대한법률구조공단(132), HUG 안심전세앱에서 무료 법률·금융 상담을 받을 수 있다. "
+            "본 AI 어드바이저는 일반 가이드 정보만 제공하며 개별 소송 전략이나 확정적 법률 자문을 대체하지 않는다."
+        ),
+        metadata={"article_id": "상담안내-09", "topic": "피해상담창구", "source": "청년_임대차_보호가이드_2026"},
+    ),
+]
+
+LEASE_GUIDES = LEASE_GUIDES_PART1 + LEASE_GUIDES_PART2
+
+vectorstore = Chroma.from_documents(
+    documents=LEASE_GUIDES,
+    embedding=embeddings,
+    collection_name="mp08_youth_lease_guide",
+)
+retriever = vectorstore.as_retriever(search_kwargs={"k": 3})
+
+print(f"환경 준비 완료 | 조항 문서 {len(LEASE_GUIDES)}건 인메모리 Chroma 색인 완료")</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 5번째 셀</span></div>
+<pre><code># 4종 구조화 판정기 (Adaptive Router · CRAG DocGrader · QueryRewriter · Self-RAG HallucinationGrader)
+
+class RouteDecision(BaseModel):
+    route: Literal["direct", "lease_rag", "out_of_scope"] = Field(
+        description=(
+            "단순 인사/감사/산술 계산은 'direct', "
+            "주택 임대차·전세보증금·대항력·확정일자·임차권등기명령·갱신·전세보험·미납국세 열람 질문은 'lease_rag', "
+            "상가 임대차·해외 부동산·형사 소송 전략·주식/코인 세금 등 본 가이드 범위 밖 전문 질문은 'out_of_scope'"
+        )
+    )
+    reason: str = Field(description="분기 이유 한 줄")
+
+
+class DocRelevance(BaseModel):
+    relevant: Literal["yes", "no"] = Field(
+        description="검색된 조항이 사용자 질문의 핵심 조건에 답하는 데 직접적인 법적 근거가 되면 'yes', 아니면 'no'"
+    )
+    reason: str = Field(description="판정 근거 한 줄")
+
+
+class QueryRewrite(BaseModel):
+    rewritten_query: str = Field(
+        description="질문의 핵심 조건(보증금, 지역, 이사/전출, 시점 등)을 모두 보존하면서 임대차 법률 용어로 보강한 검색어"
+    )
+
+
+class HallucinationGrade(BaseModel):
+    grounded: Literal["yes", "no"] = Field(
+        description="답변의 모든 수치·기한·기관·법적 요건이 제공된 근거 조항에 100% 뒷받침되면 'yes', 조항에 없는 내용을 지어냈으면 'no'"
+    )
+    critique: str = Field(description="근거 대조 판정 이유 한 줄")</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 6번째 셀</span></div>
+<pre><code>router_chain = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 청년 주택 임대차 상담 그래프의 진입 라우터입니다. "
+        "최근 대화 맥락과 현재 질문을 함께 보고 direct / lease_rag / out_of_scope 중 하나를 고르세요.\n"
+        "- direct: 인사, 감사, 단순 계산(예: 보증금 1억의 5% 증액 계산)\n"
+        "- lease_rag: 주택 임대차, 전세보증금, 전입신고, 확정일자, 보증보험, 갱신, 이사 시 보증금 보호 등\n"
+        "- out_of_scope: 상가 임대차 권리금, 가상자산 과세, 형사 고소장 작성, 해외 임대차 등 가이드 범위 밖 질문",
+    ),
+    ("human", "[이전 대화 요약]\n{history}\n\n[현재 질문]\n{question}"),
+]) | llm.with_structured_output(RouteDecision)
+
+doc_grader_chain = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 임대차 조항 적합성 평가관입니다. 주어진 조항이 사용자 질문에 답하는 직접 근거인지 엄격히 판정하세요.",
+    ),
+    ("human", "[질문] {question}\n[검색 조항] {doc}"),
+]) | llm.with_structured_output(DocRelevance)
+
+rewriter_chain = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 한국어 법률 검색어 최적화 전문가입니다. "
+        "사용자의 일상어 질문에서 핵심 조건(금액·시점·행동)을 절대 지우지 말고, "
+        "주택임대차보호법 공식 용어(대항력, 우선변제권, 임차권등기명령, 묵시적 갱신, 전세보증금반환보증, 미납 국세 열람 등)를 결합한 짧은 검색 질의를 만드세요.",
+    ),
+    ("human", "[대화 맥락] {history}\n[원래 질문] {question}\n[이전 검색어] {prev_query}"),
+]) | llm.with_structured_output(QueryRewrite)
+
+hallucination_chain = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "당신은 Self-RAG 환각 검증관입니다. 답변에 포함된 숫자, 기간, 금액, 절차, 전화번호가 "
+        "근거 조항에 실제로 존재하는지 대조하세요. 조항에 없는 내용을 추측하거나 과장했다면 반드시 'no'를 반환하세요.",
+    ),
+    ("human", "[근거 조항]\n{context}\n\n[생성 초안]\n{answer}"),
+]) | llm.with_structured_output(HallucinationGrade)
+
+# 단위 스모크 확인
+sample_h_ok = hallucination_chain.invoke({
+    "context": LEASE_GUIDES[4].page_content,
+    "answer": "보증금을 못 받은 상태에서 이사해야 한다면 법원에 임차권등기명령을 신청해 등기 완료 후 이사해야 기존 대항력과 우선변제권이 유지됩니다.",
+})
+sample_h_bad = hallucination_chain.invoke({
+    "context": LEASE_GUIDES[4].page_content,
+    "answer": "임차권등기명령을 신청하면 법원이 3일 이내에 보증금을 전액 대납하고 500만 원 위로금을 지급합니다.",
+})
+print("정상 초안 환각 검증:", sample_h_ok.grounded, "|", sample_h_ok.critique)
+print("환각 초안 적발 검증:", sample_h_bad.grounded, "|", sample_h_bad.critique)</code></pre>
+      </details>
           <div class="code-block-header"><span>Python · Step 1 강사 레퍼런스 (스키마 요약 · 완성본 6번째 셀의 환각 검증 체인과 테스트 발췌)</span></div>
 <pre><code>class RouteDecision(BaseModel):
     <span class="code-hl" data-tip="Adaptive-RAG 선제 분기 스키마입니다. 일상 인사·계산(direct), 임대차 조항 질의(lease_rag), 가이드 범위 밖(out_of_scope) 3갈래만 허용합니다.">route: Literal["direct", "lease_rag", "out_of_scope"] = Field(description="분기 경로")</span>
@@ -196,6 +391,7 @@ print("환각 초안 적발 검증:", sample_h_bad.grounded, "|", sample_h_bad.c
       </details>
 
       <h2 id="sec-3">Step 2 <span class="badge badge-unit">[필수 완주]</span> <code>LeaseAdvisorState</code> 설계 및 <code>get_stream_writer()</code> 지원 8개 노드</h2>
+      <p>먼저 최근 대화와 질문을 <code>router_chain.invoke</code>에 history와 question으로 넘기고 결과의 route를 상태에 돌려주세요. 새 질문에서는 이전 초안의 critique와 두 시도 횟수를 초기화합니다. <code>get_stream_writer()</code>는 실행 중인 그래프에서 진행 소식을 보낼 함수를 줍니다. 제공된 <code>writer</code> 호출의 detail에 경로를 넣으세요. 이 소식은 상태를 바꾸지 않으므로 결과는 따로 return합니다. 지금은 노드를 정의하고, 실행은 조립 뒤에 합니다.</p>
       <p>
         <strong>설계 가이드:</strong> 멀티턴 대화 이력(<code>messages</code>)은 <code>add_messages</code> 리듀서로, 방문 경로(<code>path</code>)는 <code>operator.add</code> 리듀서로 선언합니다.
         각 노드는 시작 시 <code>writer = get_stream_writer()</code>를 호출해 UI 진행 배지로 쓸 수 있는 <code>{"stage": ..., "detail": ...}</code> 커스텀 이벤트를 방출합니다.
@@ -224,6 +420,165 @@ print("환각 초안 적발 검증:", sample_h_bad.grounded, "|", sample_h_bad.c
         <div class="blank-solution-body">
           <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>AIMessage</code> / <code>Annotated</code> / <code>BaseMessage</code> 등) 실행 후 이어서 실행</p>
           <p class="blank-compare-note">💡 <strong>비교 포인트:</strong> <code>adaptive_router_node</code>가 이전 대화(<code>format_recent_history</code>)를 함께 읽어 후속 질문의 초기 <code>search_query</code>를 보강하는 패턴과, <code>hallucination_check_node</code>가 통과 시에만 <code>messages</code>를 확정하는 구조를 비교해 보세요.</p>
+      <details>
+        <summary>상태와 노드의 전체 정의 · 입력과 반환값 따라가기</summary>
+        <p>검색어와 사용자 질문은 따로 둡니다. 문서를 다시 찾으면 검색어가, 새로 작성하면 초안이 바뀝니다. 검증을 통과한 초안만 대화에 남기는 줄을 찾아보세요.</p>
+        <div class="code-block-header"><span>Python · 완성본 8번째 셀</span></div>
+<pre><code>from langgraph.graph import StateGraph, START, END
+from langgraph.graph.message import add_messages
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
+
+
+class LeaseAdvisorState(TypedDict, total=False):
+    messages: Annotated[list[BaseMessage], add_messages]
+    question: str
+    search_query: str
+    route: str
+    docs: list[Document]
+    relevant_docs: list[Document]
+    answer: str
+    hallucination_ok: bool
+    critique: str
+    retries: int       # CRAG 질의 재작성 횟수 (최대 2회)
+    gen_retries: int   # Self-RAG 환각 재생성 횟수 (최대 1회)
+    path: Annotated[list[str], operator.add]
+
+
+def format_recent_history(messages: list[BaseMessage], max_turns: int = 4) -&gt; str:
+    '''최근 대화 이력을 간결한 문자열로 직렬화합니다.'''
+    recent = messages[:-1][-max_turns:] if len(messages) &gt; 1 else []
+    if not recent:
+        return "(이전 대화 없음)"
+    lines = []
+    for m in recent:
+        role = "사용자" if isinstance(m, HumanMessage) else "상담사"
+        lines.append(f"- {role}: {str(m.content)[:180]}")
+    return "\n".join(lines)
+
+
+def format_docs(docs: list[Document]) -&gt; str:
+    return "\n\n".join(
+        f"[{d.metadata.get('article_id', '조항')} | {d.metadata.get('topic', '')}] {d.page_content}"
+        for d in docs
+    )</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 9번째 셀</span></div>
+<pre><code>def adaptive_router_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    q = str(state["messages"][-1].content)
+    hist = format_recent_history(state.get("messages", []))
+    dec = router_chain.invoke({"history": hist, "question": q})
+    # 이전 대화 맥락이 있는 후속 질문이라면 초기 검색어에 이전 사용자 발화 핵심을 함께 보강
+    init_query = q if hist == "(이전 대화 없음)" else f"{hist}\n현재 질문: {q}"
+    writer({"stage": "adaptive_router", "detail": f"경로={dec.route} ({dec.reason})"})
+    return {
+        "question": q,
+        "search_query": init_query,
+        "route": dec.route,
+        "docs": [],
+        "relevant_docs": [],
+        "retries": 0,
+        "gen_retries": 0,
+        "hallucination_ok": False,
+        "critique": "",
+        "path": [f"router({dec.route})"],
+    }
+
+
+def direct_answer_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    writer({"stage": "direct_answer", "detail": "검색 없이 즉시 응답 생성"})
+    resp = llm.invoke(
+        f"당신은 청년 주택 임대차 가이드 안내 봇입니다. 아래 일상 인사 또는 단순 계산에 친절하고 간결하게 2문장 이내로 답하세요.\n질문: {state['question']}"
+    )
+    ans = str(resp.content)
+    return {
+        "answer": ans,
+        "messages": [AIMessage(content=ans)],
+        "path": ["direct_answer"],
+    }
+
+
+def retrieve_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    query = state["search_query"]
+    docs = retriever.invoke(query)
+    writer({"stage": "retrieve", "detail": f"조항 {len(docs)}건 검색 (시도 {state.get('retries', 0) + 1})"})
+    return {
+        "docs": docs,
+        "path": [f"retrieve({len(docs)}건)"],
+    }</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 10번째 셀</span></div>
+<pre><code>def grade_docs_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    q = state["question"]
+    hist = format_recent_history(state.get("messages", []))
+    eval_q = q if hist == "(이전 대화 없음)" else f"(이전 대화: {hist}) -&gt; 현재 질문: {q}"
+    passed = []
+    for d in state.get("docs", []):
+        g = doc_grader_chain.invoke({"question": eval_q, "doc": d.page_content})
+        if g.relevant == "yes":
+            passed.append(d)
+    writer({"stage": "grade_docs", "detail": f"적합 조항 {len(passed)}/{len(state.get('docs', []))}건 통과"})
+    return {
+        "relevant_docs": passed,
+        "path": [f"grade_docs(통과 {len(passed)}건)"],
+    }
+
+
+def rewrite_query_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    hist = format_recent_history(state.get("messages", []))
+    rewritten = rewriter_chain.invoke({
+        "history": hist,
+        "question": state["question"],
+        "prev_query": state["search_query"],
+    }).rewritten_query
+    next_retry = state.get("retries", 0) + 1
+    writer({"stage": "rewrite_query", "detail": f"재작성 #{next_retry}: {rewritten}"})
+    return {
+        "search_query": rewritten,
+        "retries": next_retry,
+        "path": [f"rewrite_query(#{next_retry})"],
+    }</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 11번째 셀</span></div>
+<pre><code>def generate_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    ctx = format_docs(state["relevant_docs"])
+    hist = format_recent_history(state.get("messages", []))
+    strict_note = ""
+    if state.get("critique"):
+        strict_note = f"\n[이전 초안 환각 지적 — 반드시 수정]\n{state['critique']}\n"
+    prompt = (
+        "당신은 청년 주택 임대차·전세보증금 보호 가이드 상담 어드바이저입니다.\n"
+        "반드시 아래 [근거 조항]에 명시된 사실·금액·기한·기관만 사용해 한국어로 3~4문장 이내로 명확히 답하고, "
+        "인용한 조항 번호(예: 제3조의3)를 괄호로 표시하세요. 근거에 없는 추측은 절대 금지합니다.\n\n"
+        f"[이전 대화]\n{hist}\n\n[근거 조항]\n{ctx}\n{strict_note}\n[사용자 질문]\n{state['question']}\n답변:"
+    )
+    ans = str(llm.invoke(prompt).content)
+    writer({"stage": "generate", "detail": f"근거 기반 초안 생성 완료 (재생성 {state.get('gen_retries', 0)}회)"})
+    return {
+        "answer": ans,
+        "path": ["generate"],
+    }
+
+
+def hallucination_check_node(state: LeaseAdvisorState) -&gt; dict:
+    writer = get_stream_writer()
+    ctx = format_docs(state["relevant_docs"])
+    g = hallucination_chain.invoke({"context": ctx, "answer": state["answer"]})
+    ok = g.grounded == "yes"
+    writer({"stage": "hallucination_check", "detail": f"근거충실={g.grounded} ({g.critique})"})
+    updates = {
+        "hallucination_ok": ok,
+        "critique": g.critique,
+        "gen_retries": state.get("gen_retries", 0) + (0 if ok else 1),
+        "path": [f"hallucination_check({g.grounded})"],
+    }
+    if ok:
+        updates["messages"] = [AIMessage(content=state["answer"])]
+    return updates</code></pre>
+      </details>
           <div class="code-block-header"><span>Python · Step 2 강사 레퍼런스 (State 스키마 &amp; 핵심 노드 발췌)</span></div>
 <pre><code>class LeaseAdvisorState(TypedDict, total=False):
     <span class="code-hl" data-tip="InMemorySaver 체크포인터와 함께 멀티턴 대화 메시지를 누적 관리하는 표준 add_messages 리듀서입니다.">messages: Annotated[list[BaseMessage], add_messages]</span>
@@ -281,6 +636,7 @@ print("LeaseAdvisorState 및 8개 노드 정의 완료")</code></pre>
       </details>
 
       <h2 id="sec-4">Step 3 <span class="badge badge-mp">[도전 확장]</span> 조건부 분기·순환 상한 조립 및 4종 시나리오 실시간 스트리밍</h2>
+      <p>한 질문을 넣으면 <code>stream_mode=["custom", "updates"]</code>가 (종류, 내용) 쌍을 차례로 줍니다. custom에서는 stage와 detail을 읽고 updates에서는 노드 이름 아래의 반환값을 확인하세요. generate의 answer는 초안입니다. 검증이나 보류가 끝날 때까지 기다린 뒤 마지막 답변을 표시하세요.</p>
       <p>
         <strong>설계 가이드:</strong> 3개의 조건부 간선(<code>route_after_entry</code>, <code>route_after_grade</code>, <code>route_after_hallucination</code>)을 연결하고 <code>InMemorySaver()</code>로 컴파일합니다.
         그다음 성격이 다른 4가지 시나리오(① 5% 증액 계산, ② 대항력 발생 시점, ③ 집주인 미납 국세 일상어 질문, ④ 상가 권리금 소송 범위 밖 질문)를 <code>stream_mode=["custom", "updates"]</code>로 실행해 실시간 진행 로그를 검증합니다.
@@ -302,7 +658,11 @@ print("LeaseAdvisorState 및 8개 노드 정의 완료")</code></pre>
         <div class="blank-solution-body">
           <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 아래는 분기와 컴파일을 발췌했습니다. 완성본 15번째 셀의 <code>builder</code>에 노드와 간선을 먼저 등록하세요.</p>
           <div class="code-block-header"><span>Python · Step 3 강사 레퍼런스 (조건부 분기 · InMemorySaver 컴파일 · 스트리밍)</span></div>
-<pre><code>def route_after_grade(state: LeaseAdvisorState) -&gt; str:
+<pre><code>def route_after_entry(state: LeaseAdvisorState) -&gt; str:
+    return state["route"]
+
+
+def route_after_grade(state: LeaseAdvisorState) -&gt; str:
     if state.get("relevant_docs"):
         return "generate"
     <span class="code-hl" data-tip="적합 조항이 0건일 때 최대 2회까지만 조건 보존 재작성(rewrite_query)으로 순환하고, 상한에 도달하면 답변 보류(abstain)로 종료합니다.">if state.get("retries", 0) &lt; 2:</span>
@@ -316,7 +676,55 @@ def route_after_hallucination(state: LeaseAdvisorState) -&gt; str:
         return "regenerate"
     return "abstain"
 
-advisor_app = builder.compile(<span class="code-hl" data-tip="스레드(thread_id)별 대화 스냅샷을 저장하는 인메모리 체크포인터를 장착합니다.">checkpointer=InMemorySaver()</span>)</code></pre>
+</code></pre>
+          <div class="code-block-header"><span>Python · 15번째 셀에서 8개 노드를 연결하고 컴파일</span></div>
+<pre><code>builder = StateGraph(LeaseAdvisorState)
+builder.add_node("adaptive_router", adaptive_router_node)
+builder.add_node("direct_answer", direct_answer_node)
+builder.add_node("retrieve", retrieve_node)
+builder.add_node("grade_docs", grade_docs_node)
+builder.add_node("rewrite_query", rewrite_query_node)
+builder.add_node("generate", generate_node)
+builder.add_node("hallucination_check", hallucination_check_node)
+builder.add_node("abstain", abstain_node)
+
+builder.add_edge(START, "adaptive_router")
+builder.add_conditional_edges(
+    "adaptive_router",
+    route_after_entry,
+    {
+        "direct": "direct_answer",
+        "lease_rag": "retrieve",
+        "out_of_scope": "abstain",
+    },
+)
+builder.add_edge("direct_answer", END)
+builder.add_edge("retrieve", "grade_docs")
+builder.add_conditional_edges(
+    "grade_docs",
+    route_after_grade,
+    {
+        "generate": "generate",
+        "rewrite_query": "rewrite_query",
+        "abstain": "abstain",
+    },
+)
+builder.add_edge("rewrite_query", "retrieve")
+builder.add_edge("generate", "hallucination_check")
+builder.add_conditional_edges(
+    "hallucination_check",
+    route_after_hallucination,
+    {
+        "done": END,
+        "regenerate": "generate",
+        "abstain": "abstain",
+    },
+)
+builder.add_edge("abstain", END)
+
+<span class="code-hl" data-tip="스레드별 상태를 메모리에 저장합니다. 새 객체로 바꾸면 이전 대화는 이어지지 않습니다.">checkpointer = InMemorySaver()</span>
+advisor_app = builder.compile(checkpointer=checkpointer)
+print("Self-Verifying 임대차 상담 그래프 컴파일 완료 (InMemorySaver 장착)")</code></pre>
           <p>완성본의 8~12번째 셀에서 상태와 노드를 정의하고, 14·15번째 셀에서 분기와 <code>builder</code>를 정의한 뒤 <code>advisor_app</code>을 컴파일합니다. 학생용은 6·8번째 셀을 마친 뒤 10번째 셀의 TODO 12에서 진행 로그와 최종 답변을 출력하세요. 같은 네 질문을 처음부터 다시 비교하려면 새 <code>InMemorySaver()</code>를 만드는 조립 셀부터 실행합니다.</p>
           <div class="code-block-header"><span>Python · Step 3-② 4종 시나리오 실시간 스트리밍 실행 (16번째 셀)</span></div>
 <pre><code># 대표 시나리오 4종 실행 + 실시간 스트리밍(custom 진행 로그) 관찰

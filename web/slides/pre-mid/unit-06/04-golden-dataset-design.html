@@ -46,7 +46,7 @@
           <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">단일 모범 문장 대신 7대 구조화 채점 필드로 RAG 골든 데이터셋을 설계하는 이유를 설명한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">dev(8문항)와 holdout(4문항)의 3:1 층화 분할과 평가 누수(Test Leakage) 차단 원칙을 적용한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">중복 누적을 막는 멱등 동기화(ensure_langsmith_dataset)와 SHA-256 시험지 지문 고정 및 Linter를 구현한다.</p></div></div>
         </div>
         <div class="cover-footer"><div class="cover-files"><span class="cover-file-pill">✏️ 실습 파일: notebooks-student/unit-06/04_golden_dataset_design.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-06/04_golden_dataset_design.ipynb</span></div></div>
-        <aside class="speaker-notes"><p>41일차 시작이자 01~04강 고밀도 구간의 마지막 강의입니다. 강사 시연과 출력 읽기 중심으로 7대 필드·층화 분할·멱등 동기화를 설명하고, Local Fallback 환경에서도 동일하게 데이터셋 해시가 검증됨을 안내하세요.</p></aside>
+        <aside class="speaker-notes"><p>셀 20은 모의 저장소에서 학생 함수의 멱등성을 확인합니다. 로컬 Trace 수집기는 원격 데이터셋을 대신하지 않습니다. 셀 22·24의 서버 쓰기와 조회는 권한이 있는 실습자만 진행하세요.</p></aside>
       </section>
       <section class="slide slide-concept" data-source-anchor="#sec-1">
         <div class="slide-top">
@@ -214,30 +214,38 @@ Q07 dev P100 v2.0 []     True   확인할 수 없, 보류 | chunk_cnt=0 | manife
           
           <div class="code-split code-compact">
             <div class="sl-code-panel">
-              <div class="sl-code-head"><span>Python · dataset_snapshot_hash() &amp; 멱등 동기화 4단계</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
-              <pre><code data-lang="python">def dataset_snapshot_hash(items: list[dict]) -&gt; str:
-    payloads = [build_example_payload(it) for it in sorted(items,
-        key=lambda x: x[&quot;id&quot;])]
-    raw = json.dumps(payloads, ensure_ascii=False, <span class="code-hl" data-tip="딕셔너리 키 순서가 달라도 언제나 동일한 SHA-256 해시(dea8359593)가 나오도록 결정론 직렬화합니다.">sort_keys=True</span>)
-    return hashlib.sha256(raw.encode(&quot;utf-8&quot;)).hexdigest()[:10]
+              <div class="sl-code-head"><span>Python · 셀 20에서 공용 구현과 내 함수 따로 검사</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <pre><code data-lang="python">from langchain_lecture.eval_utils import _InMemoryDatasetClient
+from langchain_lecture.eval_utils import build_example_payload as reference
 
-# 멱등(Idempotent) 4단계: ① 중복/잉여 extras 삭제 → ② 누락 추가 → ③ 변경 갱신 → ④ 개수·해시 단언
-dev_ds, DEV_DS_HASH = <span class="code-hl" data-tip="셀을 10번 재실행해도 추가 0건·갱신 0건·정리 0건으로 8문항이 깔끔히 유지되는 멱등 동기화 함수입니다.">ensure_langsmith_dataset(</span>
-    ls_client, &quot;hk-toss-u06-rag-golden-dev&quot;,
-    &quot;Unit 06 프레시마켓 RAG 평가셋 (Dev 8문항)&quot;, dev_items, expected_count=8,
-)
-pinned_dev_examples = sorted(ls_client.list_examples(dataset_id=dev_ds.id),
-    key=lambda e: str(e.id))</code></pre>
+# 공용 구현의 중복 정리·누락 복구·내용 변경 검사
+<span class="code-hl" data-tip="공용 구현을 검증합니다. 이 검사만 통과해도 셀 16은 아직 빈칸일 수 있습니다.">run_dataset_sync_unit_tests(dev_items)</span>
+
+# 학생 함수(셀 12~18)를 같은 모의 저장소에 두 번 적용
+mock = _InMemoryDatasetClient()
+checks = []
+<span class="code-hl" data-tip="같은 mock을 유지하세요. 셀 18이 실제 저장된 ID와 본문을 대조하고 마지막 단언은 두 차례의 ID와 해시를 비교합니다.">for turn in (1, 2):</span>
+    ds, digest = ensure_langsmith_dataset(
+        mock, &quot;unit06-local&quot;, &quot;Dev 실습&quot;, dev_items, expected_count=8)
+    assert ds is not None, &quot;셀 16의 반환값을 확인하세요.&quot;
+    rows = list(mock.list_examples(dataset_id=ds.id))
+    assert len(rows) == 8 and digest == dataset_snapshot_hash(dev_items)
+    assert len(digest) == 10
+    by_id = {r.inputs[&quot;id&quot;]: (r.inputs, r.outputs) for r in rows}
+    assert by_id == {x[&quot;id&quot;]: reference(x) for x in dev_items}
+    checks.append((ds.id, digest))
+    print(f&quot;{turn}차: {len(rows)}건 | hash={digest}&quot;)
+assert checks[0] == checks[1], &quot;재실행 후 ID 또는 해시가 달라졌습니다.&quot;</code></pre>
             </div>
             <div class="sl-code-side">
-              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>오프라인 단위 검증 선행</strong>: 원격 동기화 전 <code>run_dataset_sync_unit_tests(dev_items)</code>로 삭제·추가·갱신 로직을 먼저 점검합니다.</li><li><strong><code>pinned_examples</code> 고정</strong>: ID 순 정렬 리스트를 <code>evaluate(data=pinned_examples)</code>에 넘겨 실험 도중 시험지 변동을 막습니다.</li></ul></div>
-              <div class="sl-output-box"><div class="sl-output-head">▶ 멱등 동기화 1차 · 2차 재실행 결과 (stdout)</div><pre>[데이터셋 동기화] &#x27;hk-toss-u06-rag-golden-dev&#x27; (8문항 검증 완료 | hash=dea8359593 | 추가 0건, 갱신 0건, 정리 0건)
-[데이터셋 동기화] &#x27;hk-toss-u06-rag-golden-holdout&#x27; (4문항 검증 완료 | hash=d9633e88dd | 추가 0건, 갱신 0건, 정리 0건)</pre></div>
-              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> Dev 해시(dea8359593)와 Holdout 해시(d9633e88dd)가 고정되어 07~10강 모든 실험의 공정성 기준점이 됩니다.</div>
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>로컬 필수</strong>: 셀 14에서 <code>sort_keys=True</code>로 직렬화하고 셀 16에서 <code>verify_dataset</code>의 반환값을 넘기세요.</li><li><strong>서버 권한이 있을 때만</strong>: 셀 22에서 실제 문항을 생성·갱신·정리하고 24에서 ID순으로 고정한 Dev 8건과 Holdout 4건을 확인하세요.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 셀 20 로컬 검사 마지막 두 회차 요약</div><pre>1차: 8건 | hash=dea8359593
+2차: 8건 | hash=dea8359593</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 배포된 원본 기준입니다. 두 번째에 문항이 늘면 셀 14의 ID 분류와 셀 16의 기존 데이터셋 분기를 확인하세요.</div>
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>멱등성(Idempotency)은 &#x27;같은 작업을 여러 번 실행해도 결과가 1번 실행한 것과 같다&#x27;는 백엔드 핵심 개념입니다. 노트북 셀을 반복 실행하는 실무 환경에서 필수적인 패턴임을 강조하세요.</p></aside>
+        <aside class="speaker-notes"><p>공용 검사 뒤에 반드시 학생 함수를 두 번 실행합니다. 모의 저장소는 루프 밖에 한 번만 만듭니다. 원격 데이터셋을 변경하는 셀 22와 조회 셀 24는 로컬 통과와 구분해 기록하세요.</p></aside>
       </section>
       <section class="slide slide-concept" data-source-anchor="#sec-1">
         <div class="slide-top">
@@ -270,7 +278,7 @@ pinned_dev_examples = sorted(ls_client.list_examples(dataset_id=dev_ds.id),
             <div class="todo-main-card">
               <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
               <div class="todo-file-bar" data-nb-path="notebooks-student/unit-06/04_golden_dataset_design.ipynb"><span class="todo-file-path">📂 notebooks-student/unit-06/04_golden_dataset_design.ipynb</span></div>
-              <ul class="todo-steps"><li><strong># TODO 1~3 (셀 12·14)</strong>: 7대 채점 필드 페이로드 변환, 동기화 계획, <code>sort_keys=True</code> 스냅샷 해시를 작성하세요.</li><li><strong># TODO 4 (셀 16)</strong>: 중복 삭제·누락 추가·변경 갱신을 수행하는 멱등 데이터셋 동기화를 구현하세요.</li><li><strong># TODO 5 (셀 26)</strong>: 필수 키·<code>split</code>·보류 계약을 검사하는 골든 데이터셋 Linter를 완성하세요.</li></ul>
+              <ul class="todo-steps"><li><strong># TODO 1~3 (셀 12·14)</strong>: 7대 채점 필드 페이로드 변환, 동기화 계획, <code>sort_keys=True</code> 스냅샷 해시를 작성하세요.</li><li><strong># TODO 4 (셀 16·18·20)</strong>: 동기화 후 검증 함수를 정의하고 모의 저장소에서 Dev 8건의 ID와 해시가 두 번 같게 나오도록 하세요.</li><li><strong># TODO 5 (셀 26·28)</strong>: 서버 권한이 없으면 22·24를 건너뛰고 Q13의 보류와 출처 모순을 검출하세요.</li></ul>
             </div>
             <div class="todo-side-col">
               <div class="timer-card" data-default-sec="900">
@@ -293,7 +301,7 @@ pinned_dev_examples = sorted(ls_client.list_examples(dataset_id=dev_ds.id),
             </div>
           </div>
         </div>
-        <aside class="speaker-notes"><p>04강은 Cell 13의 <code>dataset_snapshot_hash</code>와 Cell 25의 <code>validate_golden_item</code>이 가장 핵심이며 나머지는 강사 시연과 함께 따라가며 <code>hash=dea8359593</code> 일치를 확인하세요.</p></aside>
+        <aside class="speaker-notes"><p>셀 12·14·16의 함수를 만든 뒤 18을 실행해야 20에서 verify_dataset을 찾습니다. 서버 권한이 있다면 22·24도 확인합니다. 마지막 셀 28의 Q13은 모순을 잡아 FAIL이 뜨면 성공입니다.</p></aside>
       </section>
       <section class="slide slide-summary" data-source-anchor="#sec-2">
         <div class="slide-top">

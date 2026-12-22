@@ -15,7 +15,7 @@
 
     <main class="content-wrap">
       <div class="lesson-meta">
-        <span class="badge badge-unit">Unit 10 · 77일차</span>
+        <span class="badge badge-unit">Unit 10 · 82일차</span>
         <span class="badge badge-time">5시간</span>
         <span class="badge badge-nb" title="스터디·복습용 전체 코드 및 실행 결과 포함 완성본 노트북">📘 완성본: notebooks/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb</span>
         <span class="badge badge-nb-student" title="수업 시간 강사 슬라이드를 보며 직접 타이핑하는 # TODO 및 백지 훈련 노트북">✏️ 학생용 TODO: notebooks-student/unit-10/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb</span>
@@ -27,11 +27,73 @@
         <div class="callout-title">실습 전 · 설치 라이브러리</div>
         <p><code>httpx</code> · <code>fastapi</code> · <code>langchain-openai</code> · <code>langchain-text-splitters</code> · <code>pypdf</code></p>
         <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
-        <p>실습 DB와 상담 API를 연결해 상태 응답과 스트림 이벤트를 확인하세요.</p>
+        <p>모델 API에는 MODEL_API_TOKEN과 OPENAI_API_KEY가 필요합니다. 로컬 Care 예제는 실습 DB와 상담 API로 상태와 스트림을 점검합니다.</p>
       </div>
       <!-- /lesson-setup -->
+      <div class="callout callout-key">
+        <div class="callout-title">이번 수업에서 확인할 것</div>
+        <p>운영 서버에서 모델 API를 실행한 뒤 상대 백엔드에서 배포 주소를 호출해 인수합니다. 뒤의 Care 실습은 DB와 SSE를 별도로 점검합니다.</p>
+        <p>먼저 모델 API의 <code>/health</code>로 설정 상태를 확인하세요. 서버가 켜져 있어도 질문에 답한다는 보장은 없습니다. 상대 백엔드에서 같은 주소로 질문을 보내고 응답의 요청 번호를 기록해야 인수 여부를 판정할 수 있습니다. 아래 노트북의 로컬 Care 결과는 따로 남기세요.</p>
+      </div>
+      <div id="model-api" class="callout callout-lab">
+        <div class="callout-title">EC2에서 배포하기</div>
+        <p>10-05의 예산·권한 점검을 마친 실습용 EC2에 검토한 버전의 저장소를 준비합니다. 저장소 루트의 .env에 MODEL_API_TOKEN과 OPENAI_API_KEY를 각각 지정하세요. 실제 .env는 커밋하지 말고 서버에서 chmod 600 .env로 보호합니다. MODEL_API_MODEL은 계정에서 쓸 수 있는 모델명으로 바꿀 수 있고 MODEL_API_TIMEOUT_SECONDS는 양의 초 단위 값입니다(기본 20초). Docker와 Compose가 설치된 서버에서 10-03의 model 실행 명령을 반복합니다. 공급자 호출에는 외부 HTTPS 통신 경로가 필요합니다. 이 실습은 소스에서 직접 빌드합니다. API가 준비되어 ps에 healthy가 표시된 뒤 /health를 확인하세요. 뒤의 Care 태그 롤백 실습과 구별하세요. 사설망의 서버에서 /health까지 확인하면 서버 내부 점검이 끝납니다.</p>
+        <div class="code-block-header"><span>Terminal · 모델 API</span></div>
+        <pre><code>docker compose --env-file .env -f deploy/unit-10/compose.model.yml config --quiet
+docker compose --env-file .env -f deploy/unit-10/compose.model.yml up -d --build
+docker compose --env-file .env -f deploy/unit-10/compose.model.yml ps
+curl -fsS http://127.0.0.1:8010/health</code></pre>
+      </div>
+      <div class="callout callout-lab">
+        <div class="callout-title">호출할 백엔드와 연결하기</div>
+        <p>같은 EC2 호스트에서 동작하는 Nginx의 인증서가 설정된 HTTPS server 블록에 아래 경로를 둡니다. 사설 DNS로 접근하는 전용 server 블록을 씁니다. 비공개 모델 API의 인바운드는 호출 서버의 보안 그룹 또는 고정 사설 IP 한 개에서 오는 TCP 443만 허용합니다. 공개 웹 예제의 80과 전 세계 허용 규칙(0.0.0.0/0, ::/0)은 적용하지 않습니다. 8010은 호스트 내부에서만 씁니다. /docs와 /openapi.json은 프록시에서 의도적으로 404를 반환하므로 로컬에서 확인하세요. 기본 모델 제한 시간 20초보다 프록시 읽기 대기 시간(30초)을 길게 잡습니다. 모델 설정을 바꾸면 호출 측 제한 시간도 함께 확인하세요. nginx -t로 검사한 뒤 설정을 다시 읽고 배포 주소와 계약을 전달합니다. MODEL_API_TOKEN은 두 서버에만 안전하게 전달하고 OPENAI_API_KEY는 모델 서버에만 둡니다.</p>
+        <div class="code-block-header"><span>Nginx · 모델 API</span></div>
+        <pre><code>location = /health {
+    proxy_pass http://127.0.0.1:8010;
+}
+location = /api/ask {
+    proxy_pass http://127.0.0.1:8010;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Request-Id $http_x_request_id;
+    proxy_read_timeout 30s;
+}
+# /docs와 /openapi.json을 포함한 다른 경로는 중계하지 않습니다.
+location / { return 404; }</code></pre>
+      </div>
+      <div class="callout callout-lab">
+        <div class="callout-title">상대 백엔드에서 실제 인수하기</div>
+        <p>호출 서버에서 MODEL_API_BASE_URL을 배포한 HTTPS 기본 주소로 설정하세요. 예시는 httpx가 설치된 환경에서 실행합니다. Authorization에는 Bearer와 토큰 사이에 공백 한 칸이 필요합니다. 마지막 요청은 실제 모델을 호출하므로 비용이 발생합니다.</p>
+        <div class="code-block-header"><span>Python · 호출 서버</span></div>
+        <pre><code>import os
+import httpx
+
+url = os.environ["MODEL_API_BASE_URL"].rstrip("/")
+assert url.startswith("https://")
+auth = {"Authorization": "Bearer " + os.environ["MODEL_API_TOKEN"]}
+with httpx.Client(base_url=url, timeout=35) as client:
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["auth_configured"] and health.json()["model_key_configured"]
+    for headers, question, status, code in [
+        ({}, "안녕하세요", 401, "unauthorized"),
+        (auth, "", 422, "invalid_request"),
+    ]:
+        r = client.post("/api/ask", headers=headers, json={"question": question})
+        assert r.status_code == status and r.json()["error"]["code"] == code
+    r = client.post("/api/ask", headers=auth, json={"question": "배송 문의에 필요한 정보는?"})
+    r.raise_for_status()
+    body = r.json()
+    assert r.status_code == 200 and body["answer"].strip()
+    assert body["model"] and body["request_id"]
+    print(r.status_code, body["model"], body["request_id"])</code></pre>
+      </div>
+      <div class="callout callout-lab">
+        <div class="callout-title">무엇을 인계할까요?</div>
+        <p>배포 버전·기본 주소·확인 시각·상태 코드·요청 번호를 남깁니다. 502는 모델 호출 오류, 503은 서버 설정 누락, 504는 시간 초과일 수 있습니다. JSON 오류의 error.code와 error.request_id를 확인하고 프록시가 직접 보낸 오류와 구분하세요. 응답 원문과 토큰은 공유하지 않습니다. 상대 서버에서 호출하지 못했으면 연동은 검증 대기로 남깁니다.</p>
+      </div>
+
       <p class="lesson-lead">
-        05강의 보안·요금 안전장치를 모두 확인했다면, 이제 프레시마켓(FreshMarket) 앱을 안전한 비공개 환경에서 먼저 띄워 보고 실제 클라우드(EC2) 공개 전에 챙겨야 할 운영 절차를 완성할 차례입니다.
+        이제 별도 예제인 프레시마켓 Care로 전환합니다. 여기서는 DB가 있는 스트리밍 서비스를 운영할 때의 차이를 살펴봅니다.
         이번 강의에서는 LLM 스트리밍 배포에서 가장 자주 겪는 함정인 <mark class="hl-yellow">Nginx 실시간 스트리밍 버퍼링 끄기(<code>proxy_buffering off;</code>)</mark>부터 <mark class="hl-yellow">배포 직후 <code>/health</code>·SSE 동작 점검</mark>, 그리고 <span class="hl-blue">장애 상황별 복구 매뉴얼(런북, Runbook)과 DB 데이터를 그대로 지키는 이전 버전 이미지 되돌리기(롤백)</span>까지 차근차근 익힙니다.
       </p>
 
@@ -54,9 +116,9 @@
       </figure>
 
       <div class="callout callout-key">
-        <div class="callout-title">✅ 첫 배포 점검 · 과금 걱정 없는 로컬 실습 안내</div>
+        <div class="callout-title">✅ Care 예제 · 로컬 점검 범위</div>
         <ol>
-          <li>03강에서 띄운 로컬 PostgreSQL 컨테이너에 연결해 이번 06강 노트북을 그대로 실행할 수 있으므로, 유료 EC2 인스턴스나 공인 IP가 없어도 실습을 완주할 수 있습니다.</li>
+          <li>03강에서 띄운 로컬 PostgreSQL 컨테이너에 연결해 이번 06강 노트북을 그대로 실행할 수 있으므로, EC2 없이 Care의 동작을 확인할 수 있습니다. 모델 API의 배포와 상대 서버 인수는 별도로 기록하세요.</li>
           <li>2절에서는 네트워크 포트를 열지 않는 <code>ASGITransport</code>로 <code>/health</code> DB 연결 상태와 <code>/chat/stream</code> 스트리밍 응답을 점검합니다. 이때 요청에 넣는 <code>X-User-Id</code> 헤더는 실습 중 사용자를 간편하게 구분하기 위한 연습용 표식입니다.</li>
           <li><strong>연습용 헤더 방식 그대로 외부 인터넷에 공개해서는 안 됩니다.</strong> 누구나 요청 헤더의 이름만 바꿔 다른 사용자인 척 접근할 수 있기 때문입니다.</li>
           <li>실제 외부 사용자에게 서비스를 열기 전에는 반드시 HTTPS(TLS)를 적용하고 서버가 직접 검증한 로그인 세션·토큰에서 사용자 ID를 꺼내도록 바꾼 뒤, 미인증 차단과 타인 데이터 접근 차단 여부를 먼저 확인해야 합니다.</li>
@@ -64,7 +126,7 @@
       </div>
 
       <details>
-        <summary>선택 실습 · 비공개 EC2 인스턴스에서 첫 배포 리허설해 보기</summary>
+        <summary>선택 실습 · 비공개 EC2에서 Care와 DB 기동하기</summary>
         <ol>
           <li>05강의 예산 알림을 먼저 켜 둔 뒤 공인 IP가 없는 비공개 실습 인스턴스를 준비합니다. 관리자 접속은 사설 관리 경로(SSM 등)만 쓰고 웹·API·DB 포트의 외부 인바운드 규칙은 모두 닫아 둡니다.</li>
           <li>서버에 Docker와 저장소 코드를 준비하고 <code>deploy/unit-10/.env</code> 권한을 <code>chmod 600</code>으로 잠급니다. Compose의 API 포트를 로컬 전용(<code>127.0.0.1:8000:8000</code>)으로 제한한 뒤 <code>docker compose config</code>로 최종 포트 설정을 확인합니다.</li>
@@ -672,6 +734,7 @@ location /translate/stream {
         </details>
       </div>
 
+      <p class="callout callout-key">다음 수업 · <a href="07-pytest-api-and-agent-smoke-suite.html">10-07 · pytest 스모크 테스트 →</a></p>
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

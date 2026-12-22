@@ -2,7 +2,7 @@
 
 실행:  uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py
 
-07-13에서 print()로 확인한 4대 결정 중 3가지를 클릭 버튼으로 만듭니다.
+07-13에서 print()로 확인한 결정 중 세 가지를 제공된 버튼으로 실행하고 원장 변화를 확인합니다.
   ✅ 승인(approve) · ✏️ 인자 수정 후 승인(edit) · ❌ 반려 및 재지시(reject)
 """
 

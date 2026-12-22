@@ -419,20 +419,37 @@ def s10() -> list[Check]:
     return asyncio.run(_with_api(run))
 
 
+async def check_handoff(api, c) -> list[Check]:
+    """동료가 OpenAPI로 경로를 찾고, 헤더·날짜에 따라 응답을 구별할 수 있어야 합니다."""
+    spec = await c.get("/openapi.json")
+    paths = spec.json().get("paths", {}) if spec.status_code == 200 else {}
+    routes = [
+        ("post", "/api/reviews"),
+        ("post", "/api/reviews/{thread_id}/stream"),
+        ("get", "/api/reviews/{thread_id}"),
+        ("post", "/api/reviews/{thread_id}/resume"),
+    ]
+    missing = [f"{method.upper()} {path}" for method, path in routes if method not in paths.get(path, {})]
+    query = {"date": "2027-04-09"}
+    anonymous = await c.get("/api/schedule", params=query)
+    error = code_of(anonymous) if anonymous.status_code == 401 else ""
+    invalid = await c.get("/api/schedule", headers=H_SCHED)
+    schedule = await c.get("/api/schedule", params=query, headers=H_SCHED)
+    rows = schedule.json() if schedule.status_code == 200 else []
+    times = [row["start"] for row in rows if row["slot_id"] == "BS-0409-01"]
+    return [
+        ("OpenAPI에 심사 생성·스트림·상태·재개 경로가 있다", not missing, ", ".join(missing) or "4/4"),
+        ("사용자 헤더 없는 편성 조회는 401", anonymous.status_code == 401 and error == "NO_SESSION",
+         f"{anonymous.status_code} {error}"),
+        ("날짜 없는 편성 조회는 422", invalid.status_code == 422, str(invalid.status_code)),
+        ("편성 담당의 조회는 200이며 승인 전 시작 시각은 10:00", schedule.status_code == 200 and times == ["10:00"],
+         f"{schedule.status_code} BS-0409-01 {times}"),
+    ]
+
+
 def s11() -> list[Check]:
-    out: list[Check] = []
-    js = (HERE / "static" / "console.js").read_text(encoding="utf-8")
-    out.append(("console.js에 남은 TODO 없음", "TODO(S11)" not in js, ""))
-    out.append(("fetch 스트림을 reader로 읽고 빈 줄로 프레임을 자름", "getReader()" in js and '"\\n\\n"' in js and "TextDecoder" in js, "getReader · TextDecoder · \\n\\n"))
-    out.append(("승인 카드가 /resume을 부름", "/resume" in js and "renderCard" in js, ""))
-
-    async def run(api, c) -> list[Check]:
-        page = await c.get("/")
-        script = await c.get("/static/console.js")
-        return [("서버가 콘솔 화면과 스크립트를 내려 줌", page.status_code == 200 and "console.js" in page.text and script.status_code == 200, f"{page.status_code}·{script.status_code}")]
-
     fresh()
-    out += asyncio.run(_with_api(run))
+    out = asyncio.run(_with_api(check_handoff))
     env = {**os.environ, "PYTHONWARNINGS": "ignore", "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("PB_U09_SCHEMA", None)
     proc = subprocess.run([sys.executable, str(HERE / "demo_restart_resume.py")], capture_output=True, text=True, env=env, timeout=300)
@@ -445,7 +462,7 @@ STAGES = {
     "S1": ("스키마 · CSV 적재", s1), "S2": ("변경 요청 심사 (SQL)", s2), "S3": ("반영과 반려 (트랜잭션)", s3),
     "S4": ("규정 검색 (pgvector)", s4), "S5": ("도구 · 승인 조건 · 에이전트", s5), "S6": ("PostgreSQL 체크포인터 · 재개", s6),
     "S7": ("서버 수명 주기 · 요청 계약 · 인증", s7), "S8": ("소유권과 승인 권한", s8), "S9": ("심사 시작 · SSE 스트림", s9),
-    "S10": ("상태 조회 · 승인/반려 · 중복 방지", s10), "S11": ("브라우저 콘솔 · 서버 재시작 뒤 재개", s11),
+    "S10": ("상태 조회 · 승인/반려 · 중복 방지", s10), "S11": ("API 계약 인수 · 서버 재시작 뒤 재개", s11),
 }
 
 

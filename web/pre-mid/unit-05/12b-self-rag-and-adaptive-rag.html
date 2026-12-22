@@ -134,6 +134,183 @@ if g_good.grounded != "yes" or g_bad.grounded != "no":
       </div>
 
       <h2 id="sec-2">2. 통합 <code>Adaptive + CRAG + Self-RAG</code> 그래프 조립과 자기비평 분기</h2>
+      <p>먼저 <code>docs</code>가 비면 검색어를 바꿀지 보류할지 <code>retries</code>로 결정하세요. 문서가 있어 초안을 쓴 뒤에는 <code>hallucination_ok</code>(근거 일치)와 <code>answer_ok</code>(질문 해결)를 따로 봅니다. 전자는 같은 문서로 다시 쓰는 횟수 <code>gen_retries</code>, 후자는 재검색 횟수 <code>retries</code>와 연결됩니다.</p>
+      <details>
+        <summary>통합 그래프를 조립하는 순서 · 상태, 노드, 분기</summary>
+        <p>완성본 2·4번째 셀의 검색기와 체인이 필요합니다. 학생용은 8번째 셀에 이 세 부분이 이어집니다. 아래 정의를 따라간 뒤 출력이 달라지는 분기만 대조하세요.</p>
+        <div class="code-block-header"><span>Python · 완성본 9번째 셀</span></div>
+<pre><code>import operator
+from typing import Annotated
+from typing_extensions import TypedDict
+from langchain_core.documents import Document
+from langgraph.graph import StateGraph, START, END
+
+class AdaptiveSelfRAGState(TypedDict, total=False):
+    question: str
+    search_query: str
+    route: str
+    docs: list[Document]
+    generation: str
+    hallucination_ok: bool
+    answer_ok: bool
+    retries: int
+    gen_retries: int
+    path: Annotated[list[str], operator.add]
+
+def route_question_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    dec = router_chain.invoke({"question": state["question"]})
+    return {
+        "route": dec.route,
+        "search_query": state["question"],
+        "retries": 0,
+        "gen_retries": 0,
+        "path": [f"router({dec.route})"],
+    }
+
+def direct_answer_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    resp = llm.invoke(f"친절하고 간결하게 2문장 이내로 답하세요: {state['question']}")
+    return {"generation": resp.content.strip(), "path": ["direct_answer"]}
+
+def external_fallback_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    msg = (
+        "해당 질문은 프레시마켓 사내 약관 문서 범위를 벗어난 실시간 외부 정보/이슈입니다. "
+        "외부 검색 연동(Unit 07 웹 검색 MCP) 또는 해당 기관 공식 채널을 이용해 주세요."
+    )
+    return {"generation": msg, "path": ["external_fallback"]}
+
+def retrieve_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    docs = retriever.invoke(state["search_query"])
+    return {"docs": docs, "path": [f"retrieve({len(docs)}건)"]}
+
+def grade_docs_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    kept = []
+    for d in state.get("docs", []):
+        g = doc_grader_chain.invoke({"question": state["question"], "document": d.page_content[:900]})
+        if g.relevant == "yes":
+            kept.append(d)
+    return {"docs": kept, "path": [f"grade_docs(통과 {len(kept)}건)"]}</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 10번째 셀</span></div>
+<pre><code>def rewrite_query_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    resp = llm.invoke(
+        f"프레시마켓 약관 벡터 검색에 잘 걸리도록 핵심 키워드(P100/B200, 반품, 해동, 보냉백 등)를 살려 한 줄로 재작성하세요: {state['search_query']}"
+    )
+    return {
+        "search_query": resp.content.strip(),
+        "retries": state.get("retries", 0) + 1,
+        "path": ["rewrite_query"],
+    }
+
+def generate_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    ctx = format_docs_with_citations(state["docs"])
+    strict_note = "⚠️ 이전 초안에서 환각이 의심되었습니다. 문서에 명시된 문구와 숫자만 인용하세요." if state.get("gen_retries", 0) &gt; 0 else ""
+    prompt = (
+        f"오직 아래 [근거 문서]만 바탕으로 질문에 정확히 답하고 출처(파일명·쪽)를 밝히세요. {strict_note}\n\n"
+        f"[근거 문서]\n{ctx}\n\n[질문]\n{state['question']}"
+    )
+    resp = llm.invoke(prompt)
+    return {"generation": resp.content.strip(), "path": ["generate"]}
+
+def self_critique_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    ctx = format_docs_with_citations(state["docs"])
+    h = hallucination_chain.invoke({"context": ctx, "generation": state["generation"]})
+    a = answer_grader_chain.invoke({"question": state["question"], "generation": state["generation"]})
+    h_ok = h.grounded == "yes"
+    a_ok = a.useful == "yes"
+    return {
+        "hallucination_ok": h_ok,
+        "answer_ok": a_ok,
+        "gen_retries": state.get("gen_retries", 0) + (0 if h_ok else 1),
+        "path": [f"self_critique(근거={h.grounded},유용={a.useful})"],
+    }
+
+def abstain_node(state: AdaptiveSelfRAGState) -&gt; dict:
+    return {
+        "generation": "제공된 문서에서 충분히 검증된 근거를 확인하지 못해 답변을 보류합니다. 고객행복센터(1588-0100)로 문의해 주세요.",
+        "path": ["abstain"],
+    }
+
+print("그래프 상태 및 9개 노드 함수 정의 완료")</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 12번째 셀</span></div>
+<pre><code>def choose_after_router(state: AdaptiveSelfRAGState) -&gt; str:
+    return state["route"]
+
+def choose_after_grade(state: AdaptiveSelfRAGState) -&gt; str:
+    if state.get("docs"):
+        return "generate"
+    if state.get("retries", 0) &lt; 1:
+        return "rewrite_query"
+    return "abstain"
+
+def choose_after_critique(state: AdaptiveSelfRAGState) -&gt; str:
+    if state.get("hallucination_ok") and state.get("answer_ok"):
+        return "done"
+    if not state.get("hallucination_ok") and state.get("gen_retries", 0) &lt;= 1:
+        return "regenerate"
+    if not state.get("answer_ok") and state.get("retries", 0) &lt; 1:
+        return "rewrite_query"
+    return "abstain"
+
+builder = StateGraph(AdaptiveSelfRAGState)
+for name, fn in [
+    ("adaptive_router", route_question_node),
+    ("direct_answer", direct_answer_node),
+    ("external_fallback", external_fallback_node),
+    ("retrieve", retrieve_node),
+    ("grade_docs", grade_docs_node),
+    ("rewrite_query", rewrite_query_node),
+    ("generate", generate_node),
+    ("self_critique", self_critique_node),
+    ("abstain", abstain_node),
+]:
+    builder.add_node(name, fn)
+
+builder.add_edge(START, "adaptive_router")
+builder.add_conditional_edges(
+    "adaptive_router",
+    choose_after_router,
+    {"direct": "direct_answer", "vectorstore": "retrieve", "external_fallback": "external_fallback"},
+)
+builder.add_edge("direct_answer", END)
+builder.add_edge("external_fallback", END)
+builder.add_edge("retrieve", "grade_docs")
+builder.add_conditional_edges(
+    "grade_docs",
+    choose_after_grade,
+    {"generate": "generate", "rewrite_query": "rewrite_query", "abstain": "abstain"},
+)
+builder.add_edge("rewrite_query", "retrieve")
+builder.add_edge("generate", "self_critique")
+builder.add_conditional_edges(
+    "self_critique",
+    choose_after_critique,
+    {"done": END, "regenerate": "generate", "rewrite_query": "rewrite_query", "abstain": "abstain"},
+)
+builder.add_edge("abstain", END)
+
+adaptive_self_rag = builder.compile()</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 13번째 셀</span></div>
+<pre><code># 재생성(regenerate) · 질의 재작성(rewrite_query) · 보류(abstain) 분기 작동 단위 검증
+branch_checks = {
+    "문서 0건 (1차 시도)": choose_after_grade({"docs": [], "retries": 0}),
+    "문서 0건 (재시도 상한)": choose_after_grade({"docs": [], "retries": 1}),
+    "환각 감지 (1차 재생성)": choose_after_critique({"hallucination_ok": False, "answer_ok": True, "gen_retries": 1, "retries": 0}),
+    "환각 재발 · 유용성 통과": choose_after_critique({"hallucination_ok": False, "answer_ok": True, "gen_retries": 2, "retries": 0}),
+    "환각 재발 · 유용성 미달": choose_after_critique({"hallucination_ok": False, "answer_ok": False, "gen_retries": 2, "retries": 0}),
+    "근거 OK · 유용성 미달 (재검색)": choose_after_critique({"hallucination_ok": True, "answer_ok": False, "gen_retries": 0, "retries": 0}),
+    "근거 OK · 유용성 미달 (상한 -&gt; 보류)": choose_after_critique({"hallucination_ok": True, "answer_ok": False, "gen_retries": 0, "retries": 1}),
+}
+assert branch_checks["문서 0건 (1차 시도)"] == "rewrite_query"
+assert branch_checks["문서 0건 (재시도 상한)"] == "abstain"
+assert branch_checks["환각 감지 (1차 재생성)"] == "regenerate"
+assert branch_checks["환각 재발 · 유용성 통과"] == "abstain"
+assert branch_checks["환각 재발 · 유용성 미달"] == "rewrite_query"
+assert branch_checks["근거 OK · 유용성 미달 (재검색)"] == "rewrite_query"
+assert branch_checks["근거 OK · 유용성 미달 (상한 -&gt; 보류)"] == "abstain"
+
+print("[PASS] 재생성·재검색·보류 분기 단위 검증 통과:")
+for k, v in branch_checks.items():
+    print(f"  - {k}: -&gt; {v}")</code></pre>
+      </details>
       <p>
         이제 <code>adaptive_router</code>(Adaptive-RAG) + <code>retrieve → grade_docs → rewrite_query</code>(CRAG) + <code>generate → self_critique</code>(Self-RAG)를 하나의 <code>StateGraph</code>로 엮습니다.
         노트북에서는 코드를 한눈에 읽기 쉽도록 <strong>① 상태 스키마·9개 노드 정의 셀(2-1)</strong>과 <strong>② 조건부 분기 라우터·그래프 조립·분기 단위 검증 셀(2-2)</strong>로 나누어 구성했습니다.

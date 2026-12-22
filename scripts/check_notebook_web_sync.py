@@ -322,7 +322,11 @@ def audit_html_structure(page: Path, *, scope: str | None = None) -> dict[str, A
     balance = {t: p.counts[f"open:{t}"] - p.counts[f"close:{t}"] for t in BLOCK_TAGS if p.counts[f"open:{t}"] or p.counts[f"close:{t}"]}
     has_main = p.counts["open:main"] > 0
     if page_scope == "main":
-        if has_main and not p.footer_found:
+        if page == WEB_DIR / "roadmap.html":
+            # OT 발표 자료에는 강의 이동 푸터 대신 주차별 슬라이드와 내비게이션이 있다.
+            if not has_main or cleaned.count('<section class="week ') != 24 or '<nav' not in cleaned:
+                errors.append("로드맵 본문·24주차 슬라이드·탐색 메뉴 확인 필요")
+        elif has_main and not p.footer_found:
             errors.append('lesson-footer 없음: <footer class="lesson-footer" id="lesson-footer">를 찾지 못함')
         elif p.footer_found and not p.footer_in_main:
             errors.append("lesson-footer가 <main> 바깥에 있음")

@@ -90,26 +90,26 @@
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 1 · CLOSURE FACTORY",
       "title": "변수 통제 공장 함수 make_rag_target(k) & 5종 평가자 등록",
-      "code_label": "Python · make_rag_target(k) 클로저 & retrieval_rank_mrr",
-      "code": "def make_rag_target(k: int):\n    \"\"\"모든 조건을 고정하고 검색 후보 수 k 하나만 바인딩한 타깃 함수를 반환합니다.\"\"\"\n    def _target(inputs: dict) -> dict:\n        question = inputs[\"question\"]\n        t0 = time.perf_counter()\n        docs = vectorstore.similarity_search(question, k=k)\n        context = format_docs_with_citations(docs)\n        ai_msg = llm.invoke([\n            (\"system\", FIXED_SYSTEM_PROMPT),\n            (\"human\", f\"[참고 문서]\\n{context}\\n\\n[질문]\\n{question}\"),\n        ])\n        usage = ai_msg.usage_metadata or {}\n        return {\n            \"answer\": ai_msg.content.strip(), \"context\": context, \"k\": k,\n            \"latency_sec\": round(time.perf_counter() - t0, 3),\n            \"input_tokens\": usage.get(\"input_tokens\",\n                0), \"total_tokens\": usage.get(\"total_tokens\", 0),\n            \"retrieved_docs_meta\": [{\"rank\": i, **d.metadata} for i,\n                d in enumerate(docs, 1)],\n        }\n    return _target",
+      "code_label": "Python · 셀 8의 타깃과 평가용 반환값",
+      "code": "def make_rag_target(k: int):\n    def _target(inputs: dict) -> dict:\n        question = inputs[\"question\"]\n        t0 = time.perf_counter()\n        docs = vectorstore.similarity_search(question, k=k)\n        context = format_docs_with_citations(docs)\n        human = f\"[참고 문서]\\n{context}\\n\\n[질문]\\n{question}\"\n        msg = llm.invoke([(\"system\", FIXED_SYSTEM_PROMPT), (\"human\", human)])\n        elapsed = round(time.perf_counter() - t0, 3)\n        answer, usage = msg.content.strip(), msg.usage_metadata or {}\n        meta = [d.metadata for d in docs]\n        ranked = [dict(rank=i, source=m.get(\"source_file\"),\n            model=m.get(\"product_model\"), version=m.get(\"version\"),\n            page=int(m[\"page_num\"]) if m.get(\"page_num\") is not None else None)\n            for i, m in enumerate(meta, 1)]\n        keys = (\"input_tokens\", \"output_tokens\", \"total_tokens\")\n        return dict(answer=answer, context=context, k=k, retrieved_docs_meta=ranked,\n            retrieved_sources=[m.get(\"source_file\") for m in meta],\n            retrieved_pages=[m.get(\"page_num\") for m in meta],\n            abstained=detect_abstain(answer), latency_sec=elapsed,\n            **{key: usage.get(key, 0) for key in keys})\n    return _target",
       "highlights": [
         {
           "match": "docs = vectorstore.similarity_search(question, k=k)",
-          "tip": "전체 함수에서 실험 변수 k가 실제로 개입하는 유일한 검색 호출 지점입니다."
+          "tip": "고정된 프롬프트와 모델에 같은 질문을 주고 검색 개수만 바꿉니다."
         },
         {
-          "match": "\"retrieved_docs_meta\": [{\"rank\": i",
-          "tip": "1-기반 순위(rank)를 반환해야 retrieval_rank_mrr(RR@K)이 몇 위에서 정답이 나왔는지 계산합니다."
+          "match": "enumerate(meta, 1)",
+          "tip": "첫 검색 문단의 순위는 1입니다. 보류 여부와 출처·쪽수, 입출력 토큰도 별도 필드로 돌려주세요."
         }
       ],
       "bullets": [
         "**5종 평가자**: 기존 4종 + 검색 계층 지표 `retrieval_rank_mrr` 추가(보류 문항은 `NaN` 처리 후 `dropna()` 집계).",
         "**Summary Evaluator SLA**: `check_experiment_sla()`로 전체 실행의 `p95 <= 4.0s`와 보류 정밀도를 일괄 점검합니다."
       ],
-      "output_label": "▶ 5종 평가자 등록 & Q02 순위 확인 (셀 5 · 9 stdout)",
+      "output_label": "▶ 셀 10 평가자 등록 및 Q02 순위 예시",
       "output": "[PASS] 엄격 4요소 인용 · 표준 보류 · 빈 답변/플래그 모순 · 합성 부정 동의어 반례 테스트 통과!\n평가자 5종: ['keyword_accuracy', 'citation_accuracy', 'abstain_accuracy', 'retrieval_rank_mrr', 'llm_groundedness']\n=== Q02 (k=4) === 정답 순위: 1위 (p1@1, p1@4) (MRR=1.0)",
       "output_note": "retrieval_rank_mrr 덕분에 '정답 문단이 몇 위에서 검색되었는가'를 생성 답변 점수와 별도로 추적할 수 있습니다.",
-      "speaker_notes": "클로저 공장 함수 패턴(`def make_rag_target(k): def _target(inputs): ...`)을 익혀 두면 나중에 `temperature`, `reranker`, `prompt_version` 단일 변수 실험에도 똑같이 써먹을 수 있습니다.",
+      "speaker_notes": "셀 8에서 반환된 함수는 입력의 question을 읽습니다. 셀 10에서 등록한 평가자들은 rank와 출처를 사용하고 셀 12에서는 latency_sec와 abstained를 사용합니다.",
       "source_anchor": "#sec-1"
     },
     {
@@ -195,23 +195,23 @@
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 2 · SLA & DELTA",
       "title": "Summary Evaluator(SLA 점검) & 문항별 증감 분류(classify_delta)",
-      "code_label": "Python · check_experiment_sla() & classify_delta() 핵심 구조",
-      "code": "def check_experiment_sla(runs, examples) -> dict:\n    latencies = sorted((r.outputs or {}).get(\"latency_sec\", 0.0) for r in runs)\n    p95_idx = min(len(latencies) - 1, int(0.95 * len(latencies)))\n    p95_lat = latencies[p95_idx]\n    # 보류 정밀도(Precision)와 p95 <= 4.0s SLA 충족 여부 동시 점검\n    return {\"key\": \"sla_p95_under_4s\", \"score\": 1.0 if p95_lat <= 4.0 else 0.0,\n            \"comment\": f\"p95={p95_lat:.3f}s\"}\n\ndef classify_delta(row) -> tuple[str, str]:\n    diffs = [row[f\"{m}_k5\"] - row[f\"{m}_k2\"] for m in (\"kw\", \"cite\", \"abstain\",\n        \"ground\")]\n    if any(d < 0 for d in diffs):\n        return \"REGRESSION\", \"▼ 회귀 발생\"\n    if any(d > 0 for d in diffs):\n        return \"IMPROVED\", \"▲ 개선\"\n    return \"UNCHANGED\", \"= 유지\"",
+      "code_label": "Python · 셀 12 요약 평가와 셀 22 문항별 증감",
+      "code": "def check_experiment_sla(runs, examples) -> dict:\n    lat = [(r.outputs or {}).get(\"latency_sec\", 0.0) for r in runs]\n    p95 = float(pd.Series(lat).quantile(0.95))\n    pred = [(r.outputs or {}).get(\"abstained\", False) for r in runs]\n    gold = [(e.outputs or {}).get(\"should_abstain\", False) for e in examples]\n    pred_pos = sum(pred)\n    tp = sum(p and g for p, g in zip(pred, gold))\n    precision = round(tp / pred_pos, 3) if pred_pos else 1.0\n    return {\"results\": [\n        dict(key=\"sla_p95_latency_ok\", score=float(p95 <= 4.0),\n             comment=f\"p95={p95:.2f}s (한도 4.0s)\"),\n        dict(key=\"sla_abstain_precision\", score=precision,\n             comment=f\"보류 정밀도 {tp}/{pred_pos}\")]}\ndef classify_delta(row) -> tuple[str, str]:\n    d = {m: row[m+\"_k5\"] - row[m+\"_k2\"] for m in (\"kw\",\"cite\",\"abstain\",\"ground\")}\n    ups = [f\"{m}+{v:.2f}\" for m, v in d.items() if v > 0]\n    downs = [f\"{m}{v:.2f}\" for m, v in d.items() if v < 0]\n    if d[\"ground\"] < 0:\n        label = \"혼합 ⚠ (근거성 VETO)\" if ups else \"회귀 ▼ (근거성 VETO)\"\n    elif ups and downs: label = \"혼합 ⚠ (일부 회귀)\"\n    else: label = \"개선 ▲\" if ups else \"회귀 ▼\" if downs else \"유지 =\"\n    return label, \", \".join(ups + downs) or \"변동 없음\"",
       "highlights": [
         {
-          "match": "if any(d < 0 for d in diffs):",
-          "tip": "다른 지표가 올랐더라도 1개 지표라도 하락했다면 REGRESSION으로 우선 분류합니다."
+          "match": "tp / pred_pos",
+          "tip": "예측 보류 두 건 중 실제 보류가 한 건이면 0.5입니다. 예측 보류가 없을 때는 실습 규칙에 따라 1.0으로 둡니다."
         },
         {
-          "match": "p95_lat <= 4.0",
-          "tip": "개별 문항 평가자와 달리 Summary Evaluator는 전체 runs 묶음의 분포(p95)를 평가합니다."
+          "match": "if d[\"ground\"] < 0:",
+          "tip": "근거성이 떨어지면 다른 상승 지표가 있어도 VETO입니다. 상승이 함께 있으면 혼합, 없으면 회귀입니다."
         }
       ],
       "bullets": [
-        "**행별 평가자 vs 요약 평가자**: 개별 문항 5종 채점 + 전체 분포 `p95` SLA 요약을 함께 씁니다.",
-        "**09강 VETO 포석**: `classify_delta()`에서 `any(d < 0)` 회귀 탐지 개념이 곧 09강 자동 배포 거부권(VETO)으로 발전합니다."
+        "**셀 12**: `results`에 지연 통과 점수와 보류 정밀도를 순서대로 담으세요.",
+        "**셀 22 → 24**: 근거성만 1 → 0이면 `회귀 ▼ (근거성 VETO)`가 나와야 합니다."
       ],
-      "speaker_notes": "🎙️ 발화 포인트: LangSmith에서 개별 문항마다 도는 `evaluators`와 전체 실험을 묶어 p95를 재는 `summary_evaluators`의 차이를 짚어 주세요. ⏱ 시간 배분: 4분(C키 코드 확대 → 하이라이트 클릭 해설 → 출력 대조). ❓ 예상 질문: 핵심 줄을 뺐거나 값을 바꿨을 때 출력이 어떻게 달라지는지 짧게 물어보세요.",
+      "speaker_notes": "셀 12는 실험 전체의 p95와 보류 정밀도를 반환하고 셀 22는 각 문항의 지표 차이를 계산합니다. 셀 24가 실패하면 근거성 하락 검사를 일반 회귀 분기 앞으로 옮기세요.",
       "source_anchor": "#sec-2"
     },
     {
@@ -225,7 +225,7 @@
         "**# TODO 2 (셀 12)**: 실행 결과에서 `latency_sec` p95(`<=4.0s`)와 보류 정밀도 SLA 평가자를 구현하세요."
       ],
       "pitfall": "**`rank`는 1부터 시작!** `enumerate(docs, start=1)`로 1-기반 순위를 기록해야 `RR = 1 / rank` 계산 시 0으로 나누기(`ZeroDivisionError`) 오류가 나지 않습니다.",
-      "speaker_notes": "🎙️ 발화 포인트: 15분간 Cell 7과 Cell 11을 완성하세요. `enumerate(docs, 1)`에서 `start=1`을 놓치는 실수가 가장 잦으니 먼저 안내해 주세요. ⏱ 시간 배분: 10~15분(타이머 가동 · 좌측 핵심 TODO 집중 완성, 우측 항목은 스터디 완주). ❓ 예상 질문: 빈칸 실행 전 assert 검산 통과 여부를 순회하며 확인하세요.",
+      "speaker_notes": "셀 8의 검색 순위는 1부터 기록합니다. 셀 10에서 평가자를 등록하고 셀 12의 반환 목록에서 p95 통과 점수와 보류 정밀도가 둘 다 있는지 확인하세요.",
       "source_anchor": "#sec-1"
     },
     {
@@ -236,10 +236,10 @@
       "timer_minutes": 15,
       "todos": [
         "**# TODO 3~4 (셀 16·18)**: 다른 조건은 고정한 채 `k=2`와 `k=5` 두 통제 실험을 `evaluate()`로 실행하세요.",
-        "**# TODO 5 (셀 22)**: 4대 지표의 상승·하락 폭을 문항별로 집계하고 개선·회귀 사례를 분류하세요."
+        "**# TODO 5 (셀 22)**: 셀 20의 결과 변환 함수를 준비하고 22에서 증감을 분류하세요. 24의 근거성 VETO 단언을 통과한 뒤 26·28에서 두 실험을 비교하세요."
       ],
       "pitfall": "**보류 문항 MRR 평균 주의!** 보류 문항(Q07·Q08)은 정답 문서가 없어 `RR`이 `NaN`입니다. 평균 계산 시 반드시 `dropna()`로 응답 가능 6문항만 집계하세요.",
-      "speaker_notes": "Cell 15·17 실행 후 8대 지표 표에서 `ΔCite +0.250`과 `ΔTotal Tokens +940`을 학생 본인 결과로 확인한 뒤 09강 SHIP/HOLD 게이트로 넘어갑니다.",
+      "speaker_notes": "셀 16·18에서 k만 바꿔 평가합니다. 22·24의 분류 시험에 실패했을 때는 평가를 반복할 필요가 없습니다. 분류기를 고친 뒤 24와 26·28을 다시 실행하세요.",
       "source_anchor": "#sec-2"
     },
     {

@@ -1,4 +1,4 @@
-// Unit 09 별책 미션 · 브라우저 콘솔 (학생용 뼈대)
+// Unit 09 별책 미션 · 브라우저 콘솔 (해설용 완성본)
 // 서버(schedule_api.py)의 계약을 그대로 부릅니다: X-User-Id 헤더 · POST /api/reviews · SSE 스트림 · /resume
 const USERS = [
   ["u_sched_taeyang", "설태양 · 편성 담당(scheduler)"],
@@ -32,11 +32,20 @@ async function api(path, options = {}) {
 // S11. SSE 읽기 — fetch 응답 본문을 조각(chunk)으로 받아 "data: {...}\n\n" 프레임 단위로 잘라 onEvent에 넘깁니다.
 // 조각은 프레임 중간에서 끊겨 올 수 있으므로, 빈 줄(\n\n)이 나올 때까지 buffer에 모아야 합니다.
 async function readSse(response, onEvent) {
-  // TODO(S11): response.body.getReader()로 조각을 읽고 TextDecoder로 글자로 바꿔 buffer에 붙입니다.
-  //   buffer에서 빈 줄("\n\n")을 찾을 때마다 그 앞부분이 프레임 하나입니다.
-  //   "data: "로 시작하는 프레임은 JSON.parse(프레임.slice(6))해서 onEvent에 넘깁니다.
-  //   reader.read()가 done을 돌려주면 끝냅니다.
-  throw new Error("S11 · readSse 를 구현하세요");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const frame = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      if (frame.startsWith("data: ")) onEvent(JSON.parse(frame.slice(6)));
+    }
+  }
 }
 
 function log(line) {
@@ -73,10 +82,15 @@ function summarize(result) {
 
 // S11. 승인 카드 — 서버가 준 대기 정보로만 그립니다. 버튼은 /resume을 부르고, 결과는 서버 응답으로 다시 그립니다.
 function renderCard(pending) {
-  // TODO(S11): pending이 없으면 카드(#card)를 숨깁니다. 있으면 멈춘 도구 이름과 요청 번호를 보여 주고,
-  //   승인 버튼은 decide({ type: "approve" }), 반려 버튼은 decide({ type: "reject", message: 사유 })를 부르게 합니다.
-  //   화면에 보여 줄 값은 서버가 준 pending에서만 가져옵니다(화면이 스스로 '승인됨'이라고 그리지 않습니다).
-  $("card").hidden = true;
+  const card = $("card");
+  if (!pending) { card.hidden = true; return; }
+  card.hidden = false;
+  card.innerHTML = `<strong>편성 책임자 승인 대기</strong>
+    <div>실행을 멈춘 도구: <code>${pending.action}</code> · 요청 <code>${pending.args.cr_id}</code></div>
+    <div class="row"><button class="primary" id="approve">승인</button>
+    <input id="reason" placeholder="반려 사유" size="24" /><button class="danger" id="reject">반려</button></div>`;
+  $("approve").onclick = () => decide({ type: "approve" });
+  $("reject").onclick = () => decide({ type: "reject", message: $("reason").value || "사유 없음" });
 }
 
 async function decide(decision) {

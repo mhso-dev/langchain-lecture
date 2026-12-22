@@ -1,7 +1,7 @@
 """Unit 09 별책 미션 · 편성 변경 승인 API — ① 데이터 계층 (학생용 뼈대)
 
 PostgreSQL에 편성표와 변경 요청을 올리고, 심사(SQL) · 반영(트랜잭션) · 규정 검색(pgvector)을 만듭니다.
-TODO(S1)~TODO(S11) 표시가 있는 곳을 단계 순서대로 채웁니다. 한 단계를 끝낼 때마다
+TODO(S1)~TODO(S10)을 채우고 S11에서 API를 인수합니다. 한 단계를 끝낼 때마다
     uv run python web/practice-book/post/unit-09/starter/check_acceptance.py --stage S1
 처럼 검사기를 돌려 인수 기준을 확인하세요.
 

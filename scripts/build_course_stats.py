@@ -36,6 +36,7 @@ def compute_course_stats() -> dict[str, Any]:
     post_pages = sorted((WEB_DIR / "post-mid").rglob("*.html"))
     app_pages = sorted((WEB_DIR / "appendix").rglob("*.html"))
     app_c_pages = sorted((WEB_DIR / "appendix-c").glob("*.html"))
+    app_d_pages = sorted((WEB_DIR / "appendix-d").glob("*.html"))
     app_b_pages = sorted((WEB_DIR / "appendix-b").rglob("*.html"))
     has_index = (WEB_DIR / "index.html").exists()
     has_concept_map = (WEB_DIR / "concept-map.html").exists()
@@ -47,6 +48,7 @@ def compute_course_stats() -> dict[str, Any]:
         + len(post_pages)
         + len(app_pages)
         + len(app_c_pages)
+        + len(app_d_pages)
     )
 
     spec_files = sorted(SPEC_DIR.rglob("*.json"))
@@ -99,6 +101,7 @@ def compute_course_stats() -> dict[str, Any]:
             "main_textbook_total": main_web_pages,
             "appendix_b": len(app_b_pages),
             "appendix_c": len(app_c_pages),
+            "appendix_d": len(app_d_pages),
             "total_main_html_incl_appendix_b": main_web_pages + len(app_b_pages),
         },
         "slides": {
@@ -284,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             print("=== 전 과정 통계 SSOT · 내부 링크 · 고아 SVG 검증 결과 ===")
             print(
                 f"  - 웹 교재 페이지 : {wp['main_textbook_total']}p "
-                f"(홈 {wp['portal_home']} + 개념지도 {wp['concept_map']} + 전반부 {wp['pre_mid']} + 후반부 {wp['post_mid']} + 부록 A {wp['appendix']} + 부록 C {wp['appendix_c']} | 부록B {wp['appendix_b']})"
+                f"(홈 {wp['portal_home']} + 개념지도 {wp['concept_map']} + 전반부 {wp['pre_mid']} + 후반부 {wp['post_mid']} + 부록 A {wp['appendix']} + 부록 C {wp['appendix_c']} + 부록 D {wp['appendix_d']} | 부록B {wp['appendix_b']})"
             )
             print(f"  - 강의 슬라이드  : {sl['deck_count']}개 덱 · {sl['total_slides']:,}장")
             print(

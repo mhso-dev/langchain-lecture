@@ -41,7 +41,7 @@ jobs:
         env:
           COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
           CARE_API_SCHEMA: care_ci_test
-        run: uv run --locked pytest tests/test_care_service_smoke.py -v
+        run: uv run --locked pytest tests/test_care_service_smoke.py tests/test_model_api.py -v
 
       - name: Run Strict Service Deploy Gate (Exit 1 on VETO / Regression)
         env:
@@ -51,10 +51,25 @@ jobs:
       - name: Build Production Docker Image Tagged with Commit SHA
         run: docker build -f deploy/unit-10/Dockerfile -t care-agent-api:${{ github.sha }} .
 
+      - name: Check model API image and Compose without calling a provider
+        env:
+          MODEL_API_TOKEN: ci-test-token
+          OPENAI_API_KEY: ci-placeholder
+        run: |
+          set -euo pipefail
+          export COMPOSE_FILE=deploy/unit-10/compose.model.yml
+          docker compose config --quiet
+          docker tag "care-agent-api:$GITHUB_SHA" "$(docker compose config --images)"
+          trap 'docker compose down' EXIT
+          docker compose up --no-build --wait --wait-timeout 90 model
+          curl -fsS http://127.0.0.1:8010/health | python -c 'import json, sys; h = json.load(sys.stdin); assert h["auth_configured"] and h["model_key_configured"]'
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --json '{"question":"hello"}' http://127.0.0.1:8010/api/ask)
+          test "$status" = 401
+
   deploy-production:
     needs: test-and-gate
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - name: Rollout Verified Image Tag (Guarded by test-and-gate)
+      - name: Confirm Verified Image Tag (Guarded by test-and-gate)
         run: echo "Verified image care-agent-api:${{ github.sha }} cleared all CI/CD gates."

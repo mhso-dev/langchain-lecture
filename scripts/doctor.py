@@ -59,7 +59,7 @@ CORE_PACKAGES: tuple[str, ...] = ("langchain", "langgraph", "streamlit", "jupyte
 STANDARD_UNIT09_10_PORTS: tuple[tuple[int, str], ...] = (
     (4000, "웹 교재 로컬 미리보기 (http.server)"),
     (8000, "Care Agent FastAPI / DayPilot 로컬 API"),
-    (8010, "Appendix Hardened Care API"),
+    (8010, "Unit 09 Model API / Appendix Hardened Care API"),
     (8501, "Streamlit 실습 앱"),
     (9999, "A2A 원격 배송 에이전트 서버"),
     (15432, "공유 PostgreSQL + pgvector"),

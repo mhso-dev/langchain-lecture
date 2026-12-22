@@ -2,8 +2,8 @@
 
 실행: uv run streamlit run apps-student/mini-projects/mp12_hitl_guardrail_desk_starter.py
 
-목표: 아래 5개의 `# TODO` 구간을 완성하면 하단의 Streamlit 채팅·원장 현황·HITL 승인 카드 UI가
-곧바로 온전히 작동합니다.
+부록 D의 MP-12 노트북에서 가상 데이터로 마스킹·이관·승인을 확인한 뒤 진행합니다.
+다섯 TODO를 완성하고 제공된 채팅·원장 현황·승인 카드에서 같은 결과가 나오는지 확인하세요.
   1) 한국어 PII 4종(주민번호·휴대전화·계좌번호·조사 결합 이메일) 정규식 및 선행 마스킹(mask_korean_pii)
   2) 외부 상담 메모 간접 인젝션 정화(sanitize_bank_memo)
   3) PIIMiddleware 4종 + HumanInTheLoopMiddleware 차등 승인 에이전트 조립(build_guardrail_agent)

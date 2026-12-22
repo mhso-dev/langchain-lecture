@@ -12,10 +12,10 @@ import mistune
 POST = Path(__file__).resolve().parents[1]
 UNITS = [
     ("unit-07", "Unit 07", "장비 대여 데스크 에이전트"),
-    ("unit-09", "Unit 09", "편성 변경 승인 API"),
-    ("unit-10", "Unit 10", "배포·복구 훈련"),
     ("unit-10b", "Unit 10B", "자막 검수 Deep Agent"),
     ("unit-11", "Unit 11", "사고에서 회귀 게이트까지"),
+    ("unit-09", "Unit 09", "편성 변경 승인 API"),
+    ("unit-10", "Unit 10", "배포·복구 훈련"),
     ("unit-12", "Unit 12", "요구사항에서 인수인계 보드까지"),
 ]
 TABS = [("index", "개요"), ("mission", "미션"), ("solution", "해설")]

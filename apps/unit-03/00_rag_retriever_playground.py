@@ -43,7 +43,7 @@ with st.sidebar:
     chunk_overlap = st.slider("chunk_overlap (겹침 글자 수)", 0, 150, 90, 10)
     top_k = st.slider("top_k (가져올 문단 수)", 1, 6, 3)
     version = st.radio("판본 필터", ["전체", "v1.0", "v2.0"], horizontal=True)
-    st.caption("💡 chunk_size를 바꾸면 다시 임베딩하느라 몇 초 걸려요. 같은 값으로 돌아오면 캐시 덕분에 즉시 나옵니다.")
+    st.caption("08강은 질문만 바꿔 첫 문단을 비교하세요. 새 분할 설정은 문서를 다시 임베딩합니다. 질문이 있으면 화면을 다시 그릴 때마다 질문 임베딩 비용도 듭니다.")
 
 # ─── 메인: 색인 정보 → 질문 → 검색 결과 카드 ─────────────────────────────
 st.title("🔎 청킹 & 검색기 놀이터")

@@ -1,9 +1,9 @@
-"""Unit 07-15b · TypeSafe Jev 의사결정 놀이터 (DB 없음 · 생성형 LLM 호출 없음)
+"""Unit 07-15b·15c · TypeSafe Jev 의사결정 놀이터 (DB 없음 · 생성형 LLM 호출 없음)
 
 실행:  uv run streamlit run apps/unit-07/03_jev_decision_playground.py
 
 고객 문의 1건을 Jev에 한 번 보내 Choice(부서) · Noul(긴급·이관·위험) · Score(환불 위험도)를 동시에 받고,
-07-15b 노트북의 LangGraph 분기 규칙과 AutoMode 차단 규칙을 그대로 적용해 최종 판정을 보여 줍니다.
+07-15c의 LangGraph 분기와 AutoMode 차단을 파이썬 조건으로 재현합니다. 실제 환불 도구는 실행하지 않습니다.
 TYPESAFE_API_KEY가 없으면 같은 TypeSafeClassifier에 교육용 응답기를 꽂은 EDU_MOCK으로 동작합니다.
 """
 

@@ -49,6 +49,50 @@
         <figcaption class="diagram-caption">그림 3-13d. 고급 검색 3대 패턴: ① 200자 자식 검색 → 800자 부모 복원(Parent-Child), ② 3관점 질의 확장 + RRF(Multi-Query), ③ Pydantic 허용 목록 기반 Chroma <code>where</code> 필터 자동 추출(구조화 Self-Query).</figcaption>
       </figure>
 
+      <p>노트북 셀 3에서 같은 PDF의 쪽들만 순서대로 합쳐 <code>merged_docs</code>를 만듭니다. 구판과 개정판을 섞지 않아야 자식 청크에서 돌아온 부모 문단에도 같은 판본의 예외 조항이 남습니다. 문서 세 개를 먼저 확인하세요.</p>
+      <details>
+        <summary>웹에서 따라 할 때 펼치기 · 노트북에 제공된 준비 코드</summary>
+        <div class="code-block-header"><span>Python · 완성본 셀 3</span></div>
+<pre><code>from langchain_lecture import load_course_env, get_data_dir
+ROOT = load_course_env()
+
+import os
+import shutil
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_lecture.rag_baseline import MANUAL_METADATA, load_manual_pages, reciprocal_rank_fusion
+
+os.environ["LANGSMITH_TRACING"] = "false"
+
+pages = load_manual_pages(list(MANUAL_METADATA.keys()))
+
+# 같은 PDF 파일의 페이지들을 하나로 묶어 문맥이 이어지는 원본 문서 3종으로 구성
+merged_docs: list[Document] = []
+for fname, meta in MANUAL_METADATA.items():
+    file_pages = [p for p in pages if p.metadata["source_file"] == fname]
+    merged_text = "\n\n".join(p.page_content.strip() for p in file_pages)
+    merged_docs.append(
+        Document(
+            page_content=merged_text,
+            metadata={
+                "source_file": fname,
+                "doc_title": meta["doc_title"],
+                "product_model": meta["product_model"],
+                "version": meta["version"],
+                "is_latest": meta["is_latest"],
+            },
+        )
+    )
+
+print(f"원본 병합 문서 수: {len(merged_docs)}개")
+for d in merged_docs:
+    print(f"  - {d.metadata['source_file']} ({d.metadata['product_model']} {d.metadata['version']}): {len(d.page_content)}자")</code></pre>
+      </details>
       <h2 id="sec-1">1. 패턴 ① Parent-Child (Small-to-Big) Retrieval 구현</h2>
       <p>
         두 판본 모두 3번째 셀에서 프레시마켓 이용가이드 3종(<code>P100 v1.0</code>, <code>P100 v2.0</code>, <code>B200 v2.0</code>)의 페이지를 파일별로 합쳐 <code>merged_docs</code>를 만듭니다. 5번째 셀에서 부모·자식으로 나누세요(학생용 TODO 1~2). <strong>부모 분할기(800자/겹침 120자)</strong>로 만든 문단을 <code>parent_store[parent_id]</code> 딕셔너리(또는 <code>InMemoryStore</code>)에 보관합니다.
@@ -68,7 +112,7 @@ for doc_idx, doc in enumerate(merged_docs):
         parent_id = f"{doc.metadata['product_model']}_{doc.metadata['version']}_P{p_idx:02d}"
         p_doc.metadata["parent_id"] = parent_id
         p_doc.metadata["chunk_id"] = parent_id
-        <span class="code-hl" data-tip="큰 부모 문단(800자)은 벡터로 임베딩하지 않고 Key-Value 저장소(실무에서는 Redis·PostgreSQL·S3)에 원문 그대로 보관해 임베딩 비용과 벡터 흐림을 모두 줄입니다.">parent_store[parent_id] = p_doc</span>
+        <span class="code-hl" data-tip="부모 문단은 파이썬 사전에 보관합니다. 자식 조각이 검색되면 그 조각의 parent_id로 같은 문단을 찾아 앞뒤 조건까지 읽습니다.">parent_store[parent_id] = p_doc</span>
 
         children = child_splitter.split_documents([p_doc])
         for c_idx, c_doc in enumerate(children):

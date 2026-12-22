@@ -101,16 +101,18 @@ def rel_url(from_web_rel: str, to_web_rel: str) -> str:
     return rel
 
 
-def load_ordered_deck_paths() -> list[tuple[str, str]]:
-    """app.js COURSE_NAV에서 슬라이드 대상 페이지 순서 [(rel_path, title), ...]를 추출합니다."""
-    app_js = (WEB_DIR / "assets" / "js" / "app.js").read_text(encoding="utf-8")
-    entries: list[tuple[str, str]] = []
-    for m in re.finditer(r'\{\s*title:\s*"([^"]+)"\s*,\s*path:\s*"(/[^"]+\.html)"\s*\}', app_js):
-        title, path = m.group(1), m.group(2)
-        if path == "/index.html" or path.endswith("/reading-guide.html"):
-            continue
-        entries.append((path.lstrip("/"), title))
-    return entries
+def deck_tracks() -> list[list[str]]:
+    """웹 목차처럼 정규 강의는 이어 주고 선택 실습은 각 그룹 안에서만 이동한다."""
+    app_js = (WEB_DIR / "assets/js/app.js").read_text(encoding="utf-8")
+    tracks: list[list[str]] = [[]]
+    for group in re.split(r'group:\s*"[^"]+"', app_js)[1:]:
+        paths = re.findall(r'\{\s*title:\s*"[^"]+"\s*,\s*path:\s*"/([^"]+\.html)"\s*\}', group)
+        decks = [p for p in paths if p != "index.html" and not p.endswith("/reading-guide.html")]
+        if re.search(r'isAppendix:\s*true', group):
+            tracks.append(decks)
+        else:
+            tracks[0].extend(decks)
+    return tracks
 
 
 def unit_matches(rel_path: str, units_filter: set[str] | None) -> bool:
@@ -730,7 +732,7 @@ def render_deck_file(
     return out_path
 
 
-def build_slides_portal_hub(ordered: list[tuple[str, str]]) -> Path:
+def build_slides_portal_hub() -> Path:
     """web/slides/index.html 전체 강의 슬라이드 포털 허브를 생성합니다."""
     app_js = (WEB_DIR / "assets" / "js" / "app.js").read_text(encoding="utf-8")
     # 그룹별로 묶기 위해 COURSE_NAV 그룹 헤더와 아이템 파싱
@@ -925,12 +927,12 @@ def main() -> None:
     parser.add_argument("--build-hub", action="store_true", help="web/slides/index.html 포털 허브 빌드")
     args = parser.parse_args()
 
-    ordered = load_ordered_deck_paths()
     prev_next_map: dict[str, tuple[str | None, str | None]] = {}
-    for i, (rel, _) in enumerate(ordered):
-        prev_rel = ordered[i - 1][0] if i > 0 else None
-        next_rel = ordered[i + 1][0] if i + 1 < len(ordered) else None
-        prev_next_map[rel] = (prev_rel, next_rel)
+    for track in deck_tracks():
+        for i, rel in enumerate(track):
+            prev_rel = track[i - 1] if i > 0 else None
+            next_rel = track[i + 1] if i + 1 < len(track) else None
+            prev_next_map[rel] = (prev_rel, next_rel)
 
     units_filter = {u.strip() for u in args.unit.split(",") if u.strip()} if args.unit else None
 
@@ -946,7 +948,7 @@ def main() -> None:
 
     print(f"Rendered {rendered_count} slide decks.")
     if args.build_hub:
-        hub = build_slides_portal_hub(ordered)
+        hub = build_slides_portal_hub()
         print(f"Built slide portal hub: {hub.relative_to(ROOT)}")
 
 

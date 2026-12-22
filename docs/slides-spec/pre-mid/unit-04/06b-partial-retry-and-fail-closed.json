@@ -115,7 +115,7 @@
       "eyebrow": "CODE WALKTHROUGH 1 · PARTIAL RETRY",
       "title": "지수 백오프 + 지터 & 실패 1건만 부분 재시도",
       "code_label": "Python · compute_backoff_delay() & first_round()",
-      "code": "def compute_backoff_delay(attempt: int, base: float = 0.15,\n    max_jitter: float = 0.05) -> float:\n    return round(base * (2 ** attempt) + random.uniform(0.0, max_jitter), 3)\n\nasync def first_round(workers: dict, fail_flags: dict) -> tuple[dict, list]:\n    names = list(workers)\n    raw = await asyncio.gather(\n        *(workers[n](fail_flags[n]) for n in names), return_exceptions=True\n    )\n    saved, failed = {}, []\n    for name, res in zip(names, raw):\n        if isinstance(res, asyncio.CancelledError):\n            raise res  # 최우선 재전파! 성공 객체로 착각 금지\n        if isinstance(res, Exception):\n            failed.append((name, res))\n        else:\n            saved[name] = res\n    return saved, failed",
+      "code": "def compute_backoff_delay(attempt: int, base: float = 0.15,\n    max_jitter: float = 0.05) -> float:\n    return round(base * (2 ** attempt) + random.uniform(0.0, max_jitter), 3)\n\nasync def first_round(workers: dict, fail_flags: dict) -> tuple[dict, list]:\n    names = list(workers)\n    raw = await asyncio.gather(\n        *(workers[n](fail_flags[n]) for n in names), return_exceptions=True\n    )\n    saved, failed = {}, []\n    for name, res in zip(names, raw):\n        if isinstance(res, asyncio.CancelledError):\n            raise res  # 최우선 재전파! 성공 객체로 착각 금지\n        if isinstance(res, Exception):\n            failed.append(name)\n        else:\n            saved[name] = res\n    return saved, failed",
       "highlights": [
         {
           "match": "base * (2 ** attempt) + random.uniform(0.0, max_jitter)",
@@ -127,13 +127,13 @@
         }
       ],
       "bullets": [
-        "**새 코루틴 생성**: 한 번 `await`한 코루틴은 재사용 불가(`RuntimeError`)이므로 팩토리 함수로 새로 호출합니다.",
-        "**토큰 절감 실측**: 1차 실패한 `budget`만 재시도해 호출 횟수가 `{route: 1, budget: 2, companion: 1}`로 최소화됩니다."
+        "**셀 4** `failed`에 이름만 넣으세요. 예외와 묶으면 `workers[n]`의 키가 맞지 않습니다. 취소는 즉시 다시 던집니다.",
+        "**재시도** 실패가 없으면 `{}`를 반환하세요. 있으면 대기 후 `workers[n](fail_all_on_retry)`로 새 작업을 만들고 성공은 `saved`, 재실패는 `unresolved`에 담으세요."
       ],
-      "output_label": "▶ 부분 재시도 복구 & 호출 횟수 실측 (stdout)",
-      "output": "attempt=0 -> 0.172s | attempt=1 -> 0.345s | attempt=2 -> 0.629s\n✅ [단위 검증] first_round CancelledError 재전파 확인: CancelledError ()\n  ✅ route_time_check: 성공 -> 보존 | ❌ budget_discount_check: 실패(429)\n--- [2차 부분 재시도: ['budget_discount_check']만 지수 백오프(0.19s) 후 재호출] ---\n최종 호출 횟수: {'route_time_check': 1, 'budget_discount_check': 2, 'companion_readability_check': 1}",
-      "output_note": "성공한 2건은 토큰을 다시 쓰지 않고, 실패한 1건(budget)만 백오프 후 복구해 총 4회(전원 재시도 6회 대비 절감)로 끝났습니다.",
-      "speaker_notes": "🎙️ 발화 포인트: 단위 검증에서 `CancelledError` 재전파가 통과한 뒤 실제 API 호출 횟수가 `1, 2, 1`로 찍히는 줄을 짚어 주세요. 이것이 상용 부분 재시도의 정석 증거입니다. ⏱ 시간 배분: 4분(C키 코드 확대 → 하이라이트 클릭 해설 → 출력 대조). ❓ 예상 질문: 핵심 줄을 뺐거나 값을 바꿨을 때 출력이 어떻게 달라지는지 짧게 물어보세요.",
+      "output_label": "▶ 셀 4 대기 범위와 셀 10 일시 장애 예시",
+      "output": "attempt=0 → 0.15~0.20초\n재시도 ['budget_discount_check']\n워커 시도 횟수  1 · 2 · 1\n미해결 0  누락 []",
+      "output_note": "정상 두 건을 보존해 워커 시도는 6회에서 4회로 줄어듭니다. 모의 장애는 모델 호출 전에 발생합니다.",
+      "speaker_notes": "셀 4는 첫 대기 범위만 검사합니다. 첫 실행과 재시도에서 취소 예외는 다시 던지고 일반 예외만 분류하세요. 셀 10에서 saved는 직접 갱신하고 재시도 함수가 반환한 미해결 사전과 실패 이름 목록을 대조합니다.",
       "source_anchor": "#sec-2"
     },
     {
@@ -171,7 +171,7 @@
       "eyebrow": "CODE WALKTHROUGH 3 · FAIL-CLOSED GATE",
       "title": "fail-closed 승인 게이트: all([]) == True 함정 완전 차단",
       "code_label": "Python · aggregate_reviews() 3중 승인 게이트",
-      "code": "def aggregate_reviews(\n    reviews: dict[str, ReviewResult],\n    required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,\n    unresolved_failures: dict[str, str] | None = None,\n) -> dict:\n    expected_ids = set(required_ids)\n    received_ids = set(reviews.keys())\n    unresolved_list = [f\"{k}: {v}\" for k, v in (unresolved_failures or {}).items()]\n\n    # ✅ fail-closed 3중 게이트: all([]) == True 함정 차단!\n    publish_approved = (\n        len(expected_ids) > 0\n        and received_ids == expected_ids\n        and len(unresolved_list) == 0\n        and all(rv.passed for rv in reviews.values())\n    )\n    return {\"approved\": publish_approved,\n        \"missing\": sorted(expected_ids - received_ids)}",
+      "code": "def aggregate_reviews(\n    reviews: dict[str, ReviewResult],\n    required_ids: tuple[str, ...] = REQUIRED_REVIEW_IDS,\n    unresolved_failures: dict[str, str] | None = None,\n) -> dict:\n    expected_ids = set(required_ids)\n    received_ids = set(reviews.keys())\n    unresolved_list = [f\"{k}: {v}\" for k, v in (unresolved_failures or {}).items()]\n\n    # ✅ fail-closed 3중 게이트: all([]) == True 함정 차단!\n    publish_approved = (\n        len(expected_ids) > 0\n        and received_ids == expected_ids\n        and len(unresolved_list) == 0\n        and all(rv.passed for rv in reviews.values())\n    )\n    return {\n        \"publish_approved\": publish_approved,\n        \"missing_reviewers\": sorted(expected_ids - received_ids),\n        \"unresolved_failures\": unresolved_list,\n    }",
       "highlights": [
         {
           "match": "received_ids == expected_ids",
@@ -186,10 +186,10 @@
         "**공허한 참(Vacuous Truth)**: Python에서 `all([])`은 `True`입니다! 빈 결과 승인은 금융·서비스 치명 사고입니다.",
         "**fail-closed 원칙**: 확신할 근거(3종 완비 + 오류 0건 + 전원 통과)가 하나라도 부족하면 기본값은 `False(보류)`!"
       ],
-      "output_label": "▶ fail-closed 경계 검증 결과 (stdout)",
-      "output": "⚠️ 파이썬 기본 all([]) 함정 확인: True\n✅ Fail-Closed 3대 경계 검증 통과 (빈 결과 보류 / 부분 누락 보류 / 3종 통과 승인)\n영구 실패 호출 횟수: {'route': 2, 'budget': 2, 'companion': 2} | 승인 여부: False\n보완 초안 1차 route 복구 후 최종 판정 -> 일정 공유 승인 여부: ✅ 승인",
+      "output_label": "▶ 셀 8 경계 검사와 셀 10 비교 예시",
+      "output": "빈 결과 → False  |  일부 누락 → False  |  전원 통과 → True\n일시 장애 복구  1 · 2 · 1  미해결 0  누락 []\n연속 실패       1 · 2 · 1  미해결 1  누락 ['budget_discount_check']\n연속 실패 판정  Fail-Closed HOLD",
       "output_note": "빈 결과·부분 누락·영구 실패는 모두 False(보류)로 안전 차단되고, 3종이 모두 확보·통과될 때만 승인됩니다.",
-      "speaker_notes": "이 fail-closed 사고방식은 Unit 06의 09강·MP-09(`NaN` 및 누락 시 무조건 `HOLD`)로 그대로 이어집니다. '모르거나 비어 있으면 닫는다(False/HOLD)'는 공학 원칙을 강조하세요.",
+      "speaker_notes": "셀 8의 첫 단언부터 publish_approved를 읽습니다. 셀 10은 추가로 누락 명단과 미해결 목록 길이를 읽습니다. 일시 장애와 연속 실패는 워커 시도 횟수가 같으므로 누락·미해결을 대조하고, 복구되어도 내용 검토가 실패하면 보류합니다.",
       "source_anchor": "#sec-4"
     },
     {
@@ -199,12 +199,13 @@
       "student_file": "notebooks-student/unit-04/06b_partial_retry_and_fail_closed.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**# TODO 1~3 (부분 재시도, 셀 4)**: `return_exceptions=True`로 실패 건만 분류해 지수 백오프·지터로 재시도하세요.",
-        "**# TODO 4~5 (타임아웃 격리, 셀 6)**: `Semaphore`와 `asyncio.wait_for()`로 동시성을 제한하고 `CancelledError`를 전파하세요.",
-        "**# TODO 6 (fail-closed, 셀 8)**: 빈 목록 `all([]) == True` 함정을 차단하는 3중 승인 게이트를 검증하세요."
+        "**셀 4 (TODO 1~3)** 첫 대기 시간만 자동 검사합니다. 성공은 보존하고 실패한 이름만 다시 호출하세요.",
+        "**셀 6 (TODO 4·5)** 7장의 네 작업을 두 개로 줄인 검사입니다. `ok:ok`와 `TimeoutError`, `[\"hung:cancelled\"]`를 확인하세요.",
+        "**셀 8 (TODO 6)** 빈 결과·일부 누락·전원 통과 순으로 `False, False, True`여야 합니다.",
+        "**셀 10** 실제 모델 호출이 추가됩니다. `selected = [0, 1, 2]`로 정상·복구·연속 실패를 비교하세요. 뒤 두 경우는 미해결 0건과 1건으로 구분합니다."
       ],
       "pitfall": "**`CancelledError`는 `BaseException`!** `first_round()`에서는 `isinstance(res, asyncio.CancelledError)`를 `Exception`보다 먼저 체크하고, `guarded_worker()`에서는 정리 후 반드시 `raise`를 적으세요.",
-      "speaker_notes": "스터디 실습 1단계(15분)입니다. 셀 4 단위 검증에서 `CancelledError` 재전파 확인이 뜨고, 셀 6에서 `cleanup_log`에 `['hung_budget:cancelled']`가 남는지 확인하세요.",
+      "speaker_notes": "셀 4의 자동 검사는 attempt=0뿐입니다. 셀 6에서는 세마포어 안에서 정리 후 취소를 재전파해 hung:cancelled를 남깁니다. 셀 10의 기본 빈 목록은 호출하지 않습니다. 세 경우를 선택하면 워커 시도는 1·1·1, 1·2·1, 1·2·1이며 마지막에는 반드시 보류해야 합니다.",
       "source_anchor": "#sec-2"
     },
     {

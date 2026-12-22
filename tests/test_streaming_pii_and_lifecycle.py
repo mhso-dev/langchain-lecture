@@ -73,7 +73,7 @@ async def test_heartbeat_cleanup_after_failure_and_cancel() -> None:
 
 def test_allocation_rejects_invalid_totals() -> None:
     ns: dict = {}
-    exec(notebook_code("unit-09", "09_*.ipynb", "def evaluate_project_allocation"), ns)
+    exec(notebook_code("unit-12", "ui_09_*.ipynb", "def evaluate_project_allocation"), ns)
     evaluate = ns["evaluate_project_allocation"]
     for plan in (
         {},

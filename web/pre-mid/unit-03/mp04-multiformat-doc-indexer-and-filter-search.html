@@ -27,7 +27,7 @@
         <div class="callout-title">실습 전 · 설치 라이브러리</div>
         <p><code>reportlab</code> · <code>beautifulsoup4</code></p>
         <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
-        <p>실습용 PDF를 생성하고 선택 강의 05b를 건너뛰었다면 HTML 파서도 준비하세요.</p>
+        <p>제공 코드로 실습 파일 네 개를 만듭니다. PDF 생성에는 reportlab, HTML 본문 추출에는 beautifulsoup4를 씁니다.</p>
       </div>
       <!-- /lesson-setup -->
       <p class="lesson-lead">
@@ -114,7 +114,176 @@
         </table>
       </div>
 
+      <p>학생본 셀 3·4(완성본 3~6)를 실행해 <code>SAMPLE_FILES</code>에 HWPX 한 개, PDF 두 개, HTML 한 개가 있는지 확인하세요. 이 파일들은 제공 코드가 로컬에 만듭니다. 필수 단계에서는 이 네 파일을 읽고 나누기까지 합니다.</p>
+      <details>
+        <summary>웹에서 따라 할 때 펼치기 · 노트북에 제공된 준비 코드</summary>
+        <div class="code-block-header"><span>Python · 완성본 셀 3</span></div>
+<pre><code>from langchain_lecture import load_course_env, get_data_dir, soft_check
+ROOT = load_course_env()
+
+import io
+import os
+import re
+import shutil
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Literal, Optional
+
+from bs4 import BeautifulSoup
+from pydantic import BaseModel, Field
+from pypdf import PdfReader
+from reportlab.pdfgen import canvas
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import ConfigurableField, RunnableConfig
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+os.environ["LANGSMITH_TRACING"] = "false"
+
+SAMPLE_DIR = get_data_dir() / "mp04_samples"
+CHROMA_DIR = get_data_dir() / "chroma_mp04"
+SAMPLE_DIR.mkdir(parents=True, exist_ok=True)
+
+print("작업 루트:", ROOT)
+print("MP-04 샘플 폴더:", SAMPLE_DIR.relative_to(ROOT))
+</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 셀 4</span></div>
+<pre><code># 1) 공공 창업지원 공고문 (.hwpx = ZIP + Contents/section0.xml) 생성 도우미
+def _write_sample_hwpx(sample_dir: Path) -&gt; Path:
+    hwpx_path = sample_dir / "startup_grant_2027.hwpx"
+    section_xml = """&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section"
+        xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"&gt;
+  &lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;[공고 제2027-04호] 2027년 초기창업패키지 및 팁스(TIPS) 연계 지원사업 통합 공고&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;
+  &lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;제1조(지원 자격) 공고일 기준 창업 3년 이내의 기술 기반 법인·개인사업자로서, 대표자가 국세·지방세 체납이 없어야 합니다. 단, 동일 연도 타 중앙부처 창업사업화 지원금 중복 수혜 기업은 신청이 제한됩니다.&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;
+  &lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;제2조(사업화 자금 지원 한도 및 자부담 비율) 선정 기업에는 시제품 제작, 클라우드 GPU 임차, 지식재산권 출원 비용으로 최대 1억 원을 지원합니다. 아래 구분표의 자부담 비율을 반드시 충족해야 합니다.&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;
+  &lt;hp:tbl&gt;
+    &lt;hp:tr&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;트랙 구분&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;정부지원금 상한&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;기업 자부담(현금+현물)&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+    &lt;/hp:tr&gt;
+    &lt;hp:tr&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;일반 초기창업 트랙&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;최대 7,000만 원&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;총 사업비의 30% (현금 10% 이상)&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+    &lt;/hp:tr&gt;
+    &lt;hp:tr&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;딥테크·AI 특화 트랙&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;최대 1억 원&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+      &lt;hp:tc&gt;&lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;총 사업비의 25% (현금 10% 이상)&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;&lt;/hp:tc&gt;
+    &lt;/hp:tr&gt;
+  &lt;/hp:tbl&gt;
+  &lt;hp:p&gt;&lt;hp:run&gt;&lt;hp:t&gt;제3조(정산 및 집행 유의사항) 협약 기간 종료 후 30일 이내 회계법인 정산 보고서를 제출해야 합니다. 단, 해외 전시회 참가 및 해외 출장 여비는 집행 14일 전 전담기관의 사전 서면 승인을 받아야 인정됩니다.&lt;/hp:t&gt;&lt;/hp:run&gt;&lt;/hp:p&gt;
+&lt;/hs:sec&gt;
+"""
+    with zipfile.ZipFile(hwpx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/hwp+zip")
+        zf.writestr("Contents/section0.xml", section_xml.encode("utf-8"))
+    return hwpx_path</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 셀 5</span></div>
+<pre><code># 2) 사내 IT 보안 수칙 (.pdf 2종: 2026 구판 vs 2027 개정판) 생성 도우미
+def _write_korean_pdf(path: Path, pages_lines: list[list[str]]) -&gt; None:
+    c = canvas.Canvas(str(path))
+    for lines in pages_lines:
+        c.setFont("HYGothic-Medium", 10.5)
+        y = 780
+        for line in lines:
+            c.drawString(48, y, line)
+            y -= 20
+        c.showPage()
+    c.save()
+
+
+def _write_sample_pdfs(sample_dir: Path) -&gt; tuple[Path, Path]:
+    pdfmetrics.registerFont(UnicodeCIDFont("HYGothic-Medium"))
+    pdf_2026_path = sample_dir / "it_security_policy_2026.pdf"
+    _write_korean_pdf(pdf_2026_path, [
+        [
+            "노바랩스 사내 IT 보안 수칙 (2026년 구판 · v1.0)",
+            "제1조(생성형 AI 도구 사용 제한) 사내 업무망에서 모든 외부 생성형 AI 서비스",
+            "접속 및 코드·문서 업로드를 전면 금지합니다. 위반 시 보안 경고 조치가 부과됩니다.",
+            "제2조(업무용 노트북 분실 신고) 업무용 노트북을 분실한 임직원은 인지 후",
+            "24시간 이내에 정보보안팀 이메일로 분실 경위서를 제출해야 합니다.",
+        ],
+        [
+            "제3조(계정 비밀번호 및 VPN 접속) 모든 사내 계정 비밀번호는 90일마다",
+            "영문 대소문자·숫자·특수문자 조합 12자리 이상으로 변경해야 합니다.",
+            "외부 접속 시 사내 SSL VPN 2단계 인증(OTP)을 필수 적용합니다.",
+        ],
+    ])
+    pdf_2027_path = sample_dir / "it_security_policy_2027.pdf"
+    _write_korean_pdf(pdf_2027_path, [
+        [
+            "노바랩스 사내 IT 보안 수칙 (2027년 개정판 · v2.0)",
+            "제1조(승인 생성형 AI 도구 사용 기준) 2027년부터 사내 보안 심사를 통과한",
+            "엔터프라이즈 LLM 게이트웨이(데이터 학습 제외 계약) 사용을 공식 허용합니다.",
+            "단, 고객 개인식별정보(PII), 계좌번호, 운영 DB API 키 입력은 엄격히 금지합니다.",
+            "제2조(업무용 노트북 분실 긴급 신고) 분실 인지 즉시 2시간 이내 보안관제센터",
+            "원격 잠금 포털에 신고해야 합니다. 단, 해외 체류 중 시차·통신 장애 시",
+            "24시간 긴급 핫라인(내선 9119)으로 우선 구두 접수 후 사후 등록합니다.",
+        ],
+        [
+            "제3조(패스키 전환 및 API 키 순환) 2027년 개정판부터 정기 비밀번호 변경을 폐지하고",
+            "하드웨어 보안키·패스키(FIDO2) 로그인을 기본 인증으로 전환합니다.",
+            "개발·운영용 API 키는 60일 주기로 자동 순환하며 Git 커밋 전 시크릿 스캔을 필수로 둡니다.",
+        ],
+    ])
+    return pdf_2026_path, pdf_2027_path</code></pre>
+        <div class="code-block-header"><span>Python · 완성본 셀 6</span></div>
+<pre><code># 3) 사내 위키 IT/온보딩 FAQ (.html — 광고·네비·스크립트 노이즈 포함) 및 통합 생성 실행
+def _write_sample_html(sample_dir: Path) -&gt; Path:
+    html_path = sample_dir / "wiki_onboarding_faq_2027.html"
+    html_content = """&lt;!DOCTYPE html&gt;
+&lt;html lang="ko"&gt;
+&lt;head&gt;
+  &lt;meta charset="UTF-8" /&gt;
+  &lt;title&gt;노바랩스 사내 위키 IT·온보딩 FAQ (2027)&lt;/title&gt;
+  &lt;meta name="department" content="IT_SUPPORT" /&gt;
+  &lt;meta name="effective_year" content="2027" /&gt;
+&lt;/head&gt;
+&lt;body&gt;
+  &lt;nav&gt;포털 홈 | 전자결재 | 사내 식당 메뉴 | 중고장터&lt;/nav&gt;
+  &lt;aside&gt;[사내 배너] 봄맞이 러닝 크루 신규 회원 모집 중! 선착순 티셔츠 증정&lt;/aside&gt;
+  &lt;script&gt;console.log("tracking_noise_pixel_999");&lt;/script&gt;
+  &lt;article data-doc-id="WIKI-IT-2027"&gt;
+    &lt;h1&gt;신규 입사자 · 개발자 IT 지원 자주 묻는 질문 (FAQ)&lt;/h1&gt;
+    &lt;h2&gt;Q1. 테스트용 LLM API 키는 어디서 발급받나요?&lt;/h2&gt;
+    &lt;p&gt;제1조(API 키 발급) 사내 개발자 포털의 [AI 게이트웨이 신청] 메뉴에서 팀장 승인 후 10분 이내 자동 발급됩니다. 월 기본 한도는 1인당 50달러이며, 프로젝트 증액 시 예산 코드가 필요합니다.&lt;/p&gt;
+    &lt;h2&gt;Q2. 사내 VPN 접속 오류 시 어떻게 해결하나요?&lt;/h2&gt;
+    &lt;p&gt;제2조(VPN 장애 대응) 패스키 등록 완료 후에도 VPN 연결이 끊기면 IT 헬프데스크 슬랙 채널(#it-helpdesk)에 자산번호와 오류 코드를 남겨 주세요. 평일 09:00~19:00 실시간 원격 지원을 제공합니다.&lt;/p&gt;
+    &lt;h2&gt;Q3. 법인카드 지출결의 마감 기한은 언제인가요?&lt;/h2&gt;
+    &lt;p&gt;제3조(지출결의) 매월 사용한 법인카드 영수증은 익월 5일 18:00까지 ERP 시스템에 상신해야 합니다. 단, 5일이 공휴일인 경우 직전 영업일 18:00까지 제출합니다.&lt;/p&gt;
+  &lt;/article&gt;
+  &lt;footer&gt;Copyright 2027 NovaLabs Internal Wiki · 무단 외부 유출 금지&lt;/footer&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+"""
+    html_path.write_text(html_content, encoding="utf-8")
+    return html_path
+
+
+def build_mp04_sample_files(sample_dir: Path) -&gt; dict[str, Path]:
+    """공공 지원사업(.hwpx), 사내 IT 보안 수칙(.pdf 2종), 사내 위키 FAQ(.html)를 생성합니다."""
+    hwpx_path = _write_sample_hwpx(sample_dir)
+    pdf_2026_path, pdf_2027_path = _write_sample_pdfs(sample_dir)
+    html_path = _write_sample_html(sample_dir)
+    return {"hwpx": hwpx_path, "pdf_2026": pdf_2026_path, "pdf_2027": pdf_2027_path, "html": html_path}
+
+
+SAMPLE_FILES = build_mp04_sample_files(SAMPLE_DIR)
+for key, path in SAMPLE_FILES.items():
+    print(f"- [{key:8s}] {path.name} ({path.stat().st_size:,} bytes)")</code></pre>
+      </details>
       <h2 id="sec-2">Step 1 <span class="badge badge-unit">[필수 완주]</span> 3종 포맷(.hwpx · .pdf · .html) 파싱 &amp; 메타데이터 정규화</h2>
+      <p>05강에서 했던 PDF부터 확인해도 됩니다. 페이지마다 [p.N]을 붙이면 병합 뒤에도 위치를 찾을 수 있습니다. 이번 HWPX 샘플은 ZIP 안의 <code>Contents/section0.xml</code>에 본문이 있습니다. <code>zipfile.ZipFile</code>로 열고 <code>ET.fromstring</code>에 읽은 바이트를 넘기세요. 바로 아래 요소를 돌며 <code>_local_name</code>으로 이름을 확인합니다. p는 내부 t의 글자를 모으고 tbl은 제공된 <code>_hwpx_table_to_markdown</code>에 넘기면 표의 행과 열이 남습니다. HTML에서는 <code>soup.find_all(NOISE_TAGS)</code>로 찾은 요소를 <code>decompose()</code>로 지운 뒤 article의 글만 모으세요. 메뉴와 배너가 빠지고 FAQ가 남아야 합니다.</p>
       <p><strong>입출력 약속:</strong> <code>SAMPLE_FILES</code>(<code>hwpx</code>, <code>pdf_2026</code>, <code>pdf_2027</code>, <code>html</code>)를 읽어 모든 문서가 동일한 메타데이터 키(<code>doc_type</code>, <code>department</code>, <code>effective_year</code>, <code>source</code>, <code>title</code>)를 갖는 <code>list[Document]</code>로 정규화합니다.</p><ul><li><strong>HWPX 파서:</strong> <code>zipfile.ZipFile</code>로 <code>Contents/section*.xml</code>을 열고 문단(<code>&lt;hp:p&gt;</code>)과 표(<code>&lt;hp:tbl&gt;</code> → 마크다운 표)를 순서대로 추출합니다.</li><li><strong>PDF 파서:</strong> <code>pypdf.PdfReader</code>로 각 페이지를 읽되 <code>[p.N]</code> 경계 표식을 붙여 한 문서로 합칩니다.</li><li><strong>HTML 파서:</strong> <code>BeautifulSoup4</code>로 <code>nav · aside · script · footer</code>를 <code>decompose()</code> 제거한 뒤 <code>&lt;article&gt;</code> 본문만 추출합니다.</li></ul>
 <div class="callout callout-pitfall"><div class="callout-title">⚠️ 설계 함정 — HTML 노이즈 잔존 &amp; 메타데이터 키 불일치</div><ul><li>HTML에서 <code>&lt;aside&gt;</code> 사내 배너나 <code>&lt;script&gt;</code>를 지우지 않으면 검색 벡터에 잡음이 섞입니다.</li><li>포맷마다 <code>year</code> / <code>effective_year</code>처럼 키 이름이 제각각이면 Step 3의 Chroma <code>where</code> 필터가 0건을 반환합니다.</li></ul></div>
 
@@ -428,6 +597,7 @@ Chroma 디스크 재로딩 확인: 9 개 청크
       </details>
 
       <h2 id="sec-5">Step 4 <span class="badge badge-mp">[도전 확장]</span> LCEL RAG 체인 + <code>RunnableConfig</code> 런타임 태그 · 온도 제어</h2>
+      <p>10강에서 배운 조건 검색 결과를 먼저 한 건 읽습니다. <code>format_context</code>는 검색된 문단마다 파일명·연도와 본문을 한 문자열로 이어 붙입니다. 02강 템플릿의 <code>context</code>에 그 문자열을, <code>question</code>에 원래 질문을 넣으면 모델이 자료를 보고 답할 수 있습니다. 결과가 비어 전체 검색으로 바뀌었다면 처음 지정한 부서와 실제 근거의 부서를 대조하세요.</p>
       <p>학생용은 compare_departments를 True로 바꾸면 세 질문을 실행합니다. 지원금은 HWPX, 분실 신고는 PDF, 키 발급은 웹 문서에서 근거를 찾았는지 확인하세요. 보안 질문의 포맷만 hwpx로 바꿔 다시 보낼 때는 폴백 표시와 실제 출처에 특히 주의하세요. 전체 검색으로 넘어가면 요청한 조건이 보장되지 않습니다.</p>
       <p><strong>입출력 약속:</strong> <code>ChatOpenAI(...).configurable_fields(temperature=ConfigurableField(id="llm_temperature"))</code>로 체인 코드를 다시 쓰지 않고도 실행 시점(<code>RunnableConfig</code>)에 <code>temperature</code>, <code>tags</code>, <code>metadata</code>를 주입할 수 있게 구성합니다. 필터 검색 결과가 0건이면 <code>where=None</code>으로 폴백(Fallback)하고, 최종 답변에는 <code>[출처: 파일명, 연도]</code>를 포함합니다.</p>
       <details class="blank-solution">
