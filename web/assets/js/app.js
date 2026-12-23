@@ -27,7 +27,7 @@
         { title: "11b. 파이썬 읽기 브리지 (상속 · lambda · 정규식 · with)", path: "/pre-mid/unit-01/11b-python-reading-bridge.html" },
         { title: "12. hello.txt로 배우는 Git 기록과 브랜치", path: "/pre-mid/unit-01/12-git-basics-branch.html" },
         { title: "13. GitHub에서 Fork부터 PR 병합과 Issue 자동 종료까지", path: "/pre-mid/unit-01/13-github-pr-conflict-repro.html" },
-        { title: "🚀 [미니 프로젝트 01] Python CLI 모임 정산 매니저 & Git 충돌 해결", path: "/pre-mid/unit-01/mp01-cli-expense-splitter-and-git-mission.html" }
+        { title: "MP-01 · 친구 셋의 간식비 나누기", path: "/pre-mid/unit-01/mp01-cli-expense-splitter-and-git-mission.html" }
       ]
     },
     {
@@ -43,12 +43,12 @@
         { title: "07. Pydantic 입문과 구조화 출력(responses.parse)", path: "/pre-mid/unit-02/07-pydantic-structured-output.html" },
         { title: "08. 멀티턴 대화 이력 구성과 정정 처리", path: "/pre-mid/unit-02/08-multiturn-conversation.html" },
         { title: "09. temperature 샘플링과 입출력 토큰 정산", path: "/pre-mid/unit-02/09-temperature-and-token-accounting.html" },
-        { title: "🚀 [미니 프로젝트 02] AI 자소서·면접 구조화 채점기 (SDK · Pydantic)", path: "/pre-mid/unit-02/mp02-resume-interview-structured-evaluator.html" },
+        { title: "MP-02 · 공부 메모를 한 줄 복습 카드로 만들기", path: "/pre-mid/unit-02/mp02-resume-interview-structured-evaluator.html" },
         { title: "10. Streamlit 기초 ① 첫 실행과 텍스트·표·지표", path: "/pre-mid/unit-02/10-streamlit-basics-text-display.html" },
         { title: "11. Streamlit 기초 ② 입력 위젯과 레이아웃 배치", path: "/pre-mid/unit-02/11-streamlit-widgets-and-layout.html" },
         { title: "12. Streamlit 기초 ③ Rerun 원리와 session_state", path: "/pre-mid/unit-02/12-streamlit-rerun-and-session-state.html" },
         { title: "13. 첫 Streamlit 멀티턴 챗봇과 중복 호출 방지", path: "/pre-mid/unit-02/13-streamlit-first-chatbot.html" },
-        { title: "🚀 [미니 프로젝트 03] 페르소나 멀티턴 면접 코치 Streamlit 챗봇", path: "/pre-mid/unit-02/mp03-persona-interview-coach-streamlit.html" }
+        { title: "MP-03 · 단어를 입력하는 한 줄 용어 사전", path: "/pre-mid/unit-02/mp03-persona-interview-coach-streamlit.html" }
       ]
     },
     {
@@ -67,7 +67,7 @@
         { title: "08. 임베딩(Embedding) 원리와 의미 유사도 계산", path: "/pre-mid/unit-03/08-embeddings-and-similarity.html" },
         { title: "09. 벡터 저장소 ① Chroma 저장과 새 커널 재로딩", path: "/pre-mid/unit-03/09-chroma-vectorstore.html" },
         { title: "10. 벡터 저장소 ② 동일 벡터 FAISS 비교와 필터링", path: "/pre-mid/unit-03/10-faiss-comparison-and-filters.html" },
-        { title: "🚀 [미니 프로젝트 04] 다형식 문서(HWPX·PDF·웹) 통합 색인 & 필터 검색기", path: "/pre-mid/unit-03/mp04-multiformat-doc-indexer-and-filter-search.html" },
+        { title: "MP-04 · 도서관 안내문 검색기", path: "/pre-mid/unit-03/mp04-multiformat-doc-indexer-and-filter-search.html" },
         { title: "11. Retriever 변환과 첫 RAG 문맥 조립 체인", path: "/pre-mid/unit-03/11-retriever-and-rag-context.html" },
         { title: "12. 구판·개정판 출처 인용과 답변 보류(Abstain)", path: "/pre-mid/unit-03/12-version-citation-and-abstain.html" },
         { title: "12b. 근거 문자 구간까지 검수하는 정보 추출: LangExtract", path: "/pre-mid/unit-03/12b-langextract-grounded-span-extraction.html" },
@@ -80,7 +80,7 @@
         { title: "14b. 멀티모달 Vision PDF 표 · 차트 RAG (무-GPU)", path: "/pre-mid/unit-03/14b-multimodal-vision-pdf-table-chart-rag.html" },
         { title: "15. 3종 캐시 구분과 첫 LangSmith 실행 기록 열기", path: "/pre-mid/unit-03/15-three-caches-and-first-trace.html" },
         { title: "16. 통합 실습: 출처가 보이는 Streamlit RAG 챗봇", path: "/pre-mid/unit-03/16-streamlit-rag-chatbot.html" },
-        { title: "🚀 [미니 프로젝트 05] 사내 취업규칙 하이브리드 RAG 출처·보류 챗봇", path: "/pre-mid/unit-03/mp05-hr-policy-hybrid-rag-citation-chatbot.html" }
+        { title: "MP-05 · 근거를 보여 주는 도서관 답변 카드", path: "/pre-mid/unit-03/mp05-hr-policy-hybrid-rag-citation-chatbot.html" }
       ]
     },
     {
@@ -94,13 +94,13 @@
         { title: "05. 병렬화 기초: 초보자를 위한 async/await와 AsyncOpenAI", path: "/pre-mid/unit-04/05-python-async-for-llm.html" },
         { title: "06. 병렬화 실전 ① 다관점 동시 호출(asyncio.gather)과 결과 종합", path: "/pre-mid/unit-04/06-parallelization-and-partial-retry.html" },
         { title: "06b. [심화] 병렬화 실전 ② 부분 실패 재시도(지수 백오프)와 fail-closed", path: "/pre-mid/unit-04/06b-partial-retry-and-fail-closed.html" },
-        { title: "🚀 [미니 프로젝트 06] 문의 의도 라우터 & 3관점 병렬 상품·뉴스 브리핑 봇", path: "/pre-mid/unit-04/mp06-intent-router-and-parallel-product-briefing.html" },
+        { title: "MP-06 · 배송과 환불 문의 나누기", path: "/pre-mid/unit-04/mp06-intent-router-and-parallel-product-briefing.html" },
         { title: "07. 오케스트레이터–워커 ① 동적 과제 계획과 상한 통제", path: "/pre-mid/unit-04/07-orchestrator-dynamic-planning.html" },
         { title: "08. 오케스트레이터–워커 ② 워커 실행과 보고서 취합", path: "/pre-mid/unit-04/08-workers-execution-and-synthesis.html" },
         { title: "09. 평가자–최적화 ① 생성·평가·피드백 루프", path: "/pre-mid/unit-04/09-evaluator-optimizer-loop.html" },
         { title: "10. 평가자–최적화 ② 3가지 종료 조건과 안전장치", path: "/pre-mid/unit-04/10-stopping-conditions-and-guardrails.html" },
         { title: "11. 통합 실습: Streamlit 단계별 중간 결과 추적기", path: "/pre-mid/unit-04/11-streamlit-workflow-inspector.html" },
-        { title: "🚀 [미니 프로젝트 07] 자동 코드·블로그 리뷰어 & 맞춤 여행 플래너", path: "/pre-mid/unit-04/mp07-code-blog-reviewer-and-travel-planner.html" }
+        { title: "MP-07 · 빠진 정보를 찾아 공지 고치기", path: "/pre-mid/unit-04/mp07-code-blog-reviewer-and-travel-planner.html" }
       ]
     },
     {
@@ -125,7 +125,7 @@
         { title: "12. RAG 그래프 ⑤ 답변 보류 노드와 CRAG 완주", path: "/pre-mid/unit-05/12-abstain-node-and-full-crag.html" },
         { title: "12b. RAG 그래프 확장: CRAG vs Self-RAG vs Adaptive-RAG", path: "/pre-mid/unit-05/12b-self-rag-and-adaptive-rag.html" },
         { title: "13. 통합 실습: 경로가 보이는 Streamlit LangGraph 챗봇", path: "/pre-mid/unit-05/13-streamlit-graph-path-app.html" },
-        { title: "🚀 [미니 프로젝트 08] 환각 자가검증(Self-RAG · CRAG) 법률·약관 상담 그래프", path: "/pre-mid/unit-05/mp08-self-verifying-legal-policy-graph-advisor.html" }
+        { title: "MP-08 · 답할 수 없으면 멈추는 안내 그래프", path: "/pre-mid/unit-05/mp08-self-verifying-legal-policy-graph-advisor.html" }
       ]
     },
     {
@@ -143,7 +143,7 @@
         { title: "08. 단일 변수 통제 실험과 정답 순위·토큰 비교", path: "/pre-mid/unit-06/08-controlled-experiment.html" },
         { title: "09. 채택 판단(SHIP / HOLD) 게이트와 회귀 VETO", path: "/pre-mid/unit-06/09-ship-hold-decision-gate.html" },
         { title: "10. 신규 실패의 회귀 등록과 중간 프로젝트 연결", path: "/pre-mid/unit-06/10-regression-registration-and-midterm-bridge.html" },
-        { title: "🚀 [미니 프로젝트 09] 중간PJT 리허설: RAG 품질 부검 · RAGAS · SHIP/HOLD 리포트", path: "/pre-mid/unit-06/mp09-rag-audit-ragas-and-ship-hold-report.html" }
+        { title: "MP-09 · 검색 결과 두 벌을 비교하는 점검표", path: "/pre-mid/unit-06/mp09-rag-audit-ragas-and-ship-hold-report.html" }
       ]
     },
     {
@@ -174,7 +174,7 @@
         { title: "06. [축 ② 수명 주기·압축] 단기 기억 압축(trim · 요약)", path: "/post-mid/unit-07/06-short-term-compaction-trim-and-summary.html" },
         { title: "07. [축 ② 수명 주기·압축] 장기 기억 LangGraph Store·의미 검색과 네임스페이스", path: "/post-mid/unit-07/07-long-term-memory-store-and-namespaces.html" },
         { title: "08. [축 ② 수명 주기·압축] 런타임 동적 주입과 3단계 기억 격리", path: "/post-mid/unit-07/08-runtime-context-and-3step-isolation-test.html" },
-        { title: "🚀 [미니 프로젝트 10] 취향을 기억하는 VIP 컨시어지 에이전트 (Skill · Store)", path: "/post-mid/unit-07/mp10-vip-concierge-skill-and-semantic-memory.html" },
+        { title: "MP-10 · 친구별 음료 취향 기억하기", path: "/post-mid/unit-07/mp10-vip-concierge-skill-and-semantic-memory.html" },
         { title: "09. [축 ③ 표준 연결] MCP 프로토콜 구조와 커스텀 MCP 서버 직접 제작", path: "/post-mid/unit-07/09-mcp-architecture-and-fastmcp-server.html" },
         { title: "09b. [축 ③ 표준 연결] 대표 상용·공식 MCP 4종(Context7·FS·웹·DB)과 LangGraph 연동", path: "/post-mid/unit-07/09b-commercial-mcp-servers-with-langgraph.html" },
         { title: "10. [축 ③ 표준 연결] 다중 MCP 예외 격리와 도구 스키마 비대화 방지", path: "/post-mid/unit-07/10-mcp-client-and-tool-exposure-control.html" },
@@ -183,7 +183,7 @@
         { title: "12b. [조합 워크플로] 병렬 조사와 서브에이전트 오케스트레이터", path: "/post-mid/unit-07/12b-parallel-and-orchestrator-workflows.html" },
         { title: "12c. [조합 워크플로] 멀티에이전트 핸드오프와 Swarm 제어권 이양", path: "/post-mid/unit-07/12c-multi-agent-handoffs-and-swarm.html" },
         { title: "12d. [조합 워크플로] Supervisor 패턴과 2팀 계층형(Hierarchical) 멀티에이전트", path: "/post-mid/unit-07/12d-supervisor-and-hierarchical-agent-teams.html" },
-        { title: "🚀 [미니 프로젝트 11] 상용·커스텀 MCP 연동 멀티에이전트 리서치 팀", path: "/post-mid/unit-07/mp11-mcp-multi-agent-research-team.html" },
+        { title: "MP-11 · 부산 상담 시간 조회하기", path: "/post-mid/unit-07/mp11-mcp-multi-agent-research-team.html" },
         { title: "13. [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 HumanInTheLoopMiddleware", path: "/post-mid/unit-07/13-read-write-separation-and-hitl-interrupt.html" },
         { title: "13b. 제공된 앱에서 승인·수정·반려 확인", path: "/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html" },
         { title: "14. [거버넌스 ② 보안] 간접 프롬프트 인젝션 차단과 한국어 PII 마스킹", path: "/post-mid/unit-07/14-indirect-prompt-injection-and-pii-guardrails.html" },
@@ -214,7 +214,7 @@
         { title: "04. AgentEvals ② 조회·HITL 선행과 PostgreSQL 부수 효과 감사", path: "/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html" },
         { title: "04b. AgentEvals 멀티턴 사용자 시뮬레이션과 페르소나 회귀 검증", path: "/post-mid/unit-11/04b-multiturn-user-simulation-openevals.html" },
         { title: "05. 기준선 vs 후보 버전 품질·지연·토큰·비용(USD) 파레토 비교", path: "/post-mid/unit-11/05-cost-latency-quality-pareto-comparison.html" },
-        { title: "MP-14 · CSV 분석 Deep Agent와 로컬 회귀 검사", path: "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
+        { title: "MP-14 · 간식 주문 합계 검산하기", path: "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
       ]
     },
     {
@@ -229,7 +229,7 @@
         { title: "05. 인증 세션(user_id)↔thread_id 소유권 검증과 403 차단", path: "/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html" },
         { title: "06. 서버 간 인증과 오류 계약 · MODEL_API_TOKEN · 모델 키 보호 · 시간 제한", path: "/post-mid/unit-09/06-service-auth-and-errors.html" },
         { title: "07. API 계약 인수 · OpenAPI 읽기 · httpx 호출 코드 · 계약 검사", path: "/post-mid/unit-09/07-api-contract-handoff.html" },
-        { title: "MP-13 · 매출 분석 Text-to-SQL & FastAPI SSE API 인수", path: "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html" }
+        { title: "MP-13 · 고객사 수를 묻는 API 조회기", path: "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html" }
       ]
     },
     {
@@ -283,7 +283,7 @@
       items: [
         { title: "15b. [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API", path: "/post-mid/unit-07/15b-typesafe-jev-basics-and-langchain-decisions.html" },
         { title: "15c. [의사결정 모델 ② 실전] LangGraph Jev 라우팅과 AutoMode · ModelRouter 미들웨어", path: "/post-mid/unit-07/15c-typesafe-jev-langgraph-and-agent-middleware.html" },
-        { title: "🚀 [미니 프로젝트 12] 한국어 PII 가드레일 & 고액 승인 HITL 상담 데스크", path: "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html" },
+        { title: "MP-12 · 환불 요청을 사람에게 넘기는 분류기", path: "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html" },
         { title: "04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출", path: "/post-mid/unit-09/04b-a2a-remote-agent-delegation.html" },
         { title: "04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인", path: "/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html" },
         { title: "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정", path: "/post-mid/unit-11/05b-gepa-reflective-prompt-optimization.html" }

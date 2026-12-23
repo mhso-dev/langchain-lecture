@@ -6,7 +6,7 @@
   - 13강은 `Hello` 한 줄만 있는 조별 원본에서 새로 시작합니다. 강의 저장소와 12강 폴더는 올리지 마세요. 동료가 인사말 PR을 승인하고 병합하면 [나눗셈 버그를 Issue로 신고하고 수정합니다](web/pre-mid/unit-01/13-github-pr-conflict-repro.html#git-issue). 계정이 없어도 예시 화면 28장으로 Issue 자동 종료까지 따라갈 수 있습니다.
   - 전반부·전체 ZIP을 풀고 위 12·13강 HTML 파일을 브라우저에서 여세요. `notebooks-student/unit-01/`의 두 파일은 같은 명령을 읽어 보는 안내서입니다. 실행할 셀은 없습니다.
 - **웹 교재** [온라인 포털](https://hankyung-tossbank-llm-textbook.vercel.app/) · [로컬 수업일별 목차](web/post-mid/reading-guide.html) · [부록 D](web/appendix-d/index.html)
-- **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 219개 덱 · 2,491장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
+- **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 219개 덱 · 2,480장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
 - **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니 프로젝트 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~11 + Unit 12 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
@@ -32,7 +32,15 @@
 |---|---|---|---|
 | **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 12 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **108페이지**(개요 6 + 강의 92 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 101개(총 202개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
 | **후반부** (53~120일) | 일반 264h + 최종 프로젝트 248h + 특강·현장실습 32h | 에이전트 개발, 모델 평가, FastAPI 서비스와 운영·배포 | 웹 교재 92페이지 · 노트북 73쌍 (바이브 코딩 선택 자료와 부록 D 실습 포함) |
-| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 224페이지 · 슬라이드 219개 덱 · 2,491장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 1,293개 · SVG 336종 |
+| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 224페이지 · 슬라이드 219개 덱 · 2,480장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 1,176개 · SVG 336종 |
+
+## 미니 프로젝트 진행 방법
+
+웹 교재에서 프로젝트 번호를 찾고 완성 예시를 먼저 읽으세요. `notebooks-student/`에서 같은 번호의 노트북을 열어 세 단계를 차례로 진행합니다. 각 단계에는 바꿀 코드와 확인할 결과가 있습니다. 막히면 힌트를 먼저 열고, 실행한 뒤 강사 코드와 비교하세요. 맨 끝의 입력 바꾸기는 선택입니다.
+
+- MP-03은 `apps-student/mini-projects/mp03_interview_coach_starter.py`를 편집합니다. 노트북의 화면 검사는 선택입니다.
+- MP-05와 부록 D의 MP-12는 노트북 안에서 마칩니다. MP-13은 제공된 서버를 그대로 사용합니다. 별도 앱 구현은 필요하지 않습니다.
+- 강사는 `notebooks/`의 같은 번호에서 단계별 풀이와 실행 결과를 볼 수 있습니다. 유료 요청이 있는 단계에서는 저장된 출력으로 먼저 설명하세요. 파일명은 기존 링크를 유지하기 위해 그대로 두었습니다.
 
 ## 폴더 구조
 
@@ -62,7 +70,7 @@
 ├── notebooks-student/                # 학생용 실습 자료 (본선+미니 프로젝트 174개 1:1 미러링, outputs 비움)
 │   ├── unit-01 ~ unit-06/            # 전반부 학생용 TODO, Git 명령 안내서 및 미니 프로젝트 스타터 노트북 (101개)
 │   └── unit-07 ~ unit-12/            # 후반부 학생용 노트북 (73개)
-├── apps-student/mini-projects/       # UI·API 마일스톤 미니 프로젝트(MP-03·05·12·13) 학생용 # TODO 스타터 .py 앱 4종
+├── apps-student/mini-projects/       # MP-03 용어 사전 시작 파일과 선택 참고용 앱 예제
 ├── apps/                             # 모델 API와 단원별 실습 앱
 │   ├── unit-02 ~ unit-06/            # 전반부 단원별 Streamlit 기초·챗봇·RAG·워크플로·HITL·평가 게이트 앱 (11개 .py: U02 4 · U03 3(02_langextract_span_highlighter.py 포함) · U04 1 · U05 2 · U06 1)
 │   ├── unit-07/                      # Streamlit 도구·메모리 챗봇 · HITL 승인 챗봇(02_hitl_approval_chatbot.py) · TypeSafe Jev 의사결정 놀이터(03_jev_decision_playground.py) · 핸드오프 상담 데스크(04_handoff_desk_chatbot.py) + 로컬 MCP 서버(MCPServer) (mcp_care_server.py)
