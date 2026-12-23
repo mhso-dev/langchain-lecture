@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>[슬라이드] 05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../../assets/css/slides.css" />
+</head>
+<body data-deck-id="/slides/post-mid/unit-11/05-transactions-commit-rollback-isolation.html" data-textbook-page="/post-mid/unit-11/05-transactions-commit-rollback-isolation.html">
+  <header class="deck-chrome-top">
+    <div class="chrome-left">
+      <a class="chrome-brand" href="../../index.html">
+        <span class="chrome-brand-badge">SLIDES</span>
+        <span>한경 × 토스뱅크 LLM</span>
+      </a>
+      <span class="chrome-deck-title">Unit 11 · 67~68일차 · 05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구</span>
+    </div>
+    <div class="chrome-right">
+      <a class="chrome-btn" id="btn-textbook-link" href="../../../post-mid/unit-11/05-transactions-commit-rollback-isolation.html" title="현재 섹션에 대응하는 웹 교재 본문으로 이동">📖 웹 교재</a>
+      <button type="button" class="chrome-btn" id="btn-sim-modal" title="교재 라이브 시뮬레이터 모달 시연 (M)">🎛️ 시뮬레이터 (M)</button>
+      <button type="button" class="chrome-btn" id="btn-overview" title="전체 장표 그리드 (O / G)">⊞ 전체보기</button>
+      <button type="button" class="chrome-btn" id="btn-fullscreen" title="전체화면 발표 (F)">⛶ 전체화면</button>
+      <details class="chrome-more-menu">
+        <summary class="chrome-btn" title="발표자 노트 · 발표자 콘솔 · PDF · 테마 도구">⋯ 도구</summary>
+        <div class="chrome-more-popover">
+          <button type="button" class="chrome-btn" id="btn-toggle-notes" title="강사용 발표자 노트 하단 패널 (N / S)">🎙️ 발표노트 (N)</button>
+          <button type="button" class="chrome-btn" id="btn-presenter" title="듀얼 모니터용 발표자 콘솔 새 창 (P)">🖥️ 발표자창 (P)</button>
+          <button type="button" class="chrome-btn" id="btn-print-pdf" title="16:9 PDF로 인쇄/저장">🖨️ PDF 인쇄</button>
+          <button type="button" class="chrome-btn" id="btn-toggle-theme" title="라이트/다크 테마 전환 (T)">🌙 다크</button>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  <main class="deck-viewport">
+    <div class="deck-stage">
+      <section class="slide slide-cover" data-source-anchor="#sec-1">
+        <div class="cover-badges"><span class="sl-badge sl-badge-brand">Unit 11 · 67~68일차</span><span class="sl-badge">4시간</span></div>
+        <div class="cover-main">
+          <h1 class="cover-title">05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구</h1>
+          <p class="cover-subtitle">autocommit=True 반쪽 변경(Partial Update) 사고를 재현하고, with conn.transaction(): 자동 ROLLBACK, SAVEPOINT 부분 롤백, Dirty Read 차단, FOR UPDATE 행 잠금 3중 방어를 완성합니다.</p>
+          <div class="cover-goals"><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 01</span><p class="cover-goal-text">autocommit=True에서 1단계 UPDATE 성공·2단계 INSERT 실패 시 발생하는 반쪽 변경 사고를 재현한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 02</span><p class="cover-goal-text">with conn.transaction(): 원자성(COMMIT/ROLLBACK)과 중첩 SAVEPOINT 부분 롤백을 구현한다.</p></div><div class="cover-goal-card"><span class="cover-goal-num">학습 목표 03</span><p class="cover-goal-text">READ COMMITTED 격리성과 상태 검사 · FOR UPDATE 행 잠금 · 부분 고유 인덱스 3중 중복 방어를 검증한다.</p></div></div>
+        </div>
+        <div class="cover-footer"><div class="cover-files"><span class="cover-file-pill">✏️ 실습 파일: notebooks-student/unit-11/05_transactions_commit_rollback_isolation.ipynb</span><span class="cover-file-pill">📘 완성본: notebooks/unit-11/05_transactions_commit_rollback_isolation.ipynb</span></div></div>
+        <aside class="speaker-notes"><p>Unit 11 · 67~68일차 · 4시간. 주문 상태 변경 뒤 티켓 발행이 실패하면 어느 값이 남을까요? 실패 전후에 두 테이블을 다시 읽어 검산하세요. 🎙️ [설명 멘트] 05강은 금융·커머스 DB의 심장인 트랜잭션(ACID)과 동시 중복 클릭 방어입니다. 반쪽 변경 사고를 직접 눈으로 낸 뒤 트랜잭션으로 복구합니다. ⚠️ [수업·완급 팁] &#x27;상태 검사(방어 ①)&#x27;와 &#x27;FOR UPDATE 행 잠금(방어 ②)&#x27;의 역할 차이를 학생들이 자주 혼동하니 꼼꼼히 구분해 주세요.</p></aside>
+      </section>
+      <section class="slide slide-code" data-source-anchor="#first-step">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">기초 · 입력 하나</div>
+            <h2 class="slide-title">실패 시 이전 금액 유지하기</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">02 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · 핵심 코드</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <pre><code data-lang="python">balances = {&quot;성공&quot;: 700, &quot;실패&quot;: 1000}
+code = &#x27;성공&#x27;
+assert code == &#x27;성공&#x27;, &quot;먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.&quot;
+print(balances[code])</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li>첫 입력은 &#x27;성공&#x27;입니다. code에 이 값을 넣고 출력이 700인지 확인하세요.</li><li>입력이 &#x27;실패&#x27;일 때 예상 결과는 1000입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>700</pre></div>
+
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>첫 입력은 &#x27;성공&#x27;입니다. code에 이 값을 넣고 출력이 700인지 확인하세요. 차감이 끝나야 새 잔액을 확정합니다. ROLLBACK 뒤 잔액이 원래대로인지 확인하세요. 입력이 &#x27;실패&#x27;일 때 예상 결과는 1000입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요.</p></aside>
+      </section>
+      <section class="slide slide-code" data-source-anchor="#first-step">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CODE</div>
+            <h2 class="slide-title">한 번 만든 판단을 두 입력에 적용하기</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">03 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="code-split">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>Python · 핵심 코드</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <pre><code data-lang="python">def decide_case(code):
+    return balances[code]
+
+for item in [&#x27;성공&#x27;, &#x27;실패&#x27;]:
+    print(item, decide_case(item))</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li>차감이 끝나야 새 잔액을 확정합니다. ROLLBACK 뒤 잔액이 원래대로인지 확인하세요.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (stdout)</div><pre>성공 700
+실패 1000</pre></div>
+
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>입력이 &#x27;실패&#x27;일 때 예상 결과는 1000입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 차감이 끝나야 새 잔액을 확정합니다. ROLLBACK 뒤 잔액이 원래대로인지 확인하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다.</p></aside>
+      </section>
+      <section class="slide slide-concept" data-source-anchor="#sec-1">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WHY &amp; MENTAL MODEL</div>
+            <h2 class="slide-title">주문 상태는 바뀌었는데 환불 티켓이 0건인 &#x27;반쪽 변경&#x27; 사고</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">04 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">두 테이블을 함께 고치는 업무는 &#x27;전부 성공(COMMIT)&#x27;하거나 &#x27;전부 없던 일(ROLLBACK)&#x27;이어야 장부가 깨지지 않습니다.</div>
+          <div class="grid-2"><div class="sl-card tone-problem"><div class="sl-card-tag">autocommit=True · 잠금 누락 사고</div><h3 class="sl-card-title">트랜잭션 없이 쓰기 도구를 돌리면?</h3><ul class="sl-bullets"><li><strong>반쪽 변경(Partial Update)</strong>: 1단계 주문 상태 변경은 확정되고 2단계 티켓 생성이 실패해 주문이 영원히 갇힙니다.</li><li><strong>동시 따닥 중복 환불</strong>: 0.01초 차 두 요청이 둘 다 <code>DELIVERED</code>를 읽고 환불 티켓을 2건 만들어 버립니다.</li><li><strong>부가 작업 연쇄 실패</strong>: 선택적 등급 로그 갱신이 실패했다고 필수 환불 접수 전체까지 날아가면 곤란합니다.</li></ul></div><div class="sl-card tone-solution"><div class="sl-card-tag">ACID 트랜잭션 + 3중 중복 방어</div><h3 class="sl-card-title">transaction() · SAVEPOINT · FOR UPDATE</h3><ul class="sl-bullets"><li><strong><code>with conn.transaction():</code></strong>: 블록 정상 종료 시 자동 <code>COMMIT</code>, 예외 시 1단계까지 자동 <code>ROLLBACK</code>합니다.</li><li><strong>중첩 <code>SAVEPOINT</code></strong>: 안쪽 <code>with conn.transaction():</code>으로 선택적 부가 작업만 부분 롤백하고 메인은 살립니다.</li><li><strong>3중 중복 방어</strong>: <code>if</code> 상태 검사 + <code>SELECT ... FOR UPDATE</code> 행 잠금 + 부분 고유 인덱스로 동시 클릭을 막습니다.</li></ul></div></div>
+        </div>
+        <aside class="speaker-notes"><p>🎙️ [설명 멘트] 송금에서 &#x27;출금만 되고 입금이 실패&#x27;하면 큰일 나듯, 에이전트도 주문 상태 변경과 티켓 발급이 한 운명 공동체여야 합니다. ⚠️ [수업·완급 팁] psycopg3에서는 <code>with conn.transaction():</code>을 중첩하면 자동으로 <code>SAVEPOINT</code>가 만들어진다는 편리함을 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-visual" data-source-anchor="#sec-2">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">SVG ANIMATION · ACID &amp; ROLLBACK</div>
+            <h2 class="slide-title">2단계 기록 실패 시 1단계까지 되돌리는 자동 ROLLBACK 흐름</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">05 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="visual-split">
+            <div class="svg-stage-box">
+              <img class="slide-svg" src="../../../assets/images/anim-u08-acid-commit-rollback-pool.svg" alt="2단계 기록 실패 시 1단계까지 되돌리는 자동 ROLLBACK 흐름" />
+              <span class="svg-zoom-hint">🔍 클릭 또는 Z키로 전체 확대</span>
+            </div>
+            <div class="obs-list"><div class="obs-item"><span class="obs-num">1</span><div class="obs-text"><strong>BEGIN ~ 임시 작업 구간</strong>1단계 <code>UPDATE orders</code>는 트랜잭션 내부의 임시 변경이라 다른 세션에는 아직 <code>DELIVERED</code>로 보입니다.</div></div><div class="obs-item"><span class="obs-num">2</span><div class="obs-text"><strong>예외 발생 → 자동 ROLLBACK</strong>2단계 <code>INSERT</code>에서 <code>CheckViolation</code>이 터지면 블록 탈출 즉시 1단계 변경까지 깔끔히 취소됩니다.</div></div><div class="obs-item"><span class="obs-num">3</span><div class="obs-text"><strong>정상 완주 → COMMIT &amp; WAL</strong>모든 단계가 통과하면 <code>COMMIT</code>과 디스크 기록(WAL)으로 확정되어 다른 세션에서도 즉시 조회됩니다.</div></div></div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>🎙️ [설명 멘트] 실패 경로의 ROLLBACK 화살표와 정상 경로의 COMMIT 화살표를 대조하며 ACID의 원자성(A)과 격리성(I)을 설명합니다. ⚠️ [수업·완급 팁] Z키로 확대해 &#x27;미확정 상태는 다른 세션에 안 보인다(Dirty Read 차단)&#x27;는 지점을 짚어 주세요.</p></aside>
+      </section>
+      <section class="slide slide-table" data-source-anchor="#sec-5">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">ACID &amp; 3-LAYER DEFENSE</div>
+            <h2 class="slide-title">ACID 4대 성질 &amp; 따닥 중복 클릭 3중 방어선 요약표</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">06 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+          <div class="slide-key-banner">앞뒤 재요청은 상태 검사(①)가, 0.01초 동시 경합은 FOR UPDATE 행 잠금(②)이, 코드 실수는 부분 고유 인덱스(③)가 막습니다.</div>
+          <div class="sl-table-wrap">
+            <table class="sl-table">
+              <thead><tr><th>분류</th><th>핵심 메커니즘</th><th>막아 주는 장애 상황</th><th>실습 확인 포인트</th></tr></thead>
+              <tbody><tr><td><strong>A</strong> 원자성</td><td><code>with conn.transaction():</code></td><td>주문만 바뀌고 티켓 0건인 반쪽 변경 사고</td><td>음수 금액 예외 후 <code>DELIVERED</code>·0건 복구</td></tr><tr><td><strong>C</strong> 일관성</td><td><code>PK · FK · CHECK</code> 제약</td><td>규칙을 어긴 상태로의 트랜잭션 확정 차단</td><td><code>CheckViolation</code> 발생 시 즉시 롤백</td></tr><tr><td><strong>I</strong> 격리성</td><td><code>READ COMMITTED</code> + <code>FOR UPDATE</code></td><td>미확정 엿보기(Dirty Read) &amp; 동시 경합</td><td>커밋 전 <code>&#x27;DELIVERED&#x27;</code> 유지 + 500ms 대기</td></tr><tr><td><strong>D</strong> 지속성</td><td>PostgreSQL WAL 디스크 기록</td><td>컨테이너 재시작 시 확정 데이터 유실</td><td><code>COMMIT</code> 완료 티켓 <code>#4</code> 영구 보존</td></tr><tr><td><strong>3중 방어</strong></td><td>① 상태 검사 → ② <code>FOR UPDATE</code> → ③ 부분 고유 인덱스</td><td>순차 재요청 + 0.01초 동시 클릭 + 코드 누락</td><td><code>SKIPPED_ALREADY_...</code> · <code>LockNotAvailable</code> · <code>UniqueViolation</code></td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>🎙️ [설명 멘트] ACID 4대 성질과 중복 클릭 3중 방어선을 한눈에 정리합니다. 특히 3중 방어에서 ①과 ②가 맡은 시간대가 다름을 강조하세요. ⚠️ [수업·완급 팁] Unit 13의 FastAPI <code>/resume</code> 409 Conflict 방어와도 같은 동시성 사고임을 미리 연결해 주면 좋습니다.</p></aside>
+      </section>
+      <section class="slide slide-checkpoint" data-source-anchor="#sec-3">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">🧭 중간 점검 체크포인트</div>
+            <h2 class="slide-title">전반부 핵심 정리 &amp; 후반부 SAVEPOINT·행 잠금 연결</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">07 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="checkpoint-layout">
+            <div class="grid-2">
+              <div class="sl-card tone-solution">
+                <div class="sl-card-tag">DONE SO FAR</div>
+                <h3 class="sl-card-title">✅ 여기까지 조립한 부품</h3>
+                <ul class="sl-bullets"><li><code>autocommit=True</code>에서 2단계 실패 시 원장에 반쪽 변경만 남는 사고와 ACID 4대 성질을 정리했습니다.</li><li><code>with conn.transaction():</code> 블록의 자동 <code>ROLLBACK</code>으로 1단계까지 깔끔하게 원복되는 과정을 확인했습니다.</li></ul>
+              </div>
+              <div class="sl-card tone-brand">
+                <div class="sl-card-tag">NEXT UP</div>
+                <h3 class="sl-card-title">🧭 이어서 해결할 문제</h3>
+                <ul class="sl-bullets"><li>중첩 <code>SAVEPOINT</code> 부분 롤백과 <code>READ COMMITTED</code> 격리 수준의 Dirty Read 차단을 검증합니다.</li><li>따닥 중복 클릭을 막는 <code>SELECT ... FOR UPDATE</code> 행 잠금 3중 방어선을 실습으로 완성합니다.</li></ul>
+              </div>
+            </div>
+            <div class="checkpoint-question-box">
+              <div class="checkpoint-question-label">💬 학생 이해도 확인 질문</div>
+              <p class="checkpoint-question-text">정상 요청 2건이 동시에 같은 주문의 환불을 시도할 때 <code>SELECT ... FOR UPDATE</code>는 두 번째 트랜잭션을 어떻게 처리하나요?</p>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>⏱ 4시간 트랜잭션 강의 중간 점검입니다. 원자성(ROLLBACK) 복습을 마치고 후반부 격리성(Dirty Read)과 동시성 행 잠금으로 이어 가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.</p></aside>
+      </section>
+      <section class="slide slide-code" data-source-anchor="#sec-2">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE 01 · ATOMICITY</div>
+            <h2 class="slide-title">autocommit=True 반쪽 변경 사고 vs with conn.transaction(): 자동 복구</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">08 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="code-split code-compact">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>05_transactions_commit_rollback_isolation.ipynb · 코드셀 2~4</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <pre><code data-lang="python"># ❌ autocommit=True: 1단계 확정 -&gt; 2단계 실패 후에도 원장 오염(REFUND_PENDING · 0건)
+# ✅ autocommit=False + transaction(): 2단계 실패 시 1단계까지 자동 ROLLBACK!
+with get_schema_conn(SCHEMA, autocommit=False) as safe_conn:
+    try:
+        <span class="code-hl" data-tip="psycopg3 표준 트랜잭션 컨텍스트: 예외가 탈출하는 순간 자동으로 ROLLBACK을 보냅니다.">with safe_conn.transaction()</span>, safe_conn.cursor() as cur:
+            cur.execute(
+                &quot;UPDATE orders SET order_status = &#x27;REFUND_PENDING&#x27; &quot;
+                    &quot;WHERE order_id = %s;&quot;,
+                (&quot;ORD-2026-1001&quot;,),)
+            cur.execute(
+                &quot;INSERT INTO service_tickets (order_id, user_id, ticket_type, &quot;
+                &quot;requested_krw, ticket_status, reason) &quot;
+                &quot;VALUES (%s, %s, &#x27;REFUND&#x27;, %s, &#x27;PENDING_APPROVAL&#x27;, &#x27;복구 실험&#x27;);&quot;,
+                <span class="code-hl" data-tip="2단계에서 음수 금액 CHECK 위반을 의도적으로 일으켜 1단계 UPDATE 취소를 검증합니다.">(&quot;ORD-2026-1001&quot;, &quot;user_alice&quot;, -68000)</span>,  # CheckViolation!
+            )
+    except psycopg.errors.CheckViolation as e:
+        print(f&quot;자동 ROLLBACK 완료: {type(e).__name__}&quot;)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong><code>autocommit=True</code> 오염</strong>: 1단계가 이미 확정되어 <code>REFUND_PENDING</code> · 티켓 <code>0건</code> 상태로 장부가 망가집니다.</li><li><strong><code>transaction()</code> 복구</strong>: 같은 예외가 나도 <code>inspect_refund_ledger()</code> 결과가 <code>DELIVERED</code> · 티켓 <code>0건</code>으로 복원됩니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (코드셀 3·4 · 9 stdout)</div><pre>[사고 직후 오염된 DB 상태] {&#x27;order_status&#x27;: &#x27;REFUND_PENDING&#x27;, &#x27;ticket_count&#x27;: 0, &#x27;tickets&#x27;: []}
+[2단계 예외 포착 -&gt; 자동 ROLLBACK 완료] CheckViolation: service_tickets_requested_krw_check
+[자동 ROLLBACK 직후 DB 상태] {&#x27;order_status&#x27;: &#x27;DELIVERED&#x27;, &#x27;ticket_count&#x27;: 0, &#x27;tickets&#x27;: []}</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 똑같은 음수 금액 예외인데도 autocommit=True는 주문이 갇히고, with conn.transaction():은 DELIVERED로 완벽 복구됩니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>🎙️ [설명 멘트] 반쪽 변경 오염 출력과 자동 롤백 복구 출력을 나란히 비교합니다. 단 한 줄 <code>with safe_conn.transaction():</code>의 차이를 체감하게 하세요. ⚠️ [수업·완급 팁] <code>try/except</code>를 <code>with conn.transaction():</code> 바깥에 두어야 예외가 블록을 빠져나가 롤백이 발동됨을 주의시키세요.</p></aside>
+      </section>
+      <section class="slide slide-code" data-source-anchor="#sec-3">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE 02 · SAVEPOINT</div>
+            <h2 class="slide-title">정상 COMMIT 완주와 중첩 SAVEPOINT 부분 롤백 패턴</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">09 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="code-split code-compact">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>05_transactions_commit_rollback_isolation.ipynb · 코드셀 10~12</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <pre><code data-lang="python">def update_optional_tier(conn, cur):
+    try:
+        <span class="code-hl" data-tip="이미 트랜잭션 안에서 다시 호출하면 SAVEPOINT로 동작해 이 블록만 부분 취소합니다.">with conn.transaction():</span>
+            cur.execute(&quot;UPDATE customers SET tier = &#x27;SUPER_VIP&#x27; &quot;
+                        &quot;WHERE user_id = %s;&quot;, (&quot;user_alice&quot;,))
+    except psycopg.errors.CheckViolation:
+        print(&quot;[SAVEPOINT 부분 롤백] 부가 작업만 취소하고 메인 환불 계속 진행!&quot;)
+
+# 셀 11의 바깥 트랜잭션
+with get_schema_conn(SCHEMA) as conn, conn.transaction(), conn.cursor() as cur:
+    cur.execute(&quot;UPDATE orders SET order_status = &#x27;REFUND_PENDING&#x27; &quot;
+                &quot;WHERE order_id = %s;&quot;, (&quot;ORD-2026-1001&quot;,))
+    cur.execute(&quot;&quot;&quot;
+        INSERT INTO service_tickets (
+            order_id, user_id, ticket_type, requested_krw, ticket_status, reason
+        ) VALUES (%s, %s, &#x27;REFUND&#x27;, %s, &#x27;PENDING_APPROVAL&#x27;, %s)
+        <span class="code-hl" data-tip="INSERT 결과에서 새 ID를 읽은 다음 선택 등급 갱신만 중첩 트랜잭션으로 감쌉니다.">RETURNING ticket_id;</span>
+    &quot;&quot;&quot;, (&quot;ORD-2026-1001&quot;, &quot;user_alice&quot;, 68000,
+          &quot;드립커피 선물세트 미개봉 14일 이내 정상 환불 접수&quot;))
+    new_tid = cur.fetchone()[&quot;ticket_id&quot;]
+    update_optional_tier(conn, cur)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>셀 10~11</strong> 등급 제약 오류는 안쪽 블록을 빠져나온 뒤 잡습니다. 주문과 티켓은 바깥 블록을 정상 종료하며 저장됩니다.</li><li><strong>셀 12</strong> <code>REFUND_PENDING</code>과 68,000원 티켓 1건을 확인하세요. 시퀀스는 롤백되지 않아 ID는 달라질 수 있습니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (코드셀 11~12)</div><pre>[SAVEPOINT 부분 롤백] 부가 작업만 취소하고 메인 환불 계속 진행!
+[정상 COMMIT 완료 · 티켓 #4] {&#x27;order_status&#x27;: &#x27;REFUND_PENDING&#x27;, &#x27;ticket_count&#x27;: 1, &#x27;tickets&#x27;: [{&#x27;ticket_id&#x27;: 4, &#x27;ticket_type&#x27;: &#x27;REFUND&#x27;, &#x27;requested_krw&#x27;: 68000, &#x27;ticket_status&#x27;: &#x27;PENDING_APPROVAL&#x27;}]}</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 안쪽 등급 변경 오류만 부분 롤백되고, 바깥 필수 환불 접수(주문 상태 변경 + 68,000원 티켓 #4)는 정상 COMMIT되었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>셀 10에서 CheckViolation을 안쪽 transaction 바깥에서 잡으세요. 셀 11의 ticket_status와 reason은 필수이고 RETURNING이 있어야 새 ID를 읽습니다. 셀 12가 실패하면 초기화부터 순서대로 다시 진행합니다.</p></aside>
+      </section>
+      <section class="slide slide-code" data-source-anchor="#sec-4">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">CORE CODE 03 · ISOLATION &amp; FOR UPDATE</div>
+            <h2 class="slide-title">Dirty Read 차단(READ COMMITTED)과 SELECT ... FOR UPDATE 행 잠금</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">10 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+
+          <div class="code-split code-compact">
+            <div class="sl-code-panel">
+              <div class="sl-code-head"><span>05_transactions_commit_rollback_isolation.ipynb · 코드셀 6~8</span><div class="sl-code-actions"><button type="button" class="sl-expand-btn" title="코드 전체 폭 확대/복원 (C)">⤢ 코드 확대 (C)</button><button type="button" class="sl-copy-btn">복사</button></div></div>
+              <pre><code data-lang="python"># 1) Dirty Read 차단: conn_a COMMIT 전에는 conn_b에 &#x27;DELIVERED&#x27;만 보임
+LOCK_SQL = (
+    &quot;SELECT order_status FROM orders &quot;
+    &quot;WHERE order_id = &#x27;ORD-2026-1003&#x27; <span class="code-hl" data-tip="트랜잭션이 COMMIT/ROLLBACK될 때까지 해당 주문 행에 배타적 잠금을 걸어 뒤따른 요청을 줄 세웁니다.">FOR UPDATE;</span>&quot;)
+with get_schema_conn(SCHEMA) as conn_a, get_schema_conn(SCHEMA) as conn_b:
+    with conn_a.transaction(), conn_a.cursor() as cur_a:
+        cur_a.execute(LOCK_SQL)
+        print(&quot;세션 A: ORD-2026-1003 행 잠금 획득 (COMMIT 전)&quot;)
+        try:
+            with conn_b.transaction(), conn_b.cursor() as cur_b:
+                cur_b.execute(&quot;<span class="code-hl" data-tip="이 트랜잭션 안에서만 최대 0.5초 대기 후 LockNotAvailable 예외를 내도록 제한합니다.">SET LOCAL lock_timeout = &#x27;500ms&#x27;;</span>&quot;)
+                t0 = time.perf_counter()
+                cur_b.execute(LOCK_SQL)
+        except psycopg.errors.LockNotAvailable as e:
+            ms = (time.perf_counter() - t0) * 1000
+            print(f&quot;세션 B: {ms:.0f}ms 대기 후 포기 -&gt; {type(e).__name__}&quot;)
+    with conn_b.transaction(), conn_b.cursor() as cur_b:
+        cur_b.execute(LOCK_SQL)</code></pre>
+            </div>
+            <div class="sl-code-side">
+              <div class="sl-card"><div class="sl-card-tag">핵심 코드 포인트</div><ul class="sl-bullets"><li><strong>Dirty Read 차단</strong>: <code>conn_a</code>가 커밋하기 전 <code>conn_b</code>는 <code>&#x27;DELIVERED&#x27;</code>를 읽고, 커밋 후에만 <code>&#x27;REFUND_PENDING&#x27;</code>을 봅니다.</li><li><strong>동시 클릭 직렬화</strong>: <code>FOR UPDATE</code>로 0.01초 차 두 요청을 줄 세워 뒤 요청이 바뀐 상태를 읽고 건너뛰게 합니다.</li></ul></div>
+              <div class="sl-output-box"><div class="sl-output-head">▶ 실행 결과 (코드셀 6·8 stdout)</div><pre>[Dirty Read 차단] conn_a 커밋 전 conn_b 조회=&#x27;DELIVERED&#x27; -&gt; 커밋 후 조회=&#x27;REFUND_PENDING&#x27;
+세션 A: ORD-2026-1003 행 잠금 획득 (COMMIT 전)
+세션 B: 506ms 대기 후 포기 -&gt; LockNotAvailable
+세션 A COMMIT 뒤 세션 B 재시도: 잠금 획득 성공 -&gt; DELIVERED</pre></div>
+              <div class="sl-output-note"><strong>🔍 결과 읽기:</strong> 세션 B가 정확히 500ms 줄을 서다 LockNotAvailable을 받았고, 세션 A가 커밋하자마자 즉시 잠금을 얻었습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>🎙️ [설명 멘트] 단일 세션에서는 체감하기 어려운 <code>FOR UPDATE</code>를 두 연결(<code>conn_a</code>, <code>conn_b</code>)과 <code>lock_timeout=&#x27;500ms&#x27;</code>로 생생하게 증명합니다. ⚠️ [수업·완급 팁] 실제 서비스에서는 타임아웃으로 포기하지 않고 잠시 기다린 뒤 A가 커밋한 <code>REFUND_PENDING</code>을 읽고 멱등하게 종료함을 설명하세요.</p></aside>
+      </section>
+      <section class="slide slide-predict" data-source-anchor="#sec-2">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">🤔 실행 전 결과 예측</div>
+            <h2 class="slide-title">티켓 금액이 음수라면 직전의 주문 상태 변경은 남을까요?</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">11 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+          <div class="predict-prompt">ORD-2026-1001의 초기 상태는 DELIVERED입니다. 실습의 두 SQL을 같은 트랜잭션 안에서 실행하고, 음수 금액 오류는 블록 밖에서 처리합니다.</div>
+          <div class="predict-layout">
+            <div class="predict-code-panel">
+              <div class="sl-code-head"><span>PYTHON · 실행 결과 예측</span></div>
+              <pre><code data-lang="python">with safe_conn.transaction():
+    with safe_conn.cursor() as cur:
+        cur.execute(&quot;UPDATE orders SET order_status = &#x27;REFUND_PENDING&#x27; WHERE order_id = %s;&quot;,
+                    (&quot;ORD-2026-1001&quot;,))
+        cur.execute(&quot;&quot;&quot;INSERT INTO service_tickets (
+            order_id, user_id, ticket_type, requested_krw, ticket_status, reason
+        ) VALUES (%s, %s, &#x27;REFUND&#x27;, %s, &#x27;PENDING_APPROVAL&#x27;, %s);&quot;&quot;&quot;,
+            (&quot;ORD-2026-1001&quot;, &quot;user_alice&quot;, -68000, &quot;트랜잭션 자동 롤백 검증&quot;))</code></pre>
+            </div>
+            <div class="predict-quiz-panel" data-answer-index="2">
+              <div class="predict-choices"><button type="button" class="predict-choice" data-choice-idx="0"><span>A. 1단계 UPDATE는 이미 반영되어 원장에 REFUND_PENDING만 남는 반쪽 변경이 발생한다.</span></button><button type="button" class="predict-choice" data-choice-idx="1"><span>B. 2단계 에러만 무시되고 1단계 상태 변경이 정상 COMMIT된다.</span></button><button type="button" class="predict-choice" data-choice-idx="2"><span>C. 블록 탈출 시 자동 ROLLBACK되어 1단계 UPDATE까지 취소되고 원래 주문 상태가 보존된다.</span></button></div>
+              <div class="predict-actions">
+                <button type="button" class="predict-reveal-btn">💡 정답 및 이유 공개 (R)</button>
+              </div>
+              <div class="predict-explanation"><strong>💡 핵심 이유:</strong> with conn.transaction(): 컨텍스트 매니저는 예외 발생 시 자동 ROLLBACK을 수행해 All-or-Nothing 원자성을 보장하고 반쪽 변경 사고를 막습니다.</div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>먼저 자동 확정 실험에서 상태만 바뀌었던 이유를 묻습니다. 이어서 같은 두 SQL을 한 블록에 넣은 뒤 오류가 블록 밖으로 전파될 때 DELIVERED와 티켓 0건이 복원되는지 확인합니다.</p></aside>
+      </section>
+      <section class="slide slide-todo" data-source-anchor="#sec-5">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">HANDS-ON LAB</div>
+            <h2 class="slide-title">선택 심화 · 전체 구현</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">12 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+          <div class="todo-layout">
+            <div class="todo-main-card">
+              <div class="sl-card-tag" style="color:var(--sl-emerald);font-size:15px;">✏️ 지금 학생용 파일을 열어 직접 코드를 작성하세요</div>
+              <div class="todo-file-bar" data-nb-path="notebooks-student/unit-11/05_transactions_commit_rollback_isolation.ipynb"><span class="todo-file-path">📂 notebooks-challenge/unit-11/05_transactions_commit_rollback_isolation.ipynb</span></div>
+              <ul class="todo-steps"><li><strong># TODO 1~2 (원장·SAVEPOINT, 셀 2·10)</strong>: 환불 원장 조회 함수와 부분 롤백(<code>SAVEPOINT</code>) 선택 등급 갱신을 구현하세요.</li><li><strong>셀 11~12·17</strong> 정상 커밋은 환불 대기·티켓 1건입니다. 셀 17의 <code>INSERT_TICKET</code>은 반려 2건과 활성 1건 통과 후 두 번째 활성 요청만 차단합니다.</li><li><strong>TODO 3 (셀 20)</strong> <code>update_and_insert</code>에는 주문 갱신과 티켓 등록만 넣으세요. 셀 21이 트랜잭션 사용 여부를 결정합니다.</li><li><strong>셀 19~22</strong> 셀 19에서 <code>USE_TRANSACTION_BLOCK</code>과 금액(-50000·39000)을 바꿀 때마다 19부터 다시 실행하세요. 음수일 때만 두 모드의 주문 상태가 갈립니다.</li></ul>
+            </div>
+            <div class="todo-side-col">
+              <div class="timer-card" data-default-sec="900">
+                <div class="timer-label">⏱️ 실습 제한 시간 타이머</div>
+                <div class="timer-display">15:00</div>
+                <div class="timer-presets">
+                  <button type="button" class="timer-btn" data-timer-min="5">5분</button>
+                  <button type="button" class="timer-btn" data-timer-min="10">10분</button>
+                  <button type="button" class="timer-btn" data-timer-min="15">15분</button>
+                </div>
+                <div class="timer-actions">
+                  <button type="button" class="timer-btn primary" data-timer-toggle="1">▶ 시작</button>
+                  <button type="button" class="timer-btn" data-timer-reset="1">↺ 리셋</button>
+                </div>
+              </div>
+              <div class="pitfall-mini">
+                <strong>⚠️ 단골 실수 &amp; 힌트 가이드</strong>
+                음수일 때 트랜잭션을 쓰면 <code>DELIVERED</code>, 자동 커밋이면 <code>REFUND_PENDING</code>만 남고 티켓은 둘 다 0건입니다. 예외는 블록 밖에서 잡으세요.
+              </div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 셀 19가 실습 원장을 초기화합니다. 매 조합마다 19~22를 순서대로 실행하세요. 양수 39,000원이면 어느 쪽도 실패하지 않아 주문은 REFUND_PENDING, 티켓은 1건입니다.</p></aside>
+      </section>
+      <section class="slide slide-summary" data-source-anchor="#sec-5">
+        <div class="slide-top">
+          <div>
+            <div class="slide-eyebrow">WRAP-UP &amp; SELF-STUDY</div>
+            <h2 class="slide-title">05강 핵심 정리 및 스터디 미션</h2>
+          </div>
+          <div class="slide-top-right">
+            <span class="slide-step-pill">13 / 13</span>
+          </div>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2">
+            <div class="sl-card tone-brand">
+              <div class="sl-card-tag">KEY TAKEAWAYS</div>
+              <h3 class="sl-card-title">오늘 수업 핵심 3가지</h3>
+              <ul class="sl-bullets"><li><strong>원자성 기본기</strong>: 다중 테이블 쓰기는 반드시 <code>autocommit=False</code> + <code>with conn.transaction():</code>으로 반쪽 변경을 막습니다.</li><li><strong>부분 롤백</strong>: 선택적 부가 작업은 중첩 <code>with conn.transaction():</code>(<code>SAVEPOINT</code>)으로 감싸 메인 트랜잭션을 보호합니다.</li><li><strong>3중 중복 방어</strong>: <code>if</code> 상태 검사 + <code>SELECT ... FOR UPDATE</code> 행 잠금 + 부분 고유 인덱스로 동시 클릭 사고를 차단합니다.</li></ul>
+            </div>
+            <div class="sl-card tone-solution">
+              <div class="sl-card-tag">SELF-STUDY &amp; BLANK DRILL</div>
+              <h3 class="sl-card-title">🏠 스터디 · 자습 시간 체크리스트</h3>
+              <ul class="sl-bullets">
+                <li><strong>📖 웹 교재 정독:</strong> 웹 교재 05강 ACID 요약표와 코드셀 7~8 상태 검사 vs 행 잠금 구분 콜아웃을 정독하세요.</li>
+                <li><strong>✍️ 백지 훈련 코딩:</strong> 코드셀 23 백지 훈련: <code>drill_wallets</code> 계좌 이체 자동 ROLLBACK 및 정상 COMMIT 잔액 합계 80,000원 불변 검증을 구현하세요.</li>
+                <li><strong>🔜 다음 연결:</strong> 11-06 · 비동기 연결 풀</li>
+              </ul>
+              <div style="margin-top:auto;padding-top:10px;"><a class="chrome-btn active" style="font-size:16px;padding:10px 18px;" href="06-async-psycopg-pool-and-session-lifecycle.html">다음 강의 슬라이드 열기 →</a></div>
+            </div>
+          </div>
+        </div>
+        <aside class="speaker-notes"><p>🎙️ [설명 멘트] 이제 데이터 정합성의 핵심인 트랜잭션과 행 잠금을 모두 마쳤습니다. 다음 06강에서는 여러 사용자가 동시에 몰려도 멈추지 않는 비동기 커넥션 풀로 넘어갑니다. ⚠️ [수업·완급 팁] 68일차로 넘어가는 연결 고리이니 05강 질문을 정리하고 마무리하세요.</p></aside>
+      </section>
+    </div>
+  </main>
+
+  <footer class="deck-chrome-bottom">
+    <div class="deck-progress-track"><div class="deck-progress-fill" id="deck-progress-fill"></div></div>
+    <div class="nav-controls">
+      <a class="chrome-btn" href="04-dml-parameter-binding-and-sql-injection.html" title="이전 강의 슬라이드 덱">⏮ 이전 덱</a>
+      <a class="chrome-btn" href="06-async-psycopg-pool-and-session-lifecycle.html" title="다음 강의 슬라이드 덱">다음 덱 ⏭</a>
+    </div>
+    <div class="nav-controls">
+      <button type="button" class="chrome-btn" id="btn-prev-slide" title="이전 슬라이드 (←)">◀ 이전</button>
+      <span class="slide-counter" id="slide-counter">1 / 13</span>
+      <button type="button" class="chrome-btn" id="btn-next-slide" title="다음 슬라이드 (→ / Space)">다음 ▶</button>
+    </div>
+    <div style="font-size:12px;color:#94a3b8;">단축키: <strong>←/→</strong> 이동 · <strong>R</strong> 정답공개 · <strong>M</strong> 시뮬레이터 · <strong>N</strong> 노트 · <strong>Z</strong> 도식확대 · <strong>C</strong> 코드확대 · <strong>B</strong> 블랙 · <strong>L</strong> 레이저 · <strong>O</strong> 조감도</div>
+  </footer>
+
+  <section class="speaker-notes-drawer" id="speaker-notes-drawer" aria-label="강사용 발표자 노트">
+    <div class="notes-drawer-head">
+      <span>🎙️ 강사용 발표자 노트 (단축키 N / S 토글 · P 새 창)</span>
+      <button type="button" class="chrome-btn" id="btn-close-notes">닫기 ✕</button>
+    </div>
+    <div class="notes-drawer-body" id="notes-drawer-body"></div>
+  </section>
+
+  <div class="svg-lightbox" id="svg-lightbox" aria-label="SVG 애니메이션 전체화면 확대">
+    <div class="svg-lightbox-bar">
+      <span>🔍 휠 확대(100~250%) · 드래그 이동 · 더블 클릭 리셋</span>
+      <button type="button" id="btn-lb-zoom-out" title="축소">−</button>
+      <span class="svg-lightbox-zoom-pct" id="svg-lightbox-zoom-pct">100%</span>
+      <button type="button" id="btn-lb-zoom-in" title="확대">+</button>
+      <button type="button" id="btn-lb-reset" title="100% 리셋">리셋</button>
+      <button type="button" id="btn-lb-close" title="닫기 (Esc)">닫기 ✕</button>
+    </div>
+    <div class="svg-lightbox-inner"><img id="svg-lightbox-img" src="" alt="확대된 다이어그램" /></div>
+  </div>
+
+  <div class="overview-modal" id="overview-modal" aria-label="슬라이드 전체 조감도">
+    <div class="overview-head">
+      <h2 style="margin:0;font-size:20px;">⊞ 슬라이드 전체 조감도 (13장) — 클릭하여 이동</h2>
+      <button type="button" class="chrome-btn" id="btn-close-overview">닫기 (Esc)</button>
+    </div>
+    <div class="overview-grid" id="overview-grid"></div>
+  </div>
+
+  <div class="blackout-overlay" id="blackout-overlay" aria-hidden="true"><span>화면 가림 모드 (B 또는 Esc로 복귀)</span></div>
+  <div class="laser-dot" id="laser-dot"></div>
+  <script src="../../../assets/js/syntax-hl.js"></script>
+  <script src="../../../assets/js/slides.js"></script>
+</body>
+</html>

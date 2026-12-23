@@ -1,0 +1,203 @@
+{
+  "rel_path": "post-mid/unit-14/index.html",
+  "title": "00. FastAPI 배포와 운영 · Docker, AWS, GitHub Actions",
+  "subtitle": "리눅스 기초 · Dockerfile · Docker Compose · PostgreSQL 백업/복원 · AWS 가드레일/EC2/Nginx · pytest · GitHub Actions",
+  "unit_badge": "Unit 14 · 79~85일차",
+  "time_badge": "정규 56시간 · 운영 11강",
+  "goals": [
+    "로컬 주피터 실행과 운영 컨테이너·클라우드 배포의 4대 격차(비밀 키·재현성·영속성·자동 차단)를 설명한다.",
+    "Dockerfile, Compose, 백업·복원, AWS 가드레일, Nginx, pytest, GitHub Actions의 연결 구조를 파악한다.",
+    "모델 API의 배포·인수와 Care 서비스의 DB 복원·회귀 검사·CI 후보 판정을 구분한다."
+  ],
+  "notebook_complete": "notebooks/unit-14/01_linux_process_port_and_env_basics.ipynb",
+  "notebook_student": "notebooks-student/unit-14/01_linux_process_port_and_env_basics.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "Unit 13에서 확인한 모델 API를 배포하고 상대 백엔드의 요청으로 인수합니다. Care 서비스에서는 DB 복원과 승인 회귀를 검증합니다. 두 서비스는 각각 실행할 수 있습니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "LOCAL DEV VS PRODUCTION DEPLOY",
+      "title": "내 노트북에서는 잘 됐는데? 로컬 실행 vs 프로덕션 배포 4대 격차",
+      "banner": "운영 배포는 '서버를 한 번 띄우는 일'이 아니라, 누구 컴퓨터에서나 똑같이 뜨고 장애·버그를 자동 차단하는 안전망 설계입니다.",
+      "columns": [
+        {
+          "tag": "LOCAL · 로컬 개발의 4대 위험",
+          "title": "수동 실행과 환경 불일치의 함정",
+          "tone": "problem",
+          "bullets": [
+            "**비밀 키 노출**: `.env`를 `chmod 777`로 두거나 이미지·노트북 출력에 평문 키를 남깁니다.",
+            "**의존성 불일치**: 잠금 파일 없이 설치해 어제 되던 API가 오늘 새 서버에서 깨집니다.",
+            "**볼륨 착각**: `pgdata` 볼륨만 믿고 백업 없이 운영하다 삭제 쿼리·`down -v`로 전량 유실합니다.",
+            "**무검증 배포**: 테스트·게이트 없이 수동 배포해 버그 코드가 곧장 운영 서버를 덮어씁니다."
+          ]
+        },
+        {
+          "tag": "PRODUCTION · Unit 14 3대 방어선",
+          "title": "컨테이너 · 클라우드 가드레일 · 자동 차단 CI",
+          "tone": "solution",
+          "bullets": [
+            "**재현 가능한 컨테이너**: `uv.lock` + `uv sync --locked`와 비루트 `appuser`로 이미지를 표준화합니다.",
+            "**영속성 & 복구 리허설**: 4대 업무 원장 + `PostgresSaver` 체크포인터 8개 테이블을 한 시점에 백업·복원합니다.",
+            "**클라우드 3중 가드레일**: IAM 최소 권한, 보안 그룹 포트 통제, AWS Budgets 경보로 해킹·과금을 막습니다.",
+            "**fail-closed CI/CD**: `pytest` 스모크 6종과 `run_deploy_gate.py`가 `exit 1`이면 배포 잡을 자동 차단합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "학생들에게 '로컬에서 localhost:8000이 뜨는 것'과 '실서비스 배포'의 차이를 4가지 사고 사례로 먼저 짚어 주세요. 특히 pgdata 볼륨은 컨테이너 재시작만 막아 주지 삭제 쿼리나 down -v는 못 막는다는 점을 강조합니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "Python · 01강 마스킹 규칙",
+      "title": "로그에 설정값을 남겨도 될까요?",
+      "code_label": "Python · 01강 마스킹 규칙",
+      "code": "SENSITIVE_KEYWORDS = (\"KEY\", \"PASSWORD\", \"SECRET\", \"TOKEN\")\n\ndef mask_env_value(key: str, value: str) -> str:\n    if any(word in key.upper() for word in SENSITIVE_KEYWORDS):\n        return \"<MASKED_SECRET>\"\n    return value\n\nprint(mask_env_value(\"MODEL_API_TOKEN\", \"sample\"))",
+      "highlights": [
+        {
+          "match": "key.upper()",
+          "tip": "대문자로 바꾸면 token처럼 소문자로 쓴 이름도 찾습니다."
+        }
+      ],
+      "bullets": [
+        "키 이름에 TOKEN이 있어 고정 문구만 출력합니다.",
+        "실제 비밀값을 입력하지 말고 예시 문자열만 사용하세요."
+      ],
+      "speaker_notes": "첫 실습에 사용할 예시입니다. 이름에 표시가 없는 비밀도 있을 수 있으므로 실제 환경 변수 전체를 출력하지 않습니다.",
+      "source_anchor": "#sec-1",
+      "output_label": "예시 값으로 확인",
+      "output": "<MASKED_SECRET>",
+      "output_note": "원문의 일부나 길이도 남기지 않습니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "OPERATIONS AND DELIVERY",
+      "title": "Unit 14 · 79~85일차 수업 순서 · 정규 56시간 · 운영 11강",
+      "headers": [
+        "수업일",
+        "자료와 시간",
+        "확인할 결과"
+      ],
+      "rows": [
+        [
+          "79일차",
+          "01강(5h) · 02강(3h)",
+          "환경 변수와 포트, 이미지 구성"
+        ],
+        [
+          "80일차",
+          "02강(2h) · 03강(6h)",
+          "빌드와 모델 API 단독 실행"
+        ],
+        [
+          "81일차",
+          "04강(4h) · 05강(4h)",
+          "Care 복원과 AWS 비용 한도"
+        ],
+        [
+          "82일차",
+          "05강(1h) · 06강(5h) · 07강(2h)",
+          "EC2 인수와 테스트 설계"
+        ],
+        [
+          "83일차",
+          "07강(6h) · 14-08(2h)",
+          "스모크 테스트와 카나리 관측"
+        ],
+        [
+          "84일차",
+          "14-08(1h) · 14-09(3h) · 14-10(4h)",
+          "롤백, 장애 회귀와 Care 게이트"
+        ],
+        [
+          "85일차",
+          "08강(8h)",
+          "두 검사 작업과 후보 태그 확인"
+        ]
+      ],
+      "speaker_notes": "14-08은 83일에 2시간, 84일에 1시간입니다. 14-09과 14-10을 거쳐 14-11로 마무리합니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "CORE ARTIFACTS · REAL REPO FILES",
+      "title": "Unit 14에서 직접 해부하고 감사하는 5대 실물 배포 파일",
+      "headers": [
+        "실물 파일 경로",
+        "핵심 역할",
+        "주요 검증 포인트"
+      ],
+      "rows": [
+        [
+          "`.dockerignore` · `deploy/unit-10/.env.example`",
+          "빌드 제외 목록 · 설정 템플릿",
+          "`.env`/`.venv` 차단 + `!.env.example` 허용 + 마스킹 파서"
+        ],
+        [
+          "`deploy/unit-10/Dockerfile`",
+          "FastAPI 앱 이미지 설계도",
+          "`uv.lock` 선복사 · `uv sync --locked` · `appuser` · `HEALTHCHECK`"
+        ],
+        [
+          "`deploy/unit-10/docker-compose.yml`",
+          "API + DB 멀티 컨테이너",
+          "`@db:5432` 내부 DNS · `service_healthy` · `127.0.0.1:15432` · `pgdata`"
+        ],
+        [
+          "`tests/test_care_service_smoke.py`",
+          "비동기 API·HITL 스모크 6종",
+          "`ASGITransport` · `401/403` 격리 · 동시 `/resume` 1건 · `reject` 무변경"
+        ],
+        [
+          "`.github/workflows/care-agent-ci.yml` · `scripts/run_deploy_gate.py`",
+          "CI/CD 워크플로 · 배포 게이트",
+          "`pgvector:pg16` 헬스체크 · `exit 1` 배포 차단 · `github.sha` 태그"
+        ]
+      ],
+      "speaker_notes": "Unit 14은 가상 이론이 아니라 저장소에 이미 배치된 실물 배포 파일 5종을 파이썬 감사 코드와 실제 pytest·CLI로 검증하며 체득하는 실습 단원임을 강조해 주세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG · END-TO-END DEPLOY PIPELINE",
+      "title": "Unit 14 전체 아키텍처: Git Push → CI/CD 게이트 → Docker · EC2 · 백업 복원",
+      "svg": "assets/images/unit10-docker-aws-cicd-pipeline.svg",
+      "mode": "full",
+      "callouts": [
+        {
+          "title": "1단계: PR/Push 트리거 & CI 검증 (`test-and-gate`)",
+          "text": "GitHub Actions가 `pgvector:pg16` 서비스 DB를 띄워 `pytest` 스모크·`run_deploy_gate.py`·이미지 빌드를 실행합니다."
+        },
+        {
+          "title": "2단계: fail-closed 차단 & `main` 승인 (`deploy-production`)",
+          "text": "서비스 검사와 교재 검사가 모두 성공한 main push에서만 확인용 echo를 실행합니다."
+        },
+        {
+          "title": "별도 실습 · EC2와 Nginx",
+          "text": "모델 API는 호스트의 8010번으로 전달합니다. DB 영속 볼륨은 Care 사례입니다."
+        }
+      ],
+      "speaker_notes": "Z키로 전체 파이프라인 도식을 확대해 7일간의 학습 지도를 한눈에 보여 주세요. 08강 실습의 deploy-production 잡은 외부 과금 없이 안전하게 확인용 echo 스텝으로 게이트 규칙을 실증한다는 범위도 명확히 안내합니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "UNIT 10 KICKOFF SUMMARY",
+      "title": "Unit 14 핵심 원칙 3가지 & 출발 체크리스트",
+      "takeaways": [
+        "**비밀 키 절대 보호**: `.env`는 `chmod 600`으로 잠그고, `.dockerignore`와 마스킹 파서로 이미지·로그 유출을 원천 차단한다.",
+        "**볼륨 ≠ 백업**: `pgdata` 볼륨 위에 4대 원장 + `PostgresSaver` 체크포인트 8테이블 스냅샷 백업·복원 리허설을 더한다.",
+        "**CI 후보 확인** 두 검사 작업과 main push 조건을 확인하고, 배포 주소에서 받은 결과를 따로 기록한다."
+      ],
+      "study_mission": {
+        "reading": "모델 API와 Care에서 재시작 뒤에 각각 무엇을 확인할지 적어 보세요.",
+        "blank_drill": "01강의 예시 설정에서 마스킹할 이름 하나를 고르세요. 실제 키를 출력하지 마세요.",
+        "next_preview": "14-01 · 프로세스·포트·환경 변수"
+      },
+      "speaker_notes": "오리엔테이션을 마쳤습니다. 곧바로 01강으로 넘어가 Docker와 CI/CD의 토대가 되는 리눅스 권한, 종료 코드, 바인딩 주소 3가지 기초 체력을 Python 표준 라이브러리로 직접 실험합니다.",
+      "source_anchor": "#sec-3"
+    }
+  ]
+}

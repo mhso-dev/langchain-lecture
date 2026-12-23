@@ -1,0 +1,298 @@
+{
+  "rel_path": "post-mid/unit-12/01-service-end-to-end-trace-and-version-manifest.html",
+  "title": "01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트",
+  "subtitle": "@traceable(process_inputs/outputs) · deepcopy 불변 감사 · 5대 버전 매니페스트 · OpenTelemetry(gen_ai.*) & TracePolicy",
+  "unit_badge": "Unit 12 · 69일차 오전",
+  "time_badge": "4시간",
+  "goals": [
+    "함수 본문 사후 `rt.inputs` 수정이 `create_run` 최초 유출을 못 막는 이유를 불변 스냅샷(`copy.deepcopy`)으로 실증한다.",
+    "`@traceable(process_inputs, process_outputs)`로 시작·종료 양쪽 PII 유출 0건과 단일 루트 Trace(DB·검색·LLM 자식 스팬)를 구현한다.",
+    "5대 버전 매니페스트 검증과 금융·엔터프라이즈 벤더 중립 표준 OpenTelemetry(`gen_ai.*`) + `TracePolicy` 생략 기법을 완성한다."
+  ],
+  "notebook_complete": "notebooks/unit-12/01_service_end_to_end_trace_and_version_manifest.ipynb",
+  "notebook_student": "notebooks-student/unit-12/01_service_end_to_end_trace_and_version_manifest.ipynb",
+  "setup": {
+    "packages": [
+      "langsmith",
+      "langchain[mcp]",
+      "langchain-core",
+      "langchain-openai",
+      "opentelemetry-sdk",
+      "psycopg[binary]",
+      "psycopg-pool",
+      "pandas",
+      "pydantic",
+      "httpx",
+      "faiss-cpu",
+      "langchain-chroma",
+      "langchain-text-splitters",
+      "numpy",
+      "pypdf"
+    ],
+    "note": "실습 DB와 OpenAI 키를 준비하고 추적 기록은 메모리 수집기에서 확인하세요.",
+    "extra": "코드 셀 2의 rag_baseline과 eval_utils가 문서 검색·평가 패키지를 함께 불러옵니다. OTel 수집기는 외부 서버 없이 사용합니다."
+  },
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "Unit 12 · 69일차 오전 · 4시간. 실습 DB와 모델 키를 준비하세요. 노트북에서 주문 조회부터 답변 생성까지 실행하고, 최초 추적 기록에 개인정보가 남았는지 확인합니다. FastAPI 서버는 띄우지 않습니다. 운영 장애를 추적할 때 가장 먼저 터지는 두 가지 사고—'로그에 고객 전화번호·주민번호가 그대로 찍힘'과 '어느 프롬프트·색인 버전에서 난 장애인지 모름'—을 코드로 해결합니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "두 실행의 모델 버전 비교하기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "baseline = \"v1\"\ncode = 'v1'\nassert code == 'v1', \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code == baseline)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 'v1'입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 'v2'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 'v1'입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 모델이 바뀌면 결과 차이를 해석할 때 고려해야 합니다. 실행 기록에서 모델과 프롬프트 버전을 찾으세요. 입력이 'v2'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return code == baseline\n\nfor item in ['v1', 'v2']:\n    print(item, decide_case(item))",
+      "output": "v1 True\nv2 False\n",
+      "bullets": [
+        "모델이 바뀌면 결과 차이를 해석할 때 고려해야 합니다. 실행 기록에서 모델과 프롬프트 버전을 찾으세요."
+      ],
+      "speaker_notes": "입력이 'v2'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 모델이 바뀌면 결과 차이를 해석할 때 고려해야 합니다. 실행 기록에서 모델과 프롬프트 버전을 찾으세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "PRE-FLIGHT REDACTION VS POST-HOC MUTATION",
+      "title": "왜 함수 본문에서 `rt.inputs`를 뒤늦게 고치면 이미 늦었을까?",
+      "banner": "`@traceable`은 함수 본문에 들어가기 직전에 이미 원본 인자로 `create_run`을 전송합니다. 기록 전에 훅으로 가려야 합니다.",
+      "columns": [
+        {
+          "tag": "LEAK · 사후 마스킹 & 버전 누락의 함정",
+          "title": "최초 스냅샷 원문 유출 · 반환값 누락 · 재현 불가",
+          "tone": "problem",
+          "bullets": [
+            "**`create_run` 최초 유출**: 본문 안에서 `rt.inputs`를 덮어써도 종료 시점만 가려질 뿐 최초 전송 스냅샷엔 원문이 남습니다.",
+            "**반환값(`outputs`) 누락**: 입력만 가리고 출력 에코·도구 반환값에 전화번호가 남으면 `update_run`으로 그대로 유출됩니다.",
+            "**5대 버전 누락**: 모델·프롬프트·색인 지문·DB 스키마 중 하나만 빠져도 어제 장애를 오늘 재현할 수 없습니다."
+          ]
+        },
+        {
+          "tag": "DEFENSE · 입출력 훅 + 불변 감사 + OTel",
+          "title": "선제 재귀 마스킹 · 5대 매니페스트 · `gen_ai.*`",
+          "tone": "solution",
+          "bullets": [
+            "**`process_inputs` & `process_outputs`**: `create_run`·`update_run` 직전에 중첩 dict/list/tuple 전체를 재귀 마스킹합니다.",
+            "**`copy.deepcopy` 감사 수집기**: 사후 in-place 수정에 속지 않도록 시작·종료 스냅샷을 깊은 복사로 분리 검증합니다.",
+            "**5대 매니페스트 & OTel 표준**: 입구에서 5대 키 검증 후 실패 시 차단하고, 벤더 중립 `gen_ai.*` 스팬으로 호환합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "사후 마스킹 반례 셀에서 '최초 스냅샷 유출=True vs 종료 참조 유출=False'가 정반대로 찍히는 순간이 오늘 강의의 결정적 깨달음입니다. 반드시 deepcopy로 최초 스냅샷을 감사해야 합니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 1 · SINGLE E2E TRACE TREE",
+      "title": "단일 루트 Trace(`care_desk_http_endpoint`)와 3대 자식 스팬(`tool`·`retriever`·`llm`)",
+      "svg": "assets/images/anim-u11-e2e-trace-manifest.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "단일 루트 Trace로 요청 전체 묶기",
+          "text": "HTTP 엔드포인트 루트 1개 아래 `tool`(DB 조회), `retriever`(약관 검색), `llm`(답변 생성) 자식 스팬이 계층 연결됩니다."
+        },
+        {
+          "title": "입구 차단: 권한 경계 & 인젝션 정화 기록",
+          "text": "타 사용자 주문 조회는 `PermissionError`로 즉시 거부하고, 비신뢰 메모 인젝션 3패턴 차단 이력을 Trace에 남깁니다."
+        },
+        {
+          "title": "시작(`create_run`) · 종료(`update_run`) 전수 무유출",
+          "text": "최초·종료 불변 스냅샷 모두 원문 PII 유출 `False`, 마스킹 문자열 정상 기록 `True`를 검증합니다."
+        }
+      ],
+      "speaker_notes": "Z키로 애니메이션을 확대해 고객 요청 1건이 하나의 trace_id 아래 tool·retriever·llm 자식 스팬으로 묶이는 트리 구조를 보여 주세요. 자식들이 끊어지면 운영 장애의 병목 지점을 찾을 수 없습니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 2 · 5 VERSION MANIFEST KEYS",
+      "title": "루트 Trace 5대 버전 매니페스트: 달라진 판본 식별 → 대조 실험 원인 확정",
+      "svg": "assets/images/focus-u11-01-version-manifest-tag.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "5대 필수 키 고정 (`dataset_version` 포함)",
+          "text": "`dataset_version`, `model_id`, `prompt_sha`(12자), `index_version`(`index_fp`), `db_schema_version` 5개를 강제합니다."
+        },
+        {
+          "title": "프롬프트 1글자 수정 → 해시 즉시 변동",
+          "text": "원문을 매번 저장하지 않아도 `prompt_sha`가 `10545b6544b1 → 73fc6ce68c0a`로 바뀌어 변경 이력을 즉시 포착합니다."
+        },
+        {
+          "title": "누락 키 Fail-Fast & 원인 확정 원칙",
+          "text": "`db_schema_version` 등 키가 빠지면 진입 전 즉시 차단하며, 매니페스트로 후보를 좁힌 뒤 대조 실험으로 원인을 확정합니다."
+        }
+      ],
+      "speaker_notes": "이 실습의 5대 키에는 tools 대신 평가 기준선 추적을 위한 dataset_version이 들어갑니다. 매니페스트만으로 원인을 단정하지 않고 '달라진 버전을 찾은 뒤 대조 실험으로 확정'하는 절차를 짚어 주세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "checkpoint",
+      "eyebrow": "🧭 중간 점검 체크포인트",
+      "title": "전반부 핵심 정리 & 후반부 PII 마스킹 훅·OTel 표준 연결",
+      "done_items": [
+        "단일 루트 Trace(`care_desk_http_endpoint`) 아래 `tool`·`retriever`·`llm` 자식 스팬을 묶는 구조를 이해했습니다.",
+        "원인 확정을 가능케 하는 5대 버전 매니페스트 필수 키 명세표를 정리했습니다."
+      ],
+      "next_items": [
+        "`process_inputs/outputs` 재귀 PII 마스킹 훅과 `deepcopy` 불변 감사 수집기 코드를 해부합니다.",
+        "벤더 중립 표준 OpenTelemetry(`gen_ai.*`)와 `TracePolicy`를 확인한 뒤 학생용 노트북 실습을 진행합니다."
+      ],
+      "key_question": "운영 장애가 발생했을 때 5대 버전 매니페스트 중 하나라도 빠지면 대조 실험이 왜 불가능해질까요?",
+      "speaker_notes": "⏱ Unit 12 첫 4시간 강의 중간 점검입니다. 단일 루트 Trace와 5대 버전 매니페스트 개념을 확인하고 후반부 마스킹 훅·OTel 코드로 넘어가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "5 VERSION MANIFEST & OTEL 3-STEP PIPELINE",
+      "title": "루트 Trace 5대 버전 매니페스트 필수 키 명세표",
+      "headers": [
+        "매니페스트 키",
+        "기록 예시 값",
+        "누락 시 발생하는 운영 재현 장애"
+      ],
+      "rows": [
+        [
+          "`dataset_version`",
+          "`u11_freshmarket_golden_v1.0`",
+          "어느 기준 평가셋을 통과해 출시된 배포인지 확인 불가"
+        ],
+        [
+          "`model_id`",
+          "`gpt-6-luna`",
+          "경량 모델 vs 상위 모델 중 누가 만든 오답인지 구분 불가"
+        ],
+        [
+          "`prompt_sha`",
+          "`10545b6544b1` (SHA-256 12자)",
+          "프롬프트 1글자 수정 여부를 빠르고 가볍게 판별 불가"
+        ],
+        [
+          "`index_version`",
+          "`guides_sz420_ov90_fa5f1c49cdcf`",
+          "약관 청크 색인(`index_fp`) 교체 전후 검색 변동 추적 불가"
+        ],
+        [
+          "`db_schema_version`",
+          "`care_u11_01_rev2026_11`",
+          "PostgreSQL 테이블 변경 전후 도구 입출력 변화 재현 불가"
+        ]
+      ],
+      "speaker_notes": "긴 시스템 프롬프트 원문을 매 요청 메타데이터마다 통째로 넣으면 저장 비용이 커집니다. 앞뒤 공백을 정리한 SHA-256 12자리 해시(prompt_sha)가 가장 깔끔한 실무 표준입니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · PRE-RECORDING PII HOOKS",
+      "title": "재귀 PII 마스킹 훅(`process_inputs/outputs`) & `deepcopy` 불변 감사 수집기",
+      "code_label": "Python · _mask_pii_recursive() & InMemoryTraceCollector",
+      "code": "def _mask_pii_recursive(value: object) -> object:\n    if isinstance(value, str): return mask_korean_pii(value)\n    if isinstance(value, dict): return {k: _mask_pii_recursive(v) for k,\n        v in value.items()}\n    if isinstance(value, list): return [_mask_pii_recursive(v) for v in value]\n    if isinstance(value, tuple): return tuple(_mask_pii_recursive(v) for v in value)\n    return value\ndef sanitize_trace_inputs(inputs: dict) -> dict: return _mask_pii_recursive(inputs)\ndef sanitize_trace_outputs(\n    outputs: object) -> object: return _mask_pii_recursive(outputs)\n\nclass InMemoryTraceCollector:\n    otel_exporter = None\n    def create_run(self, **kwargs) -> None:\n        rid = str(kwargs[\"id\"])\n        self.initial_create_snapshots[rid] = copy.deepcopy(kwargs)  # 최초 전송 시점 불변\n    def update_run(self, run_id, **kwargs) -> None:\n        self.final_update_snapshots[str(run_id)] = copy.deepcopy(kwargs)",
+      "highlights": [
+        {
+          "match": "copy.deepcopy(kwargs)",
+          "tip": "사후에 rt.inputs 딕셔너리를 제자리 수정하더라도 최초 create_run 시점의 원문 유출을 정확히 적발합니다."
+        },
+        {
+          "match": "def sanitize_trace_outputs",
+          "tip": "입력만 가리고 출력 반환값(에코·도구 결과)을 놓치는 단골 실수를 update_run 직전 훅으로 봉쇄합니다."
+        }
+      ],
+      "bullets": [
+        "**덕 타이핑 수집기**: LangSmith Client가 아니어도 `create_run`·`update_run`과 `otel_exporter = None`만 있으면 감사 싱크로 동작합니다.",
+        "**사후 vs 선제 대조**: 사후 수정 반례는 최초 유출=`True`/종료=`False`, 선제 훅 정석은 시작·종료 모두 유출=`False`입니다."
+      ],
+      "output_label": "▶ 사후 반례 vs 선제 훅 불변 스냅샷 감사 (stdout)",
+      "output": "[사후 rt.inputs 수정 반례] 최초 스냅샷 유출=True | 종료 참조 유출=False (초기 전송 유출 적발!)\n[선제 process_inputs/outputs] 루트=1개 (자식: tool, retriever, llm) | 시작 유출=False | 종료 유출=False\n[보안 검증] 타인 주문=PermissionError 차단 | 인젝션 차단=3패턴 | 허위 50만원 언급=False",
+      "output_note": "사후 수정 반례의 초기 유출을 정확히 잡고, 선제 입출력 훅은 시작·종료 모두 PII 유출 0건을 증명합니다.",
+      "speaker_notes": "LangSmith 외부 전송을 끄고(LANGSMITH_TRACING=false) tracing_context(enabled=True, client=trace_collector)로 인메모리 감사를 돌리므로 API 키나 클라우드 의존 없이 CI에서도 100% 재현됩니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · OTEL GEN_AI.* & TRACEPOLICY",
+      "title": "금융·엔터프라이즈 벤더 중립 표준: OpenTelemetry(`gen_ai.*`) & `TracePolicy`",
+      "code_label": "Python · TracerProvider → SimpleSpanProcessor → InMemorySpanExporter",
+      "code": "from opentelemetry.sdk.trace import TracerProvider\nfrom opentelemetry.sdk.trace.export import SimpleSpanProcessor\nfrom opentelemetry.sdk.trace.export.in_memory_span_exporter import (\n    InMemorySpanExporter)\n\nexporter = InMemorySpanExporter()  # ③ 운영에서는 OTLPSpanExporter(Datadog/Grafana)\nprovider = TracerProvider()                 # ① 스팬 공장\nprovider.add_span_processor(SimpleSpanProcessor(exporter))  # ② 운영에서는 BatchSpanPro\ntracer = provider.get_tracer(\"freshmarket.care_desk\")\n\nwith tracer.start_as_current_span(\"gen_ai.chat\") as span:\n    span.set_attribute(\"gen_ai.system\", \"openai\")\n    span.set_attribute(\"gen_ai.request.model\", \"gpt-6-luna\")\n    span.set_attribute(\"gen_ai.usage.input_tokens\", 75)\n# TracePolicy로 미들웨어 스팬 입력은 {} 생략 → 실행 사실·소요 시간만 기록하고 원문 중복 방지!",
+      "highlights": [
+        {
+          "match": "span.set_attribute(\"gen_ai.system\", \"openai\")",
+          "tip": "특정 벤더 종속 키 대신 OpenTelemetry 표준 gen_ai.* 속성을 쓰면 Datadog·Grafana·사내 Collector로 자유롭게 전환합니다."
+        },
+        {
+          "match": "SimpleSpanProcessor(exporter)",
+          "tip": "테스트에서는 즉시 기록하는 SimpleSpanProcessor, 실운영에서는 모아 보내는 BatchSpanProcessor + OTLPSpanExporter를 씁니다."
+        }
+      ],
+      "bullets": [
+        "**OTel 3단계 교체 구조**: 공장(`TracerProvider`) → 전달(`Simple`↔`Batch`) → 배송(`InMemory`↔`OTLP`).",
+        "**`TracePolicy` 페이로드 절제**: 미들웨어 스팬 입력을 `{}`로 생략해 실행 시간은 남기면서 민감 대화 중복 저장을 막습니다."
+      ],
+      "output_label": "▶ OpenTelemetry gen_ai.* 속성 & TracePolicy 출력 (stdout)",
+      "output": "[OTel Span] gen_ai.system=openai | gen_ai.request.model=gpt-6-luna | gen_ai.usage.input_tokens=75\n[TracePolicy 미들웨어 스팬] inputs={} (실행 사실·지연 시간 유지, 민감 대화 원문 중복 생략)",
+      "output_note": "금융권처럼 사내 모니터링(Grafana/Datadog)이 강제되는 환경에서도 벤더 중립 OTel 표준으로 이식됩니다.",
+      "speaker_notes": "금융권·대기업은 외부 SaaS로 Trace를 내보내지 못하는 경우가 많습니다. 그래서 LangSmith 실습과 함께 벤더 중립 OpenTelemetry 3단계(Provider→Processor→Exporter)를 반드시 세트로 익혀 둡니다.",
+      "source_anchor": "#sec-5"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "@traceable 함수 본문 안에서 rt.inputs의 전화번호를 지우면 안전할까요?",
+      "prompt": "전화번호가 포함된 고객 요청이 LangSmith/OTel로 전송될 때, process_inputs 훅 vs 함수 본문 사후 수정의 차이를 예측하세요.",
+      "lang": "python",
+      "code": "@traceable(name=\"care_endpoint\", process_inputs=_mask_pii_recursive)\ndef handle_req(payload: dict) -> dict:\n    # process_inputs는 전송 직전 마스킹!\n    return {\"answer\": \"ok\"}",
+      "choices": [
+        "A. 함수 본문에서 지우면 이미 직렬화·전송된 입력 스팬에 평문이 남으므로 process_inputs 훅이 필수다.",
+        "B. 함수 본문 맨 마지막 줄에서 rt.inputs를 덮어쓰면 이미 전송된 원격 로그까지 자동 삭제된다.",
+        "C. @traceable은 한국어 휴대폰 번호를 별도 설정 없이 기본 마스킹한다."
+      ],
+      "answer_index": 0,
+      "explanation": "추적 입력은 함수 진입 시점에 수집되므로, process_inputs/process_outputs 재귀 마스킹 훅과 deepcopy 불변 수집으로 전송 전 PII를 원천 제거해야 합니다.",
+      "speaker_notes": "🎙️ 발문: 본문 안에서 뒤늦게 마스킹하면 왜 이미 늦을까요? ⏱ 2분 예측 후 5대 버전 매니페스트와 OTel 표준으로 연결하세요. ❓ 오답 해설: B는 이미 스팬 생성 후, C는 기본 한국어 PII 마스킹이 없습니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · E2E TRACE & MANIFEST",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-12/01_service_end_to_end_trace_and_version_manifest.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**# TODO 1 (`sanitize_trace_inputs`, 셀 4)**: Trace 입출력에 `_mask_pii_recursive()` 선제 PII 마스킹 훅을 연결하세요.",
+        "**# TODO 2 (`compute_prompt_sha`, 셀 10)**: 프롬프트 SHA-256 앞 12자리와 5대 버전 매니페스트 생성 함수를 완성하세요.",
+        "**# TODO 3~4 (검증·스탬핑, 셀 11·20)**: 매니페스트 필수 키 검증기와 `get_current_run_tree()` 루트 스탬핑을 확인하세요."
+      ],
+      "pitfall": "**함수 본문 `rt.inputs` 사후 수정 & `outputs` 마스킹 누락 주의!** 반드시 `@traceable(process_inputs=..., process_outputs=...)` 두 훅을 모두 등록해야 `create_run`과 `update_run` 양쪽 불변 스냅샷에서 원문 PII 유출 `False`가 통과합니다.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. ⏱ 15~20분 수업 실습: # TODO 1(sanitize_trace_inputs, 코드셀 4), # TODO 2(compute_prompt_sha, 코드셀 10) 핵심 코어를 먼저 완성시키세요. 나머지 심화 TODO와 백지 훈련은 스터디 자습 트랙으로 안내해 완주율을 높입니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "01강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**선제 입출력 마스킹**: `@traceable(process_inputs, process_outputs)` + `copy.deepcopy` 감사로 최초·종료 스냅샷 PII 유출을 0건으로 막는다.",
+        "**5대 버전 매니페스트**: `dataset·model·prompt_sha(12자)·index·db_schema` 누락 시 Fail-Fast 차단하고 단일 루트 Trace에 각인한다.",
+        "**엔터프라이즈 OTel 이식성**: `TracerProvider → Processor → Exporter` 3단계와 `gen_ai.*` 속성, `TracePolicy`로 벤더 중립 추적을 완성한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 01강의 5대 매니페스트 표와 OTel 3단계 교체 표(`Simple`↔`Batch`, `InMemory`↔`OTLP`)를 정독하세요.",
+        "blank_drill": "코드셀 37 백지 훈련: 사내 사규 Q&A API용 재귀 PII 마스킹 `mask_hr_pii()`, 5대 매니페스트 조립기, `@traceable` 루트를 구현하세요.",
+        "next_preview": "12-02 · 약관 판본과 인용 평가"
+      },
+      "speaker_notes": "이제 모든 요청이 개인정보 없이 5대 버전과 함께 단일 Trace에 기록됩니다. 오후 02강에서는 이 추적 기반 위에 약관 개정일 전후의 검색·답변·출처를 3분리 채점하는 운영 RAG 심화 평가로 넘어갑니다.",
+      "source_anchor": "#sec-5"
+    }
+  ]
+}

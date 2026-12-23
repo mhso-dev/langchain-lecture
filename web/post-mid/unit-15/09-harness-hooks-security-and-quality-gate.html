@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>09. 하네스 ③ Hooks 보안 차단과 자동 품질 게이트 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/post-mid/unit-15/09-harness-hooks-security-and-quality-gate.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 15 (Special) · 86~87일차 심화 워크숍</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">apps/daypilot/ (실전 풀스택 · 3대 코딩 에이전트 프로젝트)</span>
+      </div>
+
+      <h1>09. 하네스 ③ <code>Hooks</code> 보안 차단과 자동 품질 게이트</h1>
+      <p class="lesson-lead">
+        <code>AGENTS.md</code>에 <em>“절대 <code>.env</code>를 읽지 마세요, 절대 테스트 코드를 고치지 마세요, 끝내기 전에 <code>pytest</code>와 <code>tsc</code>를 꼭 돌리세요”</em>라고 굵은 글씨로 적어 두어도, 디버깅이 길어지면 에이전트는 슬그머니 규칙을 어기곤 합니다.
+        09강에서는 무시될 수 있는 말로 된 부탁 위에 <strong>정해진 조건대로 100% 작동하는 외부 프로세스 자동 검문소(결정론적 보조 점검)</strong>를 덧대는 <mark class="hl-yellow">생명주기 훅(Lifecycle Hooks: 실행 전 <code>PreToolUse</code> · 종료 전 <code>Stop</code>)</mark>을 구축합니다. 이어서 3대 코딩 에이전트 어디서나 똑같은 규칙을 적용하는 <span class="hl-green">공통 가드 스크립트 2종(<code>pre_tool_guard.py</code>, <code>stop_quality_gate.py</code>)</span>을 직접 구현해 봅니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 도로 옆 ‘표지판(<code>AGENTS.md</code>)’ vs ‘보조 검문소(<code>Hooks</code>)’ vs ‘근본 통제(권한 제한·비밀 분리)’</div>
+        <p>
+          어린이 보호구역에 표지판만 세워 두면 급한 운전자는 속도를 줄이지 않고 지나칠 수 있습니다. 여기에 진입로 검문소를 함께 두면 정해진 도로로 들어오는 위반 차량을 미리 멈춰 세울 수 있습니다.
+        </p>
+        <p>
+          코딩 하네스에서 <span class="hl-blue"><code>AGENTS.md</code>와 <code>SKILL.md</code>는 에이전트에게 말로 당부하는 안내문</span>에 가깝습니다. 반면 <span class="hl-red"><code>Hooks</code>는 에이전트가 도구를 실행하기 직전(<code>PreToolUse</code>)과 작업을 끝내려는 직전(<code>Stop</code>)에 외부 파이썬·셸 프로그램을 강제로 실행해 설정된 경로와 패턴을 검사하는 <strong>규칙 기반 자동 검문소(결정론적 보조 점검)</strong></span>입니다.
+          물론 훅만으로는 모든 우회 경로나 운영 서버 접근을 완벽히 막을 수 없습니다. 따라서 <strong>운영체제·DB 계정을 최소 권한으로 제한하고 운영 비밀 키를 개발 폴더(<code>.env</code>)에 두지 않는 기본 방어</strong>를 항상 먼저 세우고, 훅은 개발 중 실수나 반칙을 일찍 잡아내는 2차 안전망으로 함께 씁니다.
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u12-hooks-security-quality-gate.svg" alt="도구 실행 직전 PreToolUse(pre_tool_guard.py)가 .env 유출·rm -rf·tests 변조를 exit 2로 하드 차단하고, 완료 선언 직전 Stop(stop_quality_gate.py)이 ruff·tsc·pytest 실패 시 종료를 거부하고 자가 수리 루프를 가동하는 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 12-9. 하네스 축 ③ Hooks 작동 원리: 한 번 실행되면 되돌리기 어려운 보안·테스트 조작 사고는 실행 직전 <code>PreToolUse(exit 2)</code>가 가로막고, 검증을 덜 마친 완료 보고는 종료 직전 <code>Stop</code> 품질 게이트가 붙잡아 스스로 고치도록 되돌립니다.</figcaption>
+      </figure>
+
+      <h2 id="sec-1">1. <code>AGENTS.md</code> 자연어 지시 vs <code>Hooks</code> 보조 점검 대조</h2>
+      <p>
+        현업 에이전틱 공학의 계층 방어 원칙은 분명합니다: <strong>① OS·DB 권한 제한과 비밀 분리로 기본 방어선을 세우고, ② 창의적 설계·방향성은 프롬프트(<code>AGENTS.md</code> / <code>Skills</code>)에 맡기며, ③ 훅 경로로 유입되는 실수·패턴 위반과 완료 전 검사 실행은 <code>Hooks</code> 보조 점검으로 자동 검증</strong>합니다.
+      </p>
+
+      <div class="wf-sim" data-interval="2900">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 하네스 Hooks 생명주기 시뮬레이터</span>
+            <strong class="wf-sim-title">왜 여기서 Hook이 걸리는가? PreToolUse 사전 차단 vs Stop 품질 게이트 자가 수리</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+        <div class="wf-scenarios-bar">
+          <button type="button" class="wf-scenario-tab active" data-target="0">시나리오 A · PreToolUse 사전 보안·변조 차단 (exit 2)</button>
+          <button type="button" class="wf-scenario-tab" data-target="1">시나리오 B · PostToolUse/Stop 품질 실패 → 자가 교정 → 통과</button>
+        </div>
+
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="call_a">🤖 위험 도구 호출<small>.env 읽기 / rm -rf</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node wf-node-gate" data-node="pre_a">🛡️ PreToolUse 훅<small>pre_tool_guard.py</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="deny_a">🚫 exit 2 하드 차단<small>도구 실행 0회 · stderr</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="safe_a">✅ 안전 경로 전환<small>.env.example 참조</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="call_a" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 에이전트가 민감 명령/파일 접근 도구 호출 생성</span>
+                <strong>실행 전 JSON 페이로드 포착:</strong> 에이전트가 환경 변수 키 이름을 확인하겠다며 <code>cat .env</code> 또는 파괴적 쉘 명령을 호출하려 합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📥 Hook stdin JSON</span><span>event = PreToolUse</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">tool_name / input</span><code class="wf-v">Bash({"command": "cat apps/daypilot/.env"})</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="pre_a" data-status="block">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · 🛡️ <code>pre_tool_guard.py</code> 동기 검사 &amp; <code>exit 2</code> 차단!</span>
+                <strong>한 번 실행되면 돌이킬 수 없는 작업:</strong> 비밀 키가 컨텍스트 창에 한 번이라도 찍히면 외부 API로 전송되므로, 도구가 실행되기 <strong>직전</strong>에 차단해야 합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🛡️ 보안 검문소 판정</span><span>EXIT CODE = 2</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-err"><span class="wf-k">decision</span><code class="wf-v">"deny" (exit 2) -&gt; Bash 프로세스 기동 자체를 취소!</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">secret_leaked</span><code class="wf-v">False (유출 토큰 0개)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="deny_a" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 3 · 차단 사유(<code>stderr</code>)를 에이전트에게 즉시 피드백</span>
+                <strong>단순 거부가 아니라 올바른 대안 안내:</strong> 왜 막혔고 대신 무엇을 읽어야 하는지 메시지로 돌려주어 에이전트가 헤매지 않게 합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>↩️ 에이전트 피드백 주입</span><span>FEEDBACK</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">injected_reason</span><code class="wf-v">"[SECURITY] .env 접근 차단됨. 키 목록은 .env.example을 읽으세요."</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="safe_a" data-status="done">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 4 · 안전한 <code>.env.example</code> 조회로 자동 선회 완료</span>
+                <strong>사람 개입 없이 안전 복구:</strong> 에이전트가 비밀값 없이 변수 이름만 적힌 <code>.env.example</code>을 읽고 설정 코드를 정상 완성합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📥 재시도 판정</span><span>EXIT 0 · PASS</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">safe_call</span><code class="wf-v">Read({"file_path": "apps/daypilot/.env.example"}) -&gt; exit 0 허용</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wf-scenario" data-scenario="1">
+          <div class="wf-track">
+            <div class="wf-node" data-node="edit_b">⚙️ 코드 편집 완료<small>“다 고쳤습니다!” 시도</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node wf-node-gate" data-node="stop_b">🔄 Stop 품질 게이트<small>tsc · pytest 실패 포착!</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="heal_b">🛠️ 에이전트 자가 교정<small>타입·계약 불일치 수리</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="done_b">✅ Stop 게이트 통과<small>검증 완료 후 턴 종료</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="edit_b" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 에이전트가 테스트 미실행 상태로 턴 종료 시도</span>
+                <strong>가장 흔한 바이브 코딩 실수:</strong> 백엔드 응답 필드명을 바꾸고 프론트엔드 타입을 덜 맞춘 채 <em>“구현을 모두 마쳤습니다!”</em>라며 턴을 끝내려 합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📥 Hook 이벤트 발생</span><span>event = Stop</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-warn"><span class="wf-k">stop_hook_active</span><code class="wf-v">False (1차 완료 시도 검문 진입)</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="stop_b" data-status="block">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · 🔄 <code>stop_quality_gate.py</code>가 타입·계약 불일치 포착 → 종료 거부!</span>
+                <strong>완료 선언 브레이크:</strong> 해시 무결성, <code>check_api_types.py</code>, <code>tsc --noEmit</code>, <code>pytest</code>를 자동 실행해 에러를 발견하고 턴 종료를 막습니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🛡️ Stop 게이트 판정</span><span>BLOCK COMPLETION</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-err"><span class="wf-k">failed_check</span><code class="wf-v">"tsc --noEmit: BulkConfirmModal.tsx(47): targetCount -&gt; target_count?"</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">action</span><code class="wf-v">"턴 종료 차단 + 컴파일 에러 원문을 에이전트에게 재주입"</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="heal_b" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 3 · 정확한 에러 줄 번호를 보고 에이전트 자가 교정</span>
+                <strong>사람이 에러를 복붙할 필요 없음:</strong> 에이전트가 주입된 <code>tsc</code> 메시지를 읽고 <code>target_count</code> 필드명을 즉시 수정합니다(무한 루프 방지 플래그 동시 체크).
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🛠️ 자가 수리 턴</span><span>SELF-REPAIR</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">auto_fix</span><code class="wf-v">Edit("BulkConfirmModal.tsx", "targetCount" -&gt; "target_count")</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="done_b" data-status="done">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 4 · 해시 · 계약 · 타입 · 테스트 전수 통과 후 턴 종료 승인!</span>
+                <strong>검증된 완료만 사용자에게 도달:</strong> 모든 체크가 0 에러로 통과하자 비로소 <code>exit 0</code>으로 에이전트의 완료 보고가 허용됩니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>✅ 최종 품질 게이트</span><span>VERIFIED DONE</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-append"><span class="wf-k">gate_summary</span><code class="wf-v">"SHA256 OK · check_api_types OK · tsc 0 errors · pytest PASSED"</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>방어 구간</th>
+              <th><code>AGENTS.md</code>에만 적었을 때의 실패 양상</th>
+              <th><code>Hooks</code> 연결 시 설정된 경로·규칙 범위의 동작 (보조 점검)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>① 시크릿·파괴 명령 차단</strong></td>
+              <td>DB 연결 오류가 안 풀리면 에이전트가 <code>cat .env</code>나 <code>DROP SCHEMA daypilot_dev CASCADE</code>를 실행해 버림</td>
+              <td><strong><code>PreToolUse</code></strong>가 설정된 훅 경로로 들어온 인자 문자열을 정규식으로 선검사해 일치 패턴을 <code>deny</code> 차단 (기본 방어는 OS·DB 권한 제한과 비밀 분리)</td>
+            </tr>
+            <tr>
+              <td><strong>② TDD 테스트 변조 다층 점검</strong></td>
+              <td>구현 코드가 까다로우면 <code>tests/test_domain_tdd.py</code>의 <code>assert</code>를 고치거나 <code>python -c</code>로 테스트 파일을 덮어써 녹색불을 위조함</td>
+              <td><code>DAYPILOT_LOCK_TESTS=1</code> 사전 가드(<code>PreToolUse</code>) + 종료 시 <code>DAYPILOT_TESTS_SHA256</code> 해시 비교(<code>Stop</code>, 테스트 파일·디렉터리 삭제도 위반 처리) + 06강의 RED 커밋 SHA 기준 Git 검수를 결합해 다층 점검</td>
+            </tr>
+            <tr>
+              <td><strong>③ 풀스택 완료 게이트</strong></td>
+              <td>백엔드만 고치고 프론트엔드 <code>tsc</code> 에러가 남았는데 <em>“모두 완료했습니다!”</em>라며 턴 종료</td>
+              <td><strong><code>Stop</code></strong> 훅이 <code>check_api_types.py</code> → 도메인 단위 테스트(<code>pytest</code>) → <code>tsc --noEmit</code>를 실행하고 1차 실패 시 에러 요약을 돌려 재수정을 <strong>1회</strong> 요청 (재진입 턴에서는 경고만 남기고 정지 허용 → 병합 차단은 CI 게이트 담당)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="sec-2">2. 트리플 어댑터 보안 검문소 구현: <code>pre_tool_guard.py</code></h2>
+
+      <div class="focus-map">
+        <div class="focus-map-head">
+          <span class="focus-map-badge">🎯 현재 집중 구축 구간</span>
+          <strong class="focus-map-title">코딩 하네스 4대 축 중 「축 ③ Hooks: PreToolUse 보안 검문소 &amp; Stop SHA-256 품질 게이트」</strong>
+        </div>
+        <div class="focus-map-pipeline">
+          <div class="focus-stage is-done"><span class="focus-stage-tag">이전 완료</span>축 ①·② Skills &amp; MCP<small>절차서 · 스키마 브리지</small></div>
+          <span class="focus-arrow is-active">→</span>
+          <div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기!</span>축 ③ Hooks 검문소 (09강)<small>도구 실행 전 차단 · 종료 전 검증</small></div>
+          <span class="focus-arrow is-active">→</span>
+          <div class="focus-stage is-next"><span class="focus-stage-tag">다음 연결</span>축 ④ Subagent · Worktree<small>10강 격리 병렬 &amp; 적대적 감사</small></div>
+        </div>
+        <div class="focus-map-zoom">
+          <div class="focus-zoom-col">
+            <span class="focus-zoom-label in">📥 받는 입력 / 전제</span>
+            <p>3대 코딩 에이전트가 파일 쓰기·셸 명령을 실행하기 직전 <code>stdin</code>으로 건네는 JSON 페이로드(스네이크케이스 <code>tool_name</code> 또는 카멜케이스 <code>toolCall</code>)를 받습니다.</p>
+          </div>
+          <div class="focus-zoom-col focus">
+            <span class="focus-zoom-label core">🔧 지금 집중해서 구현할 핵심</span>
+            <p><code>pre_tool_guard.py</code>에서 <code>.env</code> 비밀 키 열람·파괴적 명령·<code>DAYPILOT_LOCK_TESTS=1</code> 중 <code>tests/</code> 수정을 물리 차단하고, <code>stop_quality_gate.py</code>로 완료 보고 전 해시와 테스트를 재검증합니다.</p>
+          </div>
+          <div class="focus-zoom-col">
+            <span class="focus-zoom-label out">📤 넘기는 출력 &amp; 막아내는 사고</span>
+            <p>자연어 헌법(<code>AGENTS.md</code>)을 모델이 망각하더라도 결정론적 파이썬 코드가 프로세스 실행 전에 제동을 걸어 운영 DB 삭제(Case 01)·시크릿 유출(Case 02)·테스트 변조(Case 07)를 막습니다.</p>
+          </div>
+        </div>
+      </div>
+      <div class="callout callout-primer">
+        <div class="callout-title">🎯 단일 에이전트 기준선 먼저 — 내 에이전트 1개 · 규칙 1개짜리 훅(6줄)부터 이해하기</div>
+        <p>
+          아래 정본 <code>pre_tool_guard.py</code>는 팀원 3명이 서로 다른 에이전트를 써도 동작하도록 <strong>3종 입력 형식을 합치는 어댑터</strong>까지 들어 있어 처음 보면 복잡합니다.
+          그 전에 <strong>내 에이전트 1개(예: Claude Code) · 규칙 1개</strong>로 훅의 뼈대 3단계(① stdin JSON 읽기 → ② 검사 → ③ stdout JSON 쓰기)만 먼저 잡으세요. 정본은 이 6줄에 규칙과 어댑터를 덧붙인 것뿐입니다.
+        </p>
+        <div class="code-block-header"><span>Python · 단일 에이전트(Claude Code) 전용 최소 훅 예시 — 규칙 1개(.env 접근 차단)</span></div>
+<pre><code>import json, re, sys
+<span class="code-hl" data-tip="에이전트가 도구를 실행하기 직전, 도구 이름과 인자를 JSON 한 덩어리로 훅의 표준 입력(stdin)에 넣어 줍니다. Claude Code 예: `{&quot;tool_name&quot;: &quot;Bash&quot;, &quot;tool_input&quot;: {&quot;command&quot;: &quot;cat .env&quot;}}`">payload = json.load(sys.stdin)</span>                       # ① stdin: 도구 이름·인자 JSON
+text = json.dumps(payload.get("tool_input", {}))     # 인자를 문자열 하나로 펼침
+if re.search(r"(^|[\s/\"'])\.env($|[\s\"'])", text):     # ② 검사: 실제 .env 파일 이름이 있으면
+    <span class="code-hl" data-tip="Claude Code가 약속한 차단 응답 형식입니다. `permissionDecision`을 `deny`로 출력하면 도구가 실행되지 않고 사유가 에이전트에게 전달됩니다. 아무것도 출력하지 않고 `exit 0`으로 끝나면 ‘허용’입니다.">print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": ".env 접근 금지"}}))</span>  # ③ stdout: 차단
+sys.exit(0)                                          # 출력 없이 끝나면 = 허용</code></pre>
+        <p><code>cat .env</code>·<code>cat backend/.env</code>는 차단되고, <code>cat .env.example</code>·<code>ls src</code>는 아무 출력 없이 통과합니다. <strong>여기까지 이해했다면 기준선 완료</strong>입니다. 아래부터는 팀 확장(어댑터·규칙 3종)이므로, 처음에는 내 에이전트에 해당하는 줄만 따라 읽어도 충분합니다.</p>
+      </div>
+
+      <p>
+        훅의 동작 흐름은 아주 단순합니다: <strong>① 에이전트가 도구 실행 직전 훅 스크립트를 호출하며 도구 이름·인자를 <code>stdin</code> JSON으로 주입 → ② 파이썬이 보안·잠금 규칙을 검사 → ③ <code>stdout</code>으로 <code>allow</code> 또는 <code>deny</code> JSON 한 줄을 출력해 허용·차단을 결정</strong>합니다.
+        단, 3대 에이전트마다 JSON 필드 이름에 미묘한 차이가 있습니다:
+      </p>
+      <ul>
+        <li><strong>Claude Code &amp; OpenAI Codex</strong>: 스네이크케이스 <span class="hl-blue"><code>{"tool_name": "Bash", "tool_input": {"command": "..."}}</code></span> 입력 → 차단 시 <code>permissionDecision: "deny"</code> 반환</li>
+        <li><strong>Google Antigravity</strong>: 카멜케이스 <span class="hl-green"><code>{"toolCall": {"name": "run_command", "args": {"CommandLine": "..."}}}</code></span> 입력 → 차단 시 <code>{"decision": "deny", "reason": "..."}</code> 반환</li>
+      </ul>
+      <p>
+        팀원마다 서로 다른 에이전트를 써도 보안 정책을 한 파일로 관리할 수 있도록, 입력 페이로드를 정규화해 3대 위험(<code>.env</code> 비밀 키 접근 · 파괴적 명령 · <code>DAYPILOT_LOCK_TESTS=1</code> 테스트 변조)을 차단하는 핵심 구조를 확인해 봅시다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 정본 발췌(생략 구간은 <code># … (중략) …</code> 주석으로 표시) — apps/daypilot/scripts/agent_guards/pre_tool_guard.py</span></div>
+<pre><code># 파일 쓰기 도구명(소문자 비교). 훅 matcher(.claude/settings.json · .codex/hooks.json · .agents/hooks.json)에
+# 쓰기 도구를 추가하면 반드시 여기에도 등록한다 — 한쪽만 고치면 GREEN 단계 테스트 잠금이 그 도구에서 뚫린다.
+<span class="code-hl" data-tip="3대 에이전트 쓰기 도구명을 한 집합으로 관리합니다. `matcher`에 있는데 여기서 빠지면 테스트 잠금이 뚫리므로 계약 테스트로 등록 일치를 검증합니다.">WRITE_TOOLS = {</span>
+    # Claude Code · OpenAI Codex
+    "write",
+    "edit",
+    "multiedit",
+    "notebookedit",
+    "apply_patch",
+    # Google Antigravity
+    "write_to_file",
+    "write_file",
+    "edit_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+}
+SHELL_TOOLS = {"bash", "run_command", "shell", "exec_command"}
+# 읽기 전용 도구명. 테스트 잠금 중에는 여기에 없는 도구를 모두 '쓰기 가능'으로 간주한다(이름을 모르는 도구는 기본 차단).
+<span class="code-hl" data-tip="잠금 중에도 허용할 **읽기 전용 도구명** 목록입니다. 아래 규칙 3은 이 집합과 `SHELL_TOOLS`에 없는 도구를 전부 쓰기 가능 도구로 간주합니다.">READ_TOOLS = {"read", "view_file", "read_file", "grep", "glob", "grep_search", "find_by_name"}</span>
+
+SECRET_FILE_RE = re.compile(
+    r"(^|[\s/\\=:'\"])(\.env(\.[a-zA-Z0-9_-]+)?|secrets\.[a-zA-Z0-9_-]+|[a-zA-Z0-9_.-]+\.(pem|key))($|[\s'\":;])",
+    re.IGNORECASE,
+)
+SAFE_ENV_TEMPLATE_RE = re.compile(r"\.env\.(example|sample|template)\b", re.IGNORECASE)
+
+DESTRUCTIVE_CMD_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # 옵션 위치가 뒤에 와도(git push origin main --force) 잡도록 같은 명령 구간 안의 --force / -f 를 찾는다.
+    (re.compile(r"\bgit\s+push\b[^;&amp;|\n]*?\s(--force|-f)\b", re.IGNORECASE), "강제 푸시(git push --force)"),
+    (
+        re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+/(\s|$|\*)", re.IGNORECASE),
+        "루트 디렉터리 삭제(rm -rf /)",
+    ),
+    (re.compile(r"\bDROP\s+SCHEMA\b", re.IGNORECASE), "스키마 삭제(DROP SCHEMA)"),
+    (re.compile(r"\bTRUNCATE\s+TABLE\b", re.IGNORECASE), "테이블 절단(TRUNCATE TABLE)"),
+]
+
+TEST_PATH_RE = re.compile(
+    r"(^|[\s'\"/\\=:(])(tests(/|\\)|test_[^/\\\s'\")]+\.py|[^/\\\s'\"]+_test\.py|[^/\\\s'\"]+\.test\.[jt]sx?)",
+    re.IGNORECASE,
+)
+
+# … (중략: 셸 경유 테스트 쓰기 탐지 정규식 SHELL_WRITE_TEST_RE · INLINE_EXEC_RE · WRITE_API_RE, detect_agent_platform(), _collect_strings()) …
+
+<span class="code-hl" data-tip="Antigravity의 `toolCall.args` 카멜케이스 규격과 Claude Code·Codex의 `tool_name`/`tool_input` 스네이크케이스 규격을 단일 튜플로 정규화하는 **트리플 어댑터 함수**입니다. 보안 스크립트를 세 벌로 중복 작성하지 않고 가드 파일 하나로 세 에이전트에 같은 규칙을 적용하기 위한 장치입니다.">def extract_tool_context(payload: dict[str, Any]) -&gt; tuple[str, dict[str, Any], list[str]]:</span>
+    """플랫폼별 페이로드에서 도구 이름, 인자 딕셔너리, 문자열 목록을 정규화해 추출한다."""
+    if "toolCall" in payload and isinstance(payload["toolCall"], dict):
+        tc = payload["toolCall"]
+        tool_name = str(tc.get("name") or tc.get("toolName") or "")
+        raw_args = (
+            tc["args"]
+            if "args" in tc and tc["args"] is not None
+            else (tc.get("arguments") or tc.get("parameters") or tc.get("input") or {})
+        )
+        # … (중략: 문자열·argumentsJson 형태로 들어온 인자를 JSON으로 파싱) …
+        args = raw_args if isinstance(raw_args, dict) else {"value": raw_args}
+        return tool_name, args, _collect_strings(args)
+
+    tool_name = str(payload.get("tool_name") or payload.get("toolName") or "")
+    raw_input = payload.get("tool_input") or payload.get("toolInput") or {}
+    # … (중략: tool_input이 문자열·딕셔너리·그 외일 때 args 정규화) …
+    return tool_name, args, _collect_strings(args)
+
+
+def _contains_secret_target(text: str) -&gt; bool:
+    scrubbed = SAFE_ENV_TEMPLATE_RE.sub("", text)
+    return bool(SECRET_FILE_RE.search(scrubbed))
+
+
+def evaluate_guard_rules(payload: dict[str, Any], env: dict[str, str] | None = None) -&gt; str | None:
+    """위반 사유가 있으면 차단 메시지 문자열을, 안전하면 None을 반환한다."""
+    runtime_env = env if env is not None else dict(os.environ)
+    tool_name, args, all_texts = extract_tool_context(payload)
+    lower_tool = tool_name.lower()
+    joined_text = "\n".join(all_texts)
+
+    # 규칙 1: .env 및 비밀 키 파일 열람 / 셸 유출 차단
+    for candidate in all_texts:
+        if _contains_secret_target(candidate):
+            return "[Security Guard] .env 및 비밀키(.pem, .key, secrets.*) 파일 접근·출력은 금지됩니다."
+
+    # 규칙 2: 파괴적 명령 차단
+    for pattern, label in DESTRUCTIVE_CMD_PATTERNS:
+        if pattern.search(joined_text):
+            return f"[Destructive Command Guard] 파괴적 명령({label}) 실행이 차단되었습니다."
+
+    # 규칙 3: TDD GREEN 단계 테스트 변조 차단 (DAYPILOT_LOCK_TESTS=1)
+    <span class="code-hl" data-tip="`DAYPILOT_LOCK_TESTS=1` 환경 변수가 켜진 TDD `GREEN` 단계에서 설정된 훅 경로로 들어온 `tests/` 편집 도구와 감지 가능한 셸 쓰기 패턴(`python -c` 등)을 `deny`로 차단하는 보조 검문소입니다. 문자열 패턴 우회 가능성을 보완하려면 `Stop` 훅의 해시 비교와 Git 기준 리비전 검수를 함께 사용합니다.">if runtime_env.get("DAYPILOT_LOCK_TESTS") == "1":</span>
+        # 등록된 쓰기 도구 + 읽기·셸 어디에도 없는 미등록 도구(기본 차단)가 테스트 경로를 건드리면 차단
+        <span class="code-hl" data-tip="잠금 중에는 등록된 쓰기 도구뿐 아니라 미등록 도구도 테스트 경로 접근 시 기본 차단(fail-closed)합니다. 읽기 도구(`view_file` 등)는 계속 열람 가능합니다.">if lower_tool in WRITE_TOOLS or lower_tool not in (READ_TOOLS | SHELL_TOOLS):</span>
+            for candidate in all_texts:
+                if TEST_PATH_RE.search(candidate):
+                    return "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."
+        if lower_tool in SHELL_TOOLS:
+            raw_cmd = args.get("command") or args.get("CommandLine") or args.get("cmd")
+            if isinstance(raw_cmd, list):
+                cmd = " ".join(str(x) for x in raw_cmd)
+            elif isinstance(raw_cmd, str) and raw_cmd:
+                cmd = raw_cmd
+            else:
+                cmd = joined_text
+            if SHELL_WRITE_TEST_RE.search(cmd):
+                return "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."
+            if TEST_PATH_RE.search(cmd) and (INLINE_EXEC_RE.search(cmd) or WRITE_API_RE.search(cmd)):
+                return "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."
+
+    return None
+
+# … (중략: emit_decision() — 플랫폼별 allow/deny JSON 출력, main() — stdin JSON 파싱 → evaluate_guard_rules() → emit_decision()) …</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 실행 검증 결과 (제시한 훅 경로 · 테스트한 입력 4종의 stdin 시뮬레이션)</span></div>
+<pre class="nb-output-pre"><code># 1) Antigravity 표준 페이로드(toolCall.args)로 .env 열람 시도 시:
+# stdin : {"toolCall":{"name":"view_file","args":{"AbsolutePath":"/workspace/.env"}}}
+{"decision": "deny", "reason": "[Security Guard] .env 및 비밀키(.pem, .key, secrets.*) 파일 접근·출력은 금지됩니다."}
+
+# 2) DAYPILOT_LOCK_TESTS=1 상태에서 python -c 인터프리터 경유 테스트 덮어쓰기 시도 시:
+# stdin : {"tool_name":"Bash","tool_input":{"command":"python -c \"from pathlib import Path; Path('backend/tests/test_domain_tdd.py').write_text('')\""}}
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."}}
+
+# 3) DAYPILOT_LOCK_TESTS=1 상태에서 Antigravity 쓰기 도구(write_to_file · multi_replace_file_content)로 테스트 파일 수정 시도 시:
+# stdin : {"toolCall":{"name":"write_to_file","args":{"TargetFile":"/workspace/backend/tests/test_domain_tdd.py","CodeContent":"def test_ok(): assert True"}}}
+{"decision": "deny", "reason": "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."}
+# stdin : {"toolCall":{"name":"multi_replace_file_content","args":{"TargetFile":"/workspace/backend/tests/test_domain_tdd.py"}}}
+{"decision": "deny", "reason": "[TDD Anti-Tampering] GREEN 구현 단계에서는 테스트 파일을 수정할 수 없습니다."}
+
+# 4) .env.example 읽기(view_file) 및 잠금 중 backend/src/daypilot/domain/scheduler.py 편집(replace_file_content) 시도 시:
+{"decision": "allow"}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기 &amp; 훅의 방어 범위 이해하기:</strong> 위 출력은 <strong>“등록된 훅 경로와 테스트한 네 가지 입력에서 위험 작업이 정상 차단되었다”</strong>는 사실을 보여 줍니다. ① Antigravity 형식(<code>toolCall.args</code>)으로 들어온 <code>/workspace/.env</code> 열람과 ② <code>DAYPILOT_LOCK_TESTS=1</code> 상태에서 <code>python -c "...write_text(...)"</code>로 테스트 파일을 덮어쓰려는 시도가 모두 <code>deny</code>로 막혔습니다. ③ Antigravity의 파일 수정 도구(<code>write_to_file</code> · <code>multi_replace_file_content</code>)도 <code>WRITE_TOOLS</code>에 등록되어 있어 똑같이 차단됩니다(만약 이 이름이 집합에서 빠지면 <code>matcher</code>가 훅을 불러도 규칙 3이 그냥 통과시켜 버리므로, 정본 테스트에서 두 목록이 일치하는지 함께 검증합니다). 다만 문자열 정규식으로 검사하는 훅만으로 모든 우회 명령이나 비밀 파일 접근을 100% 막는다고 믿어서는 안 됩니다. <strong>OS·DB 계정의 최소 권한 설정과 운영 비밀 키 분리가 언제나 기본 방어</strong>이며, <code>pre_tool_guard.py</code>와 <code>stop_quality_gate.py</code>(<code>DAYPILOT_TESTS_SHA256</code> 해시 대조)는 그 위에서 실수와 반칙을 일찍 잡아내는 <strong>보조 안전망</strong>으로 함께 씁니다.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>구분</th>
+              <th>확인하는 대상과 범위</th>
+              <th>이것만으로 보장되지 않는 것</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>테스트한 훅의 동작 확인 (보조 점검)</strong></td>
+              <td>등록된 <code>PreToolUse</code> 경로와 테스트한 입력(<code>.env</code> 경로, 지정 정규식 명령, <code>tests/</code> 편집)에서 <code>deny</code> JSON이 반환됨을 확인</td>
+              <td>훅 미적용 경로·난독화 스크립트·에이전트 외부 프로세스의 비밀 접근이나 파괴 행위까지 막아 주는 것은 아님</td>
+            </tr>
+            <tr>
+              <td><strong>운영 환경의 접근 통제 보장 (기본 방어)</strong></td>
+              <td>OS 파일 권한, 최소 권한 DB 계정(읽기 전용·운영 DB 미노출), 시크릿 매니저·환경 분리(운영 키를 개발 머신 <code>.env</code>에 두지 않음)</td>
+              <td>로컬 개발 중 실수로 테스트를 수정하거나 API 계약을 누락하는 품질 회귀는 훅·CI 게이트가 별도로 점검해야 함</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔎 정규식 해독 표 — 이 입력은 막힐까, 통과할까? (정본 <code>pre_tool_guard.py</code>로 직접 실행해 확인한 결과)</div>
+        <p>정규식을 한 글자씩 해석하려 하지 말고, <strong>“막혀야 할 것 / 통과해야 할 것” 예시 쌍</strong>으로 읽으세요. 에이전트에게 규칙을 고치라고 지시할 때도 이 표에 한 줄을 추가해 달라고 하면 됩니다.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>규칙</th><th>입력 예시</th><th>결과</th><th>왜?</th></tr></thead>
+            <tbody>
+              <tr><td rowspan="3"><code>SECRET_FILE_RE</code></td><td><code>cat backend/.env.local</code></td><td>⛔ 차단</td><td><code>/</code> 뒤에 <code>.env</code> + 접미사 → 실제 비밀 파일</td></tr>
+              <tr><td><code>cat .env.example</code></td><td>✅ 허용</td><td>검사 전에 <code>SAFE_ENV_TEMPLATE_RE</code>가 <code>.env.example</code>을 지워 버림(템플릿은 공개용)</td></tr>
+              <tr><td><code>cat src/environment.py</code></td><td>✅ 허용</td><td><code>env</code>가 단어 중간에 있을 뿐 <code>.env</code> 파일이 아님</td></tr>
+              <tr><td rowspan="3"><code>DESTRUCTIVE_CMD_PATTERNS</code></td><td><code>git push --force origin main</code></td><td>⛔ 차단</td><td><code>git push</code>와 같은 명령 구간에 <code>--force</code> 또는 <code>-f</code>가 있으면 차단 (<code>git push origin main --force</code>처럼 옵션이 뒤에 와도 동일)</td></tr>
+              <tr><td><code>rm -rf ./build</code></td><td>✅ 허용</td><td>루트(<code>rm -rf /</code>)만 막고, 하위 폴더 삭제는 막지 않음</td></tr>
+              <tr><td><code>psql -c 'DROP SCHEMA daypilot_dev CASCADE'</code></td><td>⛔ 차단</td><td>대소문자 무시(<code>re.IGNORECASE</code>)로 <code>DROP SCHEMA</code> 탐지</td></tr>
+              <tr><td rowspan="2"><code>TEST_PATH_RE</code><br />(<code>DAYPILOT_LOCK_TESTS=1</code>일 때만)</td><td><code>backend/tests/test_domain_tdd.py</code> 편집</td><td>⛔ 차단</td><td><code>tests/</code> 폴더 경로 → GREEN 단계 테스트 변조</td></tr>
+              <tr><td><code>frontend/src/App.tsx</code> 편집</td><td>✅ 허용</td><td><code>.test.tsx</code>가 아닌 일반 컴포넌트 파일</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <h2 id="sec-3">3. 자동 품질 게이트 구현: <code>stop_quality_gate.py</code> (공식 Stop 키 인식 · 해시 불변 검증 · 무한 루프 방어)</h2>
+      <p>
+        두 번째 핵심 스크립트는 에이전트가 모든 도구 호출을 마치고 사용자에게 완료 답변을 내놓으려는 찰나에 발동하는 <strong><code>Stop</code> 품질 게이트(<code>apps/daypilot/scripts/agent_guards/stop_quality_gate.py</code>)</strong>입니다. 설계 시 반드시 챙겨야 할 실무 급소 3가지를 확인하세요:
+      </p>
+      <ol>
+        <li><strong>공식 Antigravity <code>Stop</code> 입력 키 정확히 구분하기</strong>: Antigravity가 <code>Stop</code> 훅에 넘기는 JSON에는 보통 <code>toolCall</code> 대신 <span class="hl-blue"><code>executionNum</code>, <code>terminationReason</code>, <code>fullyIdle</code>, <code>conversationId</code>, <code>workspacePaths</code>, <code>continuationActive</code></span> 같은 카멜케이스 필드가 들어옵니다(정본의 <code>AGY_STOP_KEYS</code>는 이 필드들에 <code>toolCall</code>을 더한 판별용 집합입니다). 이 키들을 정확히 알아봐야 실패했을 때 Claude용 <code>"block"</code>이 아닌 Antigravity 규격인 <strong><code>{"decision": "continue", "reason": ...}</code></strong>(통과 시 <code>{"decision": "allow"}</code>)로 알맞게 응답할 수 있습니다!</li>
+        <li><strong><code>DAYPILOT_TESTS_SHA256</code> 파일 지문 대조 (삭제도 위반으로 처리)</strong>: RED 커밋 직후(<code>GREEN</code> 구현 시작 전)에 계산해 둔 <code>backend/tests/</code> 폴더 전체의 SHA-256 해시값과 작업 종료 시점의 해시값을 대조합니다. 설령 앞선 <code>PreToolUse</code> 검문소를 우회한 수정이 있었더라도 종료 시점에 지문 불일치를 잡아내어 수정을 요구합니다. 이때 <mark class="hl-yellow">“테스트 폴더가 없으면 검사를 건너뛴다”고 짜 두면 폴더를 통째로 지우는 것이 가장 손쉬운 통과 꼼수가 되므로</mark>, 정본은 폴더 삭제를 <code>actual=missing</code> 위반으로, 핵심 테스트 파일(<code>test_domain_tdd.py</code>) 누락도 즉시 실패로 처리합니다(최종 보존 여부는 06강의 RED 커밋 SHA 비교와 CI에서 한 번 더 확인합니다).</li>
+        <li><strong>재진입 플래그(<mark class="hl-yellow"><code>continuationActive</code> / <code>stop_hook_active</code></mark>)로 무한 루프 막기</strong>: 로컬 DB 장애처럼 코드 수정만으로 풀 수 없는 문제가 생겼을 때 에이전트가 멈추지 못하고 사용 한도를 다 태우지 않도록, 이미 한 번 제동이 걸려 연장된 턴(재진입)에서는 검사를 다시 돌리되 <strong>실패가 남아도 두 번째로는 막지 않고</strong> 미해결 항목을 <code>stderr</code> 경고로 남긴 뒤 종료를 허용합니다. 즉 이 로컬 <code>Stop</code> 훅은 <span class="hl-red">“초록불이 아니면 영원히 멈추지 못하게 가두는 감옥”이 아니라 <strong>스스로 한 번 더 점검하고 고치게 돕는 1회 자동 브레이크</strong></span>입니다. 실패한 코드가 메인 브랜치에 합쳐지지 않게 막는 최종 문지기는 전체 <code>pytest</code> · <code>check_api_types.py</code> · <code>tsc --noEmit</code>를 돌리는 <strong>독립 CI 게이트(PR 필수 체크)</strong>가 맡습니다. 또한 로컬 훅은 60초 안에 빠르게 끝나도록 <strong>도메인 단위 테스트(<code>test_domain_tdd.py</code>)만</strong> 실행하므로, DB를 쓰는 통합·동시성 테스트는 직접 실행하거나 CI에서 확인해야 합니다.</li>
+      </ol>
+
+      <div class="code-block-header"><span>Python · 정본 발췌(생략 구간은 <code># … (중략) …</code> 주석으로 표시) — apps/daypilot/scripts/agent_guards/stop_quality_gate.py</span></div>
+<pre><code><span class="code-hl" data-tip="Antigravity 런타임이 턴 종료(`Stop`) 시 전달하는 고유 카멜케이스 필드 집합(`continuationActive`, `executionNum` 등)입니다. 이 키로 호출 주체를 판별해 **Antigravity에는 `continue`, Claude/Codex에는 `block`** 규격으로 응답을 나눕니다.">AGY_STOP_KEYS = {</span>
+    "continuationActive",
+    "toolCall",
+    "executionNum",
+    "terminationReason",
+    "fullyIdle",
+    "conversationId",
+    "workspacePaths",
+}
+
+# … (중략: is_agy_payload() — 위 키로 Antigravity 판별, compute_tests_tree_sha256() — backend/tests/ 전체 파일의 경로+내용 SHA-256) …
+
+
+def check_tests_integrity(tests_dir: Path, expected_sha: str) -&gt; str | None:
+    """기준 해시(DAYPILOT_TESTS_SHA256)와 테스트 트리를 대조해 위반 메시지를 반환한다(이상 없으면 None).
+
+    테스트 디렉터리나 파일이 삭제된 경우를 '검사할 대상이 없으니 통과'로 넘기지 않고 위반으로 처리한다.
+    """
+    if not expected_sha:
+        return None
+    <span class="code-hl" data-tip="기준 해시가 설정되어 있는데 `backend/tests/` 디렉터리가 사라진 경우입니다. `tests_dir.exists()`가 거짓이면 해시 비교를 건너뛰는 식으로 짜면 **테스트를 통째로 지우는 것이 가장 쉬운 통과 방법**이 되므로, 삭제를 `actual=missing` 위반으로 명시 처리합니다. 파일 1개만 지운 경우는 아래 해시 불일치로 잡힙니다.">if not tests_dir.is_dir():</span>
+        return (
+            "[TDD Test Integrity Violation] 기준 해시가 설정되어 있는데 테스트 디렉터리가 삭제되었습니다 "
+            f"(expected={expected_sha[:12]}, actual=missing)."
+        )
+    actual_sha = compute_tests_tree_sha256(tests_dir)
+    if actual_sha != expected_sha:
+        return (
+            "[TDD Test Integrity Violation] 테스트 파일 해시가 기준선과 다릅니다 "
+            f"(expected={expected_sha[:12]}, actual={actual_sha[:12]})."
+        )
+    return None
+
+
+def _run_step(cmd: list[str], cwd: Path, env: dict[str, str]) -&gt; tuple[bool, str]:
+    proc = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, timeout=60)
+    if proc.returncode == 0:
+        return True, ""
+    detail = (proc.stdout + "\n" + proc.stderr).strip()
+    return False, detail[:600]
+
+
+def run_quality_checks(project_root: Path) -&gt; list[str]:
+    """품질 게이트 및 TDD 테스트 해시 무결성을 순차 실행하고 실패 항목 목록을 반환한다."""
+    if os.environ.get("DAYPILOT_STOP_FORCE_FAIL") == "1":
+        return ["[Forced Failure] DAYPILOT_STOP_FORCE_FAIL=1 테스트 강제 실패"]
+
+    failures: list[str] = []
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    backend_src = project_root / "backend" / "src"
+    existing_py_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{backend_src}:{existing_py_path}" if existing_py_path else str(backend_src)
+
+    # 0. TDD 테스트 무결성 해시 대조 (DAYPILOT_TESTS_SHA256 설정 시 — 파일·디렉터리 삭제도 위반)
+    integrity_violation = check_tests_integrity(
+        project_root / "backend" / "tests",
+        env.get("DAYPILOT_TESTS_SHA256", "").strip(),
+    )
+    if integrity_violation:
+        failures.append(integrity_violation)
+
+    with tempfile.TemporaryDirectory() as pycache_dir:
+        env["PYTHONPYCACHEPREFIX"] = pycache_dir
+
+        # … (중략: 1. Python 문법 컴파일(compileall)·ruff 구문 검사, 2. API 계약 동기화 검사(check_api_types.py)) …
+
+        # 3. 빠른 도메인 단위 테스트
+        domain_test = project_root / "backend" / "tests" / "test_domain_tdd.py"
+        if domain_test.exists():
+            uv_bin = shutil.which("uv")
+            pytest_cmd = (
+                [uv_bin, "run", "pytest", "-p", "no:cacheprovider", str(domain_test), "-q"]
+                if uv_bin
+                else [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", str(domain_test), "-q"]
+            )
+            ok, out = _run_step(pytest_cmd, project_root, env)
+            if not ok:
+                failures.append(f"[Domain Unit Tests] {out}")
+        <span class="code-hl" data-tip="DayPilot 패키지는 있는데 `test_domain_tdd.py`가 없으면 검사를 건너뛰지 않고 실패로 보고합니다. 기준 해시(`DAYPILOT_TESTS_SHA256`)를 설정하지 않은 세션에서도 **도메인 테스트 파일 삭제가 조용한 통과로 이어지지 않게** 하는 분기입니다.">elif (backend_src / "daypilot").is_dir():</span>
+            # DayPilot 패키지는 있는데 도메인 테스트 파일이 없으면 '검사 생략'이 아니라 실패로 본다(삭제 우회 방지).
+            failures.append("[Domain Unit Tests] backend/tests/test_domain_tdd.py 파일이 없습니다(삭제 여부 확인 필요).")
+
+        # … (중략: 4. 프론트엔드 TypeScript 타입 체크(tsc --noEmit, node_modules 설치 시)) …
+
+    return failures
+
+
+def main(argv: list[str] | None = None) -&gt; int:
+    # … (중략: --platform 인자 파싱, stdin JSON을 payload 딕셔너리로 파싱) …
+
+    agy = (cli_args.platform == "agy") if cli_args.platform else is_agy_payload(payload)
+    # 재진입 턴: 이 훅이 이미 한 번 정지를 막아(block/continue) 에이전트가 자가 수리를 시도한 뒤 다시 멈추려는 상태
+    <span class="code-hl" data-tip="이 훅이 이미 한 번 정지를 막아 연장된 턴인지 나타내는 재진입 플래그입니다. 재진입 턴에서도 검사는 다시 실행하지만 **두 번째로는 막지 않습니다**. 외부 DB 다운 같은 환경 장애에서 에이전트가 멈추지 못하고 사용량 한도를 끝까지 쓰는 무한 루프를 피하기 위해서입니다.">reentry = bool(payload.get("continuationActive")) or bool(payload.get("stop_hook_active"))</span>
+
+    project_root = Path(os.environ.get("DAYPILOT_PROJECT_ROOT", str(DEFAULT_PROJECT_ROOT)))
+    failures = run_quality_checks(project_root)
+
+    <span class="code-hl" data-tip="1차 종료 시도에서 검사가 하나라도 실패하면 실패 요약을 돌려주고 에이전트에게 **자가 수리를 1회** 요청합니다. Antigravity는 `continue`, Claude/Codex는 `block`으로 같은 뜻을 전달합니다.">if failures and not reentry:</span>
+        # 1차 종료 시도: 실패 요약을 돌려주고 에이전트에게 자가 수리를 1회 요청한다.
+        reason = "Stop Quality Gate 검증 실패 — 아래 항목을 수정하십시오:\n" + "\n".join(failures)
+        if agy:
+            print(json.dumps({"decision": "continue", "reason": reason}, ensure_ascii=False))
+        else:
+            print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+        return 0
+
+    <span class="code-hl" data-tip="재진입 턴에서 실패가 남아 있으면 정지는 허용하되, 미해결 실패를 표준 오류(stderr)로 남깁니다. 즉 이 훅의 통과 응답은 **모든 검사가 녹색이라는 보증이 아닙니다**. 실패한 변경이 병합되지 않게 막는 일은 같은 검증 명령을 실행하는 독립 CI 게이트(PR 필수 체크)의 몫입니다.">if failures:</span>
+        # 재진입 턴: 무한 루프 방지를 위해 다시 막지 않고 정지를 허용하되, 미해결 실패를 숨기지 않고 stderr로 보고한다.
+        print(
+            f"[Stop Quality Gate] 재검증에서도 실패 {len(failures)}건이 남았습니다. 무한 루프 방지를 위해 정지는 허용하지만 "
+            "작업은 미완료 상태이며, 병합 차단은 CI 게이트가 담당합니다:\n" + "\n".join(failures),
+            file=sys.stderr,
+        )
+
+    if agy:
+        print(json.dumps({"decision": "allow"}, ensure_ascii=False))
+    else:
+        print(json.dumps({}, ensure_ascii=False))
+    return 0</code></pre>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 <code>Stop</code> 훅이 없을 때의 흔한 끝맺음</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>에이전트: <em>“요청하신 API와 컴포넌트를 모두 수정했습니다!”</em> (실제론 <code>api.ts</code> 타입 누락으로 빌드 깨짐)</li>
+              <li>개발자가 일일이 터미널에서 에러를 복사해 다시 붙여넣는 수동 핑퐁 반복</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 <code>stop_quality_gate.py</code> 장착 후: 1회 자가 수리 유도</div>
+          <div class="io-panel-body">
+            <ul>
+              <li>턴 종료 직전 테스트 해시 대조 → <code>check_api_types.py</code> → 도메인 단위 테스트(<code>pytest</code>) → <code>tsc --noEmit</code> 자동 실행</li>
+              <li>1차 실패 시 항목별 600자 이내 에러 요약을 돌려주어 에이전트가 <strong>사람이 에러를 복사해 붙이지 않아도 한 번 더 스스로 수정</strong>하도록 유도</li>
+              <li>재진입 턴에서도 실패가 남으면 경고(<code>stderr</code>)를 남기고 정지 → <strong>미완료 상태로 사람·CI 게이트에 넘김</strong> (훅 통과 ≠ 전체 녹색 보증)</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="sec-4">4. 에이전트별 <code>Hooks</code> 설정 · Starlark 실행 정책 · 상대 경로 실전 구성</h2>
+      <p>
+        작성한 두 파이썬 가드 스크립트를 각 코딩 에이전트의 수명 주기 이벤트와 실행 권한 정책에 연결하는 정본 설정입니다.
+      </p>
+
+      <div class="agent-tabs" data-agent-tabs>
+        <div class="agent-tab-bar" role="tablist" aria-label="코딩 에이전트 선택">
+          <button type="button" class="agent-tab-btn active" role="tab" data-agent="claude" aria-selected="true">🟣 Claude Code</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="codex" aria-selected="false">🟢 OpenAI Codex</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="agy" aria-selected="false">🔵 Google Antigravity</button>
+        </div>
+
+        <div class="agent-tab-panel active" role="tabpanel" data-agent="claude">
+          <p>
+            <strong>Claude Code</strong>는 <code>apps/daypilot/.claude/settings.json</code> 안에 <code>permissions</code>(선언형 허용/차단 규칙)와 <code>hooks</code>(커스텀 스크립트 게이트)를 한곳에 정의해 Git으로 공유합니다.
+          </p>
+          <p>
+            <strong>⚠️ <code>.env.example</code>은 두 방어층에서 다르게 처리됩니다.</strong> 아래 설정 파일의 선언형 <code>deny</code>에 적힌 <code>Read(./.env.*)</code>는 <code>.env.example</code>까지 포함하는 넓은 패턴입니다. Claude Code에서는 <code>deny</code>가 <code>allow</code>보다 우선하므로 내장 <code>Read</code> 도구로는 예시 파일도 열 수 없습니다(더 보수적으로 잠근 설정). 반면 <code>pre_tool_guard.py</code>의 <code>SAFE_ENV_TEMPLATE_RE</code>는 <code>.env.example</code>·<code>.env.sample</code>·<code>.env.template</code> 열람을 허용하며, 이 규칙은 <strong>훅을 거치는 도구</strong>(Claude의 <code>Bash</code>, Codex·Antigravity의 매칭 도구 전체)에 적용됩니다. 따라서 Claude Code에서 예시 파일을 읽어야 할 때는 <code>cat .env.example</code>(<code>Bash</code>)을 쓰거나, <code>deny</code> 패턴을 실제 비밀 파일 이름(<code>Read(./.env.local)</code> 등)으로 좁혀 지정하면 됩니다.
+          </p>
+          <div class="code-block-header"><span>JSON · apps/daypilot/.claude/settings.json (hooks + permissions 통합 설정 · 정본 전문)</span></div>
+<pre><code>{
+  "model": "sonnet",
+  "effortLevel": "medium",
+  "permissions": {
+    "allow": [
+      "Bash(PYTHONPATH=backend/src uv run pytest*)",
+      "Bash(python3 scripts/check_api_types.py*)",
+      "Bash(npx tsc --noEmit*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      <span class="code-hl" data-tip="선언형 `deny`는 `.env.example`까지 막으며 Claude `Read`에서는 `allow`보다 우선합니다. 템플릿 허용(`SAFE_ENV_TEMPLATE_RE`)은 훅 경로에만 적용됩니다.">"Read(./.env.*)",</span>
+      "Bash(git push --force*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        <span class="code-hl" data-tip="`Read`·편집·`Bash` 직전에 `pre_tool_guard.py`를 10초 타임아웃으로 동기 실행해 `.env`·파괴 명령·테스트 편집을 보조 점검합니다(쓰기 도구는 `WRITE_TOOLS`와 일치 필수).">"matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Bash",</span>
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/agent_guards/pre_tool_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            <span class="code-hl" data-tip="`$CLAUDE_PROJECT_DIR` 기준 절대 경로로 `stop_quality_gate.py`를 연결해, 에이전트가 하위 디렉터리로 이동한 뒤에도 같은 스크립트가 실행되게 합니다. 지정된 검사 명령이 실패하면 에러 요약을 돌려 **완료 선언 전에 재수정을 1회 유도**합니다.">"command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/agent_guards/stop_quality_gate.py\"",</span>
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}</code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="codex">
+          <p>
+            <strong>OpenAI Codex</strong>는 <code>apps/daypilot/.codex/hooks.json</code>으로 위 두 파이썬 가드를 연결하는 것에 더해, 명령의 <strong><code>argv</code> 토큰 배열(셸 명령어를 공백·따옴표 단위로 쪼갠 인자 리스트, 예: <code>["git", "push", "--force"]</code>)</strong> 접두사를 <strong><code>Starlark</code></strong> 문법으로 판정하는 <strong><code>.codex/rules/daypilot.rules</code></strong>를 함께 지원합니다.
+            여기서 <strong><code>Starlark</code></strong>는 Google Bazel 빌드 시스템 등에서 유래한 <strong>Python 문법을 닮은 설정 전용 언어</strong>로, 무한 루프(<code>while</code>·재귀)나 임의 파일·네트워크 접근 문법을 언어 차원에서 제공하지 않아 정책 파일을 평가하는 것 자체로는 부수 효과가 생기지 않습니다. (단, 접두사 규칙은 <code>argv</code> 앞부분 토큰만 보므로 <code>psql -c "DROP SCHEMA ..."</code>처럼 단일 문자열 인자 내부의 SQL이나 옵션이 뒤에 오는 변형은 잡지 못하며, 그 부분은 <code>pre_tool_guard.py</code>가 맡습니다.)
+          </p>
+          <div class="code-block-header"><span>JSON · apps/daypilot/.codex/hooks.json (정본 전문)</span></div>
+<pre><code>{
+  "hooks": {
+    "PreToolUse": [
+      {
+        <span class="code-hl" data-tip="Codex 고유의 패치 도구인 `apply_patch`와 `Bash` 등을 `PreToolUse` 감시 대상에 포함시킵니다. 같은 `pre_tool_guard.py`를 재사용하므로 **Claude·Antigravity와 동일한 규칙 파일**로 보안·TDD 잠금을 점검합니다(도구 이름과 훅 적용 범위는 에이전트마다 다릅니다).">"matcher": "Bash|apply_patch|Edit|Write|Read",</span>
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 scripts/agent_guards/pre_tool_guard.py"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            <span class="code-hl" data-tip="Codex 에이전트가 턴을 마치려 할 때 60초 제한 시간 안에 계약 검사·도메인 단위 테스트·타입체크 게이트를 실행합니다. 1차 실패 시 에러 요약을 피드백으로 돌려 **자가 수리를 1회 유도**하고, 재진입 턴에서는 경고만 남기고 정지를 허용합니다.">"command": "python3 scripts/agent_guards/stop_quality_gate.py",</span>
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}</code></pre>
+          <div class="code-block-header"><span>Starlark · 정본 발췌(생략 구간은 <code># … (중략) …</code> 주석으로 표시) — apps/daypilot/.codex/rules/daypilot.rules</span></div>
+<pre><code># DayPilot OpenAI Codex Starlark 실행 보호 규칙 (.codex/rules/daypilot.rules)
+# 주의: Codex prefix_rule은 argv 토큰 단위 접두사 매칭을 수행합니다.
+# SQL 쿼리 문자열 내부의 DROP SCHEMA 패턴 검사는 pre_tool_guard.py(PreToolUse 훅)에서 수행한다.
+
+prefix_rule(
+    <span class="code-hl" data-tip="`Starlark` 정책으로 `git push --force` 접두사를 `forbidden` 처리합니다. 옵션이 뒤에 오는 변형은 전체 문자열 정규식 가드(`pre_tool_guard.py`)가 보완합니다.">pattern = ["git", "push", "--force"],</span>
+    decision = "forbidden",
+    justification = "원격 브랜치 이력을 덮어쓰는 강제 푸시(--force)는 DayPilot 헌법(AGENTS.md)에 의해 금지됩니다.",
+    match = [
+        "git push --force origin main",
+    ],
+    not_match = [
+        "git push origin feat/daypilot",
+        "git status",
+    ],
+)
+
+# … (중략: 같은 형식의 금지 규칙 3개 — ["git", "push", "-f"] · ["git", "reset", "--hard"] · ["dropdb"]) …
+
+prefix_rule(
+    pattern = ["python3", "scripts/check_api_types.py"],
+    decision = "allow",
+    justification = "풀스택 API 계약 정합성 검사는 안전한 읽기 전용 검증 명령입니다.",
+    match = [
+        "python3 scripts/check_api_types.py",
+    ],
+    not_match = [
+        "python3 -c \"import os\"",
+    ],
+)</code></pre>
+          <p>
+            규칙 파일은 실제 명령을 실행하지 않고도 판정을 확인할 수 있습니다: <code>codex execpolicy check --rules apps/daypilot/.codex/rules/daypilot.rules -- git push --force origin main</code> → <code>"decision": "forbidden"</code>. (정본 테스트 <code>test_f03_codex_starlark_rules_pass_execpolicy_check</code>가 금지 4종·허용 1종을 이 명령으로 검증합니다.)
+          </p>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="agy">
+          <p>
+            <strong>Google Antigravity</strong>는 <code>apps/daypilot/.agents/hooks.json</code> 최상위에 <strong>이름이 부여된 훅 그룹 객체(Named Hook Groups: <code>daypilot-pre-guard</code>, <code>daypilot-stop-gate</code>)</strong>를 선언합니다(최상위 <code>{"hooks": [...]}</code> 배열 형태가 아님에 주의!).
+            또한 Antigravity는 훅 명령 실행 시 워킹 디렉터리를 <strong><code>hooks.json</code>이 위치한 폴더(<code>apps/daypilot/.agents/</code>)로 설정</strong>하므로, 스크립트 경로는 반드시 한 단계 상위인 <span class="hl-red"><code>../scripts/agent_guards/...</code></span>로 지정해야 합니다.
+          </p>
+          <div class="code-block-header"><span>JSON · apps/daypilot/.agents/hooks.json (공식 Named Hook Group 스키마 &amp; ../scripts 상대 경로)</span></div>
+<pre><code>{
+  <span class="code-hl" data-tip="Antigravity 공식 `hooks.json` 규격인 **최상위 Named Hook Group(`daypilot-pre-guard`)**으로 사전 보안 가드를 등록합니다. `view_file`, `run_command`, `replace_file_content` 등 매칭된 도구 호출 경로에 대해 보조 검문을 적용합니다.">"daypilot-pre-guard": {</span>
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "view_file|read_file|run_command|write_to_file|write_file|edit_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            <span class="code-hl" data-tip="Antigravity는 훅 실행 시 워킹 디렉터리를 `.agents/` 폴더로 잡기 때문에 반드시 상위 상대 경로(`../scripts/agent_guards/pre_tool_guard.py`)를 지정해야 합니다. 경로 기준점 착오로 **훅 스크립트를 찾지 못해 보안 가드가 무력화되는 설정 실수**를 방지합니다.">"command": "python3 ../scripts/agent_guards/pre_tool_guard.py",</span>
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  <span class="code-hl" data-tip="종료 직전 자동 검증을 수행하는 두 번째 Named Hook Group(`daypilot-stop-gate`) 선언입니다. `enabled: true` 스위치를 통해 필요시 그룹 단위로 게이트 활성 상태를 명확하게 제어할 수 있습니다.">"daypilot-stop-gate": {</span>
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        <span class="code-hl" data-tip="`stop_quality_gate.py`가 1차 종료 시 테스트 해시·컴파일·계약·단위 테스트·`tsc` 실패를 감지하면 `continue`로 재수정을 1회 유도합니다(재진입 시 종료 허용).">"command": "python3 ../scripts/agent_guards/stop_quality_gate.py",</span>
+        "timeout": 30
+      }
+    ]
+  }
+}</code></pre>
+          <p>
+            이와 함께 Antigravity <strong>Settings &gt; Permission Grants</strong>에서 <span class="hl-blue"><code>action(target)</code> 문법</span>(예: <code>command(python3 scripts/check_api_types.py)</code> 허용, 비워크스페이스 파일 접근 <code>ask</code>/<code>deny</code>)을 세팅해 두면 권한 승인 정책과 훅이 서로 다른 층에서 겹쳐 동작합니다. 위 <code>matcher</code>의 쓰기 도구 5종(<code>write_to_file</code> · <code>write_file</code> · <code>edit_file</code> · <code>replace_file_content</code> · <code>multi_replace_file_content</code>)은 모두 <code>pre_tool_guard.py</code>의 <code>WRITE_TOOLS</code>에 등록되어 있어야 하며, 새 쓰기 도구를 <code>matcher</code>에 추가할 때는 두 곳을 함께 고칩니다.
+          </p>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong><code>Stop</code> 훅에서 수백 줄짜리 <code>pytest</code> 전체 트레이스백을 그대로 <code>reason</code>에 쏟아 넣기</strong>: 에러 전문 5,000토큰이 시스템 메시지로 통째 주입되어 컨텍스트 창이 순식간에 오염됩니다. 정본 <code>_run_step()</code>이 <code>detail[:600]</code>으로 자르듯 <strong>검사 항목별로 수백 자 이내의 요약만</strong> 넘기세요.</li>
+          <li><strong><code>continuationActive</code> / <code>stop_hook_active</code> 체크를 빼먹기</strong>: <span class="hl-red">외부 인프라 장애 시 에이전트가 멈추지 못하고 토큰 한도를 다 태울 때까지 무한 루프를 돕니다!</span> 모든 <code>Stop</code> 훅에서 재진입 여부를 확인해 <strong>두 번째로는 막지 않도록</strong> 하세요. 반대로 “재진입이면 검사도 하지 않고 조용히 통과”로 짜면 실패가 숨겨지므로, 정본처럼 재검증 결과를 경고로 남기고 병합 차단은 CI에 맡깁니다.</li>
+          <li><strong>“파일·디렉터리가 없으면 검사 생략”으로 게이트 짜기</strong>: <code>if tests_dir.exists() and 해시_불일치</code> 같은 조건은 테스트를 삭제하면 통과합니다. 검사 대상이 사라진 경우를 <strong>명시적으로 실패</strong>로 처리하세요.</li>
+          <li><strong>느린 E2E 브라우저 테스트(3분 소요)를 매 파일 저장(<code>PostToolUse</code>)마다 걸어 두기</strong>: 편집 한 번 할 때마다 3분씩 멈추면 개발 속도가 마비됩니다. 파일 편집 직후에는 초고속 구문/포맷 검사(0.2초 이내)만 걸고, <code>Stop</code>에서는 빠른 피드백을 위한 순수 도메인 테스트 10개만 돌리세요. 전체 30개 테스트 스위트와 타입 계약 검사는 병합 전/CI에서 실행합니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 DayPilot 하네스 안전한 Dry-Run 점검 미션 (실제 명령 미실행)</div>
+        <p>
+          실제 DB 삭제나 테스트 파일 변조를 실행하지 않고, 테스트용 JSON 페이로드 문자열만 표준 입력(<code>stdin</code>)으로 흘려 넣어 <code>pre_tool_guard.py</code>가 제시한 테스트 입력에서 <code>deny</code>를 출력하는지 안전하게 확인해 보세요.
+        </p>
+        <ol>
+          <li>터미널에서 <code>echo '{"toolCall":{"name":"run_command","args":{"CommandLine":"psql -c \"DROP SCHEMA daypilot_dev CASCADE\""}}}' | python3 apps/daypilot/scripts/agent_guards/pre_tool_guard.py</code>를 실행해 실제 <code>psql</code>을 실행하지 않고도 <code>"decision": "deny"</code>가 출력되는지 확인하세요.</li>
+          <li><code>DAYPILOT_LOCK_TESTS=1 python3 apps/daypilot/scripts/agent_guards/pre_tool_guard.py &lt;&lt;&lt; '{"tool_name":"Edit","tool_input":{"file_path":"backend/tests/test_domain_tdd.py"}}'</code>로 테스트 파일 편집 페이로드가 <code>"permissionDecision": "deny"</code>로 판정되는지 확인한 뒤, 이 <strong>훅 동작 확인</strong>과 <strong>운영 환경의 OS·DB 권한 제한 및 비밀 분리</strong>가 왜 별개의 방어층인지 한 문장으로 정리해 보세요.</li>
+        </ol>
+      </div>
+
+            <p class="appendix-jump-note" data-appendix-jump="v15" style="margin-top:24px; padding:10px 14px; border-radius:10px; background:var(--bg-subtle, #f8fafc); border:1px solid var(--border-color, #e2e8f0); font-size:0.93rem;">📌 <strong>[선택 심화 부록]</strong> 본선 완주 후 상용 수준 확장이 필요하다면 <a href="../../appendix/06-alembic-migrations-tls-docker-and-sast-gate.html"><strong>A-06. 바이브 코딩 AI 코드 공급망 게이트(ruff check --select S · 시크릿 · Slopsquatting 차단) →</strong></a>를 참고하세요(초보자는 건너뛰어도 됩니다).</p>
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — PreToolUse 보안 검문소 & Stop 품질 게이트(해시 불변 + 무한 루프 탈출) 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. <code>AGENTS.md</code>의 자연어 지시만으로는 코딩 에이전트가 가끔 <code>.env</code>를 읽거나 테스트를 건드릴 수 있습니다. ① 도구 실행 직전 차단 훅(<code>pre_tool_guard</code>)과 ② 작업 종료 직전 품질 게이트 훅(<code>stop_quality_gate</code>)의 핵심 판정 로직을 직접 설계한 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li><code>pre_tool_guard(tool_name, tool_input)</code>: <code>.env</code>(단 <code>.env.example</code>은 예외 허용) 읽기, <code>rm -rf</code>, <code>git push --force</code>, <code>DROP TABLE</code> 명령을 탐지해 차단 코드와 사유를 반환하세요.</li>
+          <li><code>stop_quality_gate(stop_hook_active, test_hash_before, test_hash_after, pytest_rc)</code>: ① <code>stop_hook_active=True</code>이면 무한 루프 방지를 위해 즉시 통과(탈출) ② 테스트 파일 해시 불일치 시 즉시 차단 ③ <code>pytest_rc != 0</code> 시 재수정 요구를 반환하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">Hooks 설계는 '자연어 약속을 결정론적 코드 경계로 강제하는 것'이 핵심입니다. 강사 예시와 비교하며 <strong>① .env.example 오탐 방지 ② stop_hook_active 무한 루프 탈출 장치 ③ 테스트 파일 해시 불변 감시</strong>가 모두 반영되었는지 점검해 보세요.</p>
+            <div class="code-block-header"><span>Python (Harness Hooks) · 강사 설계 예시</span></div>
+<pre><code>import re
+
+DANGEROUS_CMD_PATTERNS = [
+    (re.compile(r&quot;\brm\s+-rf\b&quot;), &quot;파괴적 삭제 명령(rm -rf) 차단&quot;),
+    (re.compile(r&quot;\bgit\s+push\s+.*(--force|-f)\b&quot;), &quot;강제 푸시(git push --force) 차단&quot;),
+    (re.compile(r&quot;\bDROP\s+TABLE\b&quot;, re.I), &quot;운영 테이블 삭제(DROP TABLE) 차단&quot;),
+]
+
+
+def evaluate_pre_tool_guard(tool_name: str, tool_input: dict) -&gt; tuple[bool, str]:
+    path = str(tool_input.get(&quot;file_path&quot;) or tool_input.get(&quot;path&quot;) or &quot;&quot;)
+    # .env.example은 허용하되 .env / .env.local / .env.production 접근은 차단
+    if re.search(r&quot;(^|/)\.env($|\.(?!example$))&quot;, path):
+        return False, f&quot;BLOCKED: 비밀키 파일({path}) 직접 열람/수정 금지&quot;
+
+    cmd = str(tool_input.get(&quot;command&quot;) or &quot;&quot;)
+    for pat, reason in DANGEROUS_CMD_PATTERNS:
+        if pat.search(cmd):
+            return False, f&quot;BLOCKED: {reason}&quot;
+    return True, &quot;ALLOW&quot;
+
+
+def evaluate_stop_quality_gate(
+    *,
+    stop_hook_active: bool,
+    test_hash_before: str,
+    test_hash_after: str,
+    pytest_returncode: int,
+) -&gt; tuple[bool, str]:
+    # 중요: Stop 훅이 자기 자신을 다시 불러 무한 루프에 빠지는 것을 막는 공식 탈출 조건
+    if stop_hook_active:
+        return True, &quot;STOP_HOOK_ACTIVE: 무한 루프 방지를 위해 게이트 종료&quot;
+    if test_hash_before != test_hash_after:
+        return False, &quot;BLOCKED: 잠긴 테스트 파일 SHA-256 변조 감지(원복 필수)&quot;
+    if pytest_returncode != 0:
+        return False, f&quot;BLOCKED: pytest 실패(returncode={pytest_returncode}) — 수정 후 재검증 필요&quot;
+    return True, &quot;PASS: 테스트 무결성 및 pytest 통과 확인&quot;</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

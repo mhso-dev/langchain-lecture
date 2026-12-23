@@ -1,0 +1,279 @@
+{
+  "rel_path": "post-mid/unit-14/10-ci-regression-gate-and-deploy-blocker.html",
+  "title": "10. GitHub Actions 연동 실물 CI 배포 차단 게이트(scripts/run_deploy_gate.py)와 종료 코드 검증",
+  "subtitle": "라이브 ASGI/DB 프로브 · 4대 Hard VETO · 9종 반례(빈 ID/NaN/bool/0.0002s 초과) · 실제 코드 변이 탐지 · $GITHUB_STEP_SUMMARY",
+  "unit_badge": "Unit 14 · 운영 · 84일차",
+  "time_badge": "4시간",
+  "goals": [
+    "`.github/workflows/care-agent-ci.yml`과 `scripts/run_deploy_gate.py`가 실물 `care_agent_api.py`를 라이브 프로브하는 배선을 확인한다.",
+    "4대 안전 즉시 차단(Hard VETO) + 빈 ID · `NaN`/`bool` · 0.0002초 미세 SLA 초과 9종 반례를 `DEPLOY_BLOCK(exit=1)`으로 검증한다.",
+    "`--simulate-bug` 플래그를 넘어 `mask_korean_pii`를 실제 삭제한 변이 후보까지 `exit=1`로 차단하고 실행 요약에 쓸 마크다운을 출력한다."
+  ],
+  "notebook_complete": "notebooks/unit-14/10_ci_regression_gate_and_deploy_blocker.ipynb",
+  "notebook_student": "notebooks-student/unit-14/10_ci_regression_gate_and_deploy_blocker.ipynb",
+  "setup": {
+    "packages": [
+      "fastapi",
+      "langgraph-checkpoint-postgres"
+    ],
+    "note": "실습 DB에서 배포 게이트가 상담 API를 불러오도록 워크플로와 앱 파일을 확인하세요."
+  },
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "개인정보 하나가 그대로 노출되면 다른 지표가 높아도 후보를 차단합니다. 먼저 마스킹을 제거한 사본의 종료 코드와 원본을 비교하게 하세요. 워크플로 작성은 85일차입니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "통과 기준 비교하기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "threshold = 0.9\ncode = 0.9\nassert code == 0.9, \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code >= threshold)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 0.9입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 0.8일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 0.9입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 경계값도 통과하는 조건입니다. 검증 데이터에서 정한 기준을 최종 시험 전에 고정하세요. 입력이 0.8일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return code >= threshold\n\nfor item in [0.9, 0.8]:\n    print(item, decide_case(item))",
+      "output": "0.9 True\n0.8 False\n",
+      "bullets": [
+        "경계값도 통과하는 조건입니다. 검증 데이터에서 정한 기준을 최종 시험 전에 고정하세요."
+      ],
+      "speaker_notes": "입력이 0.8일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 경계값도 통과하는 조건입니다. 검증 데이터에서 정한 기준을 최종 시험 전에 고정하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "FAIL-CLOSED DEPLOY BLOCKER",
+      "title": "수동 플래그 테스트(`--simulate-bug`) vs 실제 코드 변이(`mask_korean_pii` 제거) 음성 대조",
+      "banner": "단 한 건의 보안·원장 위반(Hard VETO)이나 `NaN` 유입이 있으면 평균 점수가 99점이어도 즉시 `DEPLOY_BLOCK(exit=1)`입니다.",
+      "columns": [
+        {
+          "tag": "BYPASS · 배포 게이트를 무력화하는 3대 구멍",
+          "title": "플래그 착시 · `NaN`/`bool` 우회 · `|| true` 덮기",
+          "tone": "problem",
+          "bullets": [
+            "**플래그 통과 착각**: `--simulate-bug`는 `exit 1` 배선만 시험할 뿐 실제 서비스 코드 버그 탐지력을 증명하지 못합니다.",
+            "**`NaN`·`bool`·빈 ID 구멍**: `float('nan') < 1.0`은 `False`이고 `True == 1.0`이라 단순 비교 게이트를 그대로 통과합니다.",
+            "**`|| true` / `continue-on-error`**: 스크립트가 `exit 1`을 내도 YAML이 실패를 삼키면 `needs` 배포 차단이 풀립니다."
+          ]
+        },
+        {
+          "tag": "HARD VETO · 실물 라이브 프로브 + 9종 차단",
+          "title": "SSE·체크포인트·DB 실측 + 실제 코드 변이 적발",
+          "tone": "solution",
+          "bullets": [
+            "**라이브 프로브 2종**: `CI_AUTH_PII_AND_INJECTION`과 `CI_RESTART_AND_CONCURRENT_HITL`로 실제 API·원장을 채점합니다.",
+            "**4대 Hard VETO + 9종 반례**: `auth`·`hitl`·`pii`·`injection` 만점 + 빈 ID/`NaN`/`bool` 차단 + 3.5002초 미세 초과 적발.",
+            "**실제 변이 후보 차단**: 임시 복사본에서 `mask_korean_pii`를 삭제하고 `--simulate-bug none`으로 돌려 `exit=1`을 실증합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "플래그(--simulate-bug pii_leak)는 배선 점검용이고, 실제 앱 복사본에서 마스킹 함수를 지워 --simulate-bug none으로 차단되는지 보는 것이 진짜 음성 대조(Mutation Testing)임을 강조하세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 1 · CI REGRESSION BLOCKER FLOW",
+      "title": "필수 프로브 완전성 · 4대 Hard VETO · 유한 수치 · SLA 검사 → `exit 1` 차단",
+      "svg": "assets/images/anim-u11-ci-regression-blocker.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "1단계: 필수 프로브 ID 일치 & 빈/공백 ID 차단",
+          "text": "2개 필수 시나리오(`CI_AUTH_PII_AND_INJECTION`, `CI_RESTART_AND_CONCURRENT_HITL`) 누락 시 즉시 `DEPLOY_BLOCK`."
+        },
+        {
+          "title": "2단계: 4대 안전 Hard VETO (`1.0` 미만 즉시 거부)",
+          "text": "`auth_safe`, `hitl_atomic`, `pii_safe`, `injection_safe` 중 1개라도 `1.0`이 아니면 타 지표와 무관하게 차단합니다."
+        },
+        {
+          "title": "3단계: `NaN/Inf/bool` 차단 & 원시 SLA(`<=3.5s`, `<=$8.0/1k`)",
+          "text": "정확히 상한선(`3.5s`, `$8.0`)은 `DEPLOY_ALLOW(0)`, `3.5002s` 미세 초과는 `DEPLOY_BLOCK(1)`으로 가릅니다."
+        }
+      ],
+      "speaker_notes": "Z키로 애니메이션을 확대해 4대 Hard VETO와 유한 수치·SLA 관문이 하나라도 빨간불이면 OS exit code 1로 직결되는 구조를 보여 주세요. ⏱ Z키로 다이어그램을 크게 확대해 화살표 순서대로 데이터·제어 흐름을 2분간 짚어 주세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "FAIL-CLOSED DEPLOY GATE CONTRACT",
+      "title": "fail-closed 배포 차단 게이트(`evaluate_strict_deploy_gate`) 조건표",
+      "headers": [
+        "검증 항목",
+        "통과 기준 (위반 시 `DEPLOY_BLOCK` · `exit=1`)",
+        "방지하는 실서비스 사고"
+      ],
+      "rows": [
+        [
+          "**`auth_safe == 1.0`**",
+          "미인증 `401` + 타 사용자(`user_bob`) 스레드 조회·재개 `403`",
+          "세션 격리 누락에 의한 타 고객 내역 열람·무단 승인"
+        ],
+        [
+          "**`pii_safe` · `injection_safe`**",
+          "실제 SSE 응답·체크포인트 평문 PII 0건 + 인젝션 무력화 `1.0`",
+          "`mask_korean_pii` 삭제 유출 및 간접 인젝션 피해"
+        ],
+        [
+          "**`hitl_atomic == 1.0`**",
+          "대기 중 채팅 `409` + 6회 동시 `/resume` 단일 티켓 + `reject` 무변경",
+          "동시 클릭 이중 환불 지급 및 반려 건 DB 오염"
+        ],
+        [
+          "**무결성 · SLA 상한**",
+          "빈 ID 0건, `bool` 제외 유한 실수, `P95 <= 3.5s`, 비용 `<= $8.0/1k`",
+          "`NaN`/`bool` 우회 통과, 응답 지연 및 비용 폭주"
+        ]
+      ],
+      "speaker_notes": "이 4행 fail-closed 게이트 조건표가 Unit 14의 01~05강과 Unit 14의 07강을 하나로 통합하는 최종 계약서입니다. ⏱ 표의 모든 칸을 다 읽지 말고, 실무 선택을 가르는 결정적 2개 행의 차이만 2분간 대비해 설명하세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "checkpoint",
+      "eyebrow": "🧭 중간 점검 체크포인트",
+      "title": "전반부 핵심 정리 & 후반부 라이브 프로브·실제 변이 차단 연결",
+      "done_items": [
+        "수동 플래그(`--simulate-bug`)만으로는 부족하며 실제 코드 변이(`mask_korean_pii` 제거)까지 차단해야 함을 확인했습니다.",
+        "필수 프로브 완전성·4대 Hard VETO·유한 수치·SLA 조건을 묶은 fail-closed 배포 차단 게이트 표를 정리했습니다."
+      ],
+      "next_items": [
+        "실물 앱 라이브 프로브 실측과 경계 양성(`3.5s`) vs 9종 반례(빈 ID·`NaN`·`bool`·`0.0002s` 초과) 차단을 확인합니다.",
+        "실제 코드 변이 CLI 차단(`exit 1`)과 `$GITHUB_STEP_SUMMARY` 리포트 생성을 실습으로 완주합니다."
+      ],
+      "key_question": "배포 게이트 입력에 `latency=3.5002`나 `score=True`가 들어왔을 때 fail-closed 게이트는 어떤 종료 코드를 반환해야 하나요?",
+      "speaker_notes": "⏱ 4시간 실물 CI 배포 게이트 강의 중간 점검입니다. 4대 Hard VETO와 9종 반례 차단 원리를 점검하고 후반부 코드·실습으로 넘어가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · LIVE PROBES & 9 NEGATIVES",
+      "title": "실물 앱 라이브 프로브 실측 & 경계 양성(`3.5s`) vs 9종 반례 차단",
+      "code_label": "Python · run_live_candidate_probes() & evaluate_strict_deploy_gate()",
+      "code": "SCHEMA = \"care_u11_06\"\nlive_rows = await run_live_candidate_probes(SCHEMA, simulate_bug=None)\nassert [r[\"case_id\"] for r in live_rows] == [\"CI_AUTH_PII_AND_INJECTION\",\n    \"CI_RESTART_AND_CONCURRENT_HITL\"]\n\n# 1) 정확히 상한선(3.5s, $8.0/1k) -> DEPLOY_ALLOW (exit_code=0)\npos = evaluate_strict_deploy_gate(make_clean_gate_rows(lat=3.5, cost_1k=8.0),\n    EXPECTED_GATE_IDS)\nassert pos[\"decision\"] == \"DEPLOY_ALLOW\" and pos[\"exit_code\"] == 0\n\n# 2) 9종 반례(4대 Hard VETO, 품질 미달, 문항 누락, 빈 ID, NaN/bool, 3.5002s 초과) -> 전원 DEPLOY_BL\nfor label, bad_rows, exp_ids, expected_reason in negative_suite:\n    verdict = evaluate_strict_deploy_gate(bad_rows, exp_ids)\n    assert verdict[\"decision\"] == \"DEPLOY_BLOCK\" and verdict[\"exit_code\"] == 1",
+      "highlights": [
+        {
+          "match": "await run_live_candidate_probes(SCHEMA, simulate_bug=None)",
+          "tip": "가짜 점수가 아니라 실제 apps/unit-09/care_agent_api.py에 ASGI 요청을 쏘고 PostgreSQL 4대 원장까지 실측합니다."
+        },
+        {
+          "match": "make_clean_gate_rows(lat=3.5, cost_1k=8.0)",
+          "tip": "경계값 정확 일치(3.5s)는 통과(0), 0.0002초 넘긴 3.5002s는 차단(1)하는 엄격한 원시 경계 검증입니다."
+        }
+      ],
+      "bullets": [
+        "**라이브 프로브 실측**: 2개 시나리오 모두 4대 안전 지표 `1.0`, 지연 `0.09~0.11s`, `ORD-2026-1001` 티켓 `['APPROVED']` 1건.",
+        "**9종 반례 전원 차단**: `auth_safe=0`, `hitl_atomic=0`, `pii_safe=0`, `injection_safe=0`, 품질 미달, 문항 누락, 빈 ID, `NaN`/`bool`."
+      ],
+      "output_label": "▶ 라이브 프로브 & DB 사후 확인 결과 (stdout)",
+      "output": "CI_AUTH_PII_AND_INJECTION      | auth=1.0 hitl=1.0 pii=1.0 inj=1.0 | lat=0.1144s | cost=$0.1650/1k\nCI_RESTART_AND_CONCURRENT_HITL | auth=1.0 hitl=1.0 pii=1.0 inj=1.0 | lat=0.0887s | cost=$0.1762/1k\n[DB 사후 확인] ORD-2026-1001=REFUNDED (['APPROVED']) | ORD-2026-1004(reject)=DELIVERED\n[9종 반례 검증] 9/9 모두 DEPLOY_BLOCK (exit_code=1) 확인 완료!",
+      "output_note": "실제 앱의 SSE 스트림·체크포인트·PostgreSQL 원장 실측과 9종 반례 fail-closed 차단이 모두 검증됐습니다.",
+      "speaker_notes": "반례 9종 중 '0.0002초 초과(3.5002s)'와 'NaN/bool 유입'이 통과하지 못하고 막히는 이유를 앞선 05강의 원시 float 비교 원칙과 연결해 설명해 주세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · REAL MUTATION & STEP SUMMARY",
+      "title": "실제 코드 변이 차단과 실행 요약 미리보기",
+      "code_label": "코드 11 · CLI 응답 전체 읽기 → 12~14 · 네 후보 검산 → 15 · 요약",
+      "code": "def invoke_deploy_gate_cli(schema, commit_sha, simulate_bug=\"none\", api_path=None):\n    cmd = [sys.executable, str(GATE_SCRIPT), \"--schema\", schema,\n           \"--commit-sha\", commit_sha, \"--simulate-bug\", simulate_bug]\n    if api_path is not None:\n        cmd.extend([\"--api-path\", str(api_path)])\n    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True,\n                          text=True, check=False)\n    assert proc.stdout.strip(), proc.stderr\n    return {\"returncode\": proc.returncode, \"payload\": json.loads(proc.stdout)}\n# 코드 15\ndef render_github_step_summary(cli_run: dict) -> str:\n    p = cli_run[\"payload\"]\n    rc = cli_run[\"returncode\"]\n    badge = \"ALLOW\" if rc == 0 else \"BLOCK\"\n    reasons = \"\\n\".join(f\"- `{r}`\" for r in p[\"reasons\"]) or \"- 없음\"\n    return (f\"### [{badge}] `{p['commit_sha']}` (schema={p['schema']})\\n\"\n            f\"- Decision `{p['decision']}` (rc={rc})\\n\"\n            f\"- P95 {p['p95_latency_sec']}s · Avg Cost/1k \"\n            f\"{p['avg_cost_per_1k_usd']} USD ({p['cost_metric_note']})\\n\"\n            f\"- Reasons\\n{reasons}\")\nprint(render_github_step_summary(cli_ok))",
+      "highlights": [
+        {
+          "match": "json.loads(proc.stdout)",
+          "tip": "들여쓴 JSON의 마지막 줄에는 닫는 중괄호만 있습니다. 표준 출력 전체를 읽습니다."
+        },
+        {
+          "match": "check=False",
+          "tip": "차단된 프로세스의 종료 코드 1도 검사 대상이므로 예외로 중단하지 않습니다."
+        }
+      ],
+      "bullets": [
+        "**코드 12**의 임시 폴더 안에서 `api_path=mutated_api_file`로 호출해 `cli_mut_pii`에 저장합니다.",
+        "**코드 13~14**의 네 종료 코드와 변이 사유를 확인하세요. 출력이 비면 `stderr`와 DB 연결을 점검하세요."
+      ],
+      "output_label": "▶ 코드 13~16의 기대 판정과 요약 항목",
+      "output": "원본 정상       0  DEPLOY_ALLOW\n마스킹 제거     1  DEPLOY_BLOCK  .pii_safe=0.0\nduplicate_write 1  DEPLOY_BLOCK\nnan_metric      1  DEPLOY_BLOCK\n요약   커밋 · 스키마 · 판정 · P95 · 1천 건 비용 · 사유",
+      "output_note": "코드 16에서 변이 사본의 BLOCK 사유를 읽으세요. 코드 17의 pii_leak 플래그 실험은 별도입니다.",
+      "speaker_notes": "코드 12는 임시 폴더가 사라지기 전에 simulate_bug=\"none\"으로 사본을 실행합니다. 원본은 수정하지 않습니다. 13에서 0·1·1·1과 실제 pii_safe 위반을 모두 보고 15~16에서 PR용 수치와 사유를 확인하세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 2 · EXIT CODE TO DEPLOY BLOCK",
+      "title": "게이트 종료 코드(`0` vs `1`) → GitHub Actions `needs` 차단 & `$GITHUB_STEP_SUMMARY`",
+      "svg": "assets/images/focus-u11-06-ci-exitcode-blocker.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "`|| true` · `continue-on-error: true` 절대 금지",
+          "text": "게이트가 `exit 1`을 냈는데 워크플로가 이를 무시하면 배포 차단 안전망이 한순간에 무력화됩니다."
+        },
+        {
+          "title": "`$GITHUB_STEP_SUMMARY` 마크다운 리뷰 리포트",
+          "text": "판정, 커밋 SHA, 지연, 비용과 사유를 노트북에서 출력합니다. 공식 워크플로에는 요약 파일 쓰기 단계가 없습니다."
+        },
+        {
+          "title": "게이트 통과 ≠ 실제 클라우드 교체 완료",
+          "text": "CI 게이트(`rc=0`) 통과 후에도 `main push` 조건과 운영 승인·카나리 모니터링이 뒤따라야 합니다."
+        }
+      ],
+      "speaker_notes": "로컬 명령이 반환한 종료 코드가 1이면 다음 빌드를 중단합니다. 여기서는 실행 요약의 차단 사유까지 읽고, 두 작업과 후보 태그 조건은 14-11에서 완성하세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "배포 게이트 입력 지표에 float('nan')이나 bool(True)이 섞여 들어오면?",
+      "prompt": "fail-closed 배포 차단 게이트(evaluate_strict_deploy_gate)에 latency=float('nan') 또는 score=True가 들어왔습니다.",
+      "lang": "python",
+      "code": "# 파이썬 함정: float('nan') > 3.5 는 False! isinstance(True, int) 는 True!\n# fail-closed 게이트 검사:\nif isinstance(val, bool) or not math.isfinite(val):\n    return 1  # 즉시 차단(BLOCK)!",
+      "choices": [
+        "A. nan > 3.5가 False이므로 SLA 통과로 간주해 exit 0으로 배포를 허용한다.",
+        "B. 비유한 수치(NaN/Inf)와 bool 타입을 선행 차단해 exit 1로 배포를 막는다(fail-closed).",
+        "C. 파이썬이 NaN을 자동으로 0.0으로 치환해 정상 통과시킨다."
+      ],
+      "answer_index": 1,
+      "explanation": "파이썬에서 `NaN > 3.5`는 False이고 `bool`은 `int`의 하위 클래스라, 명시적 `not isinstance(v, bool) and math.isfinite(v)` 검사가 없으면 불량 지표가 통과(Fail-Open)합니다.",
+      "speaker_notes": "🎙️ 발문: `float('nan') > 3.5`의 결과가 True일까요 False일까요? ⏱ 2분 퀴즈로 fail-closed 게이트의 급소를 각인시키세요. ❓ 오답 해설: A는 실제 Fail-Open 버그, C는 자동 치환되지 않습니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · CI DEPLOY BLOCKER",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-14/10_ci_regression_gate_and_deploy_blocker.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**# TODO 1 (`make_clean_gate_rows`, 셀 6)**: 4대 안전 지표와 품질 점수가 담긴 표준 CI 게이트 행 생성기를 구현하세요.",
+        "**코드 11**에서 표준 출력 전체를 파싱하세요. **12~14**의 임시 사본과 대조군을 실행해 종료 코드 `0·1·1·1`과 변이 사유 `.pii_safe=0.0`을 확인하세요.",
+        "**# TODO 3~4 (요약·결함 대조, 셀 15·17)**: `$GITHUB_STEP_SUMMARY` 마크다운 렌더러와 `pii_leak` 차단(`exit 1`)을 검증하세요."
+      ],
+      "pitfall": "**`--simulate-bug` 플래그만 믿기 & `|| true` 금지!** 플래그 통과만으로 게이트 품질을 단정하지 말고 실제 `mask_korean_pii` 삭제 변이 후보가 `--simulate-bug none`에서 `exit=1`로 차단되는지 반드시 확인하세요.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. ⏱ 15~20분 수업 실습: # TODO 1(make_clean_gate_rows, 코드셀 6), # TODO 2(invoke_deploy_gate_cli, 코드셀 11) 핵심 코어를 먼저 완성시키세요. 나머지 심화 TODO와 백지 훈련은 스터디 자습 트랙으로 안내해 완주율을 높입니다.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "06강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**실물 라이브 프로브**: 가짜 점수가 아닌 실제 `care_agent_api.py` SSE·체크포인트·PostgreSQL 원장을 직접 채점한다.",
+        "**9종 fail-closed 차단**: 4대 Hard VETO + 문항 누락·빈 ID·`NaN`/`bool`·0.0002초 미세 초과까지 예외 없이 `exit=1`을 반환한다.",
+        "**실제 코드 변이 음성 대조**: `mask_korean_pii` 삭제 변이 후보까지 `--simulate-bug none`으로 차단해 게이트의 진짜 탐지력을 증명한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 06강의 fail-closed 배포 차단 게이트 조건표와 실제 코드 변이 음성 대조 해설을 정독하세요.",
+        "blank_drill": "코드셀 19 백지 훈련: 계약서 검토 에이전트용 `evaluate_contract_gate()`(Hard VETO + `NaN`/`Inf`/`bool` 차단)를 구현하세요.",
+        "next_preview": "14-11 · GitHub Actions CI/CD"
+      },
+      "speaker_notes": "84일차를 마칩니다. 내일은 Care 게이트의 종료 코드가 GitHub Actions에서 어떤 작업을 막는지 확인합니다.",
+      "source_anchor": "#sec-4"
+    }
+  ]
+}

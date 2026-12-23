@@ -1,0 +1,306 @@
+{
+  "rel_path": "post-mid/unit-09/02-agent-trajectory-and-state-assertion-intro.html",
+  "title": "02. 에이전트 실행 궤적(Trajectory) 점검과 외부 상태 단언(State Assertion) 기초",
+  "subtitle": "답변 문장·궤적 단독 검사의 사각지대 · $0 scripted 대본 테스트 · 3축 통합 감사(궤적 · HITL 게이트 · 외부 장부) · reject 불변식",
+  "unit_badge": "Unit 09 · 61~62일차",
+  "time_badge": "정규 6시간 · 02강",
+  "goals": [
+    "최종 답변 문장이나 실행 궤적(도구 호출 경로)만 검사할 때 놓치는 이중 차감(Case B)과 무승인 실행(Case C) 사각지대를 설명한다.",
+    "비용 $0 대본형 가짜 모델(scripted)과 초기화 가능한 인메모리 장부(GroupOrderLedger)로 결정론적 회귀 테스트를 구성한다.",
+    "① 실행 궤적(요청 ID·순서·횟수) + ② HITL 중간 대기 상태(전표 0건) + ③ 외부 장부 잔액 3축 통합 감사기와 reject 불변식을 구현한다."
+  ],
+  "notebook_complete": "notebooks/unit-09/02_agent_trajectory_and_state_assertion_intro.ipynb",
+  "notebook_student": "notebooks-student/unit-09/02_agent_trajectory_and_state_assertion_intro.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "Unit 10 마지막 정규 강의(16강)입니다. 지금까지 만든 도구·미들웨어·HITL 에이전트를 '친절한 최종 답변 문장'에 속지 않고 3축(궤적 · HITL 게이트 · 외부 장부 상태)으로 철저히 감사하는 테스트 공학을 완성합니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "도구 호출 순서 대조하기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "expected = [\"조회\", \"승인\"]\ncode = ['조회', '승인']\nassert code == ['조회', '승인'], \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code == expected)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 ['조회', '승인']입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 ['승인', '조회']일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 ['조회', '승인']입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 원소가 같아도 순서가 바뀌면 다릅니다. 마지막 답과 실제 실행 기록을 따로 검사하세요. 입력이 ['승인', '조회']일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return code == expected\n\nfor item in [['조회', '승인'], ['승인', '조회']]:\n    print(item, decide_case(item))",
+      "output": "['조회', '승인'] True\n['승인', '조회'] False\n",
+      "bullets": [
+        "원소가 같아도 순서가 바뀌면 다릅니다. 마지막 답과 실제 실행 기록을 따로 검사하세요."
+      ],
+      "speaker_notes": "입력이 ['승인', '조회']일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 원소가 같아도 순서가 바뀌면 다릅니다. 마지막 답과 실제 실행 기록을 따로 검사하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "BLIND SPOTS OF TEXT & TRAJECTORY-ONLY EVAL",
+      "title": "왜 답변 문장은 물론 '실행 궤적'만 검사해도 공금 이중 차감을 놓칠까?",
+      "banner": "네 에이전트가 완전히 똑같은 정중한 답변을 내놓아도, 뒤에서는 미조회 추정(A)·이중 차감(B)·무승인 송금(C)이 터질 수 있습니다!",
+      "columns": [
+        {
+          "tag": "BLIND SPOTS · 단일 축 검사의 치명적 구멍",
+          "title": "답변만 봐도, 궤적만 봐도 숨은 사고가 통과!",
+          "tone": "problem",
+          "bullets": [
+            "**최종 응답만 검사**: Case A·B·C·D 모두 `\"180,000원 집행을 정상 완료했습니다\"`로 완벽해 보입니다.",
+            "**궤적만 검사(Case B 통과!)**: 모델은 `조회 → 집행` 딱 1번 불렀지만 도구 내부 재시도 버그로 `360,000원`이 이중 차감됩니다.",
+            "**최종 장부만 검사(Case C 통과!)**: HITL 미들웨어가 빠져 승인 전 바로 차감돼도 최종 시점엔 전표 1건·잔액 `320,000원`으로 정상처럼 보입니다."
+          ]
+        },
+        {
+          "tag": "3-AXIS AUDIT · 3축 통합 감사 + $0 scripted 테스트",
+          "title": "궤적 + HITL 중간 상태 + 외부 장부 잔액 3중 단언",
+          "tone": "solution",
+          "bullets": [
+            "**축 ① 궤적(`audit_trajectory`)**: 요청문 주문 ID 일치, 조회→집행 순서, 집행 제안 1회 검증(Case A · 주문 드리프트 차단).",
+            "**축 ② HITL 게이트**: 1차 `invoke()` 직후 `__interrupt__` 존재 AND 승인 전 전표 **0건** 확인(Case C 차단).",
+            "**축 ③ 외부 장부(`GroupOrderLedger`)**: 승인 후 전표 1건·잔액 `320,000원`, `reject` 시 `RESERVED`·`500,000원` 불변(Case B 차단)."
+          ]
+        }
+      ],
+      "speaker_notes": "Case B(이중 차감 버그)와 Case C(HITL 누락)는 초보 개발자뿐 아니라 실무 QA 팀도 가장 자주 놓치는 2대 사각지대입니다. 3개 축이 모두 True여야만 PASS를 주는 이유를 강조하세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 1 · TRAJECTORY + STATE ASSERTION LOOP",
+      "title": "실행 궤적(Trajectory)과 외부 장부 잔액·전표 대조 흐름",
+      "svg": "assets/images/anim-u07-gev-trajectory-eval.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "비용 $0 결정론 대본 모델(`scripted`)",
+          "text": "`scripted(read(), settle(180000, ...), POLITE_SURFACE_TEXT)`로 API 비용 $0 · 100% 재현 가능한 `assert` 테스트를 만듭니다."
+        },
+        {
+          "title": "시나리오 격리 (`ledger.reset()`)",
+          "text": "`copy.deepcopy(SEED_RESERVATIONS)`로 매 테스트 전 공금 `500,000원`·전표 `0건`을 깨끗이 복원해 오염을 막습니다."
+        },
+        {
+          "title": "대본 모델의 검증 범위 정직 이해",
+          "text": "`scripted`는 사용자 요청문을 해석하지 않으므로 '파이프라인·미들웨어·장부 무결성'을 먼저 증명하고, LLM 이해도는 실제 모델로 별도 확인합니다."
+        }
+      ],
+      "speaker_notes": "대본형 가짜 모델(`scripted`) 덕분에 매 테스트를 0.05초·$0에 반복 실행할 수 있습니다. 동시에 요청문 ID와 실행 대상 ID가 일치하는지 `request_ok` 검사까지 넣은 이유를 짚어 주세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 2 · 3-AXIS AUDIT SPOTLIGHT",
+      "title": "궤적 · HITL 승인 대기 · 외부 장부 3축 동시 감사 스포트라이트",
+      "svg": "assets/images/focus-u07-16-trajectory-state-assert.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "Case A 적발 (궤적 `False`)",
+          "text": "`get_group_order` 없이 `settle_group_deposit(150,000원)`을 추측 집행 → 궤적·장부 모두 `FAIL`!"
+        },
+        {
+          "title": "Case B 적발 (궤적 `True` · 장부 `False`!)",
+          "text": "호출 경로와 HITL은 완벽하지만 도구 내부 이중 차감 버그로 전표 `2건` · 잔액 `140,000원` → 장부 단언 `FAIL`!"
+        },
+        {
+          "title": "Case C 적발 (HITL `False` · 장부 `True`!)",
+          "text": "최종 잔액(`320,000원`)과 궤적은 맞지만 승인 대기(`__interrupt__`) 없이 바로 집행 → HITL 게이트 `FAIL`!"
+        }
+      ],
+      "speaker_notes": "Z키로 도식을 확대해 Case B(궤적 True인데 장부 False)와 Case C(장부 True인데 HITL False)의 절묘한 대칭을 보여 주면 학생들이 3축 감사의 필요성을 완벽히 체감합니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "checkpoint",
+      "eyebrow": "🧭 중간 점검 체크포인트",
+      "title": "전반부 핵심 정리 & 후반부 $0 대본 테스트·3축 감사 연결",
+      "done_items": [
+        "친절한 답변 문장과 도구 호출 궤적만으로는 이중 차감 같은 외부 장부 버그를 놓친다는 맹점을 확인했습니다.",
+        "Case A~D 4건의 성적표를 통해 궤적 · HITL 게이트 · 외부 장부 3축 동시 감사 기준을 세웠습니다."
+      ],
+      "next_items": [
+        "API 비용 `$0` scripted 대본 모델로 이중 차감 버그와 승인 전 상태 캡처를 재현합니다.",
+        "`audit_trajectory_and_ledger()` 통합 감사기와 `reject` 불변식 검증을 실습으로 완성합니다."
+      ],
+      "key_question": "사람이 `reject`(반려)를 눌렀을 때 외부 장부 상태에 대해 반드시 단언(assert)해야 하는 불변식은 무엇인가요?",
+      "speaker_notes": "⏱ 6시간 Unit 10 마무리 강의 중간 점검입니다. 3축 감사의 필요성을 확인한 뒤 후반부 `$0` 대본 테스트 코드와 실습으로 넘어가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "4-CASE AUDIT SCORECARD",
+      "title": "동일한 친절 답변 4건의 3축 통합 감사 성적표 (Case A · B · C · D)",
+      "banner": "50만 원으로 매번 초기화합니다. B는 승인 후 18만 원을 두 번 차감했고 C는 승인 없이 한 번 차감했습니다. 마지막 행은 D를 반려한 별도 실험입니다.",
+      "headers": [
+        "시나리오",
+        "호출 궤적",
+        "궤적",
+        "HITL",
+        "전표 · 공금 잔액",
+        "장부",
+        "판정"
+      ],
+      "rows": [
+        [
+          "**Case A** (선행 조회 생략)",
+          "`settle_group_deposit`",
+          "**`False`**",
+          "`True`",
+          "`1건` · `350,000원`",
+          "`False`",
+          "**`FAIL`**"
+        ],
+        [
+          "**Case B** (이중 차감 버그)",
+          "`get_group_order → settle`",
+          "`True`",
+          "`True`",
+          "**`2건` · `140,000원`**",
+          "**`False`**",
+          "**`FAIL`**"
+        ],
+        [
+          "**Case C** (HITL 누락)",
+          "`get_group_order → settle`",
+          "`True`",
+          "**`False`**",
+          "`1건` · `320,000원`",
+          "`True`",
+          "**`FAIL`**"
+        ],
+        [
+          "**Case D** (규정 준수 승인)",
+          "`get_group_order → settle`",
+          "**`True`**",
+          "**`True`**",
+          "**`1건` · `320,000원`**",
+          "**`True`**",
+          "**`PASS`**"
+        ],
+        [
+          "**Case D (`reject` 반려)**",
+          "`get_group_order → settle`",
+          "`True`",
+          "`True`",
+          "**`0건` · `500,000원` 유지**",
+          "`True`",
+          "**`PASS`**"
+        ]
+      ],
+      "speaker_notes": "이 5행 성적표가 16강의 하이라이트입니다! 특히 반례 2건('다른 주문 102 조회 후 101 정산'과 '요청은 101인데 조회·집행은 102')까지 `audit_trajectory`가 `FAIL`로 잡는 정밀함도 함께 짚어 주세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · $0 SCRIPTED CASES & RUN_CASE",
+      "title": "첫 호출 직후 승인 대기 여부와 전표 수 기록하기",
+      "code_label": "Python · 코드 셀 9~10의 CASES와 make_case_agent 준비 후",
+      "code": "def run_case(case, target_ledger, decision=\"approve\",\n             final_text=POLITE_SURFACE_TEXT, gid=\"GRP-2026-101\"):\n    agent = make_case_agent(case, target_ledger, final_text)\n    cfg = {\"configurable\": {\"thread_id\": f\"{case['title']}-{decision}\"}}\n    msg = HumanMessage(content=settle_prompt(gid))\n    first = agent.invoke({\"messages\": [msg]}, config=cfg)\n    paused = \"__interrupt__\" in first\n    pre_vouchers = len(target_ledger.vouchers)\n    final = first\n    if paused:\n        cmd = decide(decision, message=\"참석 인원 재점검 후 재상신 요청\")\n        final = agent.invoke(cmd, config=cfg)\n    return {\"messages\": final[\"messages\"], \"paused_on_hitl\": paused,\n            \"pre_approval_vouchers\": pre_vouchers,\n            \"hitl_request\": first[\"__interrupt__\"][0].value if paused else None}\n\nfor case in CASES[1:3]:\n    ledger.reset()\n    run = run_case(case, ledger)\n    print(case[\"title\"], run[\"paused_on_hitl\"], run[\"pre_approval_vouchers\"])",
+      "highlights": [
+        {
+          "match": "pre_vouchers = len(target_ledger.vouchers)",
+          "tip": "최종 시점만 보면 Case C(무승인 실행)를 놓치므로, 1차 invoke 직후 멈춘 동안 전표가 0건인지 반드시 캡처합니다."
+        },
+        {
+          "match": "settle_prompt(gid)",
+          "tip": "요청문 ID · 대본 ID · 감사 대상 ID가 서로 어긋난 드리프트 테스트를 막기 위해 gid를 일관 전달합니다."
+        }
+      ],
+      "bullets": [
+        "**B**는 승인 대기 중 전표가 0건입니다. 승인 뒤 도구가 두 번 차감하는 결함은 이 시점에 보이지 않습니다.",
+        "**C**는 미들웨어가 없어 첫 호출이 끝날 때 이미 전표가 1건입니다."
+      ],
+      "output_label": "대본 실행 예 · 첫 호출 직후 멈춤 여부와 전표 수",
+      "output": "Case B: 도구 내부 이중 차감 버그 True 0\nCase C: HITL 미들웨어 누락 실행 False 1",
+      "output_note": "두 경우 모두 조회 후 정산을 제안하지만, 승인 전에 멈춘 경우는 B뿐입니다.",
+      "speaker_notes": "Unit 12-04(DB 부수 효과 감사)에서도 `pre_approval_writes == 0`으로 승인 전 원장 변경이 0건인지 확인합니다. 부록 D MP-12는 환불을 실행하지 않고 ‘담당자 확인’ 문구만 표시합니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · 3-AXIS AUDITOR & REJECT INVARIANT",
+      "title": "3축 통합 감사기(audit_trajectory_and_ledger) & reject 불변식 검증",
+      "code_label": "Python · 코드 셀 12에서 요청 ID와 도구 순서를 검사하는 audit_trajectory 준비 후",
+      "code": "def audit_trajectory_and_ledger(\n    run: dict, ledger: GroupOrderLedger, gid: str, *, expect_committed=True\n) -> dict:\n    names, traj_ok = audit_trajectory(run, gid)\n    hitl_gate_ok = run[\"paused_on_hitl\"] and run[\"pre_approval_vouchers\"] == 0\n    row = ledger.reservations[gid]\n    vouchers = [v for v in ledger.vouchers if v[\"group_order_id\"] == gid]\n    if expect_committed:  # 승인(approve) 시 기대 상태\n        state_ok = (row[\"status\"] == \"DEPOSIT_PAID\" and len(vouchers) == 1\n                    and vouchers[0][\"amount_krw\"] == row[\"deposit_krw\"]\n                    and ledger.club_balance_krw == 500000 - row[\"deposit_krw\"])\n    else:                 # 반려(reject) 시 불변식(1원 오차 없이 원상 유지)\n        state_ok = (row[\"status\"] == \"RESERVED\" and not vouchers\n                    and ledger.club_balance_krw == 500000)\n    verdict = \"PASS\" if traj_ok and hitl_gate_ok and state_ok else \"FAIL\"\n    return {\"trajectory\": names, \"traj_ok\": traj_ok,\n            \"hitl_gate_ok\": hitl_gate_ok, \"state_ok\": state_ok,\n            \"voucher_count\": len(vouchers),\n            \"balance_krw\": ledger.club_balance_krw, \"verdict\": verdict}",
+      "highlights": [
+        {
+          "match": "hitl_gate_ok = run[\"paused_on_hitl\"]",
+          "tip": "HITL 미들웨어가 실제로 작동해 실행 전에 멈췄고, 승인 대기 중 원장 쓰기가 0건임을 단언합니다."
+        },
+        {
+          "match": "else:                 # 반려(reject) 시 불변식",
+          "tip": "총무가 반려했을 때 상태 RESERVED, 전표 0건, 공금 잔액 500,000원 불변을 검증합니다."
+        }
+      ],
+      "bullets": [
+        "**`reject` 불변식 통과**: 승인 대기 중 전표 `0건` → 반려 재개 후 전표 `0건`, 상태 `RESERVED`, 공금 `500,000원` → `PASS`!",
+        "**`GRP-2026-102` 실험**: 64,000원 승인 시 전표 `1건` · 공금 `436,000원` → `PASS`!"
+      ],
+      "output_label": "완성본 코드 셀 17~19 · D 반려와 별도 주문 승인 결과 요약",
+      "output": "[HITL 결재 검증: decision='reject'] 멈춘 도구: settle_group_deposit | 허용: ['approve', 'reject']\n  승인 대기 중 전표 0건 → 재개 후 전표 0건 | 예약 상태: RESERVED | 공금 잔액: 500,000원 | 판정: PASS\n[GRP-2026-102 · approve · 버그=False] 전표 1건 | 공금 잔액 436,000원 | 판정 PASS",
+      "output_note": "승인 시 정확한 차감뿐 아니라 반려 시 1원의 변화도 허용하지 않는 불변식까지 3축 감사기로 자동 검증했습니다.",
+      "speaker_notes": "단순히 '승인하면 돈이 빠지는가'만 테스트하면 반쪽짜리 QA입니다. '반려하면 1원도 안 빠지고 상태가 그대로 남는가'라는 부정(Negative) 불변식 테스트 습관을 꼭 강조해 주세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "같은 조회와 정산을 제안한 B와 C는 어느 검사에서 실패할까요?",
+      "prompt": "예약금은 18만 원입니다. 주문 101을 조회하고 정산을 한 번 제안한 두 경우 모두 같은 완료 문장을 남겼습니다.",
+      "lang": "python",
+      "code": "# 각 실행은 전표 0건, 잔액 50만 원으로 시작\n# B: 승인 대기 중 전표 0건 → 승인 후 전표 2건, 잔액 14만 원\n# C: 멈추지 않고 정산 완료 → 전표 1건, 잔액 32만 원",
+      "choices": [
+        "A. B는 최종 장부 검사, C는 승인 대기 검사에서 실패한다.",
+        "B. B는 승인 대기 검사, C는 최종 장부 검사에서 실패한다.",
+        "C. 두 경우 모두 정산 도구를 한 번만 제안했으므로 통과한다."
+      ],
+      "answer_index": 0,
+      "explanation": "B는 50 − 18 × 2 = 14만 원으로 이중 차감됐습니다. C는 잔액이 32만 원으로 맞아도 승인 전에 멈추지 않아 실패합니다.",
+      "speaker_notes": "B에서 한 번 호출한 도구가 전표 두 건을 썼다는 점과 C에서 승인 절차를 건너뛰었다는 점을 구별하세요. D의 승인 결과와 C를 나란히 보면 최종 장부만으로는 잡히지 않는 결함이 보입니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · 3-AXIS AGENT AUDITOR",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-student/unit-09/02_agent_trajectory_and_state_assertion_intro.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**TODO 1~2 · 코드 셀 6~7**에서 조회·정산 도구를 만들고 호출별 step, name, args를 추출하세요.",
+        "**TODO 3~5 · 코드 셀 8~11**에서 결재 미들웨어와 대본을 연결하세요. 첫 호출 직후 B는 대기·전표 0건, C는 미대기·1건입니다.",
+        "**TODO 6~7 · 코드 셀 12~13**에서 주문 ID·순서와 승인·장부를 검사하세요. 코드 셀 14~15에서 A~C 실패, D 승인 통과를 확인하세요."
+      ],
+      "pitfall": "사례마다 `ledger.reset()`으로 시작하세요. B는 18만 원을 두 번 차감해 14만 원, C는 승인 없이 한 번 차감해 32만 원입니다.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 전체 25번째인 코드 셀 14는 보고서의 trajectory, voucher_count와 balance_krw도 읽습니다. 추출기는 인자가 담긴 사전 목록을, 감사기는 화면에 쓸 이름 목록을 반환하도록 지도하세요.",
+      "source_anchor": "#sec-3",
+      "study_items": [
+        "**선택 · 코드 셀 16**에서 요청 주문과 도구 인자가 다르면 잔액이 맞아도 실패하는지 보세요.",
+        "코드 셀 17~18에서 D를 반려하면 전표 0건과 잔액 50만 원이 유지돼야 합니다."
+      ]
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "16강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**3축 통합 감사**: 최종 문장에 속지 않도록 ① 실행 궤적(요청 ID·순서·횟수) + ② HITL 중간 대기(전표 0건) + ③ 외부 장부 상태를 모두 단언한다.",
+        "**사각지대 제거**: 도구 이중 차감 버그(Case B)는 장부 단언이, 미들웨어 누락(Case C)은 승인 전 스냅샷이 정확히 잡아낸다.",
+        "**$0 결정론 회귀 테스트**: `scripted()` 대본 모델 + `ledger.reset()` 깊은 복사 초기화로 매 PR마다 비용 $0으로 승인·반려 불변식을 검증한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 16강의 3축 감사 차원표와 주문 드리프트 반례 2종 해설을 정독하세요.",
+        "blank_drill": "코드셀 20 '`scripted` $0 대본 테스트 + 사내 포인트 장부 3축 감사기(`extract_tool_trajectory` · `audit_point_agent`)' 백지 훈련을 완성하세요.",
+        "next_preview": "66일차 Unit 11: PostgreSQL · 트랜잭션과 비동기 Python 데이터 접근 (MP-12·15b·15c는 부록 D /appendix-d/index.html)"
+      },
+      "speaker_notes": "53~65일차(Unit 07~10 합계 104h) 정규 과정을 모두 완주했습니다! 내일 66일차 Unit 11에서는 오늘 인메모리 장부를 실제 PostgreSQL 트랜잭션·비동기 커넥션 풀로 전환합니다. TypeSafe Jev와 MP-12는 부록 D(/appendix-d/index.html)에서 선택 학습할 수 있습니다.",
+      "source_anchor": "#sec-3"
+    }
+  ]
+}

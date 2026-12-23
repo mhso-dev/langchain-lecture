@@ -13,7 +13,7 @@ WORKBOOK_NOTE = (
 
 META: dict[str, dict] = {
     "unit-07": {
-        "label": "Unit 07",
+        "label": "Unit 07·10",
         "title": "장비 대여 데스크 에이전트",
         "workbook_note": WORKBOOK_NOTE,
         "evidence": {
@@ -23,7 +23,7 @@ META: dict[str, dict] = {
         },
     },
     "unit-09": {
-        "label": "Unit 09",
+        "label": "Unit 13",
         "title": "편성 변경 승인 API",
         "workbook_note": WORKBOOK_NOTE,
         "evidence": {
@@ -34,7 +34,7 @@ META: dict[str, dict] = {
         },
     },
     "unit-10": {
-        "label": "Unit 10",
+        "label": "Unit 14",
         "title": "배포·복구 훈련",
         "workbook_note": WORKBOOK_NOTE,
         "evidence": {
@@ -44,7 +44,7 @@ META: dict[str, dict] = {
         },
     },
     "unit-10b": {
-        "label": "Unit 10B",
+        "label": "Unit 09",
         "title": "자막 검수 Deep Agent",
         "workbook_note": WORKBOOK_NOTE,
         "evidence": {
@@ -54,7 +54,7 @@ META: dict[str, dict] = {
         },
     },
     "unit-11": {
-        "label": "Unit 11",
+        "label": "Unit 12·14",
         "title": "사고에서 회귀 게이트까지",
         "workbook_note": WORKBOOK_NOTE,
         "evidence": {
@@ -64,7 +64,7 @@ META: dict[str, dict] = {
         },
     },
     "unit-12": {
-        "label": "Unit 12",
+        "label": "Unit 15",
         "title": "요구사항에서 인수인계 보드까지",
         "workbook_note": WORKBOOK_NOTE,
         "evidence": {

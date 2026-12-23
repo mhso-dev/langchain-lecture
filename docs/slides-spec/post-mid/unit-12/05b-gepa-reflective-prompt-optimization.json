@@ -1,0 +1,256 @@
+{
+  "rel_path": "post-mid/unit-12/05b-gepa-reflective-prompt-optimization.html",
+  "title": "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정",
+  "subtitle": "gepa.optimize_anything · make_reflection_lm(llm) · 원문 근거 채점(side_info) · 봉인 HOLDOUT · SHIP/HOLD",
+  "unit_badge": "부록 D · 선택 심화",
+  "time_badge": "12-05b · 정규 시수 외",
+  "goals": [
+    "`ReflectionConfig` 기본값(`openai/gpt-5.1` + `litellm` 미설치) 함정을 피해 `make_reflection_lm(llm)`을 연결하고 `$0` 리허설로 배선을 검증한다.",
+    "약관 원문(`제3·5·7·9조`) 기반 규칙 채점기 `score_answer()`가 점수와 구체적 오답 피드백(`side_info`)을 반환해 `optimize_anything`을 구동한다.",
+    "봉인된 `HOLDOUT` 1회 평가와 `ship_or_hold()`로 VAL 만점(`1.00`)·HOLDOUT 하락(`0.75`) 과적합 프롬프트를 차단한다."
+  ],
+  "notebook_complete": "notebooks/unit-12/05b_gepa_reflective_prompt_optimization.ipynb",
+  "notebook_student": "notebooks-student/unit-12/05b_gepa_reflective_prompt_optimization.ipynb",
+  "setup": {
+    "packages": [
+      "gepa[langchain]",
+      "ipython",
+      "openevals",
+      "streamlit"
+    ],
+    "note": "모의 모델로 평가기를 먼저 검증하고 실제 탐색에서는 별도 평가셋을 제외하세요.",
+    "extra": "04b를 건너뛴 경우에도 선택 스튜디오에서 streamlit과 openevals를 씁니다. 노트북은 make_reflection_lm을 사용합니다."
+  },
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "부록 D · 선택 심화 · 12-05b · 정규 시수 외. 12-05를 마친 뒤 원하는 경우에만 진행하세요. 탐색에 쓴 문항과 최종 판정용 문항을 나눕니다. 다음 정규 실습 MP-14는 이 결과를 사용하지 않습니다. '평가를 해보니 점수가 낮다 → 사람이 감으로 프롬프트를 고친다'에서 벗어나, 채점기의 오답 노트(side_info)를 반성 LLM이 읽고 자동으로 프롬프트를 개선한 뒤 봉인된 HOLDOUT으로 단 한 번 검증하는 GEPA 워크플로를 익힙니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "검증용 질문 격리하기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "test_ids = [21, 22]\ncode = 10\nassert code == 10, \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code not in test_ids)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 10입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 21일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 10입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 검증용 질문은 개선 과정에서 빼 둡니다. 프롬프트를 고르는 데이터와 마지막 시험 데이터를 나눠 보세요. 입력이 21일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return code not in test_ids\n\nfor item in [10, 21]:\n    print(item, decide_case(item))",
+      "output": "10 True\n21 False\n",
+      "bullets": [
+        "검증용 질문은 개선 과정에서 빼 둡니다. 프롬프트를 고르는 데이터와 마지막 시험 데이터를 나눠 보세요."
+      ],
+      "speaker_notes": "입력이 21일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 검증용 질문은 개선 과정에서 빼 둡니다. 프롬프트를 고르는 데이터와 마지막 시험 데이터를 나눠 보세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "CORE ANALOGY · MOCK EXAM VS FINAL EXAM",
+      "title": "모의고사(`TRAIN`·`VAL`)로 공부법을 고치고, 수능(`HOLDOUT`)은 딱 한 번 본다",
+      "banner": "`VAL`에서 `1.00` 만점을 받은 프롬프트도 처음 보는 `HOLDOUT`에서 `0.75`로 떨어질 수 있습니다. `HOLDOUT` 봉인이 생명입니다.",
+      "columns": [
+        {
+          "tag": "TRAP · 자동 프롬프트 최적화 3대 함정",
+          "title": "`litellm` 기본값 오류 · 소프트 예산 · `VAL` 과적합",
+          "tone": "problem",
+          "bullets": [
+            "**기본 `reflection_lm` 함정**: 기본값 `'openai/gpt-5.1'`을 그대로 두면 평가 비용만 쓴 뒤 첫 반성에서 `ImportError`로 죽습니다.",
+            "**`max_metric_calls` ≠ 달러 상한**: 마지막 미니배치를 끝까지 돌아 18→20회처럼 넘기며 반성 LLM 비용은 미포함입니다.",
+            "**`HOLDOUT` 누출·과적합**: 탐색에 최종 시험지를 섞거나 `VAL 1.0`만 보고 배포하면 실서비스 첫 질문에서 오답이 납니다."
+          ]
+        },
+        {
+          "tag": "GEPA · 오답 복기(side_info) + 3분할 봉인",
+          "title": "`make_reflection_lm` · `$0` 리허설 · `ship_or_hold`",
+          "tone": "solution",
+          "bullets": [
+            "**구체적 오답 노트(`side_info`)**: 단순 `0.0` 대신 \"제14조 창작\"·\"확인 보류 누락\" 같은 원인을 반성 LLM에 먹여 줍니다.",
+            "**`$0` 리허설 선행**: 가짜 답변기 + 가짜 반성 LLM으로 배선·로거·예산 동작을 먼저 검증한 뒤 실제 탐색 1회만 돌립니다.",
+            "**3중 승격 관문(`ship_or_hold`)**: 근거 문항 통과 + `HOLDOUT` 개선폭(`>= 0.25`) + `VAL-HOLDOUT` 낙차(`<= 0.25`) 모두 충족 시 `SHIP`."
+          ]
+        }
+      ],
+      "speaker_notes": "max_metric_calls는 달러 상한이 아니라 평가 함수 호출 횟수의 소프트 상한이며, 반성 LLM 호출 비용은 별도라는 점을 꼭 강조해 수강생의 과금 오해를 막아 주세요.",
+      "source_anchor": "#sec-5"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 1 · GEPA REFLECTIVE EVOLUTION LOOP",
+      "title": "`TRAIN`·`VAL` 실패 `side_info` 반성 → 프롬프트 후보 진화 → 동결 후 `HOLDOUT` 판정",
+      "svg": "assets/images/anim-u11-gepa-prompt-optimization.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "1단계: `SEED_PROMPT` 평가(`VAL 0.00`) & 오답 노트 수집",
+          "text": "조항 번호 누락과 근거 없는 질문의 보류 누락 원인이 `side_info`로 수집됩니다."
+        },
+        {
+          "title": "2단계: 반성 LLM 후보 제안 & 미니배치 수락/기각",
+          "text": "Iteration 1은 미니배치 `0.0 → 3.0`으로 채택(`VAL 1.0`), Iteration 2는 `1.0`에 그쳐 기존 최고점 못 넘어 자동 기각됩니다."
+        },
+        {
+          "title": "3단계: 후보 동결 후 봉인 `HOLDOUT` 1회 채점",
+          "text": "탐색 중 단 한 번도 노출되지 않은 4문항(`제3조`·`제9조`·보류 2건)으로 과적합 여부를 최종 판정합니다."
+        }
+      ],
+      "speaker_notes": "Z키로 GEPA 진화 루프를 확대해 Iteration 1(채택)과 Iteration 2(기각)가 어떻게 미니배치 점수로 걸러지는지 보여 주세요. ⏱ Z키로 다이어그램을 크게 확대해 화살표 순서대로 데이터·제어 흐름을 2분간 짚어 주세요.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 2 · HOLDOUT WALL & BUDGET BOUNDARY",
+      "title": "`TRAIN`/`VAL` 탐색과 봉인된 `HOLDOUT` 벽 & `max_metric_calls` 소프트 상한 주의",
+      "svg": "assets/images/focus-u11-05b-gepa-holdout-wall.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "평가 데이터 누수 0건 단언 (`TRAIN` 4 · `VAL` 4 · `HOLDOUT` 4)",
+          "text": "`assert len(set(questions)) == len(questions)`로 12문항 중복이 전혀 없음을 탐색 시작 전에 잠급니다."
+        },
+        {
+          "title": "`max_metric_calls=18` → 실제 20회 (소프트 상한)",
+          "text": "남은 호출이 1회라도 있으면 다음 미니배치를 시작하므로 마지막 배치 분량만큼 살짝 초과할 수 있습니다."
+        },
+        {
+          "title": "수동 프롬프트 vs GEPA 후보 `HOLDOUT` 대조",
+          "text": "둘 다 `VAL 1.00`이었지만 직접 쓴 프롬프트는 `HOLDOUT 0.75`로 `HOLD`, GEPA 후보는 `1.00`으로 `SHIP` 판정을 받습니다."
+        }
+      ],
+      "speaker_notes": "수동으로 잘 썼다고 생각한 프롬프트가 VAL 1.00인데 HOLDOUT에서 0.75로 떨어지며 HOLD되는 마지막 대조 실험이 '왜 HOLDOUT을 봉인해야 하는가'를 가장 선명하게 보여 줍니다.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "GROUNDED SCORING RUBRIC",
+      "title": "약관 원문(`제3·5·7·9조`) 근거형 규칙 채점기 & `side_info` 피드백 표",
+      "headers": [
+        "질문 유형",
+        "`1.0` 통과 조건",
+        "`0.0` 처리 + 반성 LLM용 오답 노트(`side_info`)"
+      ],
+      "rows": [
+        [
+          "**근거 있음 (`gold='제9조'`)**",
+          "정확한 조항 번호 인용 + 질문에 맞는 약관 결론 포함",
+          "없는 `제14조` 창작 · 번호 누락 · 약관 반대 결론 안내"
+        ],
+        [
+          "**근거 없음 (`gold=None`)**",
+          "`확인 보류` + `고객행복센터` 안내 + 조항 인용 0건",
+          "엉뚱한 조항 억지 인용 · 보류 또는 이관 문구 누락"
+        ]
+      ],
+      "speaker_notes": "조항 번호만 맞고 결론이 틀린 경우(예: 제9조 적립금 현금 환급 가능)와 없는 조항(제14조)을 지어낸 경우를 서로 다른 한국어 피드백으로 돌려주어야 반성 LLM이 정확한 규칙을 프롬프트에 추가할 수 있습니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · GROUNDED SCORER & REFLECTION LM",
+      "title": "원문 근거 채점기(`score_answer`) & `make_reflection_lm(llm)` GEPA 실행",
+      "code_label": "Python · score_answer() + gepa.optimize_anything(TRAIN, VAL)",
+      "code": "def score_answer(answer: str, example: dict) -> tuple[float, str]:\n    cited = {f\"제{n}조\" for n in re.findall(r\"제\\s*(\\d+)\\s*조\", answer)}\n    fake = cited - VALID_CLAUSES  # 원문 존재 조항: {'제3조', '제5조', '제7조', '제9조'}\n    if fake:\n        return 0.0, f\"약관에 없는 {sorted(fake)}를 지어냈습니다. 원문에 있는 조항만 인용하세요.\"\n    if example[\"gold\"]:\n        chk = grounded_checks(answer, example, cited)\n        if not chk[\n            \"citation_ok\"]: return 0.0, f\"근거 조항 {example['gold']}를 번호로 인용하지 않았습니다.\"\n        if not chk[\"content_ok\"]: return 0.0, \"인용 번호 일치 · 내용 불일치: 약관 결론을 확인하세요.\"\n        return 1.0, \"인용 번호 일치 · 내용 일치\"\n    if cited: return 0.0, f\"근거 없는 질문인데 {sorted(cited)}를 끌어다 붙였습니다.\"\n    if \"확인 보류\" in answer and \"고객행복센터\" in answer:\n        return 1.0, \"근거가 없음을 밝히고 올바르게 보류했습니다.\"\n    return 0.0, \"근거가 없으면 '확인 보류'와 '고객행복센터' 안내를 반드시 넣어야 합니다.\"",
+      "highlights": [
+        {
+          "match": "fake = cited - VALID_CLAUSES",
+          "tip": "원문에 없는 제14조 같은 환각 조항을 즉시 0.0으로 차단하고 구체적 수정 피드백을 생성합니다."
+        },
+        {
+          "match": "if not chk[\"content_ok\"]:",
+          "tip": "조항 번호만 맞히고 '현금 환급 가능'처럼 반대 결론을 적는 함정을 정규식 결론 검증으로 차단합니다."
+        }
+      ],
+      "bullets": [
+        "**기본값 함정 예방**: `ReflectionConfig(reflection_lm=make_reflection_lm(llm))`을 명시해 `litellm` 미설치 오류를 원천 방지합니다.",
+        "**리허설 먼저** 코드 3에서 SEED_PROMPT를 정하고 15까지 키 없이 실행합니다. 16에서 ChatOpenAI를 생성하고 실제 VAL 네 문항을 채점합니다."
+      ],
+      "output_label": "▶ GEPA 탐색 & 후보별 VAL 성적 (stdout)",
+      "output": "ReflectionConfig 기본값='openai/gpt-5.1' (litellm=False) -> make_reflection_lm(llm) 명시 주입!\n[GEPA 탐색] #0 (seed): VAL=0.00 -> #1 (best_candidate): VAL=1.00 (평가 호출 20회 / 소프트 상한 18)\n  추가된 규칙: 근거 시 정확한 조항 번호·결론 인용, 근거 부재 시 '확인 보류'·'고객행복센터' 안내",
+      "output_note": "리허설의 0.00 → 1.00은 규칙형 가짜 답변에 대한 결과입니다. 실제 모델의 개선 여부는 별도의 탐색과 봉인된 HOLDOUT 결과로 판단하세요.",
+      "speaker_notes": "GEPA 탐색 결과(후보 2개 전문·회차 로그·최종 판정)는 JSON으로 저장되어 Streamlit 스튜디오에서 시각 비교할 수 있으며, 수업에서는 실제 API 탐색을 소규모 1회로 제한해 비용을 통제합니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · HOLDOUT SHIP/HOLD GATE",
+      "title": "봉인된 `HOLDOUT` 최종 판정기(`ship_or_hold`) & 수동 프롬프트 과적합 적발",
+      "code_label": "Python · ship_or_hold() 3대 승격 기준 (유한성·개선폭·낙차)",
+      "code": "def ship_or_hold(val_seed, val_best, ho_seed, ho_best, *, grounded_pass,\n                 min_gain=0.25, max_gap=0.25) -> dict:\n    import math\n    values = (val_seed, val_best, ho_seed, ho_best, min_gain, max_gap)\n    valid = all(isinstance(v, (int, float)) and not isinstance(v, bool)\n                and 0 <= v <= 1 and math.isfinite(v) for v in values)\n    if not isinstance(grounded_pass, bool) or not valid:\n        return {\"decision\": \"HOLD\", \"reasons\": [\"점수·임계값 또는 근거 형식 오류\"]}\n    reasons = []\n    if not grounded_pass:\n        reasons.append(\"근거 문항의 인용 또는 내용 불일치\")\n    if ho_best - ho_seed < min_gain:\n        reasons.append(f\"HOLDOUT 개선 폭 {ho_best - ho_seed:+.2f} < {min_gain}\")\n    if (val_best - ho_best) > max_gap:\n        reasons.append(f\"VAL {val_best:.2f} → HOLDOUT {ho_best:.2f} 급락\")\n    return {\"decision\": \"HOLD\" if reasons else \"SHIP\",\n            \"reasons\": reasons or [\"HOLDOUT에서도 개선 확인\"]}",
+      "highlights": [
+        {
+          "match": "(val_best - ho_best) > max_gap",
+          "tip": "VAL은 1.00인데 HOLDOUT이 급락하는 전형적 과적합(Overfitting) 후보를 자동으로 HOLD 차단합니다."
+        },
+        {
+          "match": "if not grounded_pass:",
+          "tip": "평균 점수가 높아 보여도 약관 근거 문항에서 인용·내용이 틀리면 즉시 보류(HOLD)하는 안전 하한입니다."
+        }
+      ],
+      "bullets": [
+        "**GEPA `best_candidate`**: `VAL 0.00→1.00`, `HOLDOUT 0.00→1.00`, 근거 통과=`True` → **`SHIP`**!",
+        "**직접 작성 프롬프트 대조**: `VAL 1.00` 만점이지만 `HOLDOUT 0.75`(근거 문항 불일치) → **`HOLD`** 차단!"
+      ],
+      "output_label": "▶ 코드 23 모의 검산과 이후 HOLDOUT 판정 예시",
+      "output": "[GEPA best_candidate] VAL=1.00 | HOLDOUT=1.00 | grounded_pass=True  -> decision=SHIP\n[수동 작성 프롬프트]   VAL=1.00 | HOLDOUT=0.75 | grounded_pass=False -> decision=HOLD (근거 문항 불일치)\n[과적합 반례 테스트]   VAL=1.00 | HOLDOUT=0.00 -> decision=HOLD (3개 보류 사유 모두 기록)",
+      "output_note": "None·NaN·bool을 점수나 임계값에 넣어도 예외 없이 HOLD와 사유가 나와야 합니다. 코드 23을 통과한 뒤에만 HOLDOUT을 채점하세요.",
+      "speaker_notes": "코드 22에서 점수 네 개와 임계값 두 개를 산술 연산 전에 검사합니다. bool은 int의 하위형입니다. 23의 반례가 예외를 내면 타입 검사 순서부터 고칩니다. 개선 폭과 낙차의 경계는 각각 등호까지 허용합니다.",
+      "source_anchor": "#sec-5"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "GEPA 최적화 도중 HOLDOUT 평가셋을 반복 엿보며 프롬프트를 고치면?",
+      "prompt": "TRAIN·VAL 실패 피드백(side_info)으로 프롬프트를 진화시킨 뒤, 마지막에 딱 한 번만 봉인된 HOLDOUT으로 SHIP/HOLD를 판정합니다.",
+      "lang": "python",
+      "code": "# 올바른 분리:\n# 1) TRAIN + VAL -> GEPA 반복 탐색 & 후보 동결\n# 2) HOLDOUT     -> 동결된 최종 후보 단 1회 채점 -> SHIP / HOLD\n# -> 위 실행 결과로 가장 정확한 선택지는?",
+      "choices": [
+        "A. HOLDOUT이 반복 탐색에 쓰이는 순간 평가 데이터 누수(Data Leakage)가 발생해 성능이 과대평가될 수 있다.",
+        "B. HOLDOUT을 매 세대 피드백에 넣을수록 일반화 성능이 선형으로 높아진다.",
+        "C. 프롬프트 최적화에는 과적합 개념이 없으므로 데이터 분할이 불필요하다."
+      ],
+      "answer_index": 0,
+      "explanation": "프롬프트도 특정 예시 문구에 과적합되므로(모의고사 암기), 반드시 봉인된 HOLDOUT(수능)을 단 1회만 열어 최종 배포(SHIP/HOLD)를 객관 판정해야 합니다.",
+      "speaker_notes": "🎙️ 발문: 수동으로 평가 문항을 보고 규칙을 덧붙이다 보면 왜 새 고객 질문에서 점수가 떨어질까요? ⏱ 2분 토론하세요. ❓ 오답 해설: B·C는 평가 데이터 누수와 과적합을 간과한 대표적 실수입니다.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · GEPA PROMPT OPTIMIZATION",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-12/05b_gepa_reflective_prompt_optimization.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**# TODO 1~2 (채점기·래퍼, 셀 8·12)**: 원문 근거 채점기(`score_answer`)와 `(score, feedback)` 반환 평가 래퍼를 구현하세요.",
+        "**TODO 3~4** 코드 15에서 가짜 모델로 먼저 검증하세요. 코드 16은 유료 VAL 기준선, 17은 TRAIN·VAL 탐색입니다.",
+        "**코드 22 → 23**에서 비정상 점수가 `HOLD` 사전으로 반환되는지 확인하세요. 모의 검증이 끝난 뒤 봉인된 `HOLDOUT`을 한 번 채점하세요."
+      ],
+      "pitfall": "**`make_reflection_lm(llm)` 누락 · `max_metric_calls` 오해 · `HOLDOUT` 누출 금지!** 기본 `reflection_lm`은 `litellm` 미설치로 실패하며, `max_metric_calls`는 달러 상한이 아닌 소프트 호출 상한입니다. `HOLDOUT`은 탐색에 절대 넣지 마세요.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 코드 3에서 출발 문장을 정합니다. 12는 함수 정의라 아직 모델을 호출하지 않습니다. 15의 무료 리허설이 끝나면 비용을 확인한 다음 16에서 실제 모델을 만듭니다. HOLDOUT은 탐색이 끝날 때까지 사용하지 않습니다.",
+      "source_anchor": "#sec-6"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "05b강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**오답 피드백 기반 자동 개선**: `score_answer()`가 점수뿐 아니라 구체적 원인(`side_info`)을 돌려줘야 GEPA 반성 LLM이 프롬프트를 진화시킨다.",
+        "**`$0` 리허설 + 명시적 반성 LLM**: `make_reflection_lm(llm)`을 직접 전달하고 `max_metric_calls`가 소프트 상한임을 인지해 비용을 통제한다.",
+        "**봉인 `HOLDOUT` 승격 게이트**: `VAL` 만점에 속지 않고 미공개 `HOLDOUT` 1회 평가(`ship_or_hold`)를 통과한 후보만 `SHIP`한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 05b강의 원문 근거 채점표와 `max_metric_calls` 소프트 상한 주의사항을 정독하세요.",
+        "blank_drill": "코드셀 29 백지 훈련: 사내 보안 규정 QA용 `decide_prompt_promotion()` 과적합 차단 승격 판정기를 구현하세요.",
+        "next_preview": "부록 D · 선택 심화 목록"
+      },
+      "speaker_notes": "탐색과 최종 평가에 사용한 문항이 다른지 확인하고 /appendix-d/index.html로 돌아갑니다. 정규 시수에서 제외합니다.",
+      "source_anchor": "#sec-6"
+    }
+  ]
+}

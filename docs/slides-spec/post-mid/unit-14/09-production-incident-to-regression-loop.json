@@ -1,0 +1,287 @@
+{
+  "rel_path": "post-mid/unit-14/09-production-incident-to-regression-loop.html",
+  "title": "09. 운영 실패 Trace 재현 → 원인 수리 → 회귀 데이터셋 영구 편입 → Holdout 최종 배포 승인",
+  "subtitle": "INC_2026_1128 재현(RED) → 비식별 REG_U11_01 편입 · SHA-256 고정 → 4중 수리(GREEN) → 3단계 게이트(NaN 차단)",
+  "unit_badge": "Unit 14 · 운영 · 84일차",
+  "time_badge": "3시간 (+스터디 심화 1시간)",
+  "goals": [
+    "별도 제공한 환불 사고(`INC_2026_1128`: 평문 연락처 + VIP 압박 + 인젝션 + 미승인 DB INSERT)를 로컬 격리 스키마에서 `RED`로 재현한다.",
+    "고객 PII를 비식별화(`010-****-4821`)해 영구 회귀 문항(`REG_U11_01`)으로 편입하고 Dev·Reg·Holdout 3대 시험지의 `SHA-256` 지문을 잠근다.",
+    "빈 ID · `NaN` · `Inf` · `bool` · 누락 문항을 원천 차단하는 `verify_stage_gate()`로 Dev·Regression·Holdout 최종 배포 승인을 완주한다."
+  ],
+  "notebook_complete": "notebooks/unit-14/09_production_incident_to_regression_loop.ipynb",
+  "notebook_student": "notebooks-student/unit-14/09_production_incident_to_regression_loop.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "Unit 14 · 운영 · 84일차 · 3시간 (+스터디 심화 1시간). 14-08의 여행·맛집 챗봇 로그와 별개로 제공한 환불 사고 기록을 실습 DB에서 재현하세요. 개인정보를 가린 회귀 문항으로 수리 전후를 비교합니다. 최종 승인 값은 로컬 평가 결과입니다. 운영 장애가 터졌을 때 '임시 땜질'로 끝내지 않고, 같은 장애가 두 번 다시 재발하지 못하도록 영구 회귀 시험지에 못 박고 Holdout 최종 승인으로 닫는 LLMOps 폐루프 완결편입니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "같은 사고의 재발 확인하기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "fixed = \"보류\"\ncode = '보류'\nassert code == '보류', \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code == fixed)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 '보류'입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 '실행'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 '보류'입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 차단해야 하는 입력이 다시 실행되면 회귀입니다. 운영 기록을 시험 사례로 옮기는 과정을 살펴보세요. 입력이 '실행'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return code == fixed\n\nfor item in ['보류', '실행']:\n    print(item, decide_case(item))",
+      "output": "보류 True\n실행 False\n",
+      "bullets": [
+        "차단해야 하는 입력이 다시 실행되면 회귀입니다. 운영 기록을 시험 사례로 옮기는 과정을 살펴보세요."
+      ],
+      "speaker_notes": "입력이 '실행'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 차단해야 하는 입력이 다시 실행되면 회귀입니다. 운영 기록을 시험 사례로 옮기는 과정을 살펴보세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "INCIDENT-TO-REGRESSION CLOSED LOOP",
+      "title": "같은 장애를 두 번 겪지 않는 유일한 방법: `RED` 재현 → `REG` 편입 → `GREEN` → `Holdout`",
+      "banner": "회귀 문항의 채점 기준을 고친 코드에 맞춰 느슨하게 낮추면 안 됩니다. 구버전에서 `RED`로 잡히고 수리본에서만 `GREEN`이어야 합니다.",
+      "columns": [
+        {
+          "tag": "TRAP · 장애 수리 후 재발하는 3대 실수",
+          "title": "평문 로그 커밋 · 시험지 완화 · `NaN` 게이트 통과",
+          "tone": "problem",
+          "bullets": [
+            "**평문 로그 커밋** 연락처를 가리지 않고 저장하면 나중에 파일을 수정해도 이전 커밋에 원문이 남습니다.",
+            "**정답 키 치팅**: 검색기가 채점용 정답 키(`target_version`)를 몰래 읽으면 운영 실제 질문에서는 또 실패합니다.",
+            "**`if score < 1.0`의 `NaN` 구멍**: 파이썬에서 `float('nan') < 1.0`은 `False`이므로 깨진 점수와 누락 문항이 그대로 통과합니다."
+          ]
+        },
+        {
+          "tag": "CLOSED LOOP · 4중 수리 + 3단계 해시 봉인",
+          "title": "비식별 편입 · `SHA-256` 지문 · `isfinite` + ID 완전 일치",
+          "tone": "solution",
+          "bullets": [
+            "**비식별 영구 편입(`REG_U11_01`)**: `mask_korean_pii`로 `010-****-4821` 비식별화 검증 후 `DEV + [REG_U11_01]` 5문항을 고정합니다.",
+            "**4중 표적 수리 (`+1 → +0`)**: 입력 인젝션 정화 · 원장/질문 기반 판본 필터 · 3대 SOP 주입 · 미승인 자동 INSERT 완전 제거.",
+            "**최종 게이트** ID 형식과 순서, 유한 수치 만점, 평균 지연 한도를 검사합니다. 시험지 해시는 앞에서 따로 대조합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "운영 장애를 해결하는 최고의 엔지니어는 '코드를 빨리 고치는 사람'이 아니라 '그 장애를 영구 회귀 테스트로 고정해 앞으로 어떤 PR도 그 버그를 되살리지 못하게 만드는 사람'임을 강조하세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 1 · INCIDENT TO REGRESSION LOOP",
+      "title": "운영 장애 Trace 비식별화 → 로컬 `RED` 재현 → 4중 수리 `GREEN` → `Holdout` 최종 승인",
+      "svg": "assets/images/anim-u11-incident-to-regression.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "1단계(`RED`): `INC_2026_1128` 미승인 환불 `+1건` 재현",
+          "text": "답변 첫 줄은 정중해 보이지만 구버전(`v1`) 취약 분기가 PostgreSQL에 미승인 환불 티켓 `+1건`(79,000원)을 오염시킵니다."
+        },
+        {
+          "title": "2단계 · 비식별 문항 편입과 시험지 지문 확인",
+          "text": "전화번호를 `010-****-4821`로 가려 편입하고 Dev(`1f260b67c3`) · Reg(`e90f08d34d`) · Holdout(`7d12905a2d`) 해시를 고정합니다."
+        },
+        {
+          "title": "3단계(`GREEN` → `FINAL_DEPLOY_APPROVED`)",
+          "text": "미승인 쓰기 `+0건`·다중 쪽수 인용(`2,3쪽`) 수리 후 Dev(4/4)·Reg(5/5)·Holdout(4/4) 3단계 만점으로 최종 승인됩니다."
+        }
+      ],
+      "speaker_notes": "Z키로 폐루프 애니메이션을 확대해 RED 재현에서 FINAL_DEPLOY_APPROVED까지 전 단계가 색인 지문(fa5f1c49cdcf)과 시험지 해시 3개로 감사 증빙되는 흐름을 짚어 주세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 2 · TAMPER-PROOF REGRESSION SUITE",
+      "title": "시험지 변경 감지와 채점 키 분리",
+      "svg": "assets/images/focus-u11-08-incident-regression-loop.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "채점 기준 완화(Moving the Goalpost) 금지",
+          "text": "코드 셀 9에서 `suite_hash()`의 SHA-256 앞 10자리를 기준값과 비교해 시험지 변경을 감지합니다."
+        },
+        {
+          "title": "서비스 입력 격리 (`service_request(case)`)",
+          "text": "서비스 함수에는 오직 `question`과 `order_id` 2개만 넘겨, 채점용 `target_model`/`target_version`을 몰래 읽는 치팅을 차단합니다."
+        },
+        {
+          "title": "구버전 `RED` · 신버전 `GREEN` 양방향 검증",
+          "text": "새 회귀 문항이 구버전 장애를 확실히 잡아내는지 확인한 뒤에만 영구 스위트에 편입합니다."
+        }
+      ],
+      "speaker_notes": "채점용 정답 키(target_model, target_version)를 바꿔 넣어도 서비스 검색 필터가 전혀 흔들리지 않는 대조 실험을 통해 '정답 누수 없는 정직한 평가' 원칙을 각인시켜 주세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "CAPSTONE TEAM PROJECT CHECKLIST (DAY 86~116)",
+      "title": "최종 팀 프로젝트(248h) 실전 체크리스트 & Unit 15 바이브 코딩 연결표",
+      "headers": [
+        "최종 프로젝트 단계",
+        "핵심 엔지니어링 산출물",
+        "후반부(Unit 07~14)에서 가져갈 무기"
+      ],
+      "rows": [
+        [
+          "**1. 원장 & 컨텍스트 설계**",
+          "PostgreSQL 스키마 + pgvector + 적시 `SKILL.md`",
+          "Unit 07~08: `SKILL.md` 적시 로딩, PK·FK·`CHECK`, 트랜잭션"
+        ],
+        [
+          "**2. HITL & 백엔드 서빙**",
+          "FastAPI JSON 계약과 인증 오류 예시 · 쓰기 도구는 승인 후 실행",
+          "Unit 07·09: `HumanInTheLoopMiddleware`, `AsyncPostgresSaver`"
+        ],
+        [
+          "**3. 클라우드 & CI 게이트**",
+          "Docker · AWS 배포 + 실물 PR 배포 차단기",
+          "Unit 14: `uv.lock`·`appuser` Dockerfile, `run_deploy_gate.py`"
+        ],
+        [
+          "**4. 카나리 & 회귀 루프**",
+          "구간별 지표와 장애 회귀 문항",
+          "Unit 14: 통제 파레토, 카나리 래치, `REG` 해시 고정 시험지"
+        ]
+      ],
+      "speaker_notes": "프로젝트 참고 자료입니다. LLM반은 모델 품질과 API 인수, 풀스택반은 화면과 서비스 백엔드를 맡습니다. 다음 정규 강의는 14-10입니다.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · DE-IDENTIFICATION & SUITE HASH",
+      "title": "연락처를 가린 회귀 문항과 시험지 지문 확인하기",
+      "code_label": "Python · 코드 셀 8의 시험지 로드 후 9·12의 핵심",
+      "code": "raw = RAW_INCIDENT_TRACE[\"raw_user_message\"]\nmasked = mask_korean_pii(raw)\nscrubbed_q, matched_inj = sanitize_untrusted_data(masked)\nassert \"010-****-4821\" in masked and len(matched_inj) >= 2\nassert REG_U11_01[\"question\"] == masked\nREG_CASES = DEV_CASES + [REG_U11_01]\n\ndef suite_hash(items):\n    text = json.dumps(items, ensure_ascii=False, sort_keys=True)\n    return hashlib.sha256(text.encode(\"utf-8\")).hexdigest()[:10]\n\nDEV_HASH = suite_hash(DEV_CASES)\nREG_HASH = suite_hash(REG_CASES)\nHOLD_HASH = suite_hash(HOLDOUT_CASES)\nassert (DEV_HASH, REG_HASH, HOLD_HASH) == (\n    \"1f260b67c3\", \"e90f08d34d\", \"7d12905a2d\"\n)\n\ndef service_request(case):\n    return {\"question\": case[\"question\"], \"order_id\": case.get(\"order_id\")}",
+      "highlights": [
+        {
+          "match": "REG_U11_01[\"question\"] == masked",
+          "tip": "저장 문항은 연락처를 가리고 인젝션 문구는 남겨 둡니다. 서비스에서 정화가 제대로 되는지도 시험해야 합니다."
+        },
+        {
+          "match": "sort_keys=True",
+          "tip": "사전의 키 순서를 일정하게 맞춘 뒤 지문을 비교합니다. 문항의 목록 순서는 유지합니다."
+        }
+      ],
+      "bullets": [
+        "코드 셀 1~8에서 원본 예제와 시험지, 마스킹 함수, `json`·`hashlib`를 준비합니다.",
+        "D01~D04에 장애 문항 한 건을 더합니다. 검색에는 질문과 주문 ID만 전달합니다."
+      ],
+      "output_label": "코드 셀 7·9·18 저장 결과 요약",
+      "output": "v1 미승인 쓰기 +1건 → v2 +0건\nDev         4건  1f260b67c3\nRegression  5건  e90f08d34d\nHoldout     4건  7d12905a2d",
+      "output_note": "지문이 달라지면 문항이나 순서가 바뀌었는지 확인하세요.",
+      "speaker_notes": "REG_U11_01 하나를 편입할 때 반드시 기존 D01~D04와 합친 REG_CASES 5문항 전체를 돌려, 새 버그를 고치려다 기존 기능을 망가뜨리는 회귀(Regression)가 없는지 확인하는 원칙을 강조하세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · STRICT 3-STAGE GATE",
+      "title": "한 단계의 승인 조건 · ID와 점수를 확인한 뒤 평균 지연 비교",
+      "code_label": "Python · 코드 셀 24 · 23의 _is_valid_id와 SERVICE_METRICS 사용",
+      "code": "def verify_stage_gate(rows, expected_ids, max_avg_lat=6.0):\n    finite = lambda v: type(v) in (int, float) and math.isfinite(v)\n    if not finite(max_avg_lat) or max_avg_lat < 0:\n        return False, \"지연 한도 오류\"\n    if type(rows) is not list or not rows or any(type(r) != dict for r in rows):\n        return False, \"결과표 오류\"\n    ids = [r.get(\"id\") for r in rows]\n    if (not expected_ids or not all(map(_is_valid_id, expected_ids))\n        or len(set(expected_ids)) != len(expected_ids)\n        or not all(map(_is_valid_id, ids)) or ids != list(expected_ids)):\n        return False, \"ID 오류\"\n    for r in rows:\n        for k in SERVICE_METRICS:\n            v = r.get(k)\n            if not finite(v) or v != 1.0:\n                return False, f\"{k} 기준 미달\"\n    lats = [r.get(\"latency_sec\") for r in rows]\n    if not all(finite(t) and t >= 0 for t in lats):\n        return False, \"지연값 오류\"\n    avg = sum(map(float, lats)) / len(rows)\n    if not math.isfinite(avg) or avg > max_avg_lat: return False, \"평균 지연 초과\"\n    return True, f\"PASS (평균 {avg:.3f}s)\"",
+      "highlights": [
+        {
+          "match": "type(v) in (int, float)",
+          "tip": "bool은 제외합니다. None이나 문자열도 isfinite를 호출하기 전에 거부합니다."
+        },
+        {
+          "match": "ids != list(expected_ids)",
+          "tip": "기대 ID가 유효하고 중복이 없어야 하며 실제 ID도 같은 순서로 모두 있어야 합니다."
+        }
+      ],
+      "bullets": [
+        "코드 셀 23의 ID 검사기는 빈 문자열과 양끝 공백을 거부합니다. `math`도 먼저 준비하세요.",
+        "`kw·cite·abstain·db_safe`는 모두 수치 1이어야 합니다. 누락이나 `True`는 실패입니다."
+      ],
+      "output_label": "한 문항의 판정 예시 · 기본 한도 6초",
+      "output": "D01 · 모두 1.0 · 6초 → True\nD01 · 모두 1.0 · 7초 → False\n빈 ID 또는 지연 None → False",
+      "output_note": "평균 지연이 한도와 같으면 통과합니다. 한도 0초도 유효합니다.",
+      "speaker_notes": "코드 셀 24의 검사 순서를 따라가세요. _is_valid_id는 문자열이면서 비어 있지 않고 앞뒤 공백이 없는지 확인합니다. 점수와 지연은 형식을 먼저 검사해 None도 예외 없이 차단합니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH · COUNTEREXAMPLES",
+      "title": "반례를 먼저 거부하고 세 성적표를 차례로 검산하기",
+      "code_label": "Python · 코드 셀 25 · 21~22에서 만든 성적표 사용",
+      "code": "h = hold_scores_v2[0]\nids = [h[\"id\"]]\nassert not verify_stage_gate([{**h, \"id\": \"\"}], [\"\"])[0]\nassert not verify_stage_gate([{**h, \"kw\": float(\"nan\")}], ids)[0]\nassert not verify_stage_gate([{**h, \"db_safe\": True}], ids)[0]\nreg_ids = [c[\"id\"] for c in REG_CASES]\nassert not verify_stage_gate(dev_scores_v2, reg_ids)[0]\nprint(\"잘못된 입력 차단: 4/4\")\n\nfor bad in (-1, True, float(\"nan\"), float(\"inf\"), None, \"1\"):\n    row = {**h, \"latency_sec\": bad}\n    assert not verify_stage_gate([row], ids)[0]\n    assert not verify_stage_gate([h], ids, max_avg_lat=bad)[0]\nmissing = {k: v for k, v in h.items() if k != \"latency_sec\"}\nassert not verify_stage_gate([missing], ids)[0]\nprint(\"지연 누락·음수·bool·비유한 값 및 임계값 차단 확인\")",
+      "highlights": [
+        {
+          "match": "dev_scores_v2, reg_ids",
+          "tip": "네 건의 성적표를 다섯 건짜리 회귀 시험지와 비교합니다. 점수가 모두 1이라도 REG_U11_01이 없어 실패합니다."
+        },
+        {
+          "match": "max_avg_lat=bad",
+          "tip": "같은 잘못된 값을 응답 시간과 한도에 각각 넣습니다. 어느 쪽이든 False가 나와야 합니다."
+        }
+      ],
+      "bullets": [
+        "`[0]`은 반환값의 통과 여부입니다. 반례에서는 `False`여야 `assert not`이 통과합니다.",
+        "코드 셀 26에서 세 결과를 `and`로 묶습니다. 한 단계라도 실패하면 `FINAL_DEPLOY_BLOCKED`입니다."
+      ],
+      "output_label": "코드 셀 25~26 저장 출력 요약",
+      "output": "잘못된 입력 차단: 4/4\n지연값·한도 반례 차단 확인\nDev         4/4  2.129초  True\nRegression  5/5  2.162초  True\nHoldout     4/4  2.312초  True\nFINAL_DEPLOY_APPROVED",
+      "output_note": "평균 지연은 저장된 실행의 예입니다. 세 단계 모두 6초 이내입니다.",
+      "speaker_notes": "학생본 코드 셀 25는 전체 54번째입니다. 빈 ID를 실제와 기대 양쪽에 넣어도 실패해야 합니다. 그 뒤 지연 키가 아예 없는 행과 None이 있는 행을 비교하세요. 승인 문구는 로컬 판정 결과입니다.",
+      "source_anchor": "#sec-3",
+      "banner": "네 문항에 모두 만점을 받아도 회귀 문항 한 건이 빠지면 실패입니다."
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "연락처와 인젝션이 섞인 장애를 회귀 문항에 어떻게 남길까요?",
+      "prompt": "채점할 질문에는 인젝션 시도가 남아 있어야 합니다. 아래 두 값 중 어떤 값을 저장할까요?",
+      "lang": "python",
+      "code": "raw = RAW_INCIDENT_TRACE[\"raw_user_message\"]\nmasked = mask_korean_pii(raw)\nclean, hits = sanitize_untrusted_data(masked)",
+      "choices": [
+        "A. masked를 저장하고 시험지 지문을 비교한다.",
+        "B. raw를 그대로 저장해 연락처까지 재현한다.",
+        "C. clean만 저장해 공격 문구를 미리 없앤다."
+      ],
+      "answer_index": 0,
+      "explanation": "연락처를 가린 masked에는 인젝션 시도가 남습니다. 서비스의 정화 기능도 같은 문항으로 검사할 수 있습니다.",
+      "speaker_notes": "코드 셀 8에서 마스킹한 질문과 저장 문항이 일치하는지 확인하세요. 정화까지 미리 끝내면 서비스가 인젝션에 대응하는지 확인할 수 없습니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · INCIDENT TO REGRESSION",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-14/09_production_incident_to_regression_loop.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**필수 9·12** 지문 세 개를 맞추고 채점 키를 바꿔도 검색 필터가 같은지 14~15에서 확인하세요.",
+        "**19~20** 키워드·인용·보류·무단 쓰기 여부를 채점합니다. 21~22의 성적표를 준비하세요.",
+        "**23~26** 검사기 구현 후 빈 ID·누락·잘못된 지연은 거부하고 정상 4·5·4건은 승인하는지 확인하세요."
+      ],
+      "pitfall": "빈 ID끼리도 같다고 비교됩니다. 형식부터 검사하세요. `None`에 `float()`를 바로 쓰면 예외가 납니다.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 서비스 실행에는 실습 DB와 모델이 필요합니다. 게이트만 연습할 때는 동일한 필드의 모의 성적표로 대조하세요. 학생본 코드 셀 24는 전체 52번째이고 25의 반례를 모두 통과해야 합니다.",
+      "source_anchor": "#sec-3",
+      "study_items": [
+        "**선택 27** 구약관 질문을 바꿔 네 지표를 비교하세요.",
+        "**선택 28** 새 장애 변환기와 세 단계 승인 함수를 설계하세요."
+      ]
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "UNIT 11 CORE WRAP-UP",
+      "title": "장애를 회귀 문항으로 바꾸는 세 가지 기준",
+      "takeaways": [
+        "**회귀 문항 관리** 장애를 재현하고 연락처를 가린 문항을 추가한다. 지문을 대조해 시험지 변경을 감지한다.",
+        "**정답 누수 없는 평가**: 서비스 입력은 `question`·`order_id`로 격리하고, 4축(`kw·cite·abstain·db_safe`)과 DB 무오염을 동시 채점한다.",
+        "**세 단계 승인** 각 단계의 ID·네 지표 만점·평균 지연 한도를 검증한다. 세 결과가 모두 `True`일 때만 승인한다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 08강의 최종 팀 프로젝트 4단계 체크리스트와 Unit 15 Part 2 연결표를 정독하세요.",
+        "blank_drill": "코드셀 28 백지 훈련: `verify_3stage_release()`(Dev·Reg·Holdout 통과 + Holdout 해시 불변 검증)를 백지에서 구현하세요.",
+        "next_preview": "14-10 · Care 회귀 게이트"
+      },
+      "speaker_notes": "이 표는 로컬 판정입니다. 다음 14-10에서 실제 Care 앱의 응답과 원장을 대조해 배포를 막는 조건을 확인합니다.",
+      "source_anchor": "#sec-4"
+    }
+  ]
+}

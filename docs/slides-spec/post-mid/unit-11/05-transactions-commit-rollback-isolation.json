@@ -1,0 +1,287 @@
+{
+  "rel_path": "post-mid/unit-11/05-transactions-commit-rollback-isolation.html",
+  "unit_badge": "Unit 11 · 67~68일차",
+  "time_badge": "4시간",
+  "title": "05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구",
+  "subtitle": "autocommit=True 반쪽 변경(Partial Update) 사고를 재현하고, with conn.transaction(): 자동 ROLLBACK, SAVEPOINT 부분 롤백, Dirty Read 차단, FOR UPDATE 행 잠금 3중 방어를 완성합니다.",
+  "goals": [
+    "autocommit=True에서 1단계 UPDATE 성공·2단계 INSERT 실패 시 발생하는 반쪽 변경 사고를 재현한다.",
+    "with conn.transaction(): 원자성(COMMIT/ROLLBACK)과 중첩 SAVEPOINT 부분 롤백을 구현한다.",
+    "READ COMMITTED 격리성과 상태 검사 · FOR UPDATE 행 잠금 · 부분 고유 인덱스 3중 중복 방어를 검증한다."
+  ],
+  "notebook_complete": "notebooks/unit-11/05_transactions_commit_rollback_isolation.ipynb",
+  "notebook_student": "notebooks-student/unit-11/05_transactions_commit_rollback_isolation.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "Unit 11 · 67~68일차 · 4시간. 주문 상태 변경 뒤 티켓 발행이 실패하면 어느 값이 남을까요? 실패 전후에 두 테이블을 다시 읽어 검산하세요. 🎙️ [설명 멘트] 05강은 금융·커머스 DB의 심장인 트랜잭션(ACID)과 동시 중복 클릭 방어입니다. 반쪽 변경 사고를 직접 눈으로 낸 뒤 트랜잭션으로 복구합니다. ⚠️ [수업·완급 팁] '상태 검사(방어 ①)'와 'FOR UPDATE 행 잠금(방어 ②)'의 역할 차이를 학생들이 자주 혼동하니 꼼꼼히 구분해 주세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "실패 시 이전 금액 유지하기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "balances = {\"성공\": 700, \"실패\": 1000}\ncode = '성공'\nassert code == '성공', \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(balances[code])",
+      "output": "700\n",
+      "bullets": [
+        "첫 입력은 '성공'입니다. code에 이 값을 넣고 출력이 700인지 확인하세요.",
+        "입력이 '실패'일 때 예상 결과는 1000입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 '성공'입니다. code에 이 값을 넣고 출력이 700인지 확인하세요. 차감이 끝나야 새 잔액을 확정합니다. ROLLBACK 뒤 잔액이 원래대로인지 확인하세요. 입력이 '실패'일 때 예상 결과는 1000입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return balances[code]\n\nfor item in ['성공', '실패']:\n    print(item, decide_case(item))",
+      "output": "성공 700\n실패 1000\n",
+      "bullets": [
+        "차감이 끝나야 새 잔액을 확정합니다. ROLLBACK 뒤 잔액이 원래대로인지 확인하세요."
+      ],
+      "speaker_notes": "입력이 '실패'일 때 예상 결과는 1000입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 차감이 끝나야 새 잔액을 확정합니다. ROLLBACK 뒤 잔액이 원래대로인지 확인하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "주문 상태는 바뀌었는데 환불 티켓이 0건인 '반쪽 변경' 사고",
+      "banner": "두 테이블을 함께 고치는 업무는 '전부 성공(COMMIT)'하거나 '전부 없던 일(ROLLBACK)'이어야 장부가 깨지지 않습니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "autocommit=True · 잠금 누락 사고",
+          "title": "트랜잭션 없이 쓰기 도구를 돌리면?",
+          "bullets": [
+            "**반쪽 변경(Partial Update)**: 1단계 주문 상태 변경은 확정되고 2단계 티켓 생성이 실패해 주문이 영원히 갇힙니다.",
+            "**동시 따닥 중복 환불**: 0.01초 차 두 요청이 둘 다 `DELIVERED`를 읽고 환불 티켓을 2건 만들어 버립니다.",
+            "**부가 작업 연쇄 실패**: 선택적 등급 로그 갱신이 실패했다고 필수 환불 접수 전체까지 날아가면 곤란합니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "ACID 트랜잭션 + 3중 중복 방어",
+          "title": "transaction() · SAVEPOINT · FOR UPDATE",
+          "bullets": [
+            "**`with conn.transaction():`**: 블록 정상 종료 시 자동 `COMMIT`, 예외 시 1단계까지 자동 `ROLLBACK`합니다.",
+            "**중첩 `SAVEPOINT`**: 안쪽 `with conn.transaction():`으로 선택적 부가 작업만 부분 롤백하고 메인은 살립니다.",
+            "**3중 중복 방어**: `if` 상태 검사 + `SELECT ... FOR UPDATE` 행 잠금 + 부분 고유 인덱스로 동시 클릭을 막습니다."
+          ]
+        }
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 송금에서 '출금만 되고 입금이 실패'하면 큰일 나듯, 에이전트도 주문 상태 변경과 티켓 발급이 한 운명 공동체여야 합니다. ⚠️ [수업·완급 팁] psycopg3에서는 `with conn.transaction():`을 중첩하면 자동으로 `SAVEPOINT`가 만들어진다는 편리함을 짚어 주세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "SVG ANIMATION · ACID & ROLLBACK",
+      "title": "2단계 기록 실패 시 1단계까지 되돌리는 자동 ROLLBACK 흐름",
+      "svg": "assets/images/anim-u08-acid-commit-rollback-pool.svg",
+      "callouts": [
+        {
+          "title": "BEGIN ~ 임시 작업 구간",
+          "text": "1단계 `UPDATE orders`는 트랜잭션 내부의 임시 변경이라 다른 세션에는 아직 `DELIVERED`로 보입니다."
+        },
+        {
+          "title": "예외 발생 → 자동 ROLLBACK",
+          "text": "2단계 `INSERT`에서 `CheckViolation`이 터지면 블록 탈출 즉시 1단계 변경까지 깔끔히 취소됩니다."
+        },
+        {
+          "title": "정상 완주 → COMMIT & WAL",
+          "text": "모든 단계가 통과하면 `COMMIT`과 디스크 기록(WAL)으로 확정되어 다른 세션에서도 즉시 조회됩니다."
+        }
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 실패 경로의 ROLLBACK 화살표와 정상 경로의 COMMIT 화살표를 대조하며 ACID의 원자성(A)과 격리성(I)을 설명합니다. ⚠️ [수업·완급 팁] Z키로 확대해 '미확정 상태는 다른 세션에 안 보인다(Dirty Read 차단)'는 지점을 짚어 주세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "ACID & 3-LAYER DEFENSE",
+      "title": "ACID 4대 성질 & 따닥 중복 클릭 3중 방어선 요약표",
+      "banner": "앞뒤 재요청은 상태 검사(①)가, 0.01초 동시 경합은 FOR UPDATE 행 잠금(②)이, 코드 실수는 부분 고유 인덱스(③)가 막습니다.",
+      "headers": [
+        "분류",
+        "핵심 메커니즘",
+        "막아 주는 장애 상황",
+        "실습 확인 포인트"
+      ],
+      "rows": [
+        [
+          "**A** 원자성",
+          "`with conn.transaction():`",
+          "주문만 바뀌고 티켓 0건인 반쪽 변경 사고",
+          "음수 금액 예외 후 `DELIVERED`·0건 복구"
+        ],
+        [
+          "**C** 일관성",
+          "`PK · FK · CHECK` 제약",
+          "규칙을 어긴 상태로의 트랜잭션 확정 차단",
+          "`CheckViolation` 발생 시 즉시 롤백"
+        ],
+        [
+          "**I** 격리성",
+          "`READ COMMITTED` + `FOR UPDATE`",
+          "미확정 엿보기(Dirty Read) & 동시 경합",
+          "커밋 전 `'DELIVERED'` 유지 + 500ms 대기"
+        ],
+        [
+          "**D** 지속성",
+          "PostgreSQL WAL 디스크 기록",
+          "컨테이너 재시작 시 확정 데이터 유실",
+          "`COMMIT` 완료 티켓 `#4` 영구 보존"
+        ],
+        [
+          "**3중 방어**",
+          "① 상태 검사 → ② `FOR UPDATE` → ③ 부분 고유 인덱스",
+          "순차 재요청 + 0.01초 동시 클릭 + 코드 누락",
+          "`SKIPPED_ALREADY_...` · `LockNotAvailable` · `UniqueViolation`"
+        ]
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] ACID 4대 성질과 중복 클릭 3중 방어선을 한눈에 정리합니다. 특히 3중 방어에서 ①과 ②가 맡은 시간대가 다름을 강조하세요. ⚠️ [수업·완급 팁] Unit 13의 FastAPI `/resume` 409 Conflict 방어와도 같은 동시성 사고임을 미리 연결해 주면 좋습니다.",
+      "source_anchor": "#sec-5"
+    },
+    {
+      "kind": "checkpoint",
+      "eyebrow": "🧭 중간 점검 체크포인트",
+      "title": "전반부 핵심 정리 & 후반부 SAVEPOINT·행 잠금 연결",
+      "done_items": [
+        "`autocommit=True`에서 2단계 실패 시 원장에 반쪽 변경만 남는 사고와 ACID 4대 성질을 정리했습니다.",
+        "`with conn.transaction():` 블록의 자동 `ROLLBACK`으로 1단계까지 깔끔하게 원복되는 과정을 확인했습니다."
+      ],
+      "next_items": [
+        "중첩 `SAVEPOINT` 부분 롤백과 `READ COMMITTED` 격리 수준의 Dirty Read 차단을 검증합니다.",
+        "따닥 중복 클릭을 막는 `SELECT ... FOR UPDATE` 행 잠금 3중 방어선을 실습으로 완성합니다."
+      ],
+      "key_question": "정상 요청 2건이 동시에 같은 주문의 환불을 시도할 때 `SELECT ... FOR UPDATE`는 두 번째 트랜잭션을 어떻게 처리하나요?",
+      "speaker_notes": "⏱ 4시간 트랜잭션 강의 중간 점검입니다. 원자성(ROLLBACK) 복습을 마치고 후반부 격리성(Dirty Read)과 동시성 행 잠금으로 이어 가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 01 · ATOMICITY",
+      "title": "autocommit=True 반쪽 변경 사고 vs with conn.transaction(): 자동 복구",
+      "code_label": "05_transactions_commit_rollback_isolation.ipynb · 코드셀 2~4",
+      "code": "# ❌ autocommit=True: 1단계 확정 -> 2단계 실패 후에도 원장 오염(REFUND_PENDING · 0건)\n# ✅ autocommit=False + transaction(): 2단계 실패 시 1단계까지 자동 ROLLBACK!\nwith get_schema_conn(SCHEMA, autocommit=False) as safe_conn:\n    try:\n        with safe_conn.transaction(), safe_conn.cursor() as cur:\n            cur.execute(\n                \"UPDATE orders SET order_status = 'REFUND_PENDING' \"\n                    \"WHERE order_id = %s;\",\n                (\"ORD-2026-1001\",),)\n            cur.execute(\n                \"INSERT INTO service_tickets (order_id, user_id, ticket_type, \"\n                \"requested_krw, ticket_status, reason) \"\n                \"VALUES (%s, %s, 'REFUND', %s, 'PENDING_APPROVAL', '복구 실험');\",\n                (\"ORD-2026-1001\", \"user_alice\", -68000),  # CheckViolation!\n            )\n    except psycopg.errors.CheckViolation as e:\n        print(f\"자동 ROLLBACK 완료: {type(e).__name__}\")",
+      "highlights": [
+        {
+          "match": "with safe_conn.transaction()",
+          "tip": "psycopg3 표준 트랜잭션 컨텍스트: 예외가 탈출하는 순간 자동으로 ROLLBACK을 보냅니다."
+        },
+        {
+          "match": "(\"ORD-2026-1001\", \"user_alice\", -68000)",
+          "tip": "2단계에서 음수 금액 CHECK 위반을 의도적으로 일으켜 1단계 UPDATE 취소를 검증합니다."
+        }
+      ],
+      "bullets": [
+        "**`autocommit=True` 오염**: 1단계가 이미 확정되어 `REFUND_PENDING` · 티켓 `0건` 상태로 장부가 망가집니다.",
+        "**`transaction()` 복구**: 같은 예외가 나도 `inspect_refund_ledger()` 결과가 `DELIVERED` · 티켓 `0건`으로 복원됩니다."
+      ],
+      "output_label": "▶ 실행 결과 (코드셀 3·4 · 9 stdout)",
+      "output": "[사고 직후 오염된 DB 상태] {'order_status': 'REFUND_PENDING', 'ticket_count': 0, 'tickets': []}\n[2단계 예외 포착 -> 자동 ROLLBACK 완료] CheckViolation: service_tickets_requested_krw_check\n[자동 ROLLBACK 직후 DB 상태] {'order_status': 'DELIVERED', 'ticket_count': 0, 'tickets': []}",
+      "output_note": "똑같은 음수 금액 예외인데도 autocommit=True는 주문이 갇히고, with conn.transaction():은 DELIVERED로 완벽 복구됩니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 반쪽 변경 오염 출력과 자동 롤백 복구 출력을 나란히 비교합니다. 단 한 줄 `with safe_conn.transaction():`의 차이를 체감하게 하세요. ⚠️ [수업·완급 팁] `try/except`를 `with conn.transaction():` 바깥에 두어야 예외가 블록을 빠져나가 롤백이 발동됨을 주의시키세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 02 · SAVEPOINT",
+      "title": "정상 COMMIT 완주와 중첩 SAVEPOINT 부분 롤백 패턴",
+      "code_label": "05_transactions_commit_rollback_isolation.ipynb · 코드셀 10~12",
+      "code": "def update_optional_tier(conn, cur):\n    try:\n        with conn.transaction():\n            cur.execute(\"UPDATE customers SET tier = 'SUPER_VIP' \"\n                        \"WHERE user_id = %s;\", (\"user_alice\",))\n    except psycopg.errors.CheckViolation:\n        print(\"[SAVEPOINT 부분 롤백] 부가 작업만 취소하고 메인 환불 계속 진행!\")\n\n# 셀 11의 바깥 트랜잭션\nwith get_schema_conn(SCHEMA) as conn, conn.transaction(), conn.cursor() as cur:\n    cur.execute(\"UPDATE orders SET order_status = 'REFUND_PENDING' \"\n                \"WHERE order_id = %s;\", (\"ORD-2026-1001\",))\n    cur.execute(\"\"\"\n        INSERT INTO service_tickets (\n            order_id, user_id, ticket_type, requested_krw, ticket_status, reason\n        ) VALUES (%s, %s, 'REFUND', %s, 'PENDING_APPROVAL', %s)\n        RETURNING ticket_id;\n    \"\"\", (\"ORD-2026-1001\", \"user_alice\", 68000,\n          \"드립커피 선물세트 미개봉 14일 이내 정상 환불 접수\"))\n    new_tid = cur.fetchone()[\"ticket_id\"]\n    update_optional_tier(conn, cur)",
+      "highlights": [
+        {
+          "match": "with conn.transaction():",
+          "tip": "이미 트랜잭션 안에서 다시 호출하면 SAVEPOINT로 동작해 이 블록만 부분 취소합니다."
+        },
+        {
+          "match": "RETURNING ticket_id;",
+          "tip": "INSERT 결과에서 새 ID를 읽은 다음 선택 등급 갱신만 중첩 트랜잭션으로 감쌉니다."
+        }
+      ],
+      "bullets": [
+        "**셀 10~11** 등급 제약 오류는 안쪽 블록을 빠져나온 뒤 잡습니다. 주문과 티켓은 바깥 블록을 정상 종료하며 저장됩니다.",
+        "**셀 12** `REFUND_PENDING`과 68,000원 티켓 1건을 확인하세요. 시퀀스는 롤백되지 않아 ID는 달라질 수 있습니다."
+      ],
+      "output_label": "▶ 실행 결과 (코드셀 11~12)",
+      "output": "[SAVEPOINT 부분 롤백] 부가 작업만 취소하고 메인 환불 계속 진행!\n[정상 COMMIT 완료 · 티켓 #4] {'order_status': 'REFUND_PENDING', 'ticket_count': 1, 'tickets': [{'ticket_id': 4, 'ticket_type': 'REFUND', 'requested_krw': 68000, 'ticket_status': 'PENDING_APPROVAL'}]}",
+      "output_note": "안쪽 등급 변경 오류만 부분 롤백되고, 바깥 필수 환불 접수(주문 상태 변경 + 68,000원 티켓 #4)는 정상 COMMIT되었습니다.",
+      "speaker_notes": "셀 10에서 CheckViolation을 안쪽 transaction 바깥에서 잡으세요. 셀 11의 ticket_status와 reason은 필수이고 RETURNING이 있어야 새 ID를 읽습니다. 셀 12가 실패하면 초기화부터 순서대로 다시 진행합니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 03 · ISOLATION & FOR UPDATE",
+      "title": "Dirty Read 차단(READ COMMITTED)과 SELECT ... FOR UPDATE 행 잠금",
+      "code_label": "05_transactions_commit_rollback_isolation.ipynb · 코드셀 6~8",
+      "code": "# 1) Dirty Read 차단: conn_a COMMIT 전에는 conn_b에 'DELIVERED'만 보임\nLOCK_SQL = (\n    \"SELECT order_status FROM orders \"\n    \"WHERE order_id = 'ORD-2026-1003' FOR UPDATE;\")\nwith get_schema_conn(SCHEMA) as conn_a, get_schema_conn(SCHEMA) as conn_b:\n    with conn_a.transaction(), conn_a.cursor() as cur_a:\n        cur_a.execute(LOCK_SQL)\n        print(\"세션 A: ORD-2026-1003 행 잠금 획득 (COMMIT 전)\")\n        try:\n            with conn_b.transaction(), conn_b.cursor() as cur_b:\n                cur_b.execute(\"SET LOCAL lock_timeout = '500ms';\")\n                t0 = time.perf_counter()\n                cur_b.execute(LOCK_SQL)\n        except psycopg.errors.LockNotAvailable as e:\n            ms = (time.perf_counter() - t0) * 1000\n            print(f\"세션 B: {ms:.0f}ms 대기 후 포기 -> {type(e).__name__}\")\n    with conn_b.transaction(), conn_b.cursor() as cur_b:\n        cur_b.execute(LOCK_SQL)",
+      "highlights": [
+        {
+          "match": "FOR UPDATE;",
+          "tip": "트랜잭션이 COMMIT/ROLLBACK될 때까지 해당 주문 행에 배타적 잠금을 걸어 뒤따른 요청을 줄 세웁니다."
+        },
+        {
+          "match": "SET LOCAL lock_timeout = '500ms';",
+          "tip": "이 트랜잭션 안에서만 최대 0.5초 대기 후 LockNotAvailable 예외를 내도록 제한합니다."
+        }
+      ],
+      "bullets": [
+        "**Dirty Read 차단**: `conn_a`가 커밋하기 전 `conn_b`는 `'DELIVERED'`를 읽고, 커밋 후에만 `'REFUND_PENDING'`을 봅니다.",
+        "**동시 클릭 직렬화**: `FOR UPDATE`로 0.01초 차 두 요청을 줄 세워 뒤 요청이 바뀐 상태를 읽고 건너뛰게 합니다."
+      ],
+      "output_label": "▶ 실행 결과 (코드셀 6·8 stdout)",
+      "output": "[Dirty Read 차단] conn_a 커밋 전 conn_b 조회='DELIVERED' -> 커밋 후 조회='REFUND_PENDING'\n세션 A: ORD-2026-1003 행 잠금 획득 (COMMIT 전)\n세션 B: 506ms 대기 후 포기 -> LockNotAvailable\n세션 A COMMIT 뒤 세션 B 재시도: 잠금 획득 성공 -> DELIVERED",
+      "output_note": "세션 B가 정확히 500ms 줄을 서다 LockNotAvailable을 받았고, 세션 A가 커밋하자마자 즉시 잠금을 얻었습니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 단일 세션에서는 체감하기 어려운 `FOR UPDATE`를 두 연결(`conn_a`, `conn_b`)과 `lock_timeout='500ms'`로 생생하게 증명합니다. ⚠️ [수업·완급 팁] 실제 서비스에서는 타임아웃으로 포기하지 않고 잠시 기다린 뒤 A가 커밋한 `REFUND_PENDING`을 읽고 멱등하게 종료함을 설명하세요.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "티켓 금액이 음수라면 직전의 주문 상태 변경은 남을까요?",
+      "prompt": "ORD-2026-1001의 초기 상태는 DELIVERED입니다. 실습의 두 SQL을 같은 트랜잭션 안에서 실행하고, 음수 금액 오류는 블록 밖에서 처리합니다.",
+      "lang": "python",
+      "code": "with safe_conn.transaction():\n    with safe_conn.cursor() as cur:\n        cur.execute(\"UPDATE orders SET order_status = 'REFUND_PENDING' WHERE order_id = %s;\",\n                    (\"ORD-2026-1001\",))\n        cur.execute(\"\"\"INSERT INTO service_tickets (\n            order_id, user_id, ticket_type, requested_krw, ticket_status, reason\n        ) VALUES (%s, %s, 'REFUND', %s, 'PENDING_APPROVAL', %s);\"\"\",\n            (\"ORD-2026-1001\", \"user_alice\", -68000, \"트랜잭션 자동 롤백 검증\"))",
+      "choices": [
+        "A. 1단계 UPDATE는 이미 반영되어 원장에 REFUND_PENDING만 남는 반쪽 변경이 발생한다.",
+        "B. 2단계 에러만 무시되고 1단계 상태 변경이 정상 COMMIT된다.",
+        "C. 블록 탈출 시 자동 ROLLBACK되어 1단계 UPDATE까지 취소되고 원래 주문 상태가 보존된다."
+      ],
+      "answer_index": 2,
+      "explanation": "with conn.transaction(): 컨텍스트 매니저는 예외 발생 시 자동 ROLLBACK을 수행해 All-or-Nothing 원자성을 보장하고 반쪽 변경 사고를 막습니다.",
+      "speaker_notes": "먼저 자동 확정 실험에서 상태만 바뀌었던 이유를 묻습니다. 이어서 같은 두 SQL을 한 블록에 넣은 뒤 오류가 블록 밖으로 전파될 때 DELIVERED와 티켓 0건이 복원되는지 확인합니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-11/05_transactions_commit_rollback_isolation.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**# TODO 1~2 (원장·SAVEPOINT, 셀 2·10)**: 환불 원장 조회 함수와 부분 롤백(`SAVEPOINT`) 선택 등급 갱신을 구현하세요.",
+        "**셀 11~12·17** 정상 커밋은 환불 대기·티켓 1건입니다. 셀 17의 `INSERT_TICKET`은 반려 2건과 활성 1건 통과 후 두 번째 활성 요청만 차단합니다.",
+        "**TODO 3 (셀 20)** `update_and_insert`에는 주문 갱신과 티켓 등록만 넣으세요. 셀 21이 트랜잭션 사용 여부를 결정합니다.",
+        "**셀 19~22** 셀 19에서 `USE_TRANSACTION_BLOCK`과 금액(-50000·39000)을 바꿀 때마다 19부터 다시 실행하세요. 음수일 때만 두 모드의 주문 상태가 갈립니다."
+      ],
+      "pitfall": "음수일 때 트랜잭션을 쓰면 `DELIVERED`, 자동 커밋이면 `REFUND_PENDING`만 남고 티켓은 둘 다 0건입니다. 예외는 블록 밖에서 잡으세요.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 셀 19가 실습 원장을 초기화합니다. 매 조합마다 19~22를 순서대로 실행하세요. 양수 39,000원이면 어느 쪽도 실패하지 않아 주문은 REFUND_PENDING, 티켓은 1건입니다.",
+      "source_anchor": "#sec-5"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & SELF-STUDY",
+      "title": "05강 핵심 정리 및 스터디 미션",
+      "takeaways": [
+        "**원자성 기본기**: 다중 테이블 쓰기는 반드시 `autocommit=False` + `with conn.transaction():`으로 반쪽 변경을 막습니다.",
+        "**부분 롤백**: 선택적 부가 작업은 중첩 `with conn.transaction():`(`SAVEPOINT`)으로 감싸 메인 트랜잭션을 보호합니다.",
+        "**3중 중복 방어**: `if` 상태 검사 + `SELECT ... FOR UPDATE` 행 잠금 + 부분 고유 인덱스로 동시 클릭 사고를 차단합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 05강 ACID 요약표와 코드셀 7~8 상태 검사 vs 행 잠금 구분 콜아웃을 정독하세요.",
+        "blank_drill": "코드셀 23 백지 훈련: `drill_wallets` 계좌 이체 자동 ROLLBACK 및 정상 COMMIT 잔액 합계 80,000원 불변 검증을 구현하세요.",
+        "next_preview": "11-06 · 비동기 연결 풀"
+      },
+      "speaker_notes": "🎙️ [설명 멘트] 이제 데이터 정합성의 핵심인 트랜잭션과 행 잠금을 모두 마쳤습니다. 다음 06강에서는 여러 사용자가 동시에 몰려도 멈추지 않는 비동기 커넥션 풀로 넘어갑니다. ⚠️ [수업·완급 팁] 68일차로 넘어가는 연결 고리이니 05강 질문을 정리하고 마무리하세요.",
+      "source_anchor": "#sec-5"
+    }
+  ]
+}

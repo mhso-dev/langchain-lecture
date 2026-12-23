@@ -282,7 +282,7 @@ def main() -> int:
             errors.append(f"[UNMAPPED_LESSON_SVG] {rel}: textbook SVGs missing from slides: {missing_svgs}")
 
         st_nb = extract_student_nb(page_txt)
-        if not is_index and (st_nb or "/unit-12/" in f"/{rel}") and not has_todo_slide:
+        if not is_index and (st_nb or "/unit-15/" in f"/{rel}") and not has_todo_slide:
             errors.append(f"[MISSING_TODO_CUE_SLIDE] {rel} (student_nb={st_nb})")
 
         # 렌더링된 HTML 구조 및 상대 경로 실존 검사

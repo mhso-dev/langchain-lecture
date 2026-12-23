@@ -6,7 +6,7 @@
       items: [
         { title: "과정 홈 · 전·후반부 전체 로드맵", path: "/index.html" },
         { title: "전반부 세분화 목차 · 학습 가이드 (Unit 01~06)", path: "/pre-mid/reading-guide.html" },
-        { title: "후반부 세분화 목차 · 학습 가이드 (Unit 07~12)", path: "/post-mid/reading-guide.html" }
+        { title: "후반부 세분화 목차 · 학습 가이드 (Unit 07~15)", path: "/post-mid/reading-guide.html" }
       ]
     },
     {
@@ -147,161 +147,168 @@
       ]
     },
     {
-      group: "Unit 12 · 중간 프로젝트와 바이브 코딩 기초",
+      group: "Unit 15 · 중간 프로젝트와 바이브 코딩 기초",
       items: [
-        { title: "00. 프롬프트 요행을 넘어 에이전틱 소프트웨어 공학으로", path: "/post-mid/unit-12/index.html" },
-        { title: "01. 바이브 코딩 개요와 유료 플랜 모델 · Effort 전략", path: "/post-mid/unit-12/01-vibe-coding-overview-and-paradigm.html" },
-        { title: "02. 실패하는 바이브 코딩 10대 케이스북", path: "/post-mid/unit-12/02-ten-vibe-coding-failure-cases.html" },
-        { title: "03. 기본 지침(AGENTS.md · CLAUDE.md)과 컨텍스트 위생", path: "/post-mid/unit-12/03-agents-md-and-context-hygiene.html" },
-        { title: "04. SDD 명세 주도 개발 (EARS · specs/ · /plan)", path: "/post-mid/unit-12/04-spec-driven-development-pipeline.html" }
+        { title: "00. 프롬프트 요행을 넘어 에이전틱 소프트웨어 공학으로", path: "/post-mid/unit-15/index.html" },
+        { title: "01. 바이브 코딩 개요와 유료 플랜 모델 · Effort 전략", path: "/post-mid/unit-15/01-vibe-coding-overview-and-paradigm.html" },
+        { title: "02. 실패하는 바이브 코딩 10대 케이스북", path: "/post-mid/unit-15/02-ten-vibe-coding-failure-cases.html" },
+        { title: "03. 기본 지침(AGENTS.md · CLAUDE.md)과 컨텍스트 위생", path: "/post-mid/unit-15/03-agents-md-and-context-hygiene.html" },
+        { title: "04. SDD 명세 주도 개발 (EARS · specs/ · /plan)", path: "/post-mid/unit-15/04-spec-driven-development-pipeline.html" }
       ]
     },
     {
-      group: "Unit 07 · 에이전트 개발",
+      group: "Unit 07 · 에이전트 진화 지도와 도구·MCP 연결",
       items: [
-        { title: "00. 프롬프트 엔지니어링을 넘어 컨텍스트 엔지니어링으로", path: "/post-mid/unit-07/index.html" },
+        { title: "00. 에이전트 엔지니어링 5단계 진화 지도 — 프롬프트에서 그래프까지", path: "/post-mid/unit-07/index.html" },
         { title: "01. Function Calling 원리와 수동 도구 실행 루프", path: "/post-mid/unit-07/01-function-calling-and-tool-loop.html" },
         { title: "02. 매뉴얼 검색(Retriever Tool)과 정형 주문 원장 조회 결합", path: "/post-mid/unit-07/02-retriever-tool-and-db-read-tools.html" },
         { title: "03. 수동 루프 vs ToolNode 그래프 vs create_agent 정책", path: "/post-mid/unit-07/03-toolnode-and-create-agent.html" },
-        { title: "03a-2. 미들웨어 기초: 6단계 훅 생명주기와 내장 미들웨어(복원력·예산·Todo)", path: "/post-mid/unit-07/03a2-middleware-lifecycle-and-prebuilt.html" },
-        { title: "03b. 미들웨어 체이닝과 5단계 에이전틱 워크플로 구현", path: "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html" }
+        { title: "04. 미들웨어 기초: 6단계 훅 생명주기와 내장 미들웨어(복원력·예산·Todo)", path: "/post-mid/unit-07/04-middleware-lifecycle-and-prebuilt.html" },
+        { title: "05. 미들웨어 체이닝과 동적 라우팅 워크플로", path: "/post-mid/unit-07/05-agentic-workflows-5stages-with-create-agent.html" },
+        { title: "06. [표준 연결] MCP 프로토콜 구조와 로컬 MCP 서버(MCPServer) 구축", path: "/post-mid/unit-07/06-mcp-architecture-and-fastmcp-server.html" },
+        { title: "07. [표준 연결] 대표 상용·공식 MCP 4종(Context7·FS·웹·DB)과 LangGraph 연동", path: "/post-mid/unit-07/07-commercial-mcp-servers-with-langgraph.html" }
       ]
     },
     {
-      group: "Unit 10B · Deep Agents",
+      group: "Unit 08 · 컨텍스트 엔지니어링과 하네스 통제",
       items: [
-        { title: "00. create_agent에서 Deep Agents로", path: "/post-mid/unit-10b/index.html" },
-        { title: "01. Deep Agents 아키텍처와 가상 파일 시스템 무손실 오프로딩", path: "/post-mid/unit-10b/01-deep-agents-virtual-fs-and-composite-backend.html" },
-        { title: "02. 코딩·데이터 분석 하네스: AGENTS.md · SKILL.md · 멀티모달 검수", path: "/post-mid/unit-10b/02-coding-and-analysis-harness-skills-subagents.html" },
-        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 비용 $0 결정론적 테스팅", path: "/post-mid/unit-10b/03-harness-guardrails-hitl-and-deterministic-testing.html" }
+        { title: "00. 도구가 열린 뒤의 두 가지 위기 — 컨텍스트 엔지니어링과 하네스 통제", path: "/post-mid/unit-08/index.html" },
+        { title: "01. [Context · 도구 노출] MCP 예외 처리와 동적 도구 노출 제어", path: "/post-mid/unit-08/01-mcp-client-and-tool-exposure-control.html" },
+        { title: "02. [Context · 적시 로딩] SKILL.md 구조와 점진적 공개", path: "/post-mid/unit-08/02-skill-progressive-disclosure-basics.html" },
+        { title: "03. [Context · 적시 로딩] 상시 적재 vs 온디맨드 Skill 토큰·정확도", path: "/post-mid/unit-08/03-skill-routing-and-token-budget.html" },
+        { title: "04. [Context · 단기 압축] 단기 기억 압축(trim · RemoveMessage · 요약)", path: "/post-mid/unit-08/04-short-term-compaction-trim-and-summary.html" },
+        { title: "05. [Context · 장기 기억] 교차 스레드 LangGraph Store와 네임스페이스", path: "/post-mid/unit-08/05-long-term-memory-store-and-namespaces.html" },
+        { title: "06. [Context · 기억 격리] 런타임 동적 주입과 3단계 기억 격리 검증", path: "/post-mid/unit-08/06-runtime-context-and-3step-isolation-test.html" },
+        { title: "MP-10 · 친구별 음료 취향 기억하기", path: "/post-mid/unit-08/mp10-vip-concierge-skill-and-semantic-memory.html" },
+        { title: "07. [Harness · HITL] 읽기/쓰기 분리와 HumanInTheLoopMiddleware", path: "/post-mid/unit-08/07-read-write-separation-and-hitl-interrupt.html" },
+        { title: "08. [Harness · 승인 앱] Streamlit 승인 앱으로 승인·수정·반려 검증", path: "/post-mid/unit-08/08-hitl-streamlit-approval-chatbot.html" },
+        { title: "09. [Harness · 보안] 간접 프롬프트 인젝션 방어와 한국어 PIIMiddleware", path: "/post-mid/unit-08/09-indirect-prompt-injection-and-pii-guardrails.html" }
       ]
     },
     {
-      group: "Unit 07 · 컨텍스트와 실행 통제",
+      group: "Unit 09 · 루프 엔지니어링과 멀티에이전트 그래프",
       items: [
-        { title: "04. [축 ① 적시 로딩] SKILL.md 구조와 점진적 공개", path: "/post-mid/unit-07/04-skill-progressive-disclosure-basics.html" },
-        { title: "05. [축 ① 적시 로딩] 상시 적재 vs 온디맨드 Skill 토큰·정확도", path: "/post-mid/unit-07/05-skill-routing-and-token-budget.html" },
-        { title: "06. [축 ② 수명 주기·압축] 단기 기억 압축(trim · 요약)", path: "/post-mid/unit-07/06-short-term-compaction-trim-and-summary.html" },
-        { title: "07. [축 ② 수명 주기·압축] 장기 기억 LangGraph Store·의미 검색과 네임스페이스", path: "/post-mid/unit-07/07-long-term-memory-store-and-namespaces.html" },
-        { title: "08. [축 ② 수명 주기·압축] 런타임 동적 주입과 3단계 기억 격리", path: "/post-mid/unit-07/08-runtime-context-and-3step-isolation-test.html" },
-        { title: "MP-10 · 친구별 음료 취향 기억하기", path: "/post-mid/unit-07/mp10-vip-concierge-skill-and-semantic-memory.html" },
-        { title: "09. [축 ③ 표준 연결] MCP 프로토콜 구조와 커스텀 MCP 서버 직접 제작", path: "/post-mid/unit-07/09-mcp-architecture-and-fastmcp-server.html" },
-        { title: "09b. [축 ③ 표준 연결] 대표 상용·공식 MCP 4종(Context7·FS·웹·DB)과 LangGraph 연동", path: "/post-mid/unit-07/09b-commercial-mcp-servers-with-langgraph.html" },
-        { title: "10. [축 ③ 표준 연결] 다중 MCP 예외 격리와 도구 스키마 비대화 방지", path: "/post-mid/unit-07/10-mcp-client-and-tool-exposure-control.html" },
-        { title: "11. [축 ④ 컨텍스트 격리] 서브에이전트 위임과 컨텍스트 오염 차단", path: "/post-mid/unit-07/11-subagent-delegation-and-context-isolation.html" },
-        { title: "12. [축 ④ 컨텍스트 격리] 단일 vs 서브에이전트 토큰·호출 기록 대조", path: "/post-mid/unit-07/12-single-vs-subagent-token-and-trace-audit.html" },
-        { title: "12b. [조합 워크플로] 병렬 조사와 서브에이전트 오케스트레이터", path: "/post-mid/unit-07/12b-parallel-and-orchestrator-workflows.html" },
-        { title: "12c. [조합 워크플로] 멀티에이전트 핸드오프와 Swarm 제어권 이양", path: "/post-mid/unit-07/12c-multi-agent-handoffs-and-swarm.html" },
-        { title: "12d. [조합 워크플로] Supervisor 패턴과 2팀 계층형(Hierarchical) 멀티에이전트", path: "/post-mid/unit-07/12d-supervisor-and-hierarchical-agent-teams.html" },
-        { title: "MP-11 · 부산 상담 시간 조회하기", path: "/post-mid/unit-07/mp11-mcp-multi-agent-research-team.html" },
-        { title: "13. [거버넌스 ① HITL] 왜 사람 승인이 필요한가와 HumanInTheLoopMiddleware", path: "/post-mid/unit-07/13-read-write-separation-and-hitl-interrupt.html" },
-        { title: "13b. 제공된 앱에서 승인·수정·반려 확인", path: "/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html" },
-        { title: "14. [거버넌스 ② 보안] 간접 프롬프트 인젝션 차단과 한국어 PII 마스킹", path: "/post-mid/unit-07/14-indirect-prompt-injection-and-pii-guardrails.html" },
-        { title: "15. [거버넌스 ② 검증] GEV 루프와 타입 안전 도구 계약", path: "/post-mid/unit-07/15-gev-verification-and-typesafe-contracts.html" },
-        { title: "16. 에이전트 실행 궤적(Trajectory) 점검과 외부 상태 단언 기초", path: "/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html" }
+        { title: "00. 실행 안전을 넘어 결과 수렴과 역할 분업으로 — 루프와 그래프 엔지니어링", path: "/post-mid/unit-09/index.html" },
+        { title: "01. [Loop · GEV 검증] 자체 평가 함정 극복: GEV와 타입 안전 도구 계약", path: "/post-mid/unit-09/01-gev-verification-and-typesafe-contracts.html" },
+        { title: "02. [Loop · 궤적 검증] 실행 궤적(Trajectory) 점검과 외부 상태 단언 기초", path: "/post-mid/unit-09/02-agent-trajectory-and-state-assertion-intro.html" },
+        { title: "03. [Graph · 문맥 격리] 서브에이전트(Subagent) 위임과 컨텍스트 오염 차단", path: "/post-mid/unit-09/03-subagent-delegation-and-context-isolation.html" },
+        { title: "04. [Graph · 비용 실측] 단일 vs 서브에이전트 토큰·호출 기록 정량 대조", path: "/post-mid/unit-09/04-single-vs-subagent-token-and-trace-audit.html" },
+        { title: "05. [Graph · 병렬 분기] 병렬 조사와 서브에이전트 오케스트레이터", path: "/post-mid/unit-09/05-parallel-and-orchestrator-workflows.html" },
+        { title: "06. [Graph · 핸드오프] 멀티에이전트 핸드오프와 Swarm 제어권 이양", path: "/post-mid/unit-09/06-multi-agent-handoffs-and-swarm.html" },
+        { title: "07. [Graph · 계층 감독] Supervisor 패턴과 2팀 계층형 멀티에이전트", path: "/post-mid/unit-09/07-supervisor-and-hierarchical-agent-teams.html" },
+        { title: "MP-11 · 부산 상담 시간 조회하기", path: "/post-mid/unit-09/mp11-mcp-multi-agent-research-team.html" }
       ]
     },
     {
-      group: "Unit 08 · PostgreSQL과 비동기 데이터 접근",
+      group: "Unit 10 · Deep Agents (통합 자율 에이전트 캡스톤)",
       items: [
-        { title: "00. 왜 에이전트에 관계형 DB와 트랜잭션이 필요할까?", path: "/post-mid/unit-08/index.html" },
-        { title: "01. 로컬 PostgreSQL 연결과 관계형 스키마(PK · FK · CHECK)", path: "/post-mid/unit-08/01-postgres-setup-and-relational-schema.html" },
-        { title: "02. SELECT · WHERE · 정렬과 NULL 안전 조건 필터링", path: "/post-mid/unit-08/02-sql-select-where-order.html" },
-        { title: "03. JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계", path: "/post-mid/unit-08/03-sql-join-and-group-by.html" },
-        { title: "04. INSERT · UPDATE · DELETE 바인딩과 SQL 인젝션 차단", path: "/post-mid/unit-08/04-dml-parameter-binding-and-sql-injection.html" },
-        { title: "05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 복구", path: "/post-mid/unit-08/05-transactions-commit-rollback-isolation.html" },
-        { title: "06. 비동기 DB 커넥션 풀(AsyncConnectionPool)과 세션 수명 주기", path: "/post-mid/unit-08/06-async-psycopg-pool-and-session-lifecycle.html" },
-        { title: "07. Text-to-SQL 에이전트: 스키마 탐색 · 쿼리 자가 교정 · 읽기 전용 안전장치", path: "/post-mid/unit-08/07-text-to-sql-agent-and-guardrails.html" }
+        { title: "00. 수동 조립에서 통합 하네스 Deep Agents로 — 5대 기법의 수렴", path: "/post-mid/unit-10/index.html" },
+        { title: "01. Deep Agents 아키텍처와 가상 파일 시스템 무손실 오프로딩", path: "/post-mid/unit-10/01-deep-agents-virtual-fs-and-composite-backend.html" },
+        { title: "02. 코딩·데이터 분석 하네스: AGENTS.md · SKILL.md · 서브에이전트 · 멀티모달 검수", path: "/post-mid/unit-10/02-coding-and-analysis-harness-skills-subagents.html" },
+        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 비용 $0 결정론적 테스팅", path: "/post-mid/unit-10/03-harness-guardrails-hitl-and-deterministic-testing.html" }
       ]
     },
     {
-      group: "Unit 11 · 모델·검색·도구 평가",
+      group: "Unit 11 · PostgreSQL과 비동기 데이터 접근",
       items: [
-        { title: "00. 서비스 품질을 어떻게 평가할까?", path: "/post-mid/unit-11/index.html" },
-        { title: "01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트", path: "/post-mid/unit-11/01-service-end-to-end-trace-and-version-manifest.html" },
-        { title: "02. 운영 RAG 심화 평가: 기준일·개정판 분기 3분리 채점", path: "/post-mid/unit-11/02-production-rag-temporal-and-citation-eval.html" },
-        { title: "03. AgentEvals ① 도구 호출 궤적 4모드와 인자 정합성", path: "/post-mid/unit-11/03-agentevals-trajectory-match-modes.html" },
-        { title: "04. AgentEvals ② 조회·HITL 선행과 PostgreSQL 부수 효과 감사", path: "/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html" },
-        { title: "04b. AgentEvals 멀티턴 사용자 시뮬레이션과 페르소나 회귀 검증", path: "/post-mid/unit-11/04b-multiturn-user-simulation-openevals.html" },
-        { title: "05. 기준선 vs 후보 버전 품질·지연·토큰·비용(USD) 파레토 비교", path: "/post-mid/unit-11/05-cost-latency-quality-pareto-comparison.html" },
-        { title: "MP-14 · 간식 주문 합계 검산하기", path: "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
+        { title: "00. 왜 에이전트에 관계형 DB와 트랜잭션이 필요할까?", path: "/post-mid/unit-11/index.html" },
+        { title: "01. 로컬 PostgreSQL 연결과 관계형 스키마(PK · FK · CHECK)", path: "/post-mid/unit-11/01-postgres-setup-and-relational-schema.html" },
+        { title: "02. SELECT · WHERE · 정렬과 NULL 안전 조건 필터링", path: "/post-mid/unit-11/02-sql-select-where-order.html" },
+        { title: "03. JOIN 테이블 결합과 GROUP BY · HAVING 고객별 집계", path: "/post-mid/unit-11/03-sql-join-and-group-by.html" },
+        { title: "04. INSERT · UPDATE · DELETE 바인딩과 SQL 인젝션 차단", path: "/post-mid/unit-11/04-dml-parameter-binding-and-sql-injection.html" },
+        { title: "05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 복구", path: "/post-mid/unit-11/05-transactions-commit-rollback-isolation.html" },
+        { title: "06. 비동기 DB 커넥션 풀(AsyncConnectionPool)과 세션 수명 주기", path: "/post-mid/unit-11/06-async-psycopg-pool-and-session-lifecycle.html" },
+        { title: "07. Text-to-SQL 에이전트: 스키마 탐색 · 쿼리 자가 교정 · 읽기 전용 안전장치", path: "/post-mid/unit-11/07-text-to-sql-agent-and-guardrails.html" }
       ]
     },
     {
-      group: "Unit 09 · FastAPI 모델 서비스",
+      group: "Unit 12 · 모델·검색·도구 평가",
       items: [
-        { title: "00. 영속 메모리 · FastAPI 백엔드 · API 계약 인수 한눈에 보기", path: "/post-mid/unit-09/index.html" },
-        { title: "01. 전반부 매뉴얼의 pgvector 이관과 Chroma 기준선 대조", path: "/post-mid/unit-09/01-pgvector-migration-and-chroma-comparison.html" },
-        { title: "02. PostgresSaver · PostgresStore 영속 전환과 재연결 복원", path: "/post-mid/unit-09/02-postgressaver-and-postgresstore-persistence.html" },
-        { title: "03. FastAPI 비동기 lifespan 커넥션 풀 공유와 Pydantic 계약", path: "/post-mid/unit-09/03-fastapi-async-lifespan-and-pydantic-contracts.html" },
-        { title: "03a. 질문 하나에 답 하나 · 첫 JSON 모델 서비스(POST /api/ask)", path: "/post-mid/unit-09/03a-json-model-service.html" },
-        { title: "04. 에이전트 SSE 스트리밍과 /resume 승인 재개 엔드포인트", path: "/post-mid/unit-09/04-sse-streaming-and-hitl-resume-endpoints.html" },
-        { title: "05. 인증 세션(user_id)↔thread_id 소유권 검증과 403 차단", path: "/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html" },
-        { title: "06. 서버 간 인증과 오류 계약 · MODEL_API_TOKEN · 모델 키 보호 · 시간 제한", path: "/post-mid/unit-09/06-service-auth-and-errors.html" },
-        { title: "07. API 계약 인수 · OpenAPI 읽기 · httpx 호출 코드 · 계약 검사", path: "/post-mid/unit-09/07-api-contract-handoff.html" },
-        { title: "MP-13 · 고객사 수를 묻는 API 조회기", path: "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html" }
+        { title: "00. 서비스 품질을 어떻게 평가할까?", path: "/post-mid/unit-12/index.html" },
+        { title: "01. 실서비스 End-to-End 단일 Trace와 5대 버전 매니페스트", path: "/post-mid/unit-12/01-service-end-to-end-trace-and-version-manifest.html" },
+        { title: "02. 운영 RAG 심화 평가: 기준일·개정판 분기 3분리 채점", path: "/post-mid/unit-12/02-production-rag-temporal-and-citation-eval.html" },
+        { title: "03. AgentEvals ① 도구 호출 궤적 4모드와 인자 정합성", path: "/post-mid/unit-12/03-agentevals-trajectory-match-modes.html" },
+        { title: "04. AgentEvals ② 조회·HITL 선행과 PostgreSQL 부수 효과 감사", path: "/post-mid/unit-12/04-approval-order-and-db-side-effect-audit.html" },
+        { title: "04b. AgentEvals 멀티턴 사용자 시뮬레이션과 페르소나 회귀 검증", path: "/post-mid/unit-12/04b-multiturn-user-simulation-openevals.html" },
+        { title: "05. 기준선 vs 후보 버전 품질·지연·토큰·비용(USD) 파레토 비교", path: "/post-mid/unit-12/05-cost-latency-quality-pareto-comparison.html" },
+        { title: "MP-14 · 간식 주문 합계 검산하기", path: "/post-mid/unit-12/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html" }
       ]
     },
     {
-      group: "Unit 10 · 모델 API 운영과 배포",
+      group: "Unit 13 · FastAPI 모델 서비스",
       items: [
-        { title: "10-00 · 모델 API의 운영과 배포", path: "/post-mid/unit-10/index.html" },
-        { title: "10-01 · Docker 진입 전 리눅스·네트워크·환경 변수 기초 체력", path: "/post-mid/unit-10/01-linux-process-port-and-env-basics.html" },
-        { title: "10-02 · 레이어 캐시와 보안을 지키는 FastAPI Dockerfile 설계", path: "/post-mid/unit-10/02-dockerfile-layer-caching-and-api-image.html" },
-        { title: "10-03 · Docker Compose 멀티 컨테이너 · 내부 DNS · 영속 볼륨", path: "/post-mid/unit-10/03-docker-compose-api-postgres-and-volumes.html" },
-        { title: "10-04 · 컨테이너 장애 대비 훈련 · PostgreSQL 스냅샷 백업과 복원", path: "/post-mid/unit-10/04-db-backup-restore-and-restart-drill.html" },
-        { title: "10-05 · AWS 배포 선행 가드레일 · IAM · 보안 그룹 · 과금 알림", path: "/post-mid/unit-10/05-aws-iam-security-group-and-billing-alarm.html" },
-        { title: "10-06 · AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 복구 런북", path: "/post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html" },
-        { title: "10-07 · CI 자동화를 위한 pytest 비동기 API · 권한 · 트랜잭션 스위트", path: "/post-mid/unit-10/07-pytest-api-and-agent-smoke-suite.html" }
+        { title: "00. 영속 메모리 · FastAPI 백엔드 · API 계약 인수 한눈에 보기", path: "/post-mid/unit-13/index.html" },
+        { title: "01. 전반부 매뉴얼의 pgvector 이관과 Chroma 기준선 대조", path: "/post-mid/unit-13/01-pgvector-migration-and-chroma-comparison.html" },
+        { title: "02. PostgresSaver · PostgresStore 영속 전환과 재연결 복원", path: "/post-mid/unit-13/02-postgressaver-and-postgresstore-persistence.html" },
+        { title: "03. FastAPI 비동기 lifespan 커넥션 풀 공유와 Pydantic 계약", path: "/post-mid/unit-13/03-fastapi-async-lifespan-and-pydantic-contracts.html" },
+        { title: "03a. 질문 하나에 답 하나 · 첫 JSON 모델 서비스(POST /api/ask)", path: "/post-mid/unit-13/03a-json-model-service.html" },
+        { title: "04. 에이전트 SSE 스트리밍과 /resume 승인 재개 엔드포인트", path: "/post-mid/unit-13/04-sse-streaming-and-hitl-resume-endpoints.html" },
+        { title: "05. 인증 세션(user_id)↔thread_id 소유권 검증과 403 차단", path: "/post-mid/unit-13/05-session-auth-and-thread-ownership-guard.html" },
+        { title: "06. 서버 간 인증과 오류 계약 · MODEL_API_TOKEN · 모델 키 보호 · 시간 제한", path: "/post-mid/unit-13/06-service-auth-and-errors.html" },
+        { title: "07. API 계약 인수 · OpenAPI 읽기 · httpx 호출 코드 · 계약 검사", path: "/post-mid/unit-13/07-api-contract-handoff.html" },
+        { title: "MP-13 · 고객사 수를 묻는 API 조회기", path: "/post-mid/unit-13/mp13-sales-text2sql-and-fastapi-sse-console.html" }
       ]
     },
     {
-      group: "Unit 11 · 운영 모니터링과 회귀 검사",
+      group: "Unit 14 · 모델 API 운영과 배포",
       items: [
-        { title: "11-07 · 시험 배포(Canary) 모니터링 · 지연·오류율·피드백 집계", path: "/post-mid/unit-11/07-canary-monitoring-and-feedback-collection.html" },
-        { title: "11-08 · 운영 실패 Trace 재현·수리·회귀 편입과 Holdout 최종 승인", path: "/post-mid/unit-11/08-production-incident-to-regression-loop.html" },
-        { title: "11-06 · GitHub Actions 연동 CI 회귀 검사기와 배포 차단 게이트", path: "/post-mid/unit-11/06-ci-regression-gate-and-deploy-blocker.html" }
+        { title: "14-00 · 모델 API의 운영과 배포", path: "/post-mid/unit-14/index.html" },
+        { title: "14-01 · Docker 진입 전 리눅스·네트워크·환경 변수 기초 체력", path: "/post-mid/unit-14/01-linux-process-port-and-env-basics.html" },
+        { title: "14-02 · 레이어 캐시와 보안을 지키는 FastAPI Dockerfile 설계", path: "/post-mid/unit-14/02-dockerfile-layer-caching-and-api-image.html" },
+        { title: "14-03 · Docker Compose 멀티 컨테이너 · 내부 DNS · 영속 볼륨", path: "/post-mid/unit-14/03-docker-compose-api-postgres-and-volumes.html" },
+        { title: "14-04 · 컨테이너 장애 대비 훈련 · PostgreSQL 스냅샷 백업과 복원", path: "/post-mid/unit-14/04-db-backup-restore-and-restart-drill.html" },
+        { title: "14-05 · AWS 배포 선행 가드레일 · IAM · 보안 그룹 · 과금 알림", path: "/post-mid/unit-14/05-aws-iam-security-group-and-billing-alarm.html" },
+        { title: "14-06 · AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 복구 런북", path: "/post-mid/unit-14/06-aws-ec2-deploy-reverse-proxy-and-runbook.html" },
+        { title: "14-07 · CI 자동화를 위한 pytest 비동기 API · 권한 · 트랜잭션 스위트", path: "/post-mid/unit-14/07-pytest-api-and-agent-smoke-suite.html" }
       ]
     },
     {
-      group: "Unit 10 · GitHub Actions CI/CD",
+      group: "Unit 14 · 운영 모니터링과 회귀 검사",
       items: [
-        { title: "10-08 · GitHub Actions 워크플로로 CI/CD 마무리", path: "/post-mid/unit-10/08-github-actions-cicd-and-deploy-gate.html" }
+        { title: "14-08 · 시험 배포(Canary) 모니터링 · 지연·오류율·피드백 집계", path: "/post-mid/unit-14/08-canary-monitoring-and-feedback-collection.html" },
+        { title: "14-09 · 운영 실패 Trace 재현·수리·회귀 편입과 Holdout 최종 승인", path: "/post-mid/unit-14/09-production-incident-to-regression-loop.html" },
+        { title: "14-10 · GitHub Actions 연동 CI 회귀 검사기와 배포 차단 게이트", path: "/post-mid/unit-14/10-ci-regression-gate-and-deploy-blocker.html" }
       ]
     },
     {
-      group: "Unit 12 · 최종 프로젝트와 DayPilot 실습",
+      group: "Unit 14 · GitHub Actions CI/CD",
       items: [
-        { title: "05. 실용 DDD와 브라운필드 레거시 리팩터링", path: "/post-mid/unit-12/05-practical-ddd-and-brownfield-refactoring.html" },
-        { title: "06. 에이전틱 TDD와 테스트 변조 원천 차단", path: "/post-mid/unit-12/06-agentic-tdd-and-anti-tampering.html" },
-        { title: "07. 하네스 ① Skills 생태계 활용과 커스텀 제작", path: "/post-mid/unit-12/07-harness-skills-ecosystem-and-custom.html" },
-        { title: "08. 하네스 ② 필수 외부 MCP와 커스텀 MCPServer", path: "/post-mid/unit-12/08-harness-mcp-ecosystem-and-fastmcp.html" },
-        { title: "09. 하네스 ③ Hooks 보안 차단과 자동 품질 게이트", path: "/post-mid/unit-12/09-harness-hooks-security-and-quality-gate.html" },
-        { title: "10. 하네스 ④ Subagents & git worktree 적대적 감사", path: "/post-mid/unit-12/10-harness-subagents-and-git-worktree.html" },
-        { title: "11. DayPilot 실전 ① PostgreSQL · FastAPI · 에이전트 구축", path: "/post-mid/unit-12/11-daypilot-fullstack-backend-and-agent.html" },
-        { title: "12. DayPilot 실전 ② React(TS+Tailwind) 프론트 & E2E 완주", path: "/post-mid/unit-12/12-daypilot-react-frontend-and-browser-e2e.html" }
+        { title: "14-11 · GitHub Actions 워크플로로 CI/CD 마무리", path: "/post-mid/unit-14/11-github-actions-cicd-and-deploy-gate.html" }
       ]
     },
     {
-      group: "Unit 12 · 화면 실습 (선택)",
+      group: "Unit 15 · 최종 프로젝트와 DayPilot 실습",
+      items: [
+        { title: "05. 실용 DDD와 브라운필드 레거시 리팩터링", path: "/post-mid/unit-15/05-practical-ddd-and-brownfield-refactoring.html" },
+        { title: "06. 에이전틱 TDD와 테스트 변조 원천 차단", path: "/post-mid/unit-15/06-agentic-tdd-and-anti-tampering.html" },
+        { title: "07. 하네스 ① Skills 생태계 활용과 커스텀 제작", path: "/post-mid/unit-15/07-harness-skills-ecosystem-and-custom.html" },
+        { title: "08. 하네스 ② 필수 외부 MCP와 커스텀 MCPServer", path: "/post-mid/unit-15/08-harness-mcp-ecosystem-and-fastmcp.html" },
+        { title: "09. 하네스 ③ Hooks 보안 차단과 자동 품질 게이트", path: "/post-mid/unit-15/09-harness-hooks-security-and-quality-gate.html" },
+        { title: "10. 하네스 ④ Subagents & git worktree 적대적 감사", path: "/post-mid/unit-15/10-harness-subagents-and-git-worktree.html" },
+        { title: "11. DayPilot 실전 ① PostgreSQL · FastAPI · 에이전트 구축", path: "/post-mid/unit-15/11-daypilot-fullstack-backend-and-agent.html" },
+        { title: "12. DayPilot 실전 ② React(TS+Tailwind) 프론트 & E2E 완주", path: "/post-mid/unit-15/12-daypilot-react-frontend-and-browser-e2e.html" }
+      ]
+    },
+    {
+      group: "Unit 15 · 화면 실습 (선택)",
       isAppendix: true,
       items: [
-        { title: "UI-06 · 웹 프론트엔드 기초: HTML·CSS·JS 이벤트와 ID 상태 렌더링", path: "/post-mid/unit-12/ui-06-web-dom-events-and-state-rendering.html" },
-        { title: "UI-07 · 브라우저 fetch + ReadableStream SSE 파서와 오류 처리", path: "/post-mid/unit-12/ui-07-fetch-sse-stream-reader-and-error-ui.html" },
-        { title: "UI-08 · 통합 실습: 스트리밍 + HITL 승인 카드 풀스택 웹 콘솔", path: "/post-mid/unit-12/ui-08-hitl-approval-card-and-end-to-end-ui.html" },
-        { title: "UI-09 · 바이브 코딩 예시 프로젝트의 화면 범위와 스트리밍 예제", path: "/post-mid/unit-12/ui-09-frontend-scope-and-project-boilerplate-guide.html" }
+        { title: "UI-06 · 웹 프론트엔드 기초: HTML·CSS·JS 이벤트와 ID 상태 렌더링", path: "/post-mid/unit-15/ui-06-web-dom-events-and-state-rendering.html" },
+        { title: "UI-07 · 브라우저 fetch + ReadableStream SSE 파서와 오류 처리", path: "/post-mid/unit-15/ui-07-fetch-sse-stream-reader-and-error-ui.html" },
+        { title: "UI-08 · 통합 실습: 스트리밍 + HITL 승인 카드 풀스택 웹 콘솔", path: "/post-mid/unit-15/ui-08-hitl-approval-card-and-end-to-end-ui.html" },
+        { title: "UI-09 · 바이브 코딩 예시 프로젝트의 화면 범위와 스트리밍 예제", path: "/post-mid/unit-15/ui-09-frontend-scope-and-project-boilerplate-guide.html" }
       ]
     },
     {
       group: "부록 D · 에이전트 확장 실습 (선택)",
       isAppendix: true,
       items: [
-        { title: "15b. [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API", path: "/post-mid/unit-07/15b-typesafe-jev-basics-and-langchain-decisions.html" },
-        { title: "15c. [의사결정 모델 ② 실전] LangGraph Jev 라우팅과 AutoMode · ModelRouter 미들웨어", path: "/post-mid/unit-07/15c-typesafe-jev-langgraph-and-agent-middleware.html" },
-        { title: "MP-12 · 환불 요청을 사람에게 넘기는 분류기", path: "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html" },
-        { title: "04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출", path: "/post-mid/unit-09/04b-a2a-remote-agent-delegation.html" },
-        { title: "04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인", path: "/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html" },
-        { title: "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정", path: "/post-mid/unit-11/05b-gepa-reflective-prompt-optimization.html" }
+        { title: "01b. [의사결정 모델 ① 기초] TypeSafe Jev란 무엇인가와 LangChain Decisions API", path: "/post-mid/unit-09/01b-typesafe-jev-basics-and-langchain-decisions.html" },
+        { title: "01c. [의사결정 모델 ② 실전] LangGraph Jev 라우팅과 AutoMode · ModelRouter 미들웨어", path: "/post-mid/unit-09/01c-typesafe-jev-langgraph-and-agent-middleware.html" },
+        { title: "MP-12 · 환불 요청을 사람에게 넘기는 분류기", path: "/post-mid/unit-08/mp12-pii-guardrail-and-hitl-approval-desk.html" },
+        { title: "04b. 팀 경계를 넘는 위임: A2A 프로토콜 원격 에이전트 호출", path: "/post-mid/unit-13/04b-a2a-remote-agent-delegation.html" },
+        { title: "04. 범용 Pandas EDA · 시각화 데이터 분석 에이전트 파이프라인", path: "/post-mid/unit-10/04-pandas-eda-data-analysis-agent.html" },
+        { title: "05b. 평가에서 자동 개선으로: GEPA 프롬프트 최적화와 Holdout 판정", path: "/post-mid/unit-12/05b-gepa-reflective-prompt-optimization.html" }
       ]
     },
     {
@@ -801,15 +808,132 @@
     try {
       // 기존 수강생의 완료 표시를 개편된 강의 경로로 이어 줍니다.
       const moved = {
-        "/post-mid/unit-09/06-web-dom-events-and-state-rendering.html": "/post-mid/unit-12/ui-06-web-dom-events-and-state-rendering.html",
-        "/post-mid/unit-09/07-fetch-sse-stream-reader-and-error-ui.html": "/post-mid/unit-12/ui-07-fetch-sse-stream-reader-and-error-ui.html",
-        "/post-mid/unit-09/08-hitl-approval-card-and-end-to-end-ui.html": "/post-mid/unit-12/ui-08-hitl-approval-card-and-end-to-end-ui.html",
-        "/post-mid/unit-09/09-frontend-scope-and-project-boilerplate-guide.html": "/post-mid/unit-12/ui-09-frontend-scope-and-project-boilerplate-guide.html",
+        "/post-mid/unit-10b/01-deep-agents-virtual-fs-and-composite-backend.html": "/post-mid/unit-10/01-deep-agents-virtual-fs-and-composite-backend.html",
+        "/post-mid/unit-10b/04-pandas-eda-data-analysis-agent.html": "/post-mid/unit-10/04-pandas-eda-data-analysis-agent.html",
+        "/post-mid/unit-10b/index.html": "/post-mid/unit-10/index.html",
+        "/post-mid/unit-10b/02-coding-and-analysis-harness-skills-subagents.html": "/post-mid/unit-10/02-coding-and-analysis-harness-skills-subagents.html",
+        "/post-mid/unit-10b/03-harness-guardrails-hitl-and-deterministic-testing.html": "/post-mid/unit-10/03-harness-guardrails-hitl-and-deterministic-testing.html",
+        "/post-mid/unit-09/01-deep-agents-virtual-fs-and-composite-backend.html": "/post-mid/unit-10/01-deep-agents-virtual-fs-and-composite-backend.html",
+        "/post-mid/unit-09/02-coding-and-analysis-harness-skills-subagents.html": "/post-mid/unit-10/02-coding-and-analysis-harness-skills-subagents.html",
+        "/post-mid/unit-09/03-harness-guardrails-hitl-and-deterministic-testing.html": "/post-mid/unit-10/03-harness-guardrails-hitl-and-deterministic-testing.html",
+        "/post-mid/unit-09/04-pandas-eda-data-analysis-agent.html": "/post-mid/unit-10/04-pandas-eda-data-analysis-agent.html",
+        "/post-mid/unit-07/03a2-middleware-lifecycle-and-prebuilt.html": "/post-mid/unit-07/04-middleware-lifecycle-and-prebuilt.html",
+        "/post-mid/unit-07/03b-agentic-workflows-5stages-with-create-agent.html": "/post-mid/unit-07/05-agentic-workflows-5stages-with-create-agent.html",
+        "/post-mid/unit-10/04-skill-progressive-disclosure-basics.html": "/post-mid/unit-08/02-skill-progressive-disclosure-basics.html",
+        "/post-mid/unit-10/05-skill-routing-and-token-budget.html": "/post-mid/unit-08/03-skill-routing-and-token-budget.html",
+        "/post-mid/unit-10/06-short-term-compaction-trim-and-summary.html": "/post-mid/unit-08/04-short-term-compaction-trim-and-summary.html",
+        "/post-mid/unit-10/07-long-term-memory-store-and-namespaces.html": "/post-mid/unit-08/05-long-term-memory-store-and-namespaces.html",
+        "/post-mid/unit-10/08-runtime-context-and-3step-isolation-test.html": "/post-mid/unit-08/06-runtime-context-and-3step-isolation-test.html",
+        "/post-mid/unit-10/mp10-vip-concierge-skill-and-semantic-memory.html": "/post-mid/unit-08/mp10-vip-concierge-skill-and-semantic-memory.html",
+        "/post-mid/unit-10/09-mcp-architecture-and-fastmcp-server.html": "/post-mid/unit-07/06-mcp-architecture-and-fastmcp-server.html",
+        "/post-mid/unit-10/09b-commercial-mcp-servers-with-langgraph.html": "/post-mid/unit-07/07-commercial-mcp-servers-with-langgraph.html",
+        "/post-mid/unit-10/10-mcp-client-and-tool-exposure-control.html": "/post-mid/unit-08/01-mcp-client-and-tool-exposure-control.html",
+        "/post-mid/unit-10/11-subagent-delegation-and-context-isolation.html": "/post-mid/unit-09/03-subagent-delegation-and-context-isolation.html",
+        "/post-mid/unit-10/12-single-vs-subagent-token-and-trace-audit.html": "/post-mid/unit-09/04-single-vs-subagent-token-and-trace-audit.html",
+        "/post-mid/unit-10/12b-parallel-and-orchestrator-workflows.html": "/post-mid/unit-09/05-parallel-and-orchestrator-workflows.html",
+        "/post-mid/unit-10/12c-multi-agent-handoffs-and-swarm.html": "/post-mid/unit-09/06-multi-agent-handoffs-and-swarm.html",
+        "/post-mid/unit-10/12d-supervisor-and-hierarchical-agent-teams.html": "/post-mid/unit-09/07-supervisor-and-hierarchical-agent-teams.html",
+        "/post-mid/unit-10/mp11-mcp-multi-agent-research-team.html": "/post-mid/unit-09/mp11-mcp-multi-agent-research-team.html",
+        "/post-mid/unit-10/13-read-write-separation-and-hitl-interrupt.html": "/post-mid/unit-08/07-read-write-separation-and-hitl-interrupt.html",
+        "/post-mid/unit-10/13b-hitl-streamlit-approval-chatbot.html": "/post-mid/unit-08/08-hitl-streamlit-approval-chatbot.html",
+        "/post-mid/unit-10/14-indirect-prompt-injection-and-pii-guardrails.html": "/post-mid/unit-08/09-indirect-prompt-injection-and-pii-guardrails.html",
+        "/post-mid/unit-10/mp12-pii-guardrail-and-hitl-approval-desk.html": "/post-mid/unit-08/mp12-pii-guardrail-and-hitl-approval-desk.html",
+        "/post-mid/unit-10/15-gev-verification-and-typesafe-contracts.html": "/post-mid/unit-09/01-gev-verification-and-typesafe-contracts.html",
+        "/post-mid/unit-10/15b-typesafe-jev-basics-and-langchain-decisions.html": "/post-mid/unit-09/01b-typesafe-jev-basics-and-langchain-decisions.html",
+        "/post-mid/unit-10/15c-typesafe-jev-langgraph-and-agent-middleware.html": "/post-mid/unit-09/01c-typesafe-jev-langgraph-and-agent-middleware.html",
+        "/post-mid/unit-10/16-agent-trajectory-and-state-assertion-intro.html": "/post-mid/unit-09/02-agent-trajectory-and-state-assertion-intro.html",
+        "/post-mid/unit-11/06-ci-regression-gate-and-deploy-blocker.html": "/post-mid/unit-14/10-ci-regression-gate-and-deploy-blocker.html",
+        "/post-mid/unit-11/index.html": "/post-mid/unit-12/index.html",
+        "/post-mid/unit-11/08-production-incident-to-regression-loop.html": "/post-mid/unit-14/09-production-incident-to-regression-loop.html",
+        "/post-mid/unit-11/01-service-end-to-end-trace-and-version-manifest.html": "/post-mid/unit-12/01-service-end-to-end-trace-and-version-manifest.html",
+        "/post-mid/unit-11/07-canary-monitoring-and-feedback-collection.html": "/post-mid/unit-14/08-canary-monitoring-and-feedback-collection.html",
+        "/post-mid/unit-11/05b-gepa-reflective-prompt-optimization.html": "/post-mid/unit-12/05b-gepa-reflective-prompt-optimization.html",
+        "/post-mid/unit-11/05-cost-latency-quality-pareto-comparison.html": "/post-mid/unit-12/05-cost-latency-quality-pareto-comparison.html",
+        "/post-mid/unit-11/04-approval-order-and-db-side-effect-audit.html": "/post-mid/unit-12/04-approval-order-and-db-side-effect-audit.html",
+        "/post-mid/unit-11/04b-multiturn-user-simulation-openevals.html": "/post-mid/unit-12/04b-multiturn-user-simulation-openevals.html",
+        "/post-mid/unit-11/03-agentevals-trajectory-match-modes.html": "/post-mid/unit-12/03-agentevals-trajectory-match-modes.html",
+        "/post-mid/unit-11/02-production-rag-temporal-and-citation-eval.html": "/post-mid/unit-12/02-production-rag-temporal-and-citation-eval.html",
+        "/post-mid/unit-11/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html": "/post-mid/unit-12/mp14-csv-eda-deep-agent-and-ci-deploy-gate.html",
+        "/post-mid/unit-10/07-pytest-api-and-agent-smoke-suite.html": "/post-mid/unit-14/07-pytest-api-and-agent-smoke-suite.html",
+        "/post-mid/unit-10/index.html": "/post-mid/unit-14/index.html",
+        "/post-mid/unit-10/06-aws-ec2-deploy-reverse-proxy-and-runbook.html": "/post-mid/unit-14/06-aws-ec2-deploy-reverse-proxy-and-runbook.html",
+        "/post-mid/unit-10/08-github-actions-cicd-and-deploy-gate.html": "/post-mid/unit-14/11-github-actions-cicd-and-deploy-gate.html",
+        "/post-mid/unit-10/02-dockerfile-layer-caching-and-api-image.html": "/post-mid/unit-14/02-dockerfile-layer-caching-and-api-image.html",
+        "/post-mid/unit-10/01-linux-process-port-and-env-basics.html": "/post-mid/unit-14/01-linux-process-port-and-env-basics.html",
+        "/post-mid/unit-10/03-docker-compose-api-postgres-and-volumes.html": "/post-mid/unit-14/03-docker-compose-api-postgres-and-volumes.html",
+        "/post-mid/unit-10/04-db-backup-restore-and-restart-drill.html": "/post-mid/unit-14/04-db-backup-restore-and-restart-drill.html",
+        "/post-mid/unit-10/05-aws-iam-security-group-and-billing-alarm.html": "/post-mid/unit-14/05-aws-iam-security-group-and-billing-alarm.html",
+        "/post-mid/unit-07/10-mcp-client-and-tool-exposure-control.html": "/post-mid/unit-08/01-mcp-client-and-tool-exposure-control.html",
+        "/post-mid/unit-07/07-long-term-memory-store-and-namespaces.html": "/post-mid/unit-08/05-long-term-memory-store-and-namespaces.html",
+        "/post-mid/unit-07/16-agent-trajectory-and-state-assertion-intro.html": "/post-mid/unit-09/02-agent-trajectory-and-state-assertion-intro.html",
+        "/post-mid/unit-07/13-read-write-separation-and-hitl-interrupt.html": "/post-mid/unit-08/07-read-write-separation-and-hitl-interrupt.html",
+        "/post-mid/unit-07/15b-typesafe-jev-basics-and-langchain-decisions.html": "/post-mid/unit-09/01b-typesafe-jev-basics-and-langchain-decisions.html",
+        "/post-mid/unit-07/12-single-vs-subagent-token-and-trace-audit.html": "/post-mid/unit-09/04-single-vs-subagent-token-and-trace-audit.html",
+        "/post-mid/unit-07/11-subagent-delegation-and-context-isolation.html": "/post-mid/unit-09/03-subagent-delegation-and-context-isolation.html",
+        "/post-mid/unit-07/15-gev-verification-and-typesafe-contracts.html": "/post-mid/unit-09/01-gev-verification-and-typesafe-contracts.html",
+        "/post-mid/unit-07/08-runtime-context-and-3step-isolation-test.html": "/post-mid/unit-08/06-runtime-context-and-3step-isolation-test.html",
+        "/post-mid/unit-07/09b-commercial-mcp-servers-with-langgraph.html": "/post-mid/unit-07/07-commercial-mcp-servers-with-langgraph.html",
+        "/post-mid/unit-07/12b-parallel-and-orchestrator-workflows.html": "/post-mid/unit-09/05-parallel-and-orchestrator-workflows.html",
+        "/post-mid/unit-07/mp12-pii-guardrail-and-hitl-approval-desk.html": "/post-mid/unit-08/mp12-pii-guardrail-and-hitl-approval-desk.html",
+        "/post-mid/unit-07/15c-typesafe-jev-langgraph-and-agent-middleware.html": "/post-mid/unit-09/01c-typesafe-jev-langgraph-and-agent-middleware.html",
+        "/post-mid/unit-07/mp11-mcp-multi-agent-research-team.html": "/post-mid/unit-09/mp11-mcp-multi-agent-research-team.html",
+        "/post-mid/unit-07/09-mcp-architecture-and-fastmcp-server.html": "/post-mid/unit-07/06-mcp-architecture-and-fastmcp-server.html",
+        "/post-mid/unit-07/04-skill-progressive-disclosure-basics.html": "/post-mid/unit-08/02-skill-progressive-disclosure-basics.html",
+        "/post-mid/unit-07/mp10-vip-concierge-skill-and-semantic-memory.html": "/post-mid/unit-08/mp10-vip-concierge-skill-and-semantic-memory.html",
+        "/post-mid/unit-07/14-indirect-prompt-injection-and-pii-guardrails.html": "/post-mid/unit-08/09-indirect-prompt-injection-and-pii-guardrails.html",
+        "/post-mid/unit-07/06-short-term-compaction-trim-and-summary.html": "/post-mid/unit-08/04-short-term-compaction-trim-and-summary.html",
+        "/post-mid/unit-07/12d-supervisor-and-hierarchical-agent-teams.html": "/post-mid/unit-09/07-supervisor-and-hierarchical-agent-teams.html",
+        "/post-mid/unit-07/12c-multi-agent-handoffs-and-swarm.html": "/post-mid/unit-09/06-multi-agent-handoffs-and-swarm.html",
+        "/post-mid/unit-07/05-skill-routing-and-token-budget.html": "/post-mid/unit-08/03-skill-routing-and-token-budget.html",
+        "/post-mid/unit-07/13b-hitl-streamlit-approval-chatbot.html": "/post-mid/unit-08/08-hitl-streamlit-approval-chatbot.html",
+        "/post-mid/unit-09/03a-json-model-service.html": "/post-mid/unit-13/03a-json-model-service.html",
+        "/post-mid/unit-09/index.html": "/post-mid/unit-13/index.html",
+        "/post-mid/unit-09/01-pgvector-migration-and-chroma-comparison.html": "/post-mid/unit-13/01-pgvector-migration-and-chroma-comparison.html",
+        "/post-mid/unit-09/06-service-auth-and-errors.html": "/post-mid/unit-13/06-service-auth-and-errors.html",
+        "/post-mid/unit-09/mp13-sales-text2sql-and-fastapi-sse-console.html": "/post-mid/unit-13/mp13-sales-text2sql-and-fastapi-sse-console.html",
+        "/post-mid/unit-09/03-fastapi-async-lifespan-and-pydantic-contracts.html": "/post-mid/unit-13/03-fastapi-async-lifespan-and-pydantic-contracts.html",
+        "/post-mid/unit-09/07-api-contract-handoff.html": "/post-mid/unit-13/07-api-contract-handoff.html",
+        "/post-mid/unit-09/05-session-auth-and-thread-ownership-guard.html": "/post-mid/unit-13/05-session-auth-and-thread-ownership-guard.html",
+        "/post-mid/unit-09/04-sse-streaming-and-hitl-resume-endpoints.html": "/post-mid/unit-13/04-sse-streaming-and-hitl-resume-endpoints.html",
+        "/post-mid/unit-09/04b-a2a-remote-agent-delegation.html": "/post-mid/unit-13/04b-a2a-remote-agent-delegation.html",
+        "/post-mid/unit-09/02-postgressaver-and-postgresstore-persistence.html": "/post-mid/unit-13/02-postgressaver-and-postgresstore-persistence.html",
+        "/post-mid/unit-08/03-sql-join-and-group-by.html": "/post-mid/unit-11/03-sql-join-and-group-by.html",
+        "/post-mid/unit-08/02-sql-select-where-order.html": "/post-mid/unit-11/02-sql-select-where-order.html",
+        "/post-mid/unit-08/index.html": "/post-mid/unit-11/index.html",
+        "/post-mid/unit-08/04-dml-parameter-binding-and-sql-injection.html": "/post-mid/unit-11/04-dml-parameter-binding-and-sql-injection.html",
+        "/post-mid/unit-08/06-async-psycopg-pool-and-session-lifecycle.html": "/post-mid/unit-11/06-async-psycopg-pool-and-session-lifecycle.html",
+        "/post-mid/unit-08/01-postgres-setup-and-relational-schema.html": "/post-mid/unit-11/01-postgres-setup-and-relational-schema.html",
+        "/post-mid/unit-08/07-text-to-sql-agent-and-guardrails.html": "/post-mid/unit-11/07-text-to-sql-agent-and-guardrails.html",
+        "/post-mid/unit-08/05-transactions-commit-rollback-isolation.html": "/post-mid/unit-11/05-transactions-commit-rollback-isolation.html",
+        "/post-mid/unit-12/04-spec-driven-development-pipeline.html": "/post-mid/unit-15/04-spec-driven-development-pipeline.html",
+        "/post-mid/unit-12/index.html": "/post-mid/unit-15/index.html",
+        "/post-mid/unit-12/ui-06-web-dom-events-and-state-rendering.html": "/post-mid/unit-15/ui-06-web-dom-events-and-state-rendering.html",
+        "/post-mid/unit-12/08-harness-mcp-ecosystem-and-fastmcp.html": "/post-mid/unit-15/08-harness-mcp-ecosystem-and-fastmcp.html",
+        "/post-mid/unit-12/09-harness-hooks-security-and-quality-gate.html": "/post-mid/unit-15/09-harness-hooks-security-and-quality-gate.html",
+        "/post-mid/unit-12/ui-07-fetch-sse-stream-reader-and-error-ui.html": "/post-mid/unit-15/ui-07-fetch-sse-stream-reader-and-error-ui.html",
+        "/post-mid/unit-12/01-vibe-coding-overview-and-paradigm.html": "/post-mid/unit-15/01-vibe-coding-overview-and-paradigm.html",
+        "/post-mid/unit-12/10-harness-subagents-and-git-worktree.html": "/post-mid/unit-15/10-harness-subagents-and-git-worktree.html",
+        "/post-mid/unit-12/06-agentic-tdd-and-anti-tampering.html": "/post-mid/unit-15/06-agentic-tdd-and-anti-tampering.html",
+        "/post-mid/unit-12/02-ten-vibe-coding-failure-cases.html": "/post-mid/unit-15/02-ten-vibe-coding-failure-cases.html",
+        "/post-mid/unit-12/11-daypilot-fullstack-backend-and-agent.html": "/post-mid/unit-15/11-daypilot-fullstack-backend-and-agent.html",
+        "/post-mid/unit-12/05-practical-ddd-and-brownfield-refactoring.html": "/post-mid/unit-15/05-practical-ddd-and-brownfield-refactoring.html",
+        "/post-mid/unit-12/ui-09-frontend-scope-and-project-boilerplate-guide.html": "/post-mid/unit-15/ui-09-frontend-scope-and-project-boilerplate-guide.html",
+        "/post-mid/unit-12/03-agents-md-and-context-hygiene.html": "/post-mid/unit-15/03-agents-md-and-context-hygiene.html",
+        "/post-mid/unit-12/ui-08-hitl-approval-card-and-end-to-end-ui.html": "/post-mid/unit-15/ui-08-hitl-approval-card-and-end-to-end-ui.html",
+        "/post-mid/unit-12/12-daypilot-react-frontend-and-browser-e2e.html": "/post-mid/unit-15/12-daypilot-react-frontend-and-browser-e2e.html",
+        "/post-mid/unit-12/07-harness-skills-ecosystem-and-custom.html": "/post-mid/unit-15/07-harness-skills-ecosystem-and-custom.html",
+
+        "/post-mid/unit-09/06-web-dom-events-and-state-rendering.html": "/post-mid/unit-15/ui-06-web-dom-events-and-state-rendering.html",
+        "/post-mid/unit-09/07-fetch-sse-stream-reader-and-error-ui.html": "/post-mid/unit-15/ui-07-fetch-sse-stream-reader-and-error-ui.html",
+        "/post-mid/unit-09/08-hitl-approval-card-and-end-to-end-ui.html": "/post-mid/unit-15/ui-08-hitl-approval-card-and-end-to-end-ui.html",
+        "/post-mid/unit-09/09-frontend-scope-and-project-boilerplate-guide.html": "/post-mid/unit-15/ui-09-frontend-scope-and-project-boilerplate-guide.html",
         "/pre-mid/unit-01/12-track-b-strategy-factory.html": "/appendix-c/01-strategy-factory.html",
         "/pre-mid/unit-01/13-track-b-adapter-decorator-refactoring.html": "/appendix-c/02-adapter-decorator.html",
         "/pre-mid/unit-01/14-git-basics-branch-worktree.html": "/pre-mid/unit-01/12-git-basics-branch.html",
         "/pre-mid/unit-01/15-github-pr-conflict-repro.html": "/pre-mid/unit-01/13-github-pr-conflict-repro.html",
       };
+      const saved = localStorage.getItem("hk_toss_done_v3");
+      if (saved !== null) return new Set(JSON.parse(saved));
       const done = JSON.parse(localStorage.getItem("hk_toss_done_v2") || "[]");
       return new Set(done.map(path => moved[path] || path));
     } catch (_) {
@@ -819,7 +943,7 @@
 
   function saveCompletedSet(set) {
     try {
-      localStorage.setItem("hk_toss_done_v2", JSON.stringify(Array.from(set)));
+      localStorage.setItem("hk_toss_done_v3", JSON.stringify(Array.from(set)));
     } catch (_) {}
   }
 
@@ -1370,7 +1494,7 @@
         : (idx >= 0 ? flatItems[idx + 1] : null);
       const isDone = completed.has(currentPath);
 
-      const completeQuestion = currentPath.includes("/unit-12/")
+      const completeQuestion = currentPath.includes("/unit-15/")
         ? `이 강의(${idx >= 0 ? idx + 1 : "-"}/${flatItems.length})의 웹 교재 읽기와 핸즈온 실습을 마쳤나요?`
         : `이 강의(${idx >= 0 ? idx + 1 : "-"}/${flatItems.length})의 웹 교재 읽기와 노트북 실습을 마쳤나요?`;
 

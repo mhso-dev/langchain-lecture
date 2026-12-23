@@ -4,12 +4,16 @@
 
 ## 운영 순서
 
-1. 53~65일에 에이전트를 개발한다. 54일 `create_agent` 다음 날 Deep Agents를 실행하고 56일에 Skill과 기억으로 이어간다.
-2. 66~72일에는 PostgreSQL에 실행 결과를 남기고 모델과 도구의 품질을 평가한다.
-3. 73~78일에는 FastAPI로 모델을 제공한다. 먼저 단일 JSON 응답을 구현하고 상태, 스트리밍, 승인, 인증과 인수 테스트로 확장한다.
-4. 79~85일에는 Docker Compose, AWS, 서비스 테스트와 장애 회귀 검사를 진행한다. GitHub Actions 워크플로에서 배포 후보를 판정하며 마친다.
+1. **53~65일(104시간)**에는 에이전트를 상향식 4단계로 개발한다. 각 단원 `00강`은 코드 없이 왜 다음 엔지니어링 계층이 필요해졌는지 한계 벽(Failure Wall)만 짚는 무코드 개념 브리지로 시작한다.
+   - `53~55일(Unit 07 · 24h)`: 5단계 진화 지도와 로컬 도구 루프, `create_agent` 미들웨어, 표준 `MCP` 서버·클라이언트 연동
+   - `56~60일(Unit 08 · 40h)`: 컨텍스트 엔지니어링(MCP 노출 필터·`SKILL.md` 적시 로딩·단기 압축·`Store` 격리·`MP-10`)과 하네스 통제(읽기/쓰기 분리·HITL 승인·간접 인젝션/한국어 PII 방어)
+   - `61~64일(Unit 09 · 32h)`: 루프 엔지니어링(`GEV` 독립 검증 루프·실행 궤적/외부 상태 단언)과 멀티에이전트 그래프(`Subagent` 격리·병렬 오케스트레이터·`Swarm`·`Supervisor`·`MP-11`)
+   - `65일(Unit 10 · 8h)`: 앞선 5대 부품을 하나로 수렴시키는 통합 자율 하네스 `Deep Agents` 캡스톤(`CompositeBackend` 가상 FS·스킬·서브에이전트·HITL·`$0` 결정론 테스팅)
+2. **66~72일(56시간)**에는 `Unit 11` PostgreSQL에 실행 결과를 안전하게 저장·롤백하고(24h), `Unit 12`에서 검색·답변·도구 호출 궤적과 DB 부수 효과를 정량 평가한다(32h).
+3. **73~78일(48시간 · Unit 13)**에는 `pgvector`·`PostgresSaver` 영속화 위에서 FastAPI로 모델을 제공한다. 단일 JSON 응답(`POST /api/ask`)부터 상태·SSE 스트리밍·승인 재개·소유권 인증과 팀 간 API 계약 인수 테스트로 확장한다.
+4. **79~85일(56시간 · Unit 14)**에는 Docker Compose, AWS EC2, 비동기 서비스 테스트와 운영 장애 회귀 검사를 진행하고 GitHub Actions 워크플로에서 배포 후보를 자동 판정하며 마친다.
 
-화면 제작 과제는 Unit 12로 옮긴다. Jev, MP-12, A2A, Pandas EDA, GEPA는 [부록 D](../web/appendix-d/index.html)로 분리한다.
+화면 제작 과제는 `Unit 15 (Special)` 바이브 코딩 프로젝트 워크숍으로 분리한다. TypeSafe `Jev`(`09-01b·01c`), `MP-12`(`08-mp12`), `A2A`(`13-04b`), Pandas EDA(`10-04`), `GEPA`(`12-05b`)는 [부록 D](../web/appendix-d/index.html)에서 선택한다.
 
 <details>
 <summary>이전 집필 기록 · 개편 전 시수와 파일명 (수업에 사용하지 않음)</summary>

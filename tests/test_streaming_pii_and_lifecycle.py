@@ -53,7 +53,7 @@ def test_all_chunk_boundaries_and_bounded_buffer() -> None:
 @pytest.mark.asyncio
 async def test_heartbeat_cleanup_after_failure_and_cancel() -> None:
     ns = {"asyncio": asyncio, "time": time}
-    exec(notebook_code("unit-08", "06_*.ipynb", "async def count_heartbeats_during"), ns)
+    exec(notebook_code("unit-11", "06_*.ipynb", "async def count_heartbeats_during"), ns)
     baseline = set(asyncio.all_tasks())
 
     async def fail() -> None:
@@ -73,7 +73,7 @@ async def test_heartbeat_cleanup_after_failure_and_cancel() -> None:
 
 def test_allocation_rejects_invalid_totals() -> None:
     ns: dict = {}
-    exec(notebook_code("unit-12", "ui_09_*.ipynb", "def evaluate_project_allocation"), ns)
+    exec(notebook_code("unit-15", "ui_09_*.ipynb", "def evaluate_project_allocation"), ns)
     evaluate = ns["evaluate_project_allocation"]
     for plan in (
         {},

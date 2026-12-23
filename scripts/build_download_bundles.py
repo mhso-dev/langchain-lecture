@@ -51,10 +51,10 @@ def should_skip(rel_path: Path) -> bool:
         # These folders contain the workflow and hook templates students edit.
         excluded = excluded - {".github", ".claude"}
     elif parts[:2] == (".github", "workflows"):
-        # Unit 10-08 and Unit 11-06 inspect the live GitHub Actions workflow.
+        # Unit 14-11 and Unit 14-10 inspect the live GitHub Actions workflow.
         excluded = excluded - {".github"}
     elif parts[:2] == ("apps", "daypilot"):
-        # Unit 12 DayPilot hands-on labs and tests read .agents/ and .claude/ harness configs.
+        # Unit 15 DayPilot hands-on labs and tests read .agents/ and .claude/ harness configs.
         excluded = excluded - {".agents", ".claude"}
     if any(part in excluded for part in parts):
         return True
@@ -137,34 +137,30 @@ def main() -> None:
         ".dockerignore",
     ]
     pre_mid_units = [f"unit-0{i}" for i in range(1, 7)]
-    # Git 실습은 압축을 푼 뒤 브라우저와 터미널만으로 따라갈 수 있게 한다.
-    git_lessons = [
-        "web/pre-mid/unit-01/12-git-basics-branch.html",
-        "web/pre-mid/unit-01/13-github-pr-conflict-repro.html",
-        "web/slides/pre-mid/unit-01/12-git-basics-branch.html",
-        "web/slides/pre-mid/unit-01/13-github-pr-conflict-repro.html",
-        "web/assets/css/style.css",
-        "web/assets/css/slides.css",
-        "web/assets/js/app.js",
-        "web/assets/js/slides.js",
-        "web/assets/js/syntax-hl.js",
-        "web/assets/js/micro-labs.js",
-    ]
-    post_mid_nb_units = ["unit-07", "unit-08", "unit-09", "unit-10", "unit-10b", "unit-11", "unit-12"]
+    post_mid_nb_units = [f"unit-{n:02}" for n in range(7, 16)]
     post_mid_app_units = ["unit-07", "unit-09", "unit-10b", "unit-11", "daypilot"]
+    # Preserve relative notebook and practice-book links even before publication.
+    # Do not include web/assets/downloads, which would embed other bundles.
+    offline_pages = [
+        "web/index.html", "web/concept-map.html", "web/roadmap.html", "web/roadmap.pdf",
+        "web/pre-mid", "web/post-mid", "web/slides",
+        "web/appendix", "web/appendix-b", "web/appendix-c", "web/appendix-d",
+        "web/assets/css", "web/assets/js", "web/assets/images",
+    ]
 
     bundles = [
         (
             "practice-book.zip",
             "langchain-practice",
-            ["web/practice-book", "web/appendix-b", "web/assets/css", "web/assets/js"],
+            ["web/practice-book", *offline_pages],
         ),
         (
             "langchain-lecture-full.zip",
             "langchain-lecture",
             [
                 *common_root_files,
-                *git_lessons,
+                *offline_pages,
+                "docs/agent-course-tasks.md",
                 ".github/workflows/care-agent-ci.yml",
                 "docs/curriculum.md",
                 "docs/post-mid-reorganization.md",
@@ -172,6 +168,7 @@ def main() -> None:
                 "src",
                 "notebooks",
                 "notebooks-student",
+                "notebooks-challenge",
                 "apps",
                 "apps-student",
                 "data",
@@ -179,7 +176,6 @@ def main() -> None:
                 "scripts",
                 "tests",
                 "appendix",
-                "web/assets/images",
             ],
         ),
         (
@@ -187,12 +183,11 @@ def main() -> None:
             "langchain-lecture-pre-mid",
             [
                 *common_root_files,
-                *git_lessons,
+                *offline_pages,
                 "src",
                 "scripts/doctor.py",
                 "data/docs",
                 "data/eval",
-                "web/assets/images",
                 "notebooks/appendix-c",
                 "notebooks-student/appendix-c",
                 *[f"notebooks/{u}" for u in pre_mid_units],
@@ -209,6 +204,8 @@ def main() -> None:
             "langchain-lecture-post-mid",
             [
                 *common_root_files,
+                *offline_pages,
+                "docs/agent-course-tasks.md",
                 ".github/workflows/care-agent-ci.yml",
                 "docs/curriculum.md",
                 "docs/post-mid-reorganization.md",
@@ -218,7 +215,7 @@ def main() -> None:
                 "deploy",
                 "scripts",
                 "tests",
-                "web/assets/images",
+                "notebooks-challenge",
                 *[f"notebooks/{u}" for u in post_mid_nb_units],
                 *[f"notebooks-student/{u}" for u in post_mid_nb_units],
                 *[f"apps/{u}" for u in post_mid_app_units if (ROOT / "apps" / u).exists()],

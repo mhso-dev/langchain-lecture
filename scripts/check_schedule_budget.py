@@ -2,7 +2,7 @@
 """일차별 정규 8시간 시수 예산 · MP 정규 편입 · 단원/과정 총합 자동 검증 스크립트.
 
 검증 항목:
-1. docs/curriculum.md 단원별 표 합계 및 전반부(336.0h) · 후반부(264.0h) · Unit 12 특별(24.0h 별도) 정합성
+1. docs/curriculum.md 단원별 표 합계 및 전반부(336.0h) · 후반부(264.0h) · Unit 15 특별(24.0h 별도) 정합성
 2. 전 정규 단원(Unit 01~06 및 후반부 수업 순서) HTML 강의·MP 정규 시수 합계 == 단원 배정 시수
 3. 중점 정렬 7개 단원(Unit 01, 05, 06, 07, 09, 10, 11)의 일차별 예산표(data-schedule-budget) 및 단일 일차 배지 합계 <= 8.0h (초과 일수 0일)
 4. 중점 정렬 7개 단원 HTML 배지 시수 ↔ docs/slides-spec/**/*.json 배지 시수 1:1 정합성
@@ -50,21 +50,18 @@ REGULAR_UNITS: list[UnitSpec] = [
     UnitSpec("unit-04", "pre-mid", 25, 32, 64.0, "25~32일", index_supplemental_hours=4.0),
     UnitSpec("unit-05", "pre-mid", 33, 39, 56.0, "33~39일", require_daily_table=True),
     UnitSpec("unit-06", "pre-mid", 40, 42, 24.0, "40~42일", require_daily_table=True),
-    UnitSpec("unit-07", "post-mid", 53, 65, 104.0, "53~65일", require_daily_table=True),
-    UnitSpec("unit-08", "post-mid", 66, 68, 24.0, "66~68일"),
-    UnitSpec("unit-11", "post-mid", 69, 72, 32.0, "69~72일", require_daily_table=True),
-    UnitSpec("unit-09", "post-mid", 73, 78, 48.0, "73~78일", require_daily_table=True),
-    UnitSpec("unit-10", "post-mid", 79, 85, 56.0, "79~85일", require_daily_table=True),
+    UnitSpec("unit-07", "post-mid", 53, 55, 24.0, "53~55일", require_daily_table=True),
+    UnitSpec("unit-08", "post-mid", 56, 60, 40.0, "56~60일", require_daily_table=True),
+    UnitSpec("unit-09", "post-mid", 61, 64, 32.0, "61~64일", require_daily_table=True),
+    UnitSpec("unit-10", "post-mid", 65, 65, 8.0, "65일", require_daily_table=True),
+    UnitSpec("unit-11", "post-mid", 66, 68, 24.0, "66~68일"),
+    UnitSpec("unit-12", "post-mid", 69, 72, 32.0, "69~72일", require_daily_table=True),
+    UnitSpec("unit-13", "post-mid", 73, 78, 48.0, "73~78일", require_daily_table=True),
+    UnitSpec("unit-14", "post-mid", 79, 85, 56.0, "79~85일", require_daily_table=True),
 ]
 
-# 자료 경로는 유지하고 실제 수업에 배정된 블록으로 시수를 집계한다.
-def teaching_unit(page: Path) -> str:
-    unit = page.parent.name
-    if unit == "unit-10b":
-        return "unit-07"
-    if unit == "unit-11" and page.name.startswith(("06-", "07-", "08-")):
-        return "unit-10"
-    return unit
+# Unit 07~10의 00강(index.html)은 모두 무코드 개념 지도(정규 0h)로 운영한다.
+INTRO_LAB = ""
 
 
 ELECTIVE_MARKERS = (
@@ -115,9 +112,9 @@ def check_curriculum_md(errors: list[str]) -> None:
     if abs(post_total - 264.0) > EPS:
         errors.append(f"[CURRICULUM] 후반부 정규 합계 불일치: {post_total:.1f}h != 264.0h")
 
-    # 2) Unit 12 특별 심화 24h 별도 표기 확인
-    if "Unit 12 (Special)" not in text or "43일차 · 8h" not in text or "86~87일차 · 16h" not in text:
-        errors.append("[CURRICULUM] Unit 12 (Special) 별도 24h(43일차 8h + 86~87일차 16h) 표기 누락")
+    # 2) Unit 15 특별 심화 24h 별도 표기 확인
+    if "Unit 15 (Special)" not in text or "43일차 · 8h" not in text or "86~87일차 · 16h" not in text:
+        errors.append("[CURRICULUM] Unit 15 (Special) 별도 24h(43일차 8h + 86~87일차 16h) 표기 누락")
 
     # 3) 각 정규 단원 섹션의 제목 시수 vs 테이블 합계 검증 (## 또는 ### 경계까지)
     section_pattern = re.compile(r"^#{2,3}\s+([^\n]+)$", re.MULTILINE)
@@ -244,10 +241,8 @@ def check_unit(u: UnitSpec, errors: list[str]) -> tuple[float, int]:
     over_cap_days = 0
 
     pages = unit_dir.glob("*.html")
-    if u.phase == "post-mid":
-        pages = (p for p in unit_dir.parent.glob("unit-*/*.html") if teaching_unit(p) == u.unit_id)
     for html_path in sorted(pages):
-        if html_path.name == "index.html":
+        if html_path.name == "index.html" and html_path.relative_to(WEB_DIR).as_posix() != INTRO_LAB:
             continue
         soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "html.parser")
         meta = soup.find("div", class_="lesson-meta")
@@ -319,11 +314,11 @@ def check_unit(u: UnitSpec, errors: list[str]) -> tuple[float, int]:
     return total_regular, over_cap_days
 
 
-def check_unit12_special(errors: list[str]) -> float:
-    """Unit 12 (Special) 24시간 별도 워크숍 시수를 확인한다."""
-    unit12_dir = WEB_DIR / "post-mid" / "unit-12"
+def check_unit15_special(errors: list[str]) -> float:
+    """Unit 15 (Special) 24시간 별도 워크숍 시수를 확인한다."""
+    unit15_dir = WEB_DIR / "post-mid" / "unit-15"
     total = 0.0
-    for html_path in sorted(unit12_dir.glob("*.html")):
+    for html_path in sorted(unit15_dir.glob("*.html")):
         if html_path.name == "index.html":
             continue
         soup = BeautifulSoup(html_path.read_text(encoding="utf-8"), "html.parser")
@@ -334,7 +329,7 @@ def check_unit12_special(errors: list[str]) -> float:
         if len(badges) >= 2:
             total += parse_regular_hours_from_badge(badges[1], is_mp=False, is_elective=False)
     if abs(total - 24.0) > EPS:
-        errors.append(f"[UNIT12_SPECIAL] Unit 12 특별 심화 시수 합계 {total:.1f}h != 24.0h")
+        errors.append(f"[UNIT15_SPECIAL] Unit 15 특별 심화 시수 합계 {total:.1f}h != 24.0h")
     return total
 
 
@@ -346,14 +341,14 @@ def check_post_mid_order(errors: list[str]) -> None:
     if set(paths) != files or len(paths) != len(files):
         errors.append(f"[NAV] 중복 또는 누락 {set(paths) ^ files}")
     guide = BeautifulSoup((WEB_DIR / "post-mid/reading-guide.html").read_text(encoding="utf-8"), "html.parser")
-    guide_order = [a["href"].replace("./", "post-mid/", 1) for a in guide.select("table a[href^='./unit-']") if "unit-12/" not in a["href"]]
+    guide_order = [a["href"].replace("./", "post-mid/", 1) for a in guide.select("table a[href^='./unit-']") if "unit-15/" not in a["href"]]
     appendix = BeautifulSoup((WEB_DIR / "appendix-d/index.html").read_text(encoding="utf-8"), "html.parser")
     electives = [a["href"][3:] for a in appendix.select("a[href^='../post-mid/unit-']")]
     if len(electives) != 6 or len(set(electives)) != 6 or set(electives) - files:
         errors.append("[APPENDIX] 부록 D 여섯 실습의 경로를 확인하세요.")
-    regular = [p for p in paths if "unit-12/" not in p and p not in electives]
+    regular = [p for p in paths if "unit-15/" not in p and p not in electives]
     # 43일차 중간 프로젝트만 MP-09 직후에 읽고, DayPilot은 CI/CD 이후에 시작한다.
-    project = [a["href"].replace("./", "post-mid/", 1) for a in guide.select("table a[href^='./unit-12/']")]
+    project = [a["href"].replace("./", "post-mid/", 1) for a in guide.select("table a[href^='./unit-15/']")]
     course = re.findall(r'path: "/((?:pre|post)-mid/unit-[^"]+\.html)"', nav)
     mp09 = next((i for i, path in enumerate(course) if path.startswith("pre-mid/unit-06/mp09-")), -1)
     expected = project[:5] + guide_order + project[5:]
@@ -363,14 +358,19 @@ def check_post_mid_order(errors: list[str]) -> None:
     if [p for p in paths if p in electives] != electives:
         errors.append("[NAV] 부록 D의 실습 순서와 메뉴가 다릅니다.")
     sequence = [(Path(p).parent.name, Path(p).stem.split("-")[0]) for p in regular]
-    deep_agents = [("unit-07", "03b"), *(("unit-10b", n) for n in ("index", "01", "02", "03")), ("unit-07", "04")]
-    if not any(sequence[i:i+len(deep_agents)] == deep_agents for i in range(len(sequence))):
-        errors.append("[NAV] create_agent 03b 다음 Deep Agents를 거쳐 07-04로 복귀해야 합니다.")
-    if sequence[-5:] != [("unit-10", "07"), ("unit-11", "07"), ("unit-11", "08"), ("unit-11", "06"), ("unit-10", "08")]:
+    bridge = [
+        ("unit-07", "07"),
+        *(("unit-08", n) for n in ("index", "01", "02", "03", "04", "05", "06", "mp10", "07", "08", "09")),
+        *(("unit-09", n) for n in ("index", "01", "02", "03", "04", "05", "06", "07", "mp11")),
+        *(("unit-10", n) for n in ("index", "01", "02", "03")),
+    ]
+    if not any(sequence[i:i+len(bridge)] == bridge for i in range(len(sequence))):
+        errors.append("[NAV] 도구·MCP → 컨텍스트·하네스 → 루프·멀티에이전트 → Deep Agents 순서를 확인하세요.")
+    if sequence[-5:] != [("unit-14", n) for n in ("07", "08", "09", "10", "11")]:
         errors.append("[NAV] API 테스트 → 모니터링 → 회귀 검사 → GitHub Actions 순서를 확인하세요.")
     elapsed = 0.0
     for path in paths:
-        if path not in files or path.endswith("/index.html"):
+        if path not in files or (path.endswith("/index.html") and path != INTRO_LAB):
             continue
         spec_path = SPEC_DIR / Path(path).with_suffix(".json")
         if not spec_path.exists():
@@ -383,7 +383,7 @@ def check_post_mid_order(errors: list[str]) -> None:
             errors.append(f"[ELECTIVE] {path} 선택 표시 불일치")
         if path not in regular:
             continue
-        unit = teaching_unit(WEB_DIR / path)
+        unit = Path(path).parent.name
         slot = next(u for u in REGULAR_UNITS if u.unit_id == unit)
         hours = parse_regular_hours_from_badge(spec["time_badge"], Path(path).name.startswith("mp"), False)
         if hours <= 0 or elapsed < 8 * (slot.start_day - 53) or elapsed + hours > 8 * (slot.end_day - 52):
@@ -394,7 +394,7 @@ def check_post_mid_order(errors: list[str]) -> None:
         if parse_day_range(label) != expected or parse_day_range(meta) != expected:
             errors.append(f"[DAYS] {path} 시간표={expected}, 웹={parse_day_range(meta)}, 슬라이드={parse_day_range(label)}")
         elapsed += hours
-    if elapsed != 264 or not regular or not regular[-1].startswith("post-mid/unit-10/08-"):
+    if elapsed != 264 or not regular or not regular[-1].startswith("post-mid/unit-14/11-"):
         errors.append(f"[ORDER] 정규 시간과 CI/CD 마지막 강의를 확인하세요 ({elapsed}h).")
 
 
@@ -422,7 +422,7 @@ def main() -> int:
             f"정규 {parsed:5.1f}h / 목표 {u.target_hours:5.1f}h (일평균 {parsed / days_cnt:4.1f}h){daily_tag}"
         )
 
-    unit12_hours = check_unit12_special(errors)
+    unit15_hours = check_unit15_special(errors)
     check_post_mid_order(errors)
 
     if abs(pre_sum - 336.0) > EPS:
@@ -434,7 +434,7 @@ def main() -> int:
     print(f"전반부 정규 합계 : {pre_sum:5.1f}h / 336.0h (42일 × 8.0h)")
     print(f"후반부 정규 합계 : {post_sum:5.1f}h / 264.0h (33일 × 8.0h)")
     print(f"정규 수업 총합   : {pre_sum + post_sum:5.1f}h / 600.0h (75일 × 8.0h)")
-    print(f"Unit 12 특별 심화: {unit12_hours:5.1f}h /  24.0h (프로젝트 킥오프 별도 편성)")
+    print(f"Unit 15 특별 심화: {unit15_hours:5.1f}h /  24.0h (프로젝트 킥오프 별도 편성)")
     print(f"일일 8.0h 초과일 : {total_over_cap_days}일 | 오류 건수: {len(errors)}건")
 
     if errors:

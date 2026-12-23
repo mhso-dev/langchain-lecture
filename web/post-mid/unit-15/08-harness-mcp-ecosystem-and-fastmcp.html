@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08. 하네스 ② 필수 외부 MCP와 커스텀 MCPServer — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/post-mid/unit-15/08-harness-mcp-ecosystem-and-fastmcp.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 15 (Special) · 86~87일차 심화 워크숍</span>
+        <span class="badge badge-time">2시간</span>
+        <span class="badge badge-nb">apps/daypilot/ (실전 풀스택 · 3대 코딩 에이전트 프로젝트)</span>
+      </div>
+
+      <h1>08. 하네스 ② 필수 외부 <code>MCP</code>와 커스텀 <code>MCPServer</code></h1>
+      <!-- lesson-setup -->
+      <div class="callout callout-key lesson-setup">
+        <div class="callout-title">실습 전 · 설치 라이브러리</div>
+        <p><code>mcp</code></p>
+        <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
+        <p>DayPilot을 작업 폴더로 열고 읽기 전용 도구 세 개가 등록되는지 확인하세요.</p>
+        <p>실행 파일은 apps/daypilot/tools/daypilot_dev_mcp.py입니다. 외부 Context7 연동은 선택입니다.</p>
+      </div>
+      <!-- /lesson-setup -->
+      <p class="lesson-lead">
+        07강의 <code>Skills</code>가 코딩 에이전트에게 “업무 절차서”를 쥐여 주었다면, 08강의 <strong>Model Context Protocol(MCP)</strong>은 에이전트에게 <mark class="hl-yellow">최신 공식 문서 · 실제 브라우저 화면 구조(DOM) · 로컬 PostgreSQL 테이블 구조를 직접 들여다보는 실시간 감각 기관(눈과 손)</mark>을 달아 줍니다.
+        이번 시간에는 먼저 구버전 API 착각을 줄여 주는 <strong>실무 필수 외부 MCP 3선과 도구 과다 등록으로 인한 토큰 폭탄 예방법</strong>을 익힙니다. 이어서 <code>DayPilot</code>의 API 경로·도메인 용어·DB 컬럼을 즉시 알려 주는 <span class="hl-green"><code>MCPServer</code> 기반 전용 개발 조회 서버(<code>daypilot_dev_mcp.py</code>)</span>를 직접 구축해 봅니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — <code>Unit 10-09</code>의 ‘서비스 런타임 MCP’와 오늘 배우는 ‘개발자 코딩 하네스 MCP’는 무엇이 다를까요?</div>
+        <p>
+          프로토콜 규격(JSON-RPC 2.0 기반 <code>Stdio</code> / <code>Streamable HTTP</code>)과 파이썬 <code>MCPServer</code> 작성법(공식 <code>mcp</code> 2.x부터 기존 <code>FastMCP</code>가 <code>MCPServer</code>로 개편됨)은 <code>Unit 10-09</code>에서 배운 것과 <strong>완전히 똑같습니다!</strong>
+          여기서 <strong><code>Stdio</code></strong>는 네트워크 포트 없이 에이전트가 로컬 자식 프로세스의 표준 입출력(<code>stdin/stdout</code>) 파이프로 직접 통신하는 방식(로컬 개발 도구 표준)이고, <strong><code>Streamable HTTP</code></strong>(과거 <code>HTTP/SSE</code> 방식이 통합 진화한 원격 표준, <code>https://.../mcp</code>)는 원격 서버와 HTTP 스트림으로 연결하는 방식입니다.
+          달라지는 것은 <strong>“누가(Client) 언제(Lifecycle) 그 도구를 호출하느냐”</strong>입니다.
+        </p>
+        <p>
+          <span class="hl-blue">서비스 런타임 MCP(<code>Unit 07</code>)</span>는 배포된 웹 서비스 속 <code>ChatOpenAI</code> 에이전트가 실제 고객의 주문을 조회하기 위해 호출합니다.
+          반면 <span class="hl-green">개발자 코딩 하네스 MCP(<code>Unit 15</code>)</span>는 여러분의 노트북에서 코드를 짜고 있는 <strong>Claude Code · OpenAI Codex · Google Antigravity</strong>가 개발 도중(Dev-Time)에 직접 호출하는 도구입니다. 모델 학습 시점 이후에 새로 나온 최신 라이브러리 문서를 찾아보거나, 로컬 개발 DB(<code>daypilot_dev</code>)의 실제 컬럼 타입을 즉시 확인할 때 씁니다!
+        </p>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u12-skills-mcp-harness.svg" alt="절차 지식을 점진적으로 여는 SKILL.md(축 ①)와 공식 문서·로컬 PostgreSQL 스키마·브라우저 상태를 실시간 연결하는 Dev-Time MCPServer(축 ②) 애니메이션" loading="lazy" />
+        <figcaption class="diagram-caption">그림 12-8. 작업 절차(How-To)는 <code>SKILL.md</code>가, 살아있는 최신 공식 문서와 로컬 PostgreSQL 16 실측 스키마(Live Truth)는 <code>MCPServer</code>가 분담해 API·스키마 환각을 제거하는 구조</figcaption>
+      </figure>
+
+      <h2 id="sec-1">1. 서비스 런타임 MCP vs 코딩 하네스(Dev-Time) MCP 한눈에 대조하기</h2>
+      <p>
+        두 영역의 차이를 명확히 구분하면 우리 팀 프로젝트에서 어떤 MCP는 개발 환경(<code>.mcp.json</code> / <code>config.toml</code> / <code>mcp_config.json</code>)에 연결하고, 어떤 도구는 백엔드 애플리케이션(<code>planner_agent.py</code>) 안에 넣어야 할지 단번에 정리됩니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>비교 기준</th>
+              <th>서비스 런타임 MCP (<code>Unit 10-09~10</code>)</th>
+              <th>개발자 코딩 하네스 MCP (<code>Unit 15-08</code>)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>호출 주체 (Host)</strong></td>
+              <td>배포된 FastAPI 서버 내부의 LangChain / LangGraph 에이전트</td>
+              <td>개발자 IDE·터미널의 <strong>Claude Code · Codex · Antigravity</strong></td>
+            </tr>
+            <tr>
+              <td><strong>주요 연결 대상</strong></td>
+              <td>고객 주문 DB, 사내 ERP, 결제·배송 상태 API</td>
+              <td><strong>최신 공식 문서(<code>Context7</code>)</strong>, 로컬 브라우저(<code>Playwright</code>), 개발 DB 스키마 인스펙터</td>
+            </tr>
+            <tr>
+              <td><strong>보안·권한 원칙</strong></td>
+              <td>요청 고객(<code>X-User-Id</code>) 범위로 엄격히 제한 + 쓰기 작업 HITL</td>
+              <td><strong>로컬 개발 스키마 읽기 전용(Read-Only)</strong> 계정 고정 + 쓰기 도구 실행 시 <strong>코딩 에이전트 HITL 승인 게이트(<code>default_tools_approval_mode="writes"</code>)</strong> 적용, 운영(Prod) DB 연결 절대 금지!</td>
+            </tr>
+            <tr>
+              <td><strong>해결하는 핵심 문제</strong></td>
+              <td>실시간 고객 데이터 기반의 정확한 상담·업무 처리</td>
+              <td><span class="hl-green">구버전 API 환각 제거, 프론트 콘솔 에러 자가 수리, DB 컬럼 오타 예방</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="sec-2">2. Part A — 현업 바이브 코딩 필수 검증 외부 MCP 3선 &amp; 토큰 폭발 방어</h2>
+      <p>
+        수백 개의 공개 MCP 서버를 다 깔 필요는 없습니다. 현업 시니어 엔지니어들이 풀스택 프로젝트에서 가장 높은 투자 대비 효과(ROI)로 검증한 <strong>필수 외부 MCP 3대장</strong>부터 살펴봅시다.
+      </p>
+
+      <ol>
+        <li>
+          <strong>① <code>Context7</code> MCP (<code>@upstash/context7-mcp</code>) — 최신 공식 문서 실시간 주입으로 훈련 마감일 환각 차단</strong>:
+          <code>Context7</code>은 Upstash가 제공하는 무료 오픈 문서 MCP 서버로, LLM의 사전 학습 마감일(Knowledge Cutoff) 이후에 출시·변경된 최신 공식 문서와 코드 예제를 실시간으로 검색해 프롬프트에 주입해 줍니다.
+          구형 LangChain <code>0.1</code>(<code>LLMChain</code>)이나 FastAPI 구형 <code>@app.on_event</code> 환각 대신, <code>use context7</code> 한마디로 <strong>LangChain v1(<code>create_agent</code>) · FastAPI <code>lifespan</code> · React 19 · Tailwind 최신 정본 코드</strong>를 단번에 생성합니다!
+        </li>
+        <li>
+          <strong>② <code>Playwright</code> / <code>Chrome DevTools</code> MCP (<code>@playwright/mcp</code>) — <code>CDP</code> 기반 브라우저 시각·콘솔 인스펙터</strong>:
+          크롬 브라우저 개발자 도구를 외부에서 원격 제어하는 표준 프로토콜인 <strong><code>CDP(Chrome DevTools Protocol)</code></strong>를 통해, 에이전트가 직접 브라우저 창을 띄워 버튼 클릭, 네트워크 응답(<code>/api/goals/decompose</code>), 콘솔 <code>TypeError</code> 유무를 눈으로 확인하고 스스로 수리합니다.
+        </li>
+        <li>
+          <strong>③ 읽기 전용 <code>PostgreSQL</code> / <code>GitHub</code> MCP — 스키마·이슈 실측 연동</strong>:
+          SQL 마이그레이션 직후 실제 테이블 제약 조건(<code>CHECK</code>, <code>FOREIGN KEY</code>)을 조회하거나 GitHub PR 리뷰 코멘트를 코드 수정 루프로 곧장 가져옵니다.
+        </li>
+      </ol>
+
+      <h3>🚨 경고: MCP 서버를 10개씩 무작정 켜 두면 벌어지는 ‘도구 과다 등록(Tool Bloat)’</h3>
+      <p>
+        초보자들이 가장 많이 겪는 참사가 바로 <em>“좋아 보이는 MCP 서버 10개를 한꺼번에 전역 설정에 등록해 두는 것”</em>입니다.
+        대형 MCP 서버 하나에는 평균 15~30개의 도구가 들어 있고, 각 도구의 JSON Schema 설명은 약 250~400토큰을 차지합니다.
+        만약 10개 서버(총 180개 도구)를 상시 주입(Eager Injection)으로 켜 두면 어떻게 될까요?
+      </p>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 MCP 10개 상시 활성화로 도구 과다 등록</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><code>"안녕!"</code> 한마디만 쳐도 첫 턴부터 <strong>도구 스키마 <code>48,000+ 토큰</code></strong>이 시스템 프롬프트에 고정 적재!</li>
+              <li>유료 요금제 세션 한도가 3배 빨리 소진되고, 유사한 이름의 도구끼리 충돌해 엉뚱한 도구를 호출하는 환각 발생</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 현업 토큰 예산 수비 전략 (3원칙)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>프로젝트 스코프 격리</strong>: 전역(Global)이 아닌 <code>apps/daypilot/</code> 설정에만 꼭 필요한 2~3개 서버 등록</li>
+              <li><strong>지연 로딩(Lazy Loading / Tool Search) 활용</strong>: 도구 목록 요약만 두고 필요할 때만 스키마 확장</li>
+              <li><strong>초경량 도메인 <code>MCPServer</code> 직접 제작</strong>: 불필요한 범용 도구 30개 대신 우리 앱 전용 인스펙터 도구 딱 3개만 노출!</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="sec-3">3. Part B — <code>DayPilot</code> 전용 개발 인스펙터 <code>MCPServer</code> 직접 제작</h2>
+      <p>
+        범용 DB MCP는 자칫 <code>DROP</code>이나 <code>DELETE</code> 쿼리까지 열려 있을 위험이 있고, 우리 프로젝트의 FastAPI 라우트 목록이나 팀이 통일한 핵심 용어(보편 언어) 규칙은 알지 못합니다.
+        그래서 현업 팀들은 <strong>오직 읽기 전용 조회 도구 3개만 깔끔하게 노출하는 가벼운 프로젝트 전용 <code>MCPServer</code>(<code>apps/daypilot/tools/daypilot_dev_mcp.py</code>)</strong>를 약 150줄 파이썬 코드로 직접 만들어 장착합니다!
+      </p>
+
+      <div class="focus-map">
+        <div class="focus-map-head">
+          <span class="focus-map-badge">🎯 현재 집중 구축 구간</span>
+          <strong class="focus-map-title">코딩 하네스 4대 축 중 「축 ② MCP: @mcp.tool() 사내 DB·규칙 표준 Stdio 브리지」</strong>
+        </div>
+        <div class="focus-map-pipeline">
+          <div class="focus-stage is-done"><span class="focus-stage-tag">이전 완료</span>축 ① Skills (07강)<small>절차서 · AST 계약 검증기</small></div>
+          <span class="focus-arrow is-active">→</span>
+          <div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기!</span>축 ② MCP 브리지 (08강)<small>읽기 전용 인스펙터 도구 3종</small></div>
+          <span class="focus-arrow is-active">→</span>
+          <div class="focus-stage is-next"><span class="focus-stage-tag">다음 연결</span>축 ③ Hooks 게이트 (09강)<small>PreToolUse 차단 · Stop 검증</small></div>
+        </div>
+        <div class="focus-map-zoom">
+          <div class="focus-zoom-col">
+            <span class="focus-zoom-label in">📥 받는 입력 / 전제</span>
+            <p>살아 있는 FastAPI <code>app.openapi()</code>, <code>schemas/models.py</code>의 <code>StrEnum</code> 보편 언어 사전, 로컬 PostgreSQL <code>information_schema.columns</code>를 데이터 원천으로 삼습니다.</p>
+          </div>
+          <div class="focus-zoom-col focus">
+            <span class="focus-zoom-label core">🔧 지금 집중해서 구현할 핵심</span>
+            <p><code>MCPServer("daypilot-dev-inspector")</code>에 읽기 전용 <code>@mcp.tool()</code> 딱 3개만 등록하고, <code>print()</code> 출력 금지·<code>%s</code> 파라미터 바인딩·DB 미기동 시 정적 DDL 폴백을 구현합니다.</p>
+          </div>
+          <div class="focus-zoom-col">
+            <span class="focus-zoom-label out">📤 넘기는 출력 &amp; 막아내는 사고</span>
+            <p>3대 코딩 에이전트에 실시간 라우트·컬럼 사실을 동시 공급하며, 범용 대형 MCP의 30개 스키마 토큰 폭발과 임의 <code>DROP/DELETE</code> 쓰기 사고, API/컬럼명 환각을 막아냅니다.</p>
+          </div>
+        </div>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/focus-u12-08-custom-mcp-tool-bridge.svg" alt="코딩 하네스 4대 축 중 축 ② MCP에서 사내 OpenAPI·보편 언어 Enum·PostgreSQL 컬럼을 읽기 전용 @mcp.tool() 3종으로 감싸 3대 코딩 에이전트에 동시 연결하는 브리지 스포트라이트" loading="lazy" />
+        <figcaption class="diagram-caption">그림 12-8b. 프로젝트 전용 읽기 도구 브리지(<code>daypilot-dev-inspector</code>): 우리 앱의 API 경로·보편 언어 Enum·DB 컬럼 정보를 읽기 전용 <code>@mcp.tool()</code> 표준 도구 3종으로 감싸 3대 코딩 에이전트에 동시에 연결합니다.</figcaption>
+      </figure>
+
+      <div class="code-block-header"><span>Python · apps/daypilot/tools/daypilot_dev_mcp.py 정본 발췌 (생략 구간은 <code># … (중략) …</code>, 강의 메모는 <code># 📝</code> 줄로 표시 · 그 밖의 줄은 정본 그대로)</span></div>
+<pre><code># 📝 백엔드 정본 패키지(daypilot.*)를 직접 임포트할 수 있도록 src 경로를 sys.path에 연결합니다.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+<span class="code-hl" data-tip="`backend/src` 정본 소스 경로를 `sys.path`에 직접 등록해 인스펙터 서버가 살아 있는 실제 애플리케이션 코드를 참조하게 합니다. 수동으로 관리하다 쉽게 낡아 버리는 별도 문서 대신 **코드 자체에서 최신 라우트와 스키마를 즉시 추출**하기 위한 연결입니다.">BACKEND_SRC = PROJECT_ROOT / "backend" / "src"</span>
+if str(BACKEND_SRC) not in sys.path:
+    sys.path.insert(0, str(BACKEND_SRC))
+
+# 📝 Stdio 기반 경량 로컬 개발 인스펙터 서버 생성을 위해 MCPServer를 불러옵니다.
+from mcp.server.mcpserver import MCPServer
+
+# 📝 주의: Stdio 통신 오염을 막기 위해 서버 코드 내부에서는 일반 print()를 호출하지 않습니다!
+<span class="code-hl" data-tip="`MCPServer('daypilot-dev-inspector')`는 단 몇 줄의 데코레이터만으로 JSON-RPC 2.0 `Stdio` 표준 MCP 서버를 구동합니다. 범용 대형 MCP의 수십 개 불필요한 도구를 빼고 **우리 프로젝트에 꼭 필요한 읽기 도구 3종만 노출해 토큰 예산을 방어**합니다.">mcp = MCPServer("daypilot-dev-inspector")</span>
+
+# … (중략: DEFAULT_PG_URI — 로컬 Docker PostgreSQL 접속 URI 기본값) …
+
+# 📝 로컬 Docker PostgreSQL 미기동 시에도 에이전트가 테이블 구조를 확인할 수 있는 정적 DDL(테이블 뼈대 정의) 폴백
+STATIC_DDL_COLUMNS: list[dict[str, Any]] = [
+    {"table_name": "goals", "column_name": "id", "data_type": "uuid", "is_nullable": "NO", "source": "static_ddl_fallback"},
+    # … (중략: goals · tasks · time_blocks · pending_confirmations 컬럼 22개 — 총 24개) …
+    {"table_name": "pending_confirmations", "column_name": "status", "data_type": "text", "is_nullable": "NO", "source": "static_ddl_fallback"},
+]
+
+
+# … (중략: _extract_schema_ref() — OpenAPI 요청·응답 본문에서 스키마 이름만 뽑는 헬퍼) …
+
+# 📝 인스펙션 도구 1: 전체 소스 파일을 다 읽지 않고도 현재 등록된 API 라우트 요약을 즉시 조회합니다.
+<span class="code-hl" data-tip="`app.openapi()`에서 실제 FastAPI 라우트 경로·HTTP 메서드·요약과 요청/응답 스키마 이름만 경량 JSON으로 추려 반환하는 읽기 전용 도구입니다. 프론트엔드 구현 시 **전체 백엔드 파일을 통째로 읽지 않고도 짧은 요약만으로 정확한 API 경로를 확인**할 수 있습니다.">@mcp.tool()</span>
+<span class="code-hl" data-tip="`app.openapi()`에서 실제 FastAPI 라우트 경로·HTTP 메서드·요약과 요청/응답 스키마 이름만 경량 JSON으로 추려 반환하는 읽기 전용 도구입니다. 프론트엔드 구현 시 **전체 백엔드 파일을 통째로 읽지 않고도 짧은 요약만으로 정확한 API 경로를 확인**할 수 있습니다.">def inspect_openapi_routes() -&gt; dict[str, Any]:</span>
+    """FastAPI app.openapi()에서 엔드포인트 경로·메서드·요청/응답 스키마 요약을 반환한다."""
+    <span class="code-hl" data-tip="`app.openapi()`에서 실제 FastAPI 라우트 경로·HTTP 메서드·요약과 요청/응답 스키마 이름만 경량 JSON으로 추려 반환하는 읽기 전용 도구입니다. 프론트엔드 구현 시 **전체 백엔드 파일을 통째로 읽지 않고도 짧은 요약만으로 정확한 API 경로를 확인**할 수 있습니다.">from daypilot.api.app import app</span>
+
+    spec = app.openapi()
+    routes: list[dict[str, Any]] = []
+    for path, methods in sorted(spec.get("paths", {}).items()):
+        for method, op in sorted(methods.items()):
+            if method.lower() not in {"get", "post", "put", "patch", "delete"}:
+                continue
+            req_ref = _extract_schema_ref(op.get("requestBody", {}).get("content", {}))
+            responses = op.get("responses", {})
+            ok_resp = responses.get("200") or responses.get("201") or {}
+            resp_ref = _extract_schema_ref(ok_resp.get("content", {}))
+            routes.append(
+                {
+                    "path": path,
+                    "method": method.upper(),
+                    "summary": op.get("summary", ""),
+                    "request_schema": req_ref,
+                    "response_schema": resp_ref,
+                }
+            )
+    return {"title": spec.get("info", {}).get("title", "DayPilot API"), "route_count": len(routes), "routes": routes}</code></pre>
+
+      <div class="code-block-header"><span>Python · daypilot_dev_mcp.py 정본 발췌 (계속) — 인스펙션 도구 2·3 (Enum 사전 · DB 컬럼 읽기 전용 조회)</span></div>
+<pre><code># 📝 (앞 블록의 mcp = MCPServer(...) 서버 객체와 STATIC_DDL_COLUMNS를 그대로 사용합니다)
+# 📝 인스펙션 도구 2: 보편 언어 Enum 실제 리터럴과 일괄 정리 2단계 확인 임계값·타임존 불변식을 반환합니다.
+<span class="code-hl" data-tip="`schemas/models.py`의 실제 `StrEnum` 클래스들에서 허용 리터럴 목록과 일괄 정리 2단계 확인 임계값(`3`), 타임존(`Asia/Seoul`)을 읽어 반환합니다. 코딩 에이전트가 **임의 상태 문자열(`'COMPLETED'`, `'WAITING'`)을 지어내는 보편 언어 이탈을 실시간 차단**합니다.">@mcp.tool()</span>
+<span class="code-hl" data-tip="`schemas/models.py`의 실제 `StrEnum` 클래스들에서 허용 리터럴 목록과 일괄 정리 2단계 확인 임계값(`3`), 타임존(`Asia/Seoul`)을 읽어 반환합니다. 코딩 에이전트가 **임의 상태 문자열(`'COMPLETED'`, `'WAITING'`)을 지어내는 보편 언어 이탈을 실시간 차단**합니다.">def inspect_domain_glossary() -&gt; dict[str, Any]:</span>
+    """AGENTS.md 보편 언어 사전 및 핵심 Enum 리터럴 목록을 반환한다."""
+    from daypilot.schemas.models import ConfirmationStatus, TaskPriority, TaskStatus
+
+    # … (중략: AGENTS.md 보편 언어 사전 항목을 정규식으로 읽어 glossary_terms 딕셔너리 구성) …
+
+    return {
+        "glossary": glossary_terms,
+        "enums": {
+            "TaskStatus": [item.value for item in TaskStatus],
+            "TaskPriority": [item.value for item in TaskPriority],
+            "ConfirmationStatus": [item.value for item in ConfirmationStatus],
+        },
+        "bulk_confirm_unfinished_threshold": 3,
+        "timezone": "Asia/Seoul",
+    }
+
+
+# 📝 인스펙션 도구 3: 임의 SQL 실행 대신 스키마 식별자 형식 검증 후 컬럼 메타데이터만 읽기 조회합니다. (형식 검사일 뿐 허용 스키마 allowlist는 아님)
+<span class="code-hl" data-tip="임의 SQL 대신 정규식 검증된 `schema_name` 메타데이터만 읽는 인스펙터입니다(특정 스키마 제한은 allowlist·DB 권한 별도 필요). DB 미기동 시 `static_ddl_fallback`으로 구분 표시합니다.">@mcp.tool()</span>
+<span class="code-hl" data-tip="임의 SQL 대신 정규식 검증된 `schema_name` 메타데이터만 읽는 인스펙터입니다(특정 스키마 제한은 allowlist·DB 권한 별도 필요). DB 미기동 시 `static_ddl_fallback`으로 구분 표시합니다.">async def inspect_db_schema_columns(schema_name: str = "daypilot_dev") -&gt; list[dict[str, Any]]:</span>
+    """PostgreSQL information_schema.columns 읽기 전용 조회(미연결 또는 빈 스키마 시 정적 DDL 폴백)."""
+    if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", schema_name):
+        raise ValueError(f"유효하지 않은 스키마 식별자입니다: {schema_name}")
+
+    pg_uri = os.environ.get("COURSE_POSTGRES_URI", DEFAULT_PG_URI)
+    try:
+        import psycopg
+
+        async with await psycopg.AsyncConnection.connect(pg_uri, autocommit=True) as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT table_name, column_name, data_type, is_nullable
+                    FROM information_schema.columns
+                    <span class="code-hl" data-tip="스키마 이름을 SQL 문자열에 이어 붙이지 않고 `%s` 자리에 **파라미터로 바인딩**합니다. 바로 아래 `(schema_name,)` 튜플이 그 값입니다. 위쪽의 정규식 형식 검사와 함께 SQL 인젝션 경로를 이중으로 좁힙니다.">WHERE table_schema = %s</span>
+                    ORDER BY table_name, ordinal_position
+                    """,
+                    (schema_name,),
+                )
+                rows = await cur.fetchall()
+                # … (중략: 조회된 행이 있으면 source: information_schema 표시를 붙여 반환) …
+    except Exception:
+        pass
+
+    <span class="code-hl" data-tip="임의 SQL 대신 정규식 검증된 `schema_name` 메타데이터만 읽는 인스펙터입니다(특정 스키마 제한은 allowlist·DB 권한 별도 필요). DB 미기동 시 `static_ddl_fallback`으로 구분 표시합니다.">return [dict(item, schema_name=schema_name) for item in STATIC_DDL_COLUMNS]</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 로컬 도구 단위 호출 테스트 결과 (3개 인스펙션 도구 JSON 반환 요약 stdout)</span></div>
+<pre class="nb-output-pre"><code>[등록 도구 3종] ['inspect_openapi_routes', 'inspect_domain_glossary', 'inspect_db_schema_columns']
+[inspect_openapi_routes 샘플 (route_count=10)]
+  - POST   /api/agent/briefing/stream             (request=BriefingRequest, summary=실시간 SSE 데일리 브리핑 스트리밍)
+  - POST   /api/confirmations/{confirmation_id}/resolve (request=ConfirmationResolveRequest, response=ConfirmationRead)
+  - POST   /api/goals/decompose                   (request=GoalDecomposeRequest, response=GoalDecomposeResponse)
+  - POST   /api/tasks/bulk-clear                  (request=BulkClearRequest, response=BulkClearResponse)
+[inspect_domain_glossary 샘플]
+  - TaskStatus         : ['TODO', 'IN_PROGRESS', 'DONE']
+  - TaskPriority       : ['LOW', 'MEDIUM', 'HIGH']
+  - ConfirmationStatus : ['PENDING', 'APPROVED', 'REJECTED']
+  - bulk_confirm_unfinished_threshold=3, timezone='Asia/Seoul'
+[inspect_db_schema_columns('daypilot_dev') 샘플]
+  - pending_confirmations.status (text, is_nullable=NO)
+  - tasks.estimated_minutes      (integer, is_nullable=NO)
+  - time_blocks.start_at         (timestamp with time zone, is_nullable=NO)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기 (조회 시점과 보안 범위 짚고 가기):</strong><br />
+        • <strong>현재 로컬 환경 스냅샷</strong>: 위 출력은 도구를 호출한 시점의 로컬 소스(<code>backend/src</code>)와 로컬 개발 DB 스키마(<code>daypilot_dev</code>, DB가 꺼져 있을 때는 <code>static_ddl_fallback</code>)를 읽어 온 결과입니다. 수동 문서보다 최신 코드와 잘 맞지만 이후 테이블 구조가 바뀌거나 운영 서버와 비교할 때는 달라질 수 있으므로, 늘 <strong>어느 스키마(<code>schema_name</code>)를 어떤 출처(<code>source</code>)에서 읽었는지</strong> 함께 확인하세요.<br />
+        • <strong>임의 SQL 차단</strong>: 자유로운 SQL 문장을 입력받는 대신, 형식이 검증된 <code>schema_name</code>에 대해 <code>information_schema.columns</code> 메타데이터만 조회하도록 고정해 데이터 삭제·변경 위험을 줄였습니다.<br />
+        • <strong>형식 검사와 권한 통제의 구분</strong>: 다만 <code>^[a-zA-Z_][a-zA-Z0-9_]*$</code> 정규식은 이름에 이상한 문자가 없는지 보는 <strong>형식 검사일 뿐 접근 권한 통제가 아닙니다.</strong> 형식만 맞으면 <code>public</code> 같은 다른 스키마 이름도 조회할 수 있으므로, 실무에서 조회 대상을 완전히 잠그려면 코드 안에 허용 목록(<code>ALLOWED_SCHEMAS = {"daypilot_dev", "daypilot_test"}</code>)을 두고 해당 스키마에만 <code>SELECT</code> 권한이 있는 <strong>읽기 전용 DB 계정</strong>으로 연결해야 합니다.
+      </div>
+
+      <div class="wf-sim" data-interval="2900">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 커스텀 MCP 브리지 조회 시뮬레이터</span>
+            <strong class="wf-sim-title">프론트·백 코딩 중 Stdio JSON-RPC로 라우트 · 보편 언어 · DB 컬럼(폴백 포함) 실시간 확인</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="agent">🤖 코딩 에이전트<small>Claude · Codex · AGY</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="routes">🗺️ OpenAPI 조회<small>inspect_openapi_routes</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="glossary">📘 용어·임계값 조회<small>inspect_domain_glossary</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node wf-node-gate" data-node="db">🗄️ DB 컬럼 조회<small>실 DB 또는 DDL 폴백</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="agent" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 1 · 코딩 에이전트의 스키마 사실 확인 요청</span>
+                <strong>추측으로 엔드포인트·컬럼명 지어내기 중단:</strong> 프론트엔드 클라이언트를 짜던 에이전트가 백엔드 전체 파일을 다 읽는 대신 <code>daypilot-dev-inspector</code> MCP 서버에 Stdio 요청을 보냅니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🔌 JSON-RPC 2.0 Stdio</span><span>3 Tools Only</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-ok"><span class="wf-k">registered_tools</span><code class="wf-v">["inspect_openapi_routes", "inspect_domain_glossary", "inspect_db_schema_columns"]</code></div>
+                  <div class="wf-kv"><span class="wf-k">write_exposure</span><code class="wf-v">"0개 (DROP/DELETE/임의 SQL 실행 도구 원천 미노출)"</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="routes" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 2 · <code>inspect_openapi_routes()</code> — 실시간 엔드포인트 계약 추출</span>
+                <strong>살아 있는 <code>app.openapi()</code> 직결:</strong> 경로 10개의 정확한 URL, HTTP 메서드, 요청·응답 스키마 이름만 경량 JSON으로 받아 오타 없는 <code>fetch</code> 경로를 작성합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🗺️ 라우트 요약 응답</span><span>route_count = 10</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-new"><span class="wf-k">sample_route</span><code class="wf-v">"POST /api/confirmations/{confirmation_id}/resolve → ConfirmationRead"</code></div>
+                  <div class="wf-kv is-ok"><span class="wf-k">token_saving</span><code class="wf-v">"백엔드 라우터 전문 열람 없이 수백 토큰 요약만으로 확인 완료"</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="glossary" data-status="flow">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 3 · <code>inspect_domain_glossary()</code> — Enum 리터럴 &amp; 임계값 동기화</span>
+                <strong><code>'COMPLETED'</code> 같은 환각 문자열 방지:</strong> 실제 파이썬 <code>StrEnum</code>에서 뽑아온 <code>['TODO', 'IN_PROGRESS', 'DONE']</code>과 미완료 보류 임계값(<code>3</code>)를 확인합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>📘 도메인 불변식 응답</span><span>Live StrEnum</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-ok"><span class="wf-k">enums</span><code class="wf-v">"TaskStatus=['TODO','IN_PROGRESS','DONE'] | ConfirmationStatus=['PENDING',...]"</code></div>
+                  <div class="wf-kv"><span class="wf-k">invariants</span><code class="wf-v">"bulk_confirm_unfinished_threshold=3 | timezone='Asia/Seoul'"</code></div>
+                </div>
+              </div>
+            </div>
+            <div class="wf-step" data-active="db" data-status="done">
+              <div class="wf-step-explain">
+                <span class="wf-step-num">Step 4 · <code>inspect_db_schema_columns()</code> — 파라미터 바인딩 조회 &amp; 정적 폴백</span>
+                <strong>Docker DB가 꺼져 있어도 끊기지 않는 개발 흐름:</strong> PostgreSQL 연결 시에는 <code>information_schema</code> 실측값을, 미기동 시에는 <code>source: "static_ddl_fallback"</code> 표기가 붙은 24개 컬럼 정의를 안전하게 반환합니다.
+              </div>
+              <div class="wf-state-panel">
+                <div class="wf-state-label"><span>🗄️ DB 컬럼 메타데이터</span><span>Safe %s Binding</span></div>
+                <div class="wf-state-kv">
+                  <div class="wf-kv is-ok"><span class="wf-k">sql_safety</span><code class="wf-v">"정규식 식별자 검사 + WHERE table_schema = %s 바인딩"</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">resilience</span><code class="wf-v">"실 DB(information_schema) ↔ 미연결(static_ddl_fallback) 출처 명시"</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <h3>같은 할 일을 두고 서로 다른 근거 찾기</h3>
+      <p>두 질문은 각각 새 대화에서 읽기 전용 도구만 사용해 확인하세요. 위의 조회 결과와 대조할 때는 도구 이름과 실제로 읽은 필드를 함께 적습니다.</p>
+      <ul>
+        <li>“할 일 목록을 가져오는 메서드와 경로는?” → <code>inspect_openapi_routes()</code>에서 응답이 <code>list[TaskRead]</code>인 행을 찾으면 <code>GET /api/tasks</code>입니다. 같은 경로의 <code>POST</code>는 한 건을 등록하므로 실행하지 않습니다.</li>
+        <li>“완료한 할 일의 상태는 COMPLETED일까, DONE일까?” → <code>inspect_domain_glossary()</code>의 <code>enums.TaskStatus</code>에는 <code>TODO</code>, <code>IN_PROGRESS</code>, <code>DONE</code>이 있습니다. 확인할 값은 <code>DONE</code>입니다.</li>
+      </ul>
+
+      <h2 id="sec-4">4. 최소 유료 요금제 기준 MCP 활용 모델 &amp; Effort 권장 세팅</h2>
+      <p>
+        <code>Context7</code>과 <code>daypilot-dev-inspector</code>가 정확한 최신 문법과 스키마 사실을 떠먹여 주기 때문에, 굳이 모든 턴에 가장 비싼 추론 모델을 쓸 필요가 없어집니다!
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>MCP 결합 작업 시나리오</th>
+              <th>권장 모델 · Effort 세팅</th>
+              <th>쿼터 절약 원리</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>Context7</code>로 최신 LangChain v1 · React 19 문법 조회 후 코드 작성</strong></td>
+              <td><code>Claude Sonnet 5.5</code> / <code>OpenAI gpt-6-astra</code> (<code>medium</code>) / <code>Gemini 4 Hydrogen · Carbon</code></td>
+              <td>구버전 API 에러로 인한 재시도 디버깅 루프가 줄어 총 소비 토큰 절감(절감 폭은 작업·모델에 따라 달라지므로 직접 측정해 확인)</td>
+            </tr>
+            <tr>
+              <td><strong><code>daypilot-dev-inspector</code>로 라우트·DB 컬럼 단건 확인</strong></td>
+              <td><code>Claude Sonnet 5.5</code> / <code>OpenAI gpt-6-astra</code> / <code>Gemini 4 Hydrogen</code> (<code>low~medium</code>)</td>
+              <td>전체 백엔드 소스 파일을 읽는 대신 20줄 요약 JSON만 수신하여 입력 컨텍스트 최소화</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="sec-5">5. 에이전트별 MCP 설정 파일 · 쓰기 승인 분리 · Lazy Loading 실전 구성</h2>
+      <p>
+        외부 <code>Context7</code> 서버와 방금 만든 로컬 <code>daypilot-dev-inspector</code> 서버를 3대 코딩 에이전트에 각각 등록하고 토큰 폭발까지 방어하는 정본 설정입니다.
+      </p>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🗂️ 한눈 비교 — 에이전트별 설정 파일 3종, 무엇을 어디에 적나요? (내 에이전트 열만 보면 됩니다)</div>
+        <p>파일 이름과 형식(JSON/TOML)은 달라도 담는 내용은 같습니다. 아래 탭을 읽기 전에 <strong>내가 쓰는 에이전트 열 하나만</strong> 확인하세요.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>무엇을</th><th>🟣 Claude Code</th><th>🟢 OpenAI Codex</th><th>🔵 Google Antigravity</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>기본 모델 · 권한</strong> (01강)</td><td><code>.claude/settings.json</code> · JSON <code>"model"</code>, <code>"permissions"</code></td><td><code>.codex/config.toml</code> · TOML <code>model</code>, <code>approval_policy</code></td><td>CLI 플래그(<code>agy --model …</code>) · 앱 설정</td></tr>
+              <tr><td><strong>MCP 서버 등록</strong> (오늘)</td><td><code>.mcp.json</code> · JSON <code>"mcpServers": {"daypilot-dev": …}</code></td><td><code>.codex/config.toml</code> · TOML <code>[mcp_servers.daypilot_dev]</code></td><td><code>.agents/mcp_config.json</code> · JSON <code>"mcpServers"</code> + <code>"tools": {"eager"}</code></td></tr>
+              <tr><td><strong>Hooks</strong> (09강 예고)</td><td><code>.claude/settings.json</code> 안의 <code>"hooks"</code> 키</td><td><code>.codex/hooks.json</code> (+ <code>.codex/rules/*.rules</code>)</td><td><code>.agents/hooks.json</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>헷갈리지 않는 요령</strong>: 이 저장소는 Codex 서버 이름을 밑줄(<code>daypilot_dev</code>)로, Claude·Antigravity는 하이픈(<code>daypilot-dev</code>)으로 적었습니다. 이는 문법 제약이 아닙니다. TOML bare key는 하이픈도 허용하므로 <code>[mcp_servers.daypilot-dev]</code>도 유효한 TOML입니다. 밑줄을 고른 이유는 파이썬 식별자·환경 변수·도구 이름 접두어와 표기를 맞추기 위한 <strong>명명 규칙 선택</strong>이며, 한 설정 파일 안에서 일관되게만 쓰면 됩니다. 세 파일 모두 서버를 띄우는 명령은 같은 <code>uv run python tools/daypilot_dev_mcp.py</code>입니다.</p>
+      </div>
+
+      <div class="agent-tabs" data-agent-tabs>
+        <div class="agent-tab-bar" role="tablist" aria-label="코딩 에이전트 선택">
+          <button type="button" class="agent-tab-btn active" role="tab" data-agent="claude" aria-selected="true">🟣 Claude Code</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="codex" aria-selected="false">🟢 OpenAI Codex</button>
+          <button type="button" class="agent-tab-btn" role="tab" data-agent="agy" aria-selected="false">🔵 Google Antigravity</button>
+        </div>
+
+        <div class="agent-tab-panel active" role="tabpanel" data-agent="claude">
+          <p>
+            <strong>Claude Code</strong>는 프로젝트 루트의 <code>apps/daypilot/.mcp.json</code> 파일을 Git에 커밋해 팀원 전체와 MCP 구성을 공유합니다.
+            터미널에서 <code>claude mcp add --scope project</code> 명령으로 생성하거나 아래 JSON을 직접 배치한 뒤 세션 안에서 <code>/mcp</code>로 연결 상태와 도구당 토큰 점유량을 확인합니다.
+          </p>
+          <div class="code-block-header"><span>JSON · apps/daypilot/.mcp.json 정본 전문 (Claude Code 프로젝트 스코프 MCP 설정)</span></div>
+<pre><code>{
+  "mcpServers": {
+    <span class="code-hl" data-tip="프로젝트 루트 `.mcp.json`에 `daypilot-dev` 로컬 `Stdio` 서버를 선언해 팀원 전원이 동일한 개발 인스펙터를 공유하게 합니다. 전역 설정 대신 **프로젝트 스코프로 격리해 다른 저장소 작업 시 불필요한 도구 스키마가 적재되지 않도록** 관리합니다.">"daypilot-dev": {</span>
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "tools/daypilot_dev_mcp.py"
+      ],
+      "env": {
+        "PYTHONPATH": "backend/src",
+        <span class="code-hl" data-tip="MCP 서버 프로세스가 불러오는 DayPilot 앱의 기본 스키마를 로컬 개발 스키마(`daypilot_dev`)로 맞추는 환경 변수입니다. 이 값은 기본 대상을 정할 뿐 접근을 막는 장치가 아니므로, 운영 데이터와의 분리는 **로컬 Docker 접속 URI와 DB 계정 권한**으로 확보해야 합니다.">"DAYPILOT_DB_SCHEMA": "daypilot_dev"</span>
+      }
+    },
+    <span class="code-hl" data-tip="`@upstash/context7-mcp` 서버를 등록해 모델 학습 마감일 이후의 최신 LangChain v1·FastAPI·React 19 공식 문서를 필요할 때 조회해 주입받습니다. 폐기된 구버전 API(`LLMChain` 등)를 지어내 생기는 **반복적인 `ImportError` 디버깅 루프를 줄입니다**.">"context7": {</span>
+      "command": "npx",
+      "args": [
+        "-y",
+        "@upstash/context7-mcp"
+      ]
+    }
+  }
+}</code></pre>
+          <div class="code-block-header"><span>Bash · Claude Code CLI 등록 및 온디맨드 Tool Search 활성화</span></div>
+<pre><code># CLI로 프로젝트(.mcp.json) 스코프에 최신 공식 문서 검색용 Context7 MCP를 바로 추가할 때
+claude mcp add --scope project context7 -- npx -y @upstash/context7-mcp
+
+# 등록된 MCP 도구가 많을 때 자동 지연 검색(Tool Search)을 켜서 초기 컨텍스트 토큰 폭발 보호!
+<span class="code-hl" data-tip="`ENABLE_TOOL_SEARCH=auto`는 연결된 MCP 도구가 많을 때 전체 JSON Schema를 첫 턴에 다 넣지 않고 필요한 도구만 온디맨드 검색해 로드합니다. **도구 과다 등록(Tool Bloat)에 따른 토큰 낭비로부터 초기 컨텍스트 창과 유료 쿼터를 지켜 주는 핵심 스위치**입니다.">ENABLE_TOOL_SEARCH=auto claude</span></code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="codex">
+          <p>
+            <strong>OpenAI Codex</strong>는 프로젝트 폴더의 <code>apps/daypilot/.codex/config.toml</code>에서 MCP 서버를 관리합니다.
+            특히 실무에서 유용한 도구 승인(HITL) 설정이 바로 <strong><code>default_tools_approval_mode = "writes"</code></strong>입니다. 우리가 만든 읽기 전용 조회 도구나 <code>Context7</code> 문서 검색은 매번 승인 팝업 없이 곧바로 실행하고, 외부 데이터를 바꾸는 쓰기(Write) MCP 도구를 부를 때만 잠시 멈춰 사람의 승인을 받도록 깔끔하게 분리해 줍니다!
+          </p>
+          <div class="code-block-header"><span>TOML · apps/daypilot/.codex/config.toml 정본 발췌 — MCP 등록 부분 (읽기 자동·쓰기 승인 분리)</span></div>
+<pre><code># … (중략: model · model_reasoning_effort · approval_policy · sandbox_mode · [features] codex_hooks — 01·09강) …
+
+# 📝 DayPilot 전용 로컬 읽기 인스펙터 서버 등록 (읽기 도구는 무승인 즉시 실행, 쓰기만 승인 요구)
+<span class="code-hl" data-tip="`.codex/config.toml`에 `[mcp_servers.daypilot_dev]` 섹션을 선언해 Codex CLI와 Desktop App 양쪽에 인스펙터를 연결합니다. `uv run python`을 통해 **프로젝트 가상환경(`pyproject.toml`)의 정확한 의존성으로 MCP 프로세스를 기동**합니다.">[mcp_servers.daypilot_dev]</span>
+command = "uv"
+args = ["run", "python", "tools/daypilot_dev_mcp.py"]
+<span class="code-hl" data-tip="`default_tools_approval_mode = 'writes'`는 안전한 읽기 전용 조회 도구는 팝업 없이 즉시 실행하고, 상태 변경(Write) 도구만 사람 승인을 요구합니다. **개발 속도(무중단 스키마·문서 조회)와 보안 안전성(외부 변경 통제) 두 마리 토끼**를 동시에 잡는 실무 설정입니다.">default_tools_approval_mode = "writes"</span>
+
+# 📝 로컬 개발 스키마(daypilot_dev)와 파이썬 모듈 경로 전달
+[mcp_servers.daypilot_dev.env]
+PYTHONPATH = "backend/src"
+DAYPILOT_DB_SCHEMA = "daypilot_dev"
+
+# 📝 최신 공식 문서 조회 서버(Context7) 등록
+[mcp_servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]</code></pre>
+        </div>
+
+        <div class="agent-tab-panel" role="tabpanel" data-agent="agy">
+          <p>
+            <strong>Google Antigravity</strong>는 <code>apps/daypilot/.agents/mcp_config.json</code>(또는 글로벌 <code>~/.gemini/config/mcp_config.json</code>)에 <code>Stdio</code> 및 최신 <code>Streamable HTTP</code>(<code>url: "https://.../mcp"</code>) 서버를 선언합니다.
+            특히 Antigravity는 연결된 MCP 도구 스키마를 디스크에 캐싱한 뒤 <strong>기본적으로 지연 로딩(Lazy Tool Loading)</strong>으로 동작하여 서버 여러 개를 등록해도 초기 컨텍스트 창이 부풀어 오르지 않으며, 매 턴 즉시 써야 하는 핵심 인스펙터 도구에만 <span class="hl-blue"><code>"eager": true</code></span>를 지정해 지연을 줄일 수 있습니다!
+          </p>
+          <div class="code-block-header"><span>JSON · apps/daypilot/.agents/mcp_config.json 정본 전문 (기본 Lazy Loading + 핵심 도구 eager 지정)</span></div>
+<pre><code>{
+  "mcpServers": {
+    "daypilot-dev": {
+      "command": "uv",
+      "args": [
+        "run",
+        "python",
+        "tools/daypilot_dev_mcp.py"
+      ],
+      "env": {
+        "PYTHONPATH": "backend/src",
+        <span class="code-hl" data-tip="MCP 서버 프로세스가 불러오는 DayPilot 앱의 기본 스키마를 로컬 개발 스키마(`daypilot_dev`)로 맞추는 환경 변수입니다. 이 값은 기본 대상을 정할 뿐 접근을 막는 장치가 아니므로, 운영 데이터와의 분리는 **로컬 Docker 접속 URI와 DB 계정 권한**으로 확보해야 합니다.">"DAYPILOT_DB_SCHEMA": "daypilot_dev"</span>
+      },
+      "tools": {
+        "inspect_openapi_routes": {
+          <span class="code-hl" data-tip="기본 지연 로딩(Lazy Loading)으로 동작하는 Antigravity MCP에서 가장 자주 쓰는 `inspect_openapi_routes` 하나만 `eager: true`로 즉시 노출합니다. 나머지 도구의 초기 토큰 부담은 `0`에 가깝게 유지하면서 **핵심 라우트 조회 도구의 첫 호출 지연만 정밀 단축**합니다.">"eager": true</span>
+        }
+      }
+    },
+    "context7": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@upstash/context7-mcp"
+      ]
+    }
+  }
+}</code></pre>
+          <p>
+            주의할 점: 원격 MCP 서버를 연결할 때는 구형 <code>/sse</code>(2024-11-05 레거시 규격)가 아닌 <strong>Streamable HTTP 엔드포인트(<code>/mcp</code>)</strong> URL을 지정해야 합니다. UI 우측 상단 <strong>Additional Options (...) &gt; MCP Servers</strong> 패널에서 활성 도구 목록을 실시간으로 점검할 수 있습니다.
+          </p>
+        </div>
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>로컬 MCP 서버(<code>MCPServer</code>) 코드 안에서 디버깅용 <code>print("서버 시작!")</code> 찍기</strong>: <span class="hl-red"><code>Stdio</code> 전송 방식은 표준 출력(<code>stdout</code>)을 JSON-RPC 프로토콜 통신 파이프로 사용합니다!</span> 일반 <code>print()</code> 한 줄만 섞여도 JSON 파싱이 깨져 3대 에이전트 모두 연결에 실패합니다. 로그는 반드시 <code>sys.stderr</code>나 <code>logging</code> 모듈로 출력하세요.</li>
+          <li><strong>코딩 에이전트 MCP에 운영(Production) DB 마스터 URL 넣어 두기</strong>: 에이전트가 마이그레이션 테스트를 하다가 실제 고객 데이터를 건드리면 돌이킬 수 없습니다. MCP에는 로컬 Docker DB 접속 정보만 넣고, 허용 스키마 allowlist(<code>daypilot_dev</code>)와 읽기 전용 DB 계정(또는 <code>conn.read_only = True</code>)으로 범위를 좁히세요. 정본 인스펙터는 <code>SELECT</code> 한 종류만 실행하지만 스키마 allowlist와 읽기 전용 연결 설정은 들어 있지 않으므로, 운영 DB URI를 연결해서는 안 됩니다.</li>
+          <li><strong><code>.mcp.json</code> / <code>mcp_config.json</code> 안에 실제 API 키 하드코딩해 Git에 올리기</strong>: 시크릿이 필요한 외부 MCP는 반드시 환경 변수 참조나 `.gitignore` 처리된 로컬 설정으로 분리하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 첫 필수 실습 미션 — 외부 MCP 설치 없이 로컬 읽기 전용 도구 1개로 스키마·소스 비교하기</div>
+        <p>
+          외부 MCP(<code>Context7</code> 등)를 새로 설치하지 않고도 로컬 <code>daypilot_dev_mcp.py</code>의 <strong>읽기 전용 도구 1개(<code>inspect_db_schema_columns</code>)</strong>만으로 핵심 동작을 확인할 수 있습니다.
+        </p>
+        <ol>
+          <li>저장소 루트에서 <code>PYTHONPATH=apps/daypilot/backend/src uv run python -c "import asyncio, sys; sys.path.insert(0, 'apps/daypilot/tools'); import daypilot_dev_mcp as m; cols = asyncio.run(m.inspect_db_schema_columns('daypilot_dev')); print(len(cols), cols[0])"</code>를 실행해 로컬 스키마(<code>daypilot_dev</code>) 컬럼 목록과 <code>source</code> 값을 확인하세요.</li>
+          <li>출력된 컬럼(예: <code>tasks.estimated_minutes</code>, <code>time_blocks.start_at</code>)을 현재 소스 파일 <code>apps/daypilot/backend/src/daypilot/schemas/models.py</code>와 직접 비교한 뒤, <strong>“방금 결과가 어느 환경(<code>schema_name</code> 및 실 DB vs <code>static_ddl_fallback</code>)의 어느 항목을 보여 주는 시점 관찰인지”</strong> 한 문장으로 정리해 보세요.</li>
+          <li><strong>(선택 심화)</strong> 여유가 된다면 <code>apps/daypilot/tools/daypilot_dev_mcp.py</code>에 <code>inspect_spec_files()</code> 읽기 도구를 추가해 에이전트에 연결해 볼 수 있습니다.</li>
+        </ol>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — Dev-Time 커스텀 MCPServer 인스펙터 도구 & 최소 권한 MCP 설정 설계</div>
+        <p>본문 예제와 독립된 시나리오입니다. 팀의 백엔드 코딩 에이전트가 실수 없이 스키마와 API 계약을 확인할 수 있도록 <strong>읽기 전용 개발 인스펙터 서버(MCPServer)</strong>(도구 2종)와 토큰 폭발·무단 쓰기를 막는 MCP 운영 설정 원칙을 직접 설계한 뒤 강사 예시와 비교해 보세요.</p>
+        <ol>
+          <li><code>mcp</code>의 <code>MCPServer</code>로 ① 현재 Alembic 마이그레이션 적용 상태만 조회하는 <code>inspect_migration_head()</code> ② 백엔드 OpenAPI 스키마와 프론트 <code>api.ts</code> 누락 필드만 요약 반환하는 <code>diff_api_contract()</code> 2개 읽기 전용 도구를 설계하세요.</li>
+          <li>도구 반환값이 수천 줄 JSON으로 컨텍스트를 오염시키지 않도록 <strong>요약 딕셔너리</strong>만 돌려주는 컨텍스트 위생 규칙을 적용하세요.</li>
+          <li>외부 MCP 서버 도입 시 ① 읽기 vs 쓰기 도구 승인 분리 ② 도구 수 과다 시 Lazy Loading/필요 서버만 활성화 ③ 시크릿을 설정 JSON 평문이 아닌 환경 변수로 주입하는 원칙을 정리하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> MCPServer를 제공하는 mcp 환경에서 <code>.py</code> 스크립트로 저장 후 실행</p>
+            <p class="blank-compare-note">Dev-Time MCP는 '무엇이든 다 하는 거대 서버'보다 '좁고 읽기 전용이며 요약된 결과만 돌려주는 도구'가 훨씬 안전하고 정확합니다. 강사 예시와 비교하며 설계 균형을 점검해 보세요.</p>
+            <div class="code-block-header"><span>Python (MCPServer) · 강사 설계 예시</span></div>
+<pre><code>from pathlib import Path
+from mcp.server.mcpserver import MCPServer
+
+# Dev-Time 전용 읽기 인스펙터 MCP 서버 (DB 쓰기·파일 수정 도구 의도적 제외)
+mcp = MCPServer(&quot;bookflow-dev-inspector&quot;)
+REPO = Path(__file__).resolve().parents[1]
+
+
+@mcp.tool()
+def inspect_migration_head() -&gt; dict:
+    &quot;&quot;&quot;migrations/versions 폴더의 최신 리비전 파일명과 총 개수만 요약 반환합니다.&quot;&quot;&quot;
+    versions_dir = REPO / &quot;backend&quot; / &quot;migrations&quot; / &quot;versions&quot;
+    files = sorted(p.name for p in versions_dir.glob(&quot;*.py&quot;)) if versions_dir.exists() else []
+    return {
+        &quot;total_revisions&quot;: len(files),
+        &quot;latest_revisions&quot;: files[-5:],  # 전체 목록 대신 최근 5개만 반환해 토큰 절약
+    }
+
+
+@mcp.tool()
+def diff_api_contract(schema_name: str = &quot;BookingRead&quot;) -&gt; dict:
+    &quot;&quot;&quot;특정 Pydantic 모델과 frontend/src/types/api.ts 간 필드명 차이만 간결히 보고합니다.&quot;&quot;&quot;
+    ts_path = REPO / &quot;frontend&quot; / &quot;src&quot; / &quot;types&quot; / &quot;api.ts&quot;
+    exists = ts_path.exists()
+    return {
+        &quot;schema_name&quot;: schema_name,
+        &quot;ts_contract_exists&quot;: exists,
+        &quot;hint&quot;: &quot;scripts/check_api_types.py 실행으로 정밀 필드 비교를 검증하세요.&quot;,
+    }
+
+
+# [MCP 운영 보안 체크리스트]
+# 1) DB 마이그레이션 실행/배포 같은 Write 도구는 별도 승인 게이트 없이 MCP에 노출하지 않는다.
+# 2) 프로젝트에 필요한 2~3개 MCP 서버만 활성화(Lazy Loading)해 도구 스키마 토큰 폭발을 방지한다.
+# 3) DB/GitHub 토큰은 mcp.json에 평문 저장하지 않고 OS 환경 변수(${GITHUB_TOKEN})로만 주입한다.</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

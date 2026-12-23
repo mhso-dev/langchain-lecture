@@ -1,0 +1,343 @@
+{
+  "rel_path": "post-mid/unit-14/06-aws-ec2-deploy-reverse-proxy-and-runbook.html",
+  "title": "06. AWS EC2 배포 절차 · 리버스 프록시(Nginx) · 장애 복구 런북(Runbook)",
+  "subtitle": "EC2와 HTTPS · 모델 API 인수 · Care SSE 점검 · 장애 대응과 롤백",
+  "unit_badge": "Unit 14 · 82일차",
+  "time_badge": "5시간",
+  "goals": [
+    "LLM 실시간 스트리밍이 한꺼번에 쏟아지는 원인을 파악하고 Nginx SSE 5대 필수 지시어(`proxy_buffering off` 등)를 감사한다.",
+    "배포 주소에서 모델 API의 401·422·200을 확인하고, 로컬 Care의 /health·SSE 검사와 구별한다.",
+    "3대 운영 장애(502 크래시·SSE 지연·디스크 85% 포화) 우선순위 런북과 `pgdata` 무손실 `IMAGE_TAG` 롤백을 구현한다."
+  ],
+  "notebook_complete": "notebooks/unit-14/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb",
+  "notebook_student": "notebooks-student/unit-14/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb",
+  "setup": {
+    "packages": [
+      "httpx",
+      "fastapi",
+      "langchain-openai",
+      "langchain-text-splitters",
+      "pypdf"
+    ],
+    "note": "모델 API에는 MODEL_API_TOKEN과 OPENAI_API_KEY가 필요합니다. 로컬 Care 예제는 실습 DB와 상담 API로 상태와 스트림을 점검합니다."
+  },
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "82일차 5시간입니다. 14-05에서 비용 알림과 권한을 먼저 확인합니다. 상대 백엔드에서 Bearer 토큰으로 question을 보내고 answer, model, request_id를 받는지 확인하세요. 로컬 Care 점검 결과와 구분하고 실습용 자원은 종료 후 정리합니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "상태 확인 요청 결과 읽기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "ok = 200\ncode = 200\nassert code == 200, \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code == ok)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 200입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 503일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 200입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 503이면 새 버전의 정상 동작을 확인할 수 없습니다. 배포 후 어느 주소를 검사하는지 찾으세요. 입력이 503일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return code == ok\n\nfor item in [200, 503]:\n    print(item, decide_case(item))",
+      "output": "200 True\n503 False\n",
+      "bullets": [
+        "503이면 새 버전의 정상 동작을 확인할 수 없습니다. 배포 후 어느 주소를 검사하는지 찾으세요."
+      ],
+      "speaker_notes": "입력이 503일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 503이면 새 버전의 정상 동작을 확인할 수 없습니다. 배포 후 어느 주소를 검사하는지 찾으세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "table",
+      "eyebrow": "MODEL API",
+      "title": "배포 주소를 상대 서버에서 호출해 보기",
+      "headers": [
+        "순서",
+        "무엇을 확인하나요?",
+        "판정 근거"
+      ],
+      "rows": [
+        [
+          "서버",
+          "EC2에서 Compose 기동",
+          "127.0.0.1:8010/health"
+        ],
+        [
+          "연결",
+          "사설 HTTPS → Nginx → 8010",
+          "모델 키는 모델 서버에만 보관"
+        ],
+        [
+          "실패",
+          "인증 누락 / 빈 question",
+          "401 / 422 · error.code"
+        ],
+        [
+          "성공",
+          "Bearer 토큰과 POST /api/ask",
+          "200 · answer, model, request_id"
+        ]
+      ],
+      "speaker_notes": "docker compose --env-file .env -f deploy/unit-10/compose.model.yml config --quiet로 설정을 확인하세요. 비공개 모델 API의 인바운드는 호출 서버의 보안 그룹 또는 고정 사설 IP 한 개에서 오는 TCP 443만 허용합니다. 공개 웹 예제의 80과 전 세계 허용 규칙(0.0.0.0/0, ::/0)은 적용하지 않습니다. Nginx는 /health와 /api/ask만 중계하며 /docs와 /openapi.json은 404입니다. X-Request-Id를 전달합니다. 모델 제한 시간 기본값은 20초, 프록시 읽기 대기는 30초입니다. 상대 백엔드에서 MODEL_API_BASE_URL을 설정하고 교재의 httpx 예시를 실행하세요. 실제 모델 호출은 한 번입니다. 서비스 토큰만 상대 서버에 전달하세요. 두 서버의 연결을 확인하지 못하면 검증 대기로 남깁니다.",
+      "source_anchor": "#model-api"
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "CORE ANALOGY · CONCIERGE & NIGHT RUNBOOK",
+      "title": "호텔 컨시어지 데스크(Nginx)와 새벽 3시 당직 매뉴얼(Runbook)",
+      "banner": "앞단 Nginx가 외부 HTTPS를 받아 내부 `api:8000`으로 넘기고, 장애 시에는 감이 아니라 검증된 런북으로 무손실 롤백합니다.",
+      "columns": [
+        {
+          "tag": "PITFALL · EC2 배포 3대 사고",
+          "title": "SSE 버퍼링 지연 · 문법 미검사 재시작 · 데이터 삭제 롤백",
+          "tone": "problem",
+          "bullets": [
+            "**`proxy_buffering on` 기본값**: 토큰이 생성돼도 Nginx 버퍼에 갇혀 답변 종료 시 한꺼번에 쏟아집니다.",
+            "**`nginx -t` 생략 후 `restart`**: 세미콜론 1개 오타로 정상 Nginx까지 죽어 전체 접속이 끊깁니다.",
+            "**`:latest` 덮어쓰기 & `down -v`**: 되돌릴 이전 태그가 없고, 당황해 `down -v`를 치면 고객 원장이 증발합니다."
+          ]
+        },
+        {
+          "tag": "RUNBOOK · 표준 배포 & 복구 원칙",
+          "title": "SSE 5대 지시어 · `/health` 스모크 · `--no-deps api` 롤백",
+          "tone": "solution",
+          "bullets": [
+            "**SSE 무버퍼 중계**: `HTTP/1.1`, `Connection \"\"`, `proxy_buffering off`, `proxy_cache off`, `timeout 300s`를 적용합니다.",
+            "**무중단 검증 반영**: 항상 `sudo nginx -t && sudo systemctl reload nginx` 순서로 반영합니다.",
+            "**무손실 태그 롤백**: `IMAGE_TAG=v1.1.0 docker compose up -d --no-deps api`로 DB·`pgdata`를 건드리지 않고 API만 교체합니다."
+          ]
+        }
+      ],
+      "speaker_notes": "로컬에서 잘 흐르던 SSE 타자 효과가 EC2 Nginx 뒤에 올리자마자 10초 멈췄다 한꺼번에 나오는 현상은 LLM 배포에서 100% 한 번은 겪는 단골 장애입니다. 그 해법이 proxy_buffering off 한 줄입니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 1 · EC2 NGINX REVERSE PROXY",
+      "title": "외부 HTTPS(443) → Nginx → 내부 api:8000 · db:5432 및 버퍼링 ON vs OFF 비교",
+      "svg": "assets/images/anim-u10-ec2-nginx-reverse-proxy.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "단일 정문(Nginx `:443`) + 내부망 격리",
+          "text": "보안 그룹은 `443/80`만 열고, `api:8000`과 `db:5432`는 서버 안쪽 네트워크에서만 통신합니다."
+        },
+        {
+          "title": "위쪽 잘못된 경로 (`proxy_buffering on`)",
+          "text": "0.2·0.5·0.8초에 나온 토큰이 버퍼에 갇혀 스트림 종료 시각(1.1초)에야 한꺼번에 브라우저에 도착합니다."
+        },
+        {
+          "title": "아래쪽 권장 경로 (`proxy_buffering off`)",
+          "text": "토큰 청크가 생성되는 즉시 브라우저로 흘러 첫 답변 토큰 도달 시간(TTFT)이 1.1초 → 0.2초로 단축됩니다."
+        }
+      ],
+      "speaker_notes": "Z키로 애니메이션을 확대해 위·아래 청크 도착 타이밍을 대조해 보여 주세요. 버퍼링은 전체 응답 시간을 늘리는 게 아니라 첫 답변 토큰 도달 시간(TTFT)을 늘립니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "visual",
+      "eyebrow": "LIVE SVG 2 · SSE UNBUFFERED STREAMING",
+      "title": "FastAPI SSE 프레임이 Nginx `proxy_buffering off`를 통과하는 중계 구조",
+      "svg": "assets/images/focus-u10-06-nginx-sse-unbuffered.svg",
+      "mode": "split",
+      "callouts": [
+        {
+          "title": "`proxy_http_version 1.1` + `Connection \"\"`",
+          "text": "HTTP/1.0 강등으로 스트림이 조기 종료되는 것을 막고 지속 연결(Keep-Alive)을 유지합니다."
+        },
+        {
+          "title": "`proxy_buffering off` + `proxy_cache off`",
+          "text": "Nginx가 SSE 조각을 디스크·메모리에 모아 두거나 캐싱하지 않고 즉시 클라이언트로 밀어냅니다."
+        },
+        {
+          "title": "`proxy_read_timeout 300s` (기본 60초 방어)",
+          "text": "에이전트가 복수 도구 호출·긴 추론으로 60초를 넘겨도 Nginx가 임의로 연결을 끊지 않도록 보호합니다."
+        }
+      ],
+      "speaker_notes": "에이전트가 도구 3~4개를 연쇄 호출하다 60초가 넘어가면 Nginx 기본 proxy_read_timeout 60s 때문에 504 Gateway Timeout이 터집니다. 버퍼링 해제와 300s 타임아웃은 반드시 세트입니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "checkpoint",
+      "eyebrow": "🧭 중간 점검 체크포인트",
+      "title": "전반부 핵심 정리 & 후반부 SSE 스모크·무손실 롤백 연결",
+      "done_items": [
+        "외부 HTTPS(443) → Nginx 리버스 프록시 → 내부 `api:8000` · `db:5432` 토폴로지와 `proxy_buffering off` 원리를 이해했습니다.",
+        "EC2 운영 3대 장애 대응 런북(Runbook)과 장애 시 절대 금지 행동(`down -v` 등)을 정리했습니다."
+      ],
+      "next_items": [
+        "Nginx `/chat/stream` SSE 5대 필수 지시어 감사와 배포 직후 `/health` · SSE 스모크 검증 코드를 확인합니다.",
+        "장애 우선순위 런북 선택과 `IMAGE_TAG` 기반 `pgdata` 무손실 롤백 절차를 실습으로 완성합니다."
+      ],
+      "key_question": "신규 배포 버전에서 치명적 장애가 터졌을 때 DB 데이터를 건드리지 않고 1분 안에 복구하는 롤백 핵심 키는 무엇인가요?",
+      "speaker_notes": "⏱ 5시간 EC2 배포·런북 강의 중간 점검입니다. `proxy_buffering off`와 `IMAGE_TAG` 무손실 롤백을 확인하고 후반부 코드·실습으로 넘어가세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "INCIDENT RUNBOOK MATRIX",
+      "title": "EC2 운영 3대 장애 대응 런북(Runbook) & 절대 금지 행동",
+      "headers": [
+        "장애 증상 (우선순위)",
+        "1차 진단 명령",
+        "안전한 표준 복구 조치",
+        "절대 금지 행동"
+      ],
+      "rows": [
+        [
+          "**1. 배포 직후 500/502** (`API_CRASH`)",
+          "`docker compose logs --tail=80 api`",
+          "`IMAGE_TAG=<직전태그> up -d --no-deps api` 롤백",
+          "`docker compose down -v` (**DB 볼륨 삭제!**)"
+        ],
+        [
+          "**2. 디스크 85% 포화** (`DISK_PRESSURE`)",
+          "`df -h && docker system df`",
+          "`docker image prune -f && docker builder prune -f`",
+          "`docker volume prune -f` (**DB 볼륨 유실!**)"
+        ],
+        [
+          "**3. SSE 한꺼번에 출력** (`SSE_STALL`)",
+          "`sudo nginx -T \\| grep proxy_buffering`",
+          "`proxy_buffering off;` 후 `nginx -t && reload`",
+          "`nginx -t` 없이 `restart` / `kill -9` 강행"
+        ]
+      ],
+      "speaker_notes": "장애가 동시에 두 개(예: 디스크 88% + SSE 지연) 겹치면 '서비스 다운 → 디스크 85% 이상 → 스트리밍 지연' 우선순위로 대응해야 합니다. 디스크가 100% 차면 PostgreSQL WAL 기록까지 멈추기 때문입니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · NGINX SSE 5-POINT AUDIT",
+      "title": "Nginx `/chat/stream` SSE 5대 필수 지시어 감사 & 도착 시각 대조",
+      "code_label": "Python · audit_nginx_sse_conf() & simulate_sse_arrival_times()",
+      "code": "def audit_nginx_sse_conf(conf_text: str) -> dict[str, bool]:\n    return {\n        \"proxy_http_1_1\": \"proxy_http_version 1.1;\" in conf_text,\n        \"clear_connection_hdr\": 'proxy_set_header Connection \"\";' in conf_text,\n        \"proxy_buffering_off\": \"proxy_buffering off;\" in conf_text,\n        \"proxy_cache_off\": \"proxy_cache off;\" in conf_text,\n        \"long_read_timeout\": \"proxy_read_timeout 300s;\" in conf_text,\n    }\n\ndef simulate_sse_arrival_times(emit_times: list[float],\n    proxy_buffering: bool) -> list[float]:\n    if proxy_buffering:\n        return [emit_times[-1] for _ in emit_times]\n    return list(emit_times)\n\nemit_schedule = [0.2, 0.5, 0.8, 1.1]\nprint(\"ON :\", simulate_sse_arrival_times(emit_schedule, True))\nprint(\"OFF:\", simulate_sse_arrival_times(emit_schedule, False))",
+      "highlights": [
+        {
+          "match": "\"proxy_buffering off;\" in conf_text",
+          "tip": "SSE 경로(location /chat/stream)에서 응답 청크 버퍼링을 꺼야 실시간 토큰 스트리밍이 동작합니다."
+        },
+        {
+          "match": "\"proxy_read_timeout 300s;\" in conf_text",
+          "tip": "긴 도구 호출·추론 중 Nginx 60초 기본 타임아웃으로 스트림이 끊기는 사고를 예방합니다."
+        }
+      ],
+      "bullets": [
+        "**5대 지시어 세트**: `NGINX_SSE_CONF`의 `/chat/stream` 블록에서 5개 키가 모두 `True`여야 배포를 허용합니다.",
+        "**체감 응답 5.5배 개선**: 첫 글자 도착 시각이 `1.1초 → 0.2초`로 단축됩니다."
+      ],
+      "output_label": "▶ Nginx SSE 5대 감사 & 버퍼링 대조 (stdout)",
+      "output": "[Nginx SSE 설정 5대 항목 감사] 전체 통과=True -> {'proxy_http_1_1': True, ..., 'long_read_timeout': True}\n  버퍼링 ON  (잘못된 기본값) 브라우저 수신 시각: [1.1, 1.1, 1.1, 1.1] -> 첫 글자 대기 1.1초!\n  버퍼링 OFF (권장 설정)     브라우저 수신 시각: [0.2, 0.5, 0.8, 1.1] -> 첫 글자 대기 0.2초!",
+      "output_note": "전체 완료 시간(1.1초)은 같지만 버퍼링 OFF에서만 타자 치듯 0.2초부터 즉시 수신됩니다.",
+      "speaker_notes": "실제 Nginx 설정을 수정한 뒤에는 반드시 sudo nginx -t로 문법을 먼저 확인하고 sudo systemctl reload nginx로 기존 연결을 끊지 않고 무중단 반영하는 습관을 강조하세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 2 · POST-DEPLOY SMOKE",
+      "title": "배포 직후 필수 스모크: `/health` 4대 인프라 상태 & `/chat/stream` SSE 검증",
+      "code_label": "Python · lifespan + ASGITransport로 /health · /chat/stream 검증",
+      "code": "os.environ[\"CARE_API_SCHEMA\"] = \"care_u10_ec2_smoke\"\ninit_care_desk_schema(\"care_u10_ec2_smoke\", reset=True)\napi_mod = load_care_api()\n\nasync with api_mod.lifespan(api_mod.app):\n    transport = httpx.ASGITransport(app=api_mod.app)\n    async with httpx.AsyncClient(transport=transport,\n        base_url=\"http://127.0.0.1:8000\") as client:\n        health_resp = await client.get(\"/health\")\n        sse_resp = await client.post(\n            \"/chat/stream\",\n            headers={\"X-User-Id\": \"user_alice\"},\n            json={\"thread_id\": \"th_alice_001\", \"message\": \"배포 직후 스트리밍 점검합니다.\"},\n        )\nsse_events = [ln for ln in sse_resp.text.splitlines() if ln.startswith(\"data: \")]\nassert (health_resp.status_code == 200\n    and \"text/event-stream\" in sse_resp.headers[\"content-type\"])",
+      "highlights": [
+        {
+          "match": "async with api_mod.lifespan(api_mod.app):",
+          "tip": "lifespan을 열어야 비동기 DB 풀·AsyncPostgresSaver·AsyncPostgresStore·HITL 미들웨어가 초기화됩니다."
+        },
+        {
+          "match": "ln.startswith(\"data: \")",
+          "tip": "실제 text/event-stream 본문에서 SSE 이벤트 프레임이 4개 이상 정상 방출되는지 확인합니다."
+        }
+      ],
+      "bullets": [
+        "**`/health` v2.0.0 원스톱 진단**: `customers: 3`, `AsyncPostgresSaver`, `AsyncPostgresStore`.",
+        "**운영 배포 시 추가 검증**: `ASGITransport`는 메모리 직통이므로 실서버에서는 앞단 `https://.../health`까지 `curl`로 확인합니다."
+      ],
+      "output_label": "▶ 배포 직후 /health & SSE 스모크 결과 (stdout)",
+      "output": "[1] GET /health      -> status=200, {'status':'ok', 'version':'2.0.0', 'customers':3, 'persistent_checkpointer':'AsyncPostgresSaver', ...}\n[2] POST /chat/stream -> status=200, content-type=text/event-stream; charset=utf-8\n[3] 수신된 SSE 이벤트 수: 18개 (첫 이벤트=data: {\"type\": \"step\", \"node\": \"session_guard\", ...)",
+      "output_note": "DB 고객 수·영속 체크포인터·스토어·HITL 연결과 SSE 프레임 18개 방출이 모두 확인됐습니다.",
+      "speaker_notes": "이 /health 응답 스키마와 ASGITransport 패턴이 바로 내일 07강 pytest 비동기 스모크 스위트 6종의 핵심 기초가 됩니다. 🎙️ C키로 코드를 확대해 하이라이트 줄의 역할을 먼저 묻고, 실행 출력의 핵심 수치를 짚어 주세요.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 3 · ZERO-LOSS ROLLBACK",
+      "title": "장애 우선순위 런북 선택 & `IMAGE_TAG` 기반 `pgdata` 무손실 롤백",
+      "code_label": "Python · select_incident_runbook() & simulate_rollback_runbook_flow()",
+      "code": "def select_incident_runbook(health_code: int, sse_delayed: bool,\n    disk_used_pct: int):\n    if health_code != 200:\n        return \"API_CRASH_AFTER_DEPLOY\", RUNBOOK_CATALOG[\"API_CRASH_AFTER_DEPLOY\"]\n    if disk_used_pct >= 85:\n        return \"DISK_SPACE_PRESSURE\", RUNBOOK_CATALOG[\"DISK_SPACE_PRESSURE\"]\n    if sse_delayed:\n        return \"SSE_CHUNK_STALL\", RUNBOOK_CATALOG[\"SSE_CHUNK_STALL\"]\n    return \"HEALTHY_NO_ACTION\", {\"recover\": \"정상 상태 — 조치 불필요\"}\ndef simulate_rollback_runbook_flow(prev_tag: str, target_tag: str,\n    pgdata_orders: int = 5) -> dict:\n    rollback = SIMULATED_RELEASES[target_tag][\"health_status\"] != 200\n    if rollback:\n        assert SIMULATED_RELEASES[prev_tag][\"health_status\"] == 200\n    tag = prev_tag if rollback else target_tag\n    _, cfg = resolve_compose_for_tag(tag)\n    return {\"active_image\": cfg[\"services\"][\"api\"][\"image\"],\n            \"rolled_back\": rollback, \"pgdata_orders\": pgdata_orders}",
+      "highlights": [
+        {
+          "match": "if disk_used_pct >= 85:",
+          "tip": "디스크 포화가 SSE 지연보다 치명적(PostgreSQL WAL 중단)이므로 502 다음 2순위로 우선 대응합니다."
+        },
+        {
+          "match": "_, cfg = resolve_compose_for_tag(tag)",
+          "tip": "셀 21은 해석 방식과 설정 사전을 한 쌍으로 돌려줍니다. 200이면 새 태그, 500이면 직전 안정 태그의 api 이미지를 읽습니다."
+        }
+      ],
+      "bullets": [
+        "**`--no-deps api` 핵심 플래그**: 롤백 시 의존 `db` 컨테이너는 건드리지 않고 `api` 컨테이너만 직전 태그로 즉시 교체합니다.",
+        "**셀 28**: `service_url`, `healthcheck_cmd`, `env_permission_rule`, `log_tail_cmd`, `db_backup_cmd`, `rollback_cmd` 누락이 없어야 합니다."
+      ],
+      "output_label": "▶ 셀 19·26·28 장애 판단과 롤백 모의 결과",
+      "output": "[v1.2.0 헬스체크 500] 롤백=True | 전환 이미지=care-agent-api:v1.1.0 | pgdata 주문 보존=5건\n[복합 장애: 디스크 88% + SSE 지연] 우선 선택 런북=DISK_SPACE_PRESSURE\n[팀 런북 6대 섹션 검사] 누락 수: 0건 -> 인수인계 준비 완료=True",
+      "output_note": "주문 5건은 모의 입력입니다. 셀 22에서 실제 설정의 db 이미지와 pgdata 선언을 확인하고 26에서 반환된 주문 수를 비교하세요.",
+      "speaker_notes": "셀 21의 튜플을 방식과 구성으로 분리합니다. 셀 24의 함수는 500일 때만 직전 태그를 선택합니다. 셀 26은 모의 주문 수를 확인하는 실습이며 DB나 컨테이너를 바꾸지 않습니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "Nginx 리버스 프록시에서 proxy_buffering off; 를 빠뜨리면 SSE 챗봇 화면은?",
+      "prompt": "FastAPI는 토큰을 0.1초마다 yield로 흘려보내고 있는데, 앞단 Nginx 설정에 proxy_buffering off;가 빠져 기본값(on)입니다.",
+      "lang": "nginx",
+      "code": "location /api/chat/stream {\n    proxy_pass http://api:8000;\n    proxy_http_version 1.1;\n    # proxy_buffering off;  <-- 누락!\n}",
+      "choices": [
+        "A. HTTP 404 Not Found 오류로 스트림 연결 자체가 거부된다.",
+        "B. Nginx가 응답을 버퍼에 모았다가 한꺼번에 내려주어 실시간 타자기 스트리밍이 멈춘 것처럼 보인다.",
+        "C. 토큰이 역순으로 뒤집혀 브라우저 화면에 표시된다."
+      ],
+      "answer_index": 1,
+      "explanation": "Nginx 기본 버퍼링은 백엔드 청크를 일정 크기까지 모아 전송하므로, SSE 엔드포인트에는 반드시 proxy_buffering off;와 proxy_http_version 1.1;을 명시해야 합니다.",
+      "speaker_notes": "🎙️ 발문: 로컬 FastAPI에서는 한 글자씩 부드럽게 나오던 챗봇이 EC2 Nginx 뒤에 올리니 10초 멈췄다 한 번에 뜹니다. 원인은? ⏱ 2분 토론하세요. ❓ 오답 해설: A·C가 아니라 버퍼링 지연 현상입니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB · NGINX SSE & ROLLBACK RUNBOOK",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-14/06_aws_ec2_deploy_reverse_proxy_and_runbook.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "**모델 API 인수** 배포 주소에 보낸 질문의 상태 코드와 요청 번호를 기록하세요. 아래 로컬 Care 검사와 구분하세요.",
+        "**# TODO 1 (`audit_nginx_sse_conf`, 셀 7)**: `proxy_buffering off` 등 Nginx SSE 5대 필수 지시어 감사기를 완성하세요.",
+        "**# TODO 2 (`simulate_sse_arrival_times`, 셀 9)**: 버퍼링 ON 시 청크가 마지막 시각에 몰리는 지연 시뮬레이션을 구현하세요.",
+        "**# TODO 3~4**: 셀 19에서 런북을 고르고 21·22의 태그별 구성을 대조하세요. 24 → 26에서 500이면 v1.1.0·주문 5건, 28에서 누락 0건을 확인하세요."
+      ],
+      "pitfall": "**`nginx -t` 생략 금지 · `:latest` 덮어쓰기 금지 · EC2 자원 정리!** 설정 반영 전 `sudo nginx -t` 검증 후 `reload`를 실행하고, 선택 EC2 실습을 띄웠다면 AWS Budgets 경보만 믿지 말고 종료 직후 인스턴스 Terminate와 탄력적 IP 해제를 반드시 완료하세요.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 셀 7·9의 SSE 설정과 도착 시각을 확인하세요. 19에서 장애 우선순위를 고르고 21·22에서 두 구성을 비교합니다. 26에서 이미지가 다르면 24의 태그 선택과 튜플 해제를 확인하세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & STUDY MISSION",
+      "title": "06강 핵심 정리 & 스터디 미션",
+      "takeaways": [
+        "**Nginx SSE 5대 지시어**: `proxy_buffering off;`, `proxy_cache off;`, `HTTP/1.1`, `Connection \"\"`.",
+        "**검증 범위** 배포한 모델 API는 호출 서버에서 질문과 요청 번호로 인수합니다. Care는 DB 상태와 SSE를 별도로 확인합니다.",
+        "**무손실 롤백 런북**: 불변 `IMAGE_TAG`와 `up -d --no-deps api`로 `pgdata`를 보존하며 복구하고, `down -v`·`volume prune`을 금지한다.",
+        "**상대 서버에서 HTTPS 인수** GET /health → POST /api/ask · 401 / 422 / 200과 요청 번호"
+      ],
+      "study_mission": {
+        "reading": "웹 교재 06강의 3대 장애 대응 런북 표와 `sudo nginx -t && reload` 무중단 반영 절차를 정독하세요.",
+        "blank_drill": "코드셀 15 백지 훈련: `/translate/stream`용 Nginx SSE 설정과 502 장애 무손실 롤백 런북을 직접 작성하세요.",
+        "next_preview": "14-07 · pytest 스모크 테스트"
+      },
+      "speaker_notes": "82일차 마지막 2시간에 pytest로 넘어갑니다. 실제 배포 인수와 메모리에서 실행한 Care 테스트 결과를 구분해 주세요.",
+      "source_anchor": "#sec-3"
+    }
+  ]
+}

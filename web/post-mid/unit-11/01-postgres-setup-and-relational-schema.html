@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>01. 로컬 PostgreSQL 컨테이너 연결과 관계형 스키마(PK · FK · CHECK) 설계 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/post-mid/unit-11/01-postgres-setup-and-relational-schema.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 66일차</span>
+        <span class="badge badge-time">4시간</span>
+        <span class="badge badge-nb">📘 완성본: notebooks/unit-11/01_postgres_setup_and_relational_schema.ipynb</span>
+        <span class="badge badge-nb-student">✏️ 학생용 TODO: notebooks-student/unit-11/01_postgres_setup_and_relational_schema.ipynb</span>
+      </div>
+
+      <h1>01. 로컬 PostgreSQL 컨테이너 연결과 관계형 스키마(PK · FK · CHECK) 설계</h1>
+      <!-- lesson-setup -->
+      <div class="callout callout-key lesson-setup">
+        <div class="callout-title">실습 전 · 설치 라이브러리</div>
+        <p><code>python-dotenv</code> · <code>psycopg[binary]</code> · <code>psycopg-pool</code></p>
+        <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
+        <p>로컬 PostgreSQL 서버(15432)에 연결해 초기화할 실습 DB와 스키마를 확인하세요.</p>
+        <p>Docker의 hk-toss-pgvector는 PostgreSQL 16 서버로 127.0.0.1:15432에 연결합니다. post_mid_db가 첫 셀부터 psycopg_pool을 불러옵니다. 첫 점검에서 vector가 False여도 서버가 확장을 지원하면 초기화 때 생성됩니다.</p>
+      </div>
+      <!-- /lesson-setup -->
+<section id="first-step"><h2>기초 · 중복된 주문 번호 찾기</h2><p>기초 두 칸을 직접 작성하고 실전 예제는 제공 코드로 따라갑니다. 더 연습하려면 같은 이름의 notebooks-challenge 파일에서 전체 구현에 도전하세요.</p><p>첫 입력은 102입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.</p><div class="code-block-header"><span>Python · 입력 하나</span></div>
+<pre><code>used = [101, 102]
+code = 102
+assert code == 102, &quot;먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.&quot;
+print(code in used)</code></pre>
+<div class="nb-output"><div class="nb-output-header">실행 결과</div><pre class="nb-output-pre"><code>True
+</code></pre></div>
+<h3>두 사례로 늘리기</h3><p>입력이 103일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요.</p><div class="code-block-header"><span>Python · 짧은 함수</span></div>
+<pre><code>def decide_case(code):
+    return code in used
+
+for item in [102, 103]:
+    print(item, decide_case(item))</code></pre>
+<div class="nb-output"><div class="nb-output-header">실행 결과</div><pre class="nb-output-pre"><code>102 True
+103 False
+</code></pre></div>
+<div class="code-block-header"><span>두 결과 확인</span></div>
+<pre><code>assert decide_case(102) == True
+assert decide_case(103) == False</code></pre>
+<div class="callout callout-key"><div class="callout-title">실전에서 확인할 것</div><p>이미 있는 번호를 다시 넣으면 기본 키 제약에 걸립니다. 실제 표에서 어떤 열이 기본 키인지 확인하세요.</p><p>여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다.</p><p>선택 심화 · <code>notebooks-challenge/unit-11/01_postgres_setup_and_relational_schema.ipynb</code></p></div></section>
+
+      <div class="callout callout-key">
+        <div class="callout-title">이번 수업에서 확인할 것</div>
+        <p>테스트용 DB를 준비하세요. 존재하지 않는 고객의 주문이 거절되면 어떤 외래 키가 작동했는지 찾아보세요.</p>
+      </div>
+
+      <p class="lesson-lead">
+        처음에는 <a href="../reading-guide.html">학습 가이드</a>의 66일차 PostgreSQL 기동과 접속 설정을 따르세요. 제공된 점검 함수는 설명 포함 셀 5에서 정의하고 셀 7에서 호출합니다. 주소 127.0.0.1:15432, DB tossbank_llm, 사용자 llm_student, 실습 공간 care_u08_01이 다르면 멈추세요. 셀 10은 이 공간의 기존 실습 데이터를 지우고 다시 만듭니다.</p>
+      <!-- p5w2-prereq:start -->
+      <div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
+        <span>🔗 <strong style="color:var(--text-primary);">막히면 2분 복습:</strong> <a href="../../pre-mid/unit-01/11-modules-typing-async-intro.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 01-11 TypedDict·환경 변수(.env)</a> · <a href="../unit-07/02-retriever-tool-and-db-read-tools.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 07-02 임시 주문 원장 조회 구조</a></span>
+        <a href="../../concept-map.html" style="margin-left:auto;font-size:12.2px;font-weight:700;color:var(--text-muted);text-decoration:none;">🗺️ 개념 지도 →</a>
+      </div>
+      <!-- p5w2-prereq:end -->
+      <!-- p5w2-minidict:start -->
+      <div class="callout callout-primer" style="border-left-color:#2563eb;">
+        <div class="callout-title">📖 비전공자를 위한 30초 진입 5줄 미니 사전 (파이썬 비유 ↔ 오늘 배울 SQL 핵심 어휘 5개)</div>
+        <div class="table-wrap" style="margin:8px 0 0;">
+          <table>
+            <thead>
+              <tr><th style="width:28%;">새 도구 핵심 어휘</th><th style="width:28%;">파이썬 비유</th><th>30초 1줄 뜻풀이</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>CREATE TABLE</code></td><td><code>class / TypedDict</code> 설계도</td><td>표의 열 이름·자료형·규칙을 DB에 영구 선언합니다.</td></tr>
+              <tr><td><code>PRIMARY KEY (PK)</code></td><td>딕셔너리 고유 키 <code>orders[id]</code></td><td>행마다 유일해야 하며 빈값(<code>NULL</code>)과 중복을 DB가 자동 거부합니다.</td></tr>
+              <tr><td><code>FOREIGN KEY (REFERENCES)</code></td><td><code>assert user_id in customers</code></td><td>부모 표에 실제 존재하는 고객·주문 ID만 연결되도록 참조 무결성을 강제합니다.</td></tr>
+              <tr><td><code>CHECK (amount_krw &gt;= 0)</code></td><td>Pydantic <code>Field(ge=0)</code></td><td>0원은 허용하고 음수 주문 금액은 거부합니다. 주문 상태도 허용 목록으로 제한할 수 있습니다.</td></tr>
+              <tr><td><code>cur.execute(sql, (val,))</code></td><td>안전한 템플릿 값 바인딩</td><td>f-string 대신 <code>%s</code> 자리에 값만 분리 전달해 SQL 인젝션을 막습니다.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <!-- p5w2-minidict:end -->
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — SQL 첫걸음 필수 용어 3쌍 (<code>DDL vs DML</code> · <code>SCHEMA</code> · <code>Connection vs Cursor</code>)</div>
+        <ul>
+          <li><strong><code>DDL</code>(구조 정의어: <code>CREATE · ALTER · DROP</code>) vs <code>DML</code>(데이터 조작어: <code>SELECT · INSERT · UPDATE · DELETE</code>)</strong>: 엑셀 시트의 <strong>열 제목·자료형·입력 규칙 같은 표의 틀을 짓는 작업이 <code>DDL</code></strong>이고, 만들어진 표 안에서 <strong>실제 고객·주문 데이터를 읽고 고치는 작업이 <code>DML</code></strong>(02~04강)입니다.</li>
+          <li><strong><code>SCHEMA</code>의 두 가지 뜻</strong>: 보통 ‘테이블 설계도’를 뜻하지만, PostgreSQL의 <code>CREATE SCHEMA care_u08_01</code>에서 스키마는 하나의 DB 안에 강의별 테이블이 섞이지 않게 나눈 <strong>독립된 방 칸막이(이름공간, Namespace)</strong>를 가리킵니다.</li>
+          <li><strong><code>Connection</code>(전용 전화 회선) vs <code>Cursor</code>(창구 직원)</strong>: <code>with psycopg.connect(...) as conn:</code>이 DB와 연결한 <strong>전용 전화선</strong>(블록이 끝나면 자동 연결 해제)이라면, <code>with conn.cursor() as cur:</code>는 그 전화선으로 SQL 명령을 보내고 결과표를 <strong>한 줄씩(<code>fetchone()</code>)</strong> 또는 <strong>전체 목록(<code>fetchall()</code>)</strong>으로 받아 오는 창구 직원입니다.</li>
+        </ul>
+      </div>
+<!-- animated-unit-flow:start -->
+<figure class="diagram-card"><img src="../../assets/images/anim-u08-relational-schema-constraints.svg" alt="PK·FK·CHECK가 잘못된 저장을 막고 WHERE는 TRUE인 행만 선택합니다." loading="lazy" /><figcaption class="diagram-caption">테이블 제약 조건(PK·FK·CHECK)이 잘못된 데이터 저장을 입구에서 막아 주고, 데이터를 조회할 때는 WHERE 조건이 참(TRUE)인 행만 골라내는 흐름입니다.</figcaption></figure>
+<!-- animated-unit-flow:end -->
+
+
+      <h2 id="sec-1">1. 로컬 Docker PostgreSQL 16 연결과 프레시마켓 고객행복 데스크(Care Desk) 4대 비즈니스 테이블 준비</h2>
+      <p>
+        실습 환경에는 <strong>PostgreSQL 16 + <code>pgvector</code></strong> 컨테이너가 내 컴퓨터(로컬) <code>15432</code> 포트에서 돌아가고 있습니다. 파이썬에서는 후반부 전 구간의 표준 드라이버인 <span class="hl-blue"><code>psycopg</code> (v3)</span>를 사용합니다. 준비 함수인 <code>init_care_desk_schema("care_u08_01", reset=True)</code>를 호출하면 이번 강의 전용 공간에 <strong>4대 비즈니스 테이블(<code>customers</code> · <code>orders</code> · <code>service_tickets</code> · <code>thread_sessions</code>)과 중복 환불을 막는 부분 고유 인덱스(<code>uq_active_refund_per_order</code>)</strong>가 깨끗하게 만들어지고 초기 실습 데이터가 채워집니다.
+      </p>
+
+      <!--nb:1:begin-->
+      <p>먼저 프로젝트 환경 변수를 불러오고 이번 강의 전용 스키마 이름(<code>care_u08_01</code>)을 지정합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 연결 준비 (셀 1)</span></div>
+<pre><code># 1) 프로젝트 환경 변수(.env) 로드 및 PostgreSQL 헬퍼 모듈 임포트
+from langchain_lecture import load_course_env
+ROOT = load_course_env()
+
+import psycopg
+from langchain_lecture.post_mid_db import (
+    get_postgres_uri,
+    get_schema_conn,
+    init_care_desk_schema,
+)
+
+SCHEMA = "care_u08_01"</code></pre>
+      <p>접속에 필요한 헬퍼 함수와 스키마 이름이 준비되었습니다. 데이터를 지우고 새로 채우기 전에, 엉뚱한 DB를 건드리지 않도록 접속 대상이 실습용 로컬 DB가 맞는지 먼저 확인하는 안전 점검 함수를 만들어 볼게요.</p>
+      <!--nb:1:end-->
+
+      <!--nb:2:begin-->
+      <p>읽기 전용 모드로 DB에 잠시 접속해 호스트 주소, 포트, DB 이름, 사용자 계정이 실습 환경과 정확히 일치하는지 확인하는 함수입니다.</p>
+      <div class="code-block-header"><span>Python · 접속 대상 검사 함수 정의 (셀 2)</span></div>
+<pre><code>def check_practice_target(schema):
+    with psycopg.connect(get_postgres_uri()) as conn:
+        <span class="code-hl" data-tip="이 연결을 읽기 전용으로 잠가 둡니다. 확인 단계에서는 어떤 테이블이나 데이터도 실수로 바꿀 수 없습니다.">conn.read_only = True</span>
+        db, user, has_vector = conn.execute(
+            "SELECT current_database(), current_user, "
+            "EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')"
+        ).fetchone()
+        host, port = conn.info.host, conn.info.port
+        target = (host, port, db, user, schema)
+        expected = ("127.0.0.1", 15432, "tossbank_llm", "llm_student", "care_u08_01")
+        <span class="code-hl" data-tip="실제 접속된 주소·포트·DB·사용자와 스키마 이름을 실습 기준값과 대조합니다. 하나라도 다르면 초기화 전에 즉시 멈춥니다.">if target != expected or conn.info.hostaddr != "127.0.0.1":</span>
+            raise RuntimeError(f"실습 대상 불일치로 초기화 중단: {target}")
+        return (f"{host}:{port} | DB={db} | 사용자={user} | 초기화 대상={schema} | "
+                f"PostgreSQL {conn.info.server_version // 10000} | vector 설치={has_vector}")</code></pre>
+      <p>함수를 정의한 것만으로는 아직 DB에 접속하지 않습니다. 바로 다음 셀에서 <code>check_practice_target(SCHEMA)</code>를 실행해 실제 연결 상태를 확인해 보세요.</p>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>방금 만든 점검 함수를 호출해 로컬 PostgreSQL 컨테이너와 정상적으로 연결되는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 읽기 전용 접속 확인 (셀 3)</span></div>
+<pre><code>print("읽기 전용 접속 점검:", check_practice_target(SCHEMA))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 3 · stdout)</span></div>
+<pre class="nb-output-pre"><code>읽기 전용 접속 점검: 127.0.0.1:15432 | DB=tossbank_llm | 사용자=llm_student | 초기화 대상=care_u08_01 | PostgreSQL 16 | vector 설치=True
+</code></pre>
+      </div>
+      <div class="output-note"><code>127.0.0.1:15432</code>, <code>tossbank_llm</code>, <code>llm_student</code>, <code>care_u08_01</code>이 모두 일치해야 다음 단계로 넘어갑니다. 맨 끝의 <code>vector 설치=True</code>는 Unit 13에서 쓸 벡터 검색 확장이 잘 설치되어 있다는 뜻입니다.</div>
+      <!--nb:3:end-->
+      <p>접속 정보가 일치하는 것을 확인했으니 이제 실습 테이블을 만들 차례입니다. 다음 셀은 초기화 직전에 접속 대상을 한 번 더 확인하므로, 나중에 이 셀만 단독으로 다시 실행해도 안전합니다.</p>
+      <!--nb:4:begin-->
+      <p>접속 대상을 다시 확인한 뒤 <code>care_u08_01</code> 전용 공간에 4대 테이블을 만들고 초기 실습 데이터를 채워 넣습니다.</p>
+      <div class="code-block-header"><span>Python · 실습 테이블 초기화 (셀 4)</span></div>
+<pre><code># reset=True는 이 강의 스키마의 기존 실습 데이터를 지우고 초기 데이터를 다시 채웁니다.
+<span class="code-hl" data-tip="나중에 이 셀만 따로 다시 실행하더라도 접속 대상이 로컬 실습 DB인지 먼저 확인합니다.">check_practice_target(SCHEMA)</span>
+<span class="code-hl" data-tip="검사를 통과한 전용 스키마의 기존 테이블을 깨끗이 지우고 4개 비즈니스 테이블과 초기 데이터를 다시 채웁니다.">table_counts = init_care_desk_schema(SCHEMA, reset=True)</span>
+print(f"격리 스키마 '{SCHEMA}' 초기 4대 테이블 행 수: {table_counts}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 4 · stdout)</span></div>
+<pre class="nb-output-pre"><code>격리 스키마 'care_u08_01' 초기 4대 테이블 행 수: {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2}
+</code></pre>
+      </div>
+      <div class="output-note">고객 3명, 주문 5건, 상담 티켓 2건, 대화방(스레드) 2개가 준비되었습니다. 이어지는 잘못된 데이터 차단 실험이 끝난 뒤에도 이 건수가 그대로 지켜지는지 비교해 볼 거예요.</div>
+      <!--nb:4:end-->
+
+      <h2 id="sec-2">2. <code>CREATE TABLE</code> DDL 원문으로 <code>PK · FK · CHECK · 부분 고유 인덱스</code> 직접 읽기</h2>
+<!-- section-focus:u08-01:start -->
+<div class="focus-map"><div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">주문 한 건이 저장되려면 어떤 규칙을 지켜야 할까요?</strong></div><div class="focus-map-pipeline"><div class="focus-stage is-done"><span class="focus-stage-tag">입력</span>새 주문 한 건<small>주문번호 · 고객 번호 · 금액</small></div><span class="focus-arrow">→</span><div class="focus-stage is-current"><span class="focus-stage-tag">지금 확인할 동작</span>저장 규칙 검사<small>PK · FK · CHECK</small></div><span class="focus-arrow">→</span><div class="focus-stage is-next"><span class="focus-stage-tag">결과</span>INSERT 결과<small>한 행 저장 또는 오류</small></div></div><div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 입력 / 전제</span><p>주문번호·고객 번호·금액이 <code>INSERT</code> 요청으로 들어옵니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 집중 구현</span><p>필수 열 비움 금지(<code>NOT NULL</code>)와 함께 중복 번호(<code>PK</code>), 없는 고객(<code>FK</code>), 음수 금액(<code>CHECK</code>)을 DB 규칙으로 막습니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 방어 효과</span><p>규칙을 어긴 요청은 구체적인 예외를 내며 거부되고, 원래 장부 데이터는 훼손 없이 보존됩니다.</p></div></div></div>
+<figure class="diagram-card"><img src="../../assets/images/focus-u08-01-pk-fk-check-shield.svg" alt="PK · FK · CHECK: 잘못된 도구 인자의 마지막 방어선" loading="lazy" /><figcaption class="diagram-caption">파이썬 코드나 LLM이 실수하더라도 DB 테이블에 걸어 둔 PK · FK · CHECK · NOT NULL 규칙이 잘못된 행 저장을 마지막 문턱에서 차단합니다.</figcaption></figure>
+<div class="wf-sim" data-interval="4200"><div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">단계별 개념 모형 · 실제 요청 없음</span>
+<strong class="wf-sim-title">주문 한 건이 저장되려면 어떤 규칙을 지켜야 할까요?</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div><div class="wf-scenario active" data-scenario="0"><div class="wf-track">
+<div class="wf-node" data-node="n0">중복 키</div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="n1">고아 주문</div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="n2">음수 금액</div>
+<div class="wf-edge"><span class="wf-packet"></span></div>
+<div class="wf-node" data-node="n3">롤백 확인</div>
+</div><div class="wf-steps">
+<div class="wf-step active" data-active="n0" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 중복 키</span>이미 있는 주문번호를 다시 넣으려 하면 기본키(PK) 규칙이 막아 섭니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 1</span></div><div class="wf-state-kv">
+<div class="wf-kv is-err"><span class="wf-k">constraint</span><code class="wf-v">PK</code></div>
+<div class="wf-kv is-err"><span class="wf-k">result</span><code class="wf-v">UniqueViolation</code></div>
+<div class="wf-kv is-err"><span class="wf-k">새 행</span><code class="wf-v">0건</code></div>
+</div></div></div>
+<div class="wf-step" data-active="n1" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 고아 주문</span>새 주문번호라도 고객 명단에 없는 ID를 넣으면 외래키(FK) 규칙이 거부합니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 2</span></div><div class="wf-state-kv">
+<div class="wf-kv is-err"><span class="wf-k">constraint</span><code class="wf-v">FK</code></div>
+<div class="wf-kv is-err"><span class="wf-k">user_id</span><code class="wf-v">user_unknown</code></div>
+<div class="wf-kv is-err"><span class="wf-k">result</span><code class="wf-v">ForeignKeyViolation</code></div>
+</div></div></div>
+<div class="wf-step" data-active="n2" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 음수 금액</span>고객과 주문번호가 정상이어도 마이너스 금액은 값 범위(CHECK) 규칙에 걸립니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 3</span></div><div class="wf-state-kv">
+<div class="wf-kv is-err"><span class="wf-k">constraint</span><code class="wf-v">CHECK (amount_krw &gt;= 0)</code></div>
+<div class="wf-kv is-err"><span class="wf-k">amount_krw</span><code class="wf-v">-100</code></div>
+<div class="wf-kv is-err"><span class="wf-k">result</span><code class="wf-v">CheckViolation</code></div>
+</div></div></div>
+<div class="wf-step" data-active="n3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 롤백 확인</span>에러가 난 작업을 되돌린(롤백) 뒤 조회해 보면 원래 장부는 1건도 오염되지 않았습니다.</div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>단계 4</span></div><div class="wf-state-kv">
+<div class="wf-kv is-new"><span class="wf-k">기존 원장</span><code class="wf-v">보존</code></div>
+<div class="wf-kv is-new"><span class="wf-k">중복·고아·음수 행</span><code class="wf-v">추가 없음</code></div>
+</div></div></div>
+</div></div></div>
+<div class="callout callout-key"><div class="callout-title">코드에서 확인할 포인트</div><p>아래 실습에서는 어떤 규칙을 어겼을 때 <code>psycopg.errors</code>의 어떤 예외(<code>ForeignKeyViolation</code>, <code>UniqueViolation</code>, <code>CheckViolation</code>)가 발생하는지, 그리고 실패한 트랜잭션이 되돌아간 뒤 기존 주문 5건이 그대로 유지되는지 직접 눈으로 확인합니다.</p></div>
+<!-- section-focus:u08-01:end -->
+
+      <p>
+        초기화 헬퍼 함수 안에서 실제로 어떤 테이블 생성문(<code>DDL</code>)이 실행되었는지 직접 뜯어볼까요? 아래 표에 정리된 다섯 가지 규칙만 읽을 줄 알면 실무 DB 설계도도 어렵지 않게 이해할 수 있습니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>제약 조건 · 인덱스 종류</th>
+              <th>SQL 선언 문법</th>
+              <th>지켜 주는 데이터 안전 규칙</th>
+              <th>위반 시 <code>psycopg.errors</code> 예외</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>기본키 (Primary Key)</strong></td>
+              <td><code>PRIMARY KEY</code></td>
+              <td>테이블 안에서 각 줄을 구분하는 고유 이름표이며 <strong>중복과 빈값(<code>NULL</code>)을 모두 금지</strong> (예: <code>order_id</code>)</td>
+              <td><code>UniqueViolation</code> / <code>NotNullViolation</code></td>
+            </tr>
+            <tr>
+              <td><strong>외래키 (Foreign Key)</strong></td>
+              <td><code>REFERENCES 부모테이블(열)</code></td>
+              <td><span class="hl-green">부모 테이블에 실제로 등록된 값만 가리키도록 강제</span>해 주인 없는 유령 주문·티켓 차단</td>
+              <td><code>ForeignKeyViolation</code></td>
+            </tr>
+            <tr>
+              <td><strong>값 범위 제약 (Check)</strong></td>
+              <td><code>CHECK (조건식)</code></td>
+              <td>금액이 <code>0</code>원 이상인지, 상태 문자열이 허용된 목록(<code>IN (...)</code>) 안에 있는지 값의 범위를 검사</td>
+              <td><code>CheckViolation</code></td>
+            </tr>
+            <tr>
+              <td><strong>필수값 제약 (Not Null)</strong></td>
+              <td><code>NOT NULL</code></td>
+              <td>꼭 있어야 하는 칸이 비어 있는 채(<code>NULL</code>)로 저장되는 것을 차단 (승인 전인 <code>approved_by</code>처럼 비워 둘 수 있는 열은 생략)</td>
+              <td><code>NotNullViolation</code></td>
+            </tr>
+            <tr>
+              <td><strong>부분 고유 인덱스</strong></td>
+              <td><code>CREATE UNIQUE INDEX ... WHERE ...</code></td>
+              <td><code>uq_active_refund_per_order</code>로 <strong>같은 주문(<code>order_id</code>)에 진행 중인 <code>REFUND</code> 티켓이 2건 이상 쌓이는 것을 차단</strong></td>
+              <td><code>UniqueViolation</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!--nb:5:begin-->
+      <p>한 행의 예는 user_demo, 홍길동, VIP입니다. CREATE TABLE customers 괄호 안에 열 이름, 자료형, 규칙 순으로 씁니다. user_id는 TEXT PRIMARY KEY, name은 TEXT NOT NULL입니다. tier도 빈값을 금지하고 CHECK로 BASIC, PLUS, VIP만 허용하세요. 위의 세 줄은 연습 공간만 다시 만드는 준비문입니다. 공간 이름을 바꾸지 마세요.</p>
+      <p>먼저 연습용 임시 스키마에 고객(<code>customers</code>) 테이블을 만드는 SQL 문을 문자열로 준비합니다. <code>user_id</code>의 기본키 선언과 등급(<code>tier</code>) 허용 목록을 눈여겨보세요.</p>
+      <div class="code-block-header"><span>Python · 고객 테이블 정의문 준비 (셀 5)</span></div>
+<pre><code># 1) 기본키(PRIMARY KEY), 외래키(REFERENCES), 값 범위 제약(CHECK)을 갖춘 핵심 CREATE TABLE DDL 정의
+DDL_CUSTOMERS = """
+DROP SCHEMA IF EXISTS care_u08_01_ddl_demo CASCADE;
+CREATE SCHEMA care_u08_01_ddl_demo;
+SET search_path TO care_u08_01_ddl_demo, public;
+
+CREATE TABLE customers (
+    <span class="code-hl" data-tip="`PRIMARY KEY`는 `user_id` 열에 **중복 금지(`UNIQUE`)와 빈값 금지(`NOT NULL`), 그리고 빠른 검색용 인덱스**를 한꺼번에 걸어 각 고객을 유일하게 구분합니다. 기본키를 빼먹으면 같은 고객 ID가 두 줄 이상 들어가서, 나중에 주문표와 합칠 때 결제·환불 금액이 배로 부풀려지는 큰 사고가 납니다.">user_id TEXT PRIMARY KEY,</span>
+    name    TEXT NOT NULL,
+    tier    TEXT NOT NULL CHECK (tier IN ('BASIC', 'PLUS', 'VIP'))
+);
+"""</code></pre>
+      <p>고객 테이블 생성문(<code>DDL_CUSTOMERS</code>)을 준비했습니다. 이어서 이 고객 테이블의 <code>user_id</code>를 외래키로 참조하는 주문(<code>orders</code>) 테이블 생성문을 작성합니다.</p>
+      <!--nb:5:end-->
+
+      <!--nb:6:begin-->
+      <p>주문 한 건을 order_id, user_id, product_model, ordered_at, amount_krw, order_status 순으로 정의합니다. order_id는 문자 기본 키, 나머지는 모두 NOT NULL입니다. 날짜는 DATE, 금액은 INTEGER, 나머지는 TEXT입니다. user_id는 고객 번호를 참조합니다. 모델은 P100 또는 B200, 금액은 0 이상, 상태는 DELIVERED, REFUND_PENDING, REFUNDED, EXCHANGE_APPROVED 중 하나만 허용하세요.</p>
+      <p>주문 테이블에서는 <code>REFERENCES customers(user_id)</code> 외래키 연결과 금액·주문 상태의 <code>CHECK</code> 조건을 함께 선언합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 테이블 정의문 준비 (셀 6)</span></div>
+<pre><code>DDL_ORDERS = """
+CREATE TABLE orders (
+    order_id      TEXT PRIMARY KEY,
+    <span class="code-hl" data-tip="`REFERENCES customers(user_id)` 외래키는 `customers`에 실제 존재하는 고객 ID만 `orders`에 저장하도록 DB가 강제해 주인 없는 고아 주문을 막습니다.">user_id       TEXT NOT NULL REFERENCES customers(user_id),</span>
+    product_model TEXT NOT NULL CHECK (product_model IN ('P100', 'B200')),
+    ordered_at    DATE NOT NULL,
+    <span class="code-hl" data-tip="`CHECK (amount_krw >= 0)` 규칙으로 `amount_krw` 열에 **0원 이상의 정수만 들어오도록 DB가 직접 검사**합니다. 프롬프트 지시만 믿고 이 규칙을 빼먹으면 에이전트가 부호를 잘못 계산했을 때 마이너스 금액이 장부에 그대로 저장되는 사고가 납니다.">amount_krw    INTEGER NOT NULL CHECK (amount_krw &gt;= 0),</span>
+    order_status  TEXT NOT NULL CHECK (
+        order_status IN ('DELIVERED', 'REFUND_PENDING', 'REFUNDED', 'EXCHANGE_APPROVED')
+    )
+);
+"""</code></pre>
+      <p>두 테이블의 설계도가 모두 준비되었습니다. 주문 테이블이 고객 테이블을 가리켜야 하므로, 다음 셀에서는 반드시 부모인 <code>customers</code>부터 먼저 만든 뒤 <code>orders</code>를 생성합니다.</p>
+      <!--nb:6:end-->
+
+      <!--nb:7:begin-->
+      <p>셀 5와 6은 SQL 문자열을 준비만 합니다. 여기서 처음 두 문자열을 실행합니다. 제공된 INSERT는 한 행을 넣고 JOIN은 두 표에서 user_id가 같은 행을 짝짓습니다. 양쪽에 user_demo가 있어 ORD-DEMO-1 옆에 홍길동과 VIP가 나옵니다. 이 연습용 공간은 셀 끝에서 정리합니다.</p>
+      <p>임시 스키마에 두 테이블을 실제로 만들고 샘플 고객과 주문을 1건씩 넣어 이어 붙인(JOIN) 뒤, 연습용 임시 스키마를 깔끔히 지웁니다.</p>
+      <div class="code-block-header"><span>Python · 임시 테이블 생성과 주문 조인 (셀 7)</span></div>
+<pre><code># 2) 임시 데모 스키마에서 DDL 실행 · 샘플 고객/주문 적재 · 조인 검증 후 임시 스키마를 정리합니다.
+with get_schema_conn(SCHEMA) as conn:
+    with conn.cursor() as cur:
+        cur.execute(DDL_CUSTOMERS)
+        cur.execute(DDL_ORDERS)
+        cur.execute("INSERT INTO customers VALUES ('user_demo', '홍길동', 'VIP');")
+        cur.execute("INSERT INTO orders VALUES ('ORD-DEMO-1', 'user_demo', 'P100', '2026-10-20', 68000, 'DELIVERED');")
+        cur.execute(
+            "SELECT o.order_id, c.name, c.tier, o.product_model, o.amount_krw "
+            "FROM orders o JOIN customers c ON o.user_id = c.user_id;"
+        )
+        demo_row = cur.fetchone()
+        cur.execute("DROP SCHEMA care_u08_01_ddl_demo CASCADE;")
+
+print("[CREATE TABLE DDL 직접 생성 및 조인 확인]:", dict(demo_row))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 7 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[CREATE TABLE DDL 직접 생성 및 조인 확인]: {'order_id': 'ORD-DEMO-1', 'name': '홍길동', 'tier': 'VIP', 'product_model': 'P100', 'amount_krw': 68000}
+</code></pre>
+      </div>
+      <div class="output-note">주문번호 <code>ORD-DEMO-1</code> 옆에 고객 테이블의 <code>홍길동·VIP</code>와 주문 테이블의 <code>P100·68,000원</code>이 한 줄로 합쳐져 나옵니다.</div>
+      <!--nb:7:end-->
+      <p>이번에는 본 실습 공간(<code>care_u08_01</code>)에 만들어진 4대 테이블 목록과 중복 환불 방지 규칙을 DB 시스템 안내표(<code>information_schema.tables</code>, <code>pg_indexes</code>)에서 직접 조회해 보겠습니다.</p>
+      <!--nb:8:begin-->
+      <p>DB에 등록된 테이블 목록을 읽어 와 앞서 확인한 초기 행 수와 함께 출력합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 테이블 목록 조회 (셀 8)</span></div>
+<pre><code># 3) 본 실습 스키마(care_u08_01)의 테이블 목록과 부분 고유 인덱스의 CREATE 문 원문을 확인합니다.
+with get_schema_conn(SCHEMA) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = %s ORDER BY table_name;", (SCHEMA,))
+        schema_tables = [row["table_name"] for row in cur.fetchall()]
+print(f"[{SCHEMA} 테이블 목록]")
+for tname in schema_tables:
+    print(f"  - {tname:18s} | 초기 행 수={table_counts[tname]}건")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 8 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[care_u08_01 테이블 목록]
+  - customers          | 초기 행 수=3건
+  - orders             | 초기 행 수=5건
+  - service_tickets    | 초기 행 수=2건
+  - thread_sessions    | 초기 행 수=2건
+</code></pre>
+      </div>
+      <div class="output-note">총 4개의 테이블이 만들어져 있고, 그중 <code>orders</code>에는 초기 주문 5건이 들어 있습니다.</div>
+      <!--nb:8:end-->
+
+      <!--nb:9:begin-->
+      <p>이어서 <code>pg_indexes</code> 시스템 뷰를 조회해 한 주문당 진행 중인 환불을 1건으로 제한하는 부분 고유 인덱스 생성문을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 활성 환불 인덱스 조회 (셀 9)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE schemaname = %s AND indexname = 'uq_active_refund_per_order';", (SCHEMA,))
+        refund_uq_idx = cur.fetchone()
+print("\n[부분 고유 인덱스 DDL 원문]")
+print(" ", refund_uq_idx["indexdef"])
+assert len(schema_tables) == 4 and refund_uq_idx is not None</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 9 · stdout)</span></div>
+<pre class="nb-output-pre"><code>
+[부분 고유 인덱스 DDL 원문]
+  CREATE UNIQUE INDEX uq_active_refund_per_order ON care_u08_01.service_tickets USING btree (order_id) WHERE ((ticket_type = 'REFUND'::text) AND (ticket_status = ANY (ARRAY['PENDING_APPROVAL'::text, 'APPROVED'::text])))
+</code></pre>
+      </div>
+      <div class="output-note">중복 검사 기준 열은 <code>order_id</code>이지만, 맨 뒤 <code>WHERE</code> 조건에 <code>REFUND</code>이면서 진행·승인 상태(<code>PENDING_APPROVAL</code>, <code>APPROVED</code>)인 경우만 적혀 있습니다. 덕분에 이미 반려된(<code>REJECTED</code>) 티켓은 여러 건 남아 있어도 새 환불 접수를 막지 않습니다.</div>
+      <!--nb:9:end-->
+
+      <h2 id="sec-3">3. 무결성 방어 실험 ① — 유령 고객(<code>user_unknown</code>)과 중복 주문번호 차단</h2>
+      <p>
+        이제 에이전트가 없는 정보를 지어내거나(환각) 코드 실수로 고객 명단(<code>customers</code>)에 없는 <code>"user_unknown"</code>의 주문을 넣으려 할 때, 또는 이미 등록된 <code>"ORD-2026-1001"</code> 주문번호를 한 번 더 넣으려 할 때 PostgreSQL이 어떻게 장부를 지켜 내는지 확인해 봅니다.
+      </p>
+
+      <!--nb:10:begin-->
+      <p>먼저 고객 테이블에 등록되지 않은 사용자 ID로 주문을 넣어 외래키 규칙이 어떻게 작동하는지 살펴봅니다.</p>
+      <div class="code-block-header"><span>Python · 고객이 없는 주문 삽입 (셀 10)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    # 1) 실험 1: 부모 테이블(customers)에 없는 'user_unknown'으로 주문 삽입 시도 -&gt; ForeignKeyViolation 차단!
+    try:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO orders (
+                        order_id, user_id, product_model, manual_version,
+                        ordered_at, amount_krw, order_status
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s);
+                    """,
+                    <span class="code-hl" data-tip="부모 테이블인 `customers`에 없는 `&#x27;user_unknown&#x27;`을 `user_id` 값으로 넣어 **외래키 규칙이 제대로 막아 주는지 확인**하는 입력입니다. 에이전트가 존재하지 않는 사용자 ID를 잘못 만들어 내더라도 DB가 즉시 거절해 주인 없는 주문이 쌓이지 않습니다.">("ORD-2026-9999", "user_unknown", "P100", "v2.0", "2026-10-20", 68000, "DELIVERED"),</span>
+                )
+    <span class="code-hl" data-tip="부모 테이블에 없는 값을 참조할 때 발생하는 `ForeignKeyViolation`입니다. 안쪽을 `with conn.transaction():`으로 감싸야 실패 쿼리만 롤백하고 다음 쿼리를 이어 갈 수 있습니다.">except psycopg.errors.ForeignKeyViolation as e:</span>
+        print(f"[차단 1 · 외래키 위반] 예외={type(e).__name__} | 제약조건={e.diag.constraint_name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 10 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[차단 1 · 외래키 위반] 예외=ForeignKeyViolation | 제약조건=orders_user_id_fkey
+</code></pre>
+      </div>
+      <div class="output-note"><code>ForeignKeyViolation</code> 예외와 함께 <code>orders_user_id_fkey</code>라는 규칙 이름이 찍힙니다. 고객 명단에 먼저 등록된 사람만 주문을 만들 수 있다는 뜻입니다.</div>
+      <!--nb:10:end-->
+
+      <!--nb:11:begin-->
+      <p>이번에는 실존하는 고객(<code>user_alice</code>)이지만 이미 쓰이고 있는 주문번호(<code>ORD-2026-1001</code>)를 다시 넣어 기본키 중복 차단 동작을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 이미 쓰인 주문번호 삽입 (셀 11)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    # 2) 실험 2: 이미 존재하는 기본키 'ORD-2026-1001' 중복 삽입 시도 -&gt; UniqueViolation 차단!
+    try:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO orders (
+                        order_id, user_id, product_model, manual_version,
+                        ordered_at, amount_krw, order_status
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s);
+                    """,
+                    ("ORD-2026-1001", "user_alice", "P100", "v2.0", "2026-10-20", 68000, "DELIVERED"),
+                )
+    <span class="code-hl" data-tip="`psycopg.errors.UniqueViolation`은 이미 있는 기본키(`&#x27;ORD-2026-1001&#x27;`)나 고유값을 중복으로 넣으려 할 때 발생합니다. 네트워크 지연 때문에 에이전트 도구가 같은 요청을 한 번 더 보냈을 때 이 예외를 잡아 **'이미 처리된 요청입니다'라고 안내**하면 이중 주문·이중 결제를 막을 수 있습니다.">except psycopg.errors.UniqueViolation as e:</span>
+        print(f"[차단 2 · 기본키 중복] 예외={type(e).__name__} | 제약조건={e.diag.constraint_name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 11 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[차단 2 · 기본키 중복] 예외=UniqueViolation | 제약조건=orders_pkey
+</code></pre>
+      </div>
+      <div class="output-note">이번에는 <code>UniqueViolation</code> 예외와 <code>orders_pkey</code> 규칙이 출력됩니다. 고객 ID는 정상이지만 주문번호가 겹쳐서 거절된 것입니다.</div>
+      <!--nb:11:end-->
+
+      <h2 id="sec-4">4. 무결성 방어 실험 ② — <code>CHECK</code> 값 범위 검증과 <code>dict_row</code> 커서 활용</h2>
+      <p>
+        고객 ID와 주문번호가 모두 정상이더라도 환불 금액이 마이너스(<code>-10000</code>)이거나 약속되지 않은 상태값(<code>'FREE_PASS'</code>)이 들어오면 장부가 망가집니다. <code>CHECK</code> 규칙이 이를 어떻게 걸러내는지 실험한 뒤, 열 순서가 바뀌어도 실수 없이 이름으로 값을 꺼낼 수 있는 <span class="hl-blue"><code>row_factory=dict_row</code></span> 사용법까지 함께 익힙니다.
+      </p>
+
+      <!--nb:12:begin-->
+      <p>마이너스 환불 금액(<code>-10000</code>원)으로 상담 티켓을 접수해 금액 범위 규칙이 막아 주는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 음수 환불액 거부 확인 (셀 12)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    # 1) 실험 3: 음수 환불 요청 금액(-10000원) 삽입 시도 -&gt; 0 이상(음수 금지) CHECK 제약 조건이 즉시 차단!
+    try:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO service_tickets (
+                        order_id, user_id, ticket_type, requested_krw, ticket_status, reason
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s);
+                    """,
+                    <span class="code-hl" data-tip="`requested_krw` 자리에 음수 `-10000`을 넣어 `service_tickets` 테이블의 **0원 이상 `CHECK` 규칙이 제대로 작동하는지 확인**합니다. LLM이 도구 인자에서 금액 부호를 잘못 넘기더라도 장부에 적히기 전에 DB가 바로 거절합니다.">("ORD-2026-1001", "user_alice", "REFUND", -10000, "OPEN", "음수 금액 오류 테스트"),</span>
+                )
+    <span class="code-hl" data-tip="`requested_krw >= 0` 규칙을 어겼을 때 발생하는 `CheckViolation` 예외를 잡습니다. `e.diag.constraint_name`을 읽으면 금액 검사(`service_tickets_requested_krw_check`)에서 막혔음을 정확히 알 수 있습니다.">except psycopg.errors.CheckViolation as e:</span>
+        print(f"[차단 3 · 음수 금액] 예외={type(e).__name__} | 제약조건={e.diag.constraint_name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 12 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[차단 3 · 음수 금액] 예외=CheckViolation | 제약조건=service_tickets_requested_krw_check
+</code></pre>
+      </div>
+      <div class="output-note"><code>CheckViolation</code> 뒤의 <code>service_tickets_requested_krw_check</code>를 통해 요청 금액 범위 검사에서 거절되었음을 바로 알 수 있습니다.</div>
+      <!--nb:12:end-->
+
+      <!--nb:13:begin-->
+      <p>이번에는 기존 주문의 상태를 허용 목록에 없는 <code>'FREE_PASS'</code>로 바꾸려 할 때의 반응을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 허용되지 않은 주문 상태 확인 (셀 13)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    # 2) 실험 4: 허용 목록 밖의 주문 상태('FREE_PASS') 수정 시도 -&gt; 상태 CHECK 제약 조건이 즉시 차단!
+    try:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE orders SET order_status = %s WHERE order_id = %s;",
+                    ("FREE_PASS", "ORD-2026-1001"),
+                )
+    <span class="code-hl" data-tip="허용 상태 목록(`&#x27;DELIVERED&#x27;` 등) 밖의 문자열을 거부하는 `CheckViolation`입니다. 상태 열에 `CHECK` 제약을 두면 오타나 잘못된 도구 인자 저장을 막을 수 있습니다.">except psycopg.errors.CheckViolation as e:</span>
+        print(f"[차단 4 · 허용 외 상태] 예외={type(e).__name__} | 제약조건={e.diag.constraint_name}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 13 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[차단 4 · 허용 외 상태] 예외=CheckViolation | 제약조건=orders_order_status_check
+</code></pre>
+      </div>
+      <div class="output-note">앞 셀과 같은 <code>CheckViolation</code>이지만 이번에는 제약 이름이 <code>orders_order_status_check</code>입니다. 제약 이름만 봐도 어느 열의 값이 잘못되었는지 한눈에 구분할 수 있습니다.</div>
+      <!--nb:13:end-->
+
+      <!--nb:14:begin-->
+      <p>네 번의 잘못된 입력 시도가 모두 막힌 뒤, 새 연결을 열어 초기 주문 건수와 고객 명단이 멀쩡히 남아 있는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 차단 후 고객과 주문 확인 (셀 14)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    # 3) 4차례의 비정상 쓰기 차단 후에도 초기 고객·주문 장부가 1건의 훼손 없이 보존되었는지 검증합니다.
+    with conn.cursor() as cur:
+        cur.execute("SELECT user_id, name, tier, phone_masked FROM customers ORDER BY user_id;")
+        customers = cur.fetchall()
+        cur.execute("SELECT COUNT(*) AS cnt FROM orders;")
+        order_cnt = cur.fetchone()["cnt"]
+
+print(f"\n[검증 완료] 차단 실험 후에도 orders 건수 = {order_cnt}건 그대로 유지!")
+for c in customers:
+    print(f"  고객 {c['user_id']:10s} | 이름={c['name']} | 등급={c['tier']:5s} | 연락처={c['phone_masked']}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 14 · stdout)</span></div>
+<pre class="nb-output-pre"><code>
+[검증 완료] 차단 실험 후에도 orders 건수 = 5건 그대로 유지!
+  고객 user_alice | 이름=김서연 | 등급=VIP   | 연락처=010-****-4821
+  고객 user_bob   | 이름=박민준 | 등급=BASIC | 연락처=010-****-9103
+  고객 user_chloe | 이름=이수빈 | 등급=PLUS  | 연락처=010-****-3370
+</code></pre>
+      </div>
+      <div class="output-note">초기 주문 5건과 고객 3명이 1건의 오염도 없이 그대로 보존되어 있습니다. 연락처 역시 가운데 자리가 가려진(마스킹된) 값으로 안전하게 저장되어 있습니다.</div>
+      <!--nb:14:end-->
+      <h3>4-1. 무결성 방어 실험 ③ — 부분 고유 인덱스: 진행 중인 환불은 주문당 1건만</h3>
+      <p>
+        일반 고유 제약(<code>UNIQUE</code>)을 주문번호에 그냥 걸어 버리면, 한 번 환불이 반려(<code>REJECTED</code>)된 주문은 다시는 환불을 신청할 수 없게 됩니다. 반면 앞서 확인한 부분 고유 인덱스 <code>uq_active_refund_per_order</code>는 <strong>조건(<code>WHERE ticket_type = 'REFUND' AND ticket_status IN ('PENDING_APPROVAL', 'APPROVED')</code>)에 해당하는 행끼리만</strong> 중복을 막습니다.
+        그래서 반려(<code>REJECTED</code>) 이력은 여러 건 남길 수 있으면서도, 진행 중이거나 승인된 환불이 2건째 들어오는 순간 정확히 <code>UniqueViolation</code>으로 차단합니다. 실험이 끝난 뒤 데이터가 남지 않도록 전체를 하나의 트랜잭션으로 감싸 자동 취소되게 구성했습니다(05강에서 자세히 배웁니다).
+      </p>
+      <!--nb:15:begin-->
+      <p>부분 고유 인덱스는 이미 만들어져 있습니다. INSERT INTO service_tickets 뒤에 (order_id, user_id, ticket_type, requested_krw, ticket_status, reason)을 쓰고 VALUES에 ORD-2026-1004, user_chloe, REFUND, 54000, %s, 부분 고유 인덱스 실험 순으로 값을 놓습니다. 문자열은 작은따옴표로 감싸고 %s는 그대로 둡니다. 이 자리만 아래 실행 코드가 전달하는 상태로 바뀝니다.</p>
+      <p>한 트랜잭션 안에서 반려 티켓 2건과 승인 대기(<code>PENDING_APPROVAL</code>) 티켓 2건을 차례로 넣어 보며 어디까지는 통과하고 어디서 막히는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 반려 티켓 두 건의 삽입 확인 (셀 15)</span></div>
+<pre><code>INSERT_TICKET = (
+    "INSERT INTO service_tickets (order_id, user_id, ticket_type, requested_krw, ticket_status, reason) "
+    "VALUES ('ORD-2026-1004', 'user_chloe', 'REFUND', 54000, %s, '부분 고유 인덱스 실험');"
+)
+
+with get_schema_conn(SCHEMA) as conn:
+    with conn.cursor() as cur:
+        try:
+            with conn.transaction():  # 실험 도중 예외가 나면 이 안의 INSERT를 모두 원래대로 되돌립니다.
+                cur.execute(INSERT_TICKET, ("REJECTED",))  # ① 반려 1건: 통과
+                cur.execute(INSERT_TICKET, ("REJECTED",))  # ② 반려 또 1건: 통과 (인덱스 감시 대상 밖)
+                rejected_insertions = 2
+                cur.execute(INSERT_TICKET, ("PENDING_APPROVAL",))  # ③ 진행 중인 환불 1건째: 통과
+                first_active_status = "PENDING_APPROVAL"
+                cur.execute(INSERT_TICKET, ("PENDING_APPROVAL",))  # ④ 같은 주문 진행 중인 환불 2건째: 차단!
+        except psycopg.errors.UniqueViolation as e:
+            duplicate_constraint = e.diag.constraint_name
+            duplicate_error = type(e).__name__
+        else:
+            raise AssertionError("두 번째 활성 환불이 거절되어야 합니다.")
+
+print(f"REJECTED {rejected_insertions}건 삽입 성공 (활성 환불이 아니라 인덱스 대상이 아님)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 15 · stdout)</span></div>
+<pre class="nb-output-pre"><code>REJECTED 2건 삽입 성공 (활성 환불이 아니라 인덱스 대상이 아님)
+</code></pre>
+      </div>
+      <div class="output-note">반려(<code>REJECTED</code>) 상태인 티켓 2건은 같은 주문번호여도 막힘없이 연달아 들어갑니다. 부분 고유 인덱스의 감시 조건 밖에 있기 때문입니다.</div>
+      <!--nb:15:end-->
+
+      <!--nb:16:begin-->
+      <p>이어서 첫 번째 승인 대기 티켓과 두 번째 승인 대기 티켓의 운명이 어떻게 갈렸는지 출력해 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 활성 환불의 첫 건과 중복 건 비교 (셀 16)</span></div>
+<pre><code>print(f"{first_active_status} 1건 삽입 성공")
+print(f"[차단 5 · 부분 고유 인덱스] 예외={duplicate_error} · 제약조건={duplicate_constraint}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 16 · stdout)</span></div>
+<pre class="nb-output-pre"><code>PENDING_APPROVAL 1건 삽입 성공
+[차단 5 · 부분 고유 인덱스] 예외=UniqueViolation · 제약조건=uq_active_refund_per_order
+</code></pre>
+      </div>
+      <div class="output-note">첫 번째 <code>PENDING_APPROVAL</code> 티켓은 정상 접수되었지만, 같은 주문의 두 번째 승인 대기 티켓은 <code>uq_active_refund_per_order</code> 인덱스에 걸려 <code>UniqueViolation</code>으로 즉시 차단되었습니다.</div>
+      <!--nb:16:end-->
+
+      <!--nb:17:begin-->
+      <p>네 번째 INSERT에서 에러가 나면서 트랜잭션 전체가 취소되었으므로, 새 연결로 조회해 실험용 티켓이 0건으로 깨끗이 정리되었는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 실험 티켓 롤백 확인 (셀 17)</span></div>
+<pre><code>with get_schema_conn(SCHEMA) as conn:
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS cnt FROM service_tickets WHERE order_id = 'ORD-2026-1004';")
+        print("롤백 후 ORD-2026-1004 티켓 수:", cur.fetchone()["cnt"], "건 (실험 흔적 없음)")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 17 · stdout)</span></div>
+<pre class="nb-output-pre"><code>롤백 후 ORD-2026-1004 티켓 수: 0 건 (실험 흔적 없음)
+</code></pre>
+      </div>
+      <div class="output-note"><code>ORD-2026-1004</code> 주문의 티켓이 0건입니다. 네 번째 줄에서 에러가 나는 순간 앞서 통과했던 세 건의 INSERT까지 한꺼번에 취소되어 원본 상태가 깨끗하게 유지되었습니다.</div>
+      <!--nb:17:end-->
+      <h3>4-2. 기본 튜플 커서 vs <code>dict_row</code> 커서</h3>
+      <!--nb:18:begin-->
+      <p>아무 옵션 없이 연 <code>psycopg</code> 기본 커서로 대화방 1건을 조회해 어떤 자료형으로 돌아오는지 살펴봅니다.</p>
+      <div class="code-block-header"><span>Python · 기본 커서의 행 읽기 (셀 18)</span></div>
+<pre><code># 1) psycopg 기본 커서: 행을 순서 기반 tuple로 돌려주므로 번호(row[0])로 꺼내야 합니다.
+with psycopg.connect(get_postgres_uri(), options=f"-c search_path={SCHEMA},public") as raw_conn:
+    with raw_conn.cursor() as raw_cur:
+        raw_cur.execute("SELECT thread_id, user_id, title FROM thread_sessions ORDER BY thread_id LIMIT 1;")
+        tuple_row = raw_cur.fetchone()
+print(f"기본 커서 반환 타입   : {type(tuple_row).__name__} -&gt; {tuple_row}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 18 · stdout)</span></div>
+<pre class="nb-output-pre"><code>기본 커서 반환 타입   : tuple -&gt; ('th_alice_001', 'user_alice', 'P100 미개봉 선물세트 반품 상담')
+</code></pre>
+      </div>
+      <div class="output-note">튜플(<code>tuple</code>)에는 열 이름이 붙어 있지 않아 <code>row[0]</code>, <code>row[1]</code>처럼 순서를 세어 값을 꺼내야 합니다. 나중에 <code>SELECT</code> 열 순서가 바뀌면 엉뚱한 값을 읽는 버그로 이어지기 쉽습니다.</div>
+      <!--nb:18:end-->
+
+      <!--nb:19:begin-->
+      <p>이번에는 실습 공통 헬퍼 <code>get_schema_conn</code>에 기본 적용된 <code>dict_row</code> 커서로 같은 쿼리를 실행해 비교해 봅니다.</p>
+      <div class="code-block-header"><span>Python · 열 이름으로 행 읽기 (셀 19)</span></div>
+<pre><code># 2) get_schema_conn(row_factory=dict_row 적용): 열 이름 키(row['user_id'])로 안전하게 읽는 dict를 반환합니다.
+with get_schema_conn(SCHEMA) as dict_conn:
+    with dict_conn.cursor() as dict_cur:
+        dict_cur.execute("SELECT thread_id, user_id, title FROM thread_sessions ORDER BY thread_id LIMIT 1;")
+        mapped_row = dict_cur.fetchone()
+print(f"dict_row 반환 타입   : {type(mapped_row).__name__} -&gt; {mapped_row}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 19 · stdout)</span></div>
+<pre class="nb-output-pre"><code>dict_row 반환 타입   : dict -&gt; {'thread_id': 'th_alice_001', 'user_id': 'user_alice', 'title': 'P100 미개봉 선물세트 반품 상담'}
+</code></pre>
+      </div>
+      <div class="output-note">파이썬 딕셔너리(<code>dict</code>)로 돌아오므로 열 순서를 신경 쓸 필요 없이 <code>row['thread_id']</code>, <code>row['user_id']</code>처럼 이름으로 명확하게 값을 꺼낼 수 있습니다.</div>
+      <!--nb:19:end-->
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수</div>
+        <ul>
+          <li><strong>"파이썬 Pydantic 입력 검사만 있으면 DB 제약 조건은 안 걸어도 된다"는 오해</strong>: <span class="hl-red">관리자용 일괄 처리 스크립트나 다른 서버 경로로 데이터가 들어올 때 DB 테이블에 규칙이 없으면 장부가 곧바로 망가집니다.</span> 파이썬 코드 검증과 DB 테이블 규칙(<code>PK · FK · CHECK</code>)은 반드시 이중으로 걸어 두어야 안전합니다.</li>
+          <li><strong>기본 튜플 커서에서 <code>row[3]</code>처럼 숫자 순서에 의존하기</strong>: 누군가 <code>SELECT</code> 절에 열을 하나 추가해 순서가 밀리면 에이전트 프롬프트에 엉뚱한 값이 들어갑니다. 항상 <code>row_factory=dict_row</code>를 켜고 <code>row["amount_krw"]</code>처럼 열 이름으로 읽으세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p><code>notebooks/unit-11/01_postgres_setup_and_relational_schema.ipynb</code> 파일을 열고 직접 실험해 보세요. 셀 20에서 <code>TEST_USER_ID = "user_ghost"</code>로 바꾼 뒤 셀 20과 21을 차례로 실행해 어떤 예외가 뜨는지 확인하고, 다시 <code>"user_chloe"</code>로 돌려놓은 뒤 <code>TEST_AMOUNT_KRW = -100</code>으로 바꿔 실행하면 제약 조건 이름이 어떻게 달라지는지 비교해 보세요.</p>
+      </div>
+
+      <!--nb:20:begin-->
+      <p>여기서는 기본 장부의 orders를 사용합니다. INSERT 열은 order_id, user_id, product_model, manual_version, ordered_at, amount_krw, order_status 순입니다. VALUES 안에는 %s 일곱 개를 쉼표로 나눠 놓습니다. RETURNING 뒤에는 실제로 확인할 order_id, user_id, product_model, amount_krw, order_status를 적습니다. 다음 코드가 결과를 읽은 뒤 실험 변경을 취소합니다.</p>
+      <p>사용자 ID, 배송 등급, 금액, 주문 상태를 하나씩 바꿔 보며 어떤 DB 규칙이 작동하는지 시험할 입력값을 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 검증 입력 설정 (셀 20)</span></div>
+<pre><code># 1) 실습용 테스트 파라미터: 값을 허용 범위 밖으로 바꿔 외래키·CHECK 방어 동작을 직접 실험해 보세요.
+TEST_USER_ID = "user_chloe"     # 예: "user_alice", "user_ghost" (외래키 위반 실험)
+TEST_MODEL = "B200"             # 허용값: "P100", "B200" ("C300" 입력 시 CHECK 위반)
+TEST_AMOUNT_KRW = 39000         # 허용값: 0 이상 정수 (-100 입력 시 CHECK 위반)
+TEST_STATUS = "DELIVERED"       # 허용값: "DELIVERED", "REFUND_PENDING", "REFUNDED", "EXCHANGE_APPROVED"
+dry_run_insert = """
+INSERT INTO orders (
+    order_id, user_id, product_model, manual_version,
+    ordered_at, amount_krw, order_status
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s)
+RETURNING order_id, user_id, product_model, amount_krw, order_status;
+"""</code></pre>
+      <p>테스트 입력값과 <code>INSERT</code> 문이 준비되었습니다. 설정값을 바꿀 때마다 이 셀을 먼저 실행한 뒤 바로 아래 셀을 실행해 보세요.</p>
+      <!--nb:20:end-->
+
+      <!--nb:21:begin-->
+      <p>준비한 값으로 <code>INSERT</code>를 시험해 보고, 통과하더라도 실습 테이블이 더러워지지 않도록 일부러 예외를 일으켜 원래 상태로 되돌립니다(모의 실행, Dry-run).</p>
+      <div class="code-block-header"><span>Python · 주문 삽입 드라이런 (셀 21)</span></div>
+<pre><code># 2) 트랜잭션 안에서 INSERT 검증 후 의도적으로 예외를 발생시켜 장부 상태를 깨끗이 롤백(모의 실행)합니다.
+with get_schema_conn(SCHEMA) as conn:
+    try:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    dry_run_insert,
+                    ("ORD-LAB-0001", TEST_USER_ID, TEST_MODEL, "v2.0", "2026-10-25", TEST_AMOUNT_KRW, TEST_STATUS),
+                )
+                inserted = cur.fetchone()
+                print("[스키마 무결성 통과!] 검증된 행:", inserted)
+                raise RuntimeError("LAB_DRY_RUN_ROLLBACK")
+    except RuntimeError:
+        print("-&gt; 실습용 드라이런 완료: DB 원본 상태를 깨끗하게 유지했습니다.")
+    except psycopg.Error as e:
+        print(f"[DB 무결성 방어 작동!] {type(e).__name__} (제약조건: {e.diag.constraint_name})")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>실행 결과 (셀 21 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[스키마 무결성 통과!] 검증된 행: {'order_id': 'ORD-LAB-0001', 'user_id': 'user_chloe', 'product_model': 'B200', 'amount_krw': 39000, 'order_status': 'DELIVERED'}
+-&gt; 실습용 드라이런 완료: DB 원본 상태를 깨끗하게 유지했습니다.
+</code></pre>
+      </div>
+      <div class="output-note">기본 설정에서는 모든 규칙을 통과해 삽입된 행을 확인한 뒤 모의 실행(드라이런) 롤백으로 깔끔히 마무리됩니다. 값을 하나씩 잘못된 값으로 바꿔 보며 어떤 제약 조건 이름이 출력되는지 확인해 보세요.</div>
+      <!--nb:21:end-->
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 도서 대출 원장 스키마(`PK` · `FK` · `CHECK`) 무결성 검증</div>
+        <p>프레시마켓 원장 대신 &#x27;사내 도서관 대출 원장&#x27; 임시 테이블(<code>TEMP TABLE</code>)을 PostgreSQL에 직접 설계하고 <code>PK</code>, <code>FK</code>, <code>CHECK</code> 제약 조건이 잘못된 데이터를 엔진 수준에서 차단하는지 확인해 보세요. 결정론적 스키마 검증 문제이므로 가벼운 <code>assert</code>를 포함합니다.</p>
+        <ol>
+          <li><code>drill_members(member_id PK, name NOT NULL)</code>와 <code>drill_loans(loan_id PK, member_id FK, overdue_days INT CHECK (overdue_days &gt;= 0))</code> 두 임시 테이블을 생성하세요.</li>
+          <li>미등록 회원(<code>M-999</code>) 대출 입력 시 <code>psycopg.errors.ForeignKeyViolation</code>이 발생하고, 음수 연체일(<code>-3</code>) 입력 시 <code>psycopg.errors.CheckViolation</code>이 발생하는지 확인하세요.</li>
+          <li>정상 행 1건만 적재되었는지 <code>SELECT COUNT(*)</code> 결과(<code>assert count == 1</code>)로 검증하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> PostgreSQL 컨테이너 기동 및 <code>.env</code> 로드 후 단독 실행 가능</p>
+            <p class="blank-compare-note">결정론적 DDL 무결성 검증 문제입니다. <code>FK</code>와 <code>CHECK</code> 제약이 예외를 정확히 발생시키고, 실패한 트랜잭션 이후에도 정상 행 1건이 온전하게 남는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
+<pre><code>import psycopg
+from langchain_lecture.post_mid_db import get_postgres_uri
+
+with psycopg.connect(get_postgres_uri()) as conn:
+    with conn.cursor() as cur:
+        cur.execute(&quot;&quot;&quot;
+            CREATE TEMP TABLE drill_members (
+                <span class="code-hl" data-tip="PRIMARY KEY와 NOT NULL로 회원·대출 레코드의 고유성과 필수 값을 DB 엔진 차원에서 강제합니다. 임시 테이블(TEMP)을 써서 실습 DB를 오염시키지 않습니다.">member_id TEXT PRIMARY KEY,</span>
+                name TEXT NOT NULL
+            );
+            CREATE TEMP TABLE drill_loans (
+                loan_id TEXT PRIMARY KEY,
+                member_id TEXT NOT NULL REFERENCES drill_members(member_id),
+                <span class="code-hl" data-tip="REFERENCES 외래키(FK)와 CHECK(overdue_days &gt;= 0) 제약으로 존재하지 않는 회원의 대출이나 음수 연체일 같은 비정상 데이터를 원천 차단합니다.">overdue_days INTEGER NOT NULL CHECK (overdue_days &gt;= 0)</span>
+            );
+            INSERT INTO drill_members VALUES (&#x27;M-001&#x27;, &#x27;김지민&#x27;);
+            INSERT INTO drill_loans VALUES (&#x27;L-001&#x27;, &#x27;M-001&#x27;, 0);
+        &quot;&quot;&quot;)
+    conn.commit()
+
+    # 1) FK 위반 차단 검증
+    fk_blocked = False
+    try:
+        with conn.transaction():
+            <span class="code-hl" data-tip="conn.transaction() 세이브포인트 안에서 의도적으로 FK 위반 INSERT를 실행해 ForeignKeyViolation 예외가 발생해도 바깥 연결 상태를 깨끗이 유지합니다.">conn.execute(&quot;INSERT INTO drill_loans VALUES (&#x27;L-002&#x27;, &#x27;M-999&#x27;, 0)&quot;)</span>
+    except psycopg.errors.ForeignKeyViolation:
+        fk_blocked = True
+
+    # 2) CHECK 위반 차단 검증
+    chk_blocked = False
+    try:
+        with conn.transaction():
+            <span class="code-hl" data-tip="음수 연체일(-3) 입력 시 CheckViolation으로 차단되고 최종 행 수가 정상 1건만 남았음을 assert로 확인해 DB 무결성 방어를 입증합니다.">conn.execute(&quot;INSERT INTO drill_loans VALUES (&#x27;L-003&#x27;, &#x27;M-001&#x27;, -3)&quot;)</span>
+    except psycopg.errors.CheckViolation:
+        chk_blocked = True
+
+    count = conn.execute(&quot;SELECT COUNT(*) FROM drill_loans&quot;).fetchone()[0]
+    assert fk_blocked is True
+    assert chk_blocked is True
+    assert count == 1
+    print(&quot;DDL 무결성 검증 통과 | fk_blocked=True, chk_blocked=True, rows=&quot;, count)</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <p class="callout callout-key">다음 수업 · <a href="02-sql-select-where-order.html">11-02 · 조건에 맞는 행 조회 →</a></p>
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

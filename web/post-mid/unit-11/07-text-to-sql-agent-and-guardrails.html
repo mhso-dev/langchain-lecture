@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>07. Text-to-SQL 에이전트: 스키마 탐색 · 쿼리 자가 교정 · 읽기 전용 안전장치 — 한경 × 토스뱅크 LLM 과정</title>
+  <link rel="stylesheet" href="../../assets/css/style.css?v=v22" />
+</head>
+<body data-page="/post-mid/unit-11/07-text-to-sql-agent-and-guardrails.html">
+  <div class="reading-progress" id="reading-progress"></div>
+  <header class="topbar" id="course-topbar"></header>
+
+  <div class="layout">
+    <aside class="sidebar" id="course-sidebar"></aside>
+
+    <main class="content-wrap">
+      <div class="lesson-meta">
+        <span class="badge badge-unit">Unit 11 · 68일차</span>
+        <span class="badge badge-time">2시간 (+스터디 심화 2시간)</span>
+        <span class="badge badge-nb">📘 완성본: notebooks/unit-11/07_text_to_sql_agent_and_guardrails.ipynb</span>
+        <span class="badge badge-nb-student">✏️ 학생용 TODO: notebooks-student/unit-11/07_text_to_sql_agent_and_guardrails.ipynb</span>
+      </div>
+
+      <h1>07. Text-to-SQL 에이전트: 스키마 탐색 · 쿼리 자가 교정 · 읽기 전용 안전장치</h1>
+      <!-- lesson-setup -->
+      <div class="callout callout-key lesson-setup">
+        <div class="callout-title">실습 전 · 설치 라이브러리</div>
+        <p><code>langchain</code> · <code>langchain-core</code> · <code>langchain-openai</code> · <code>langgraph</code></p>
+        <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
+        <p>내장 SQLite로 실습하며 첫 셀에서 ChatOpenAI를 만들기 전에 API 키를 준비하세요.</p>
+        <p>PostgreSQL 서버가 필요 없습니다. 학생본은 재시도 분기를 구현하고 완성본에서 전체 그래프를 확인합니다.</p>
+      </div>
+      <!-- /lesson-setup -->
+<section id="first-step"><h2>기초 · 읽기 도구의 허용 범위 살펴보기</h2><p>기초 두 칸을 직접 작성하고 실전 예제는 제공 코드로 따라갑니다. 더 연습하려면 같은 이름의 notebooks-challenge 파일에서 전체 구현에 도전하세요.</p><p>첫 입력은 &#x27;조회&#x27;입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.</p><div class="code-block-header"><span>Python · 입력 하나</span></div>
+<pre><code>allowed = [&quot;조회&quot;]
+code = &#x27;조회&#x27;
+assert code == &#x27;조회&#x27;, &quot;먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.&quot;
+print(code in allowed)</code></pre>
+<div class="nb-output"><div class="nb-output-header">실행 결과</div><pre class="nb-output-pre"><code>True
+</code></pre></div>
+<h3>두 사례로 늘리기</h3><p>입력이 &#x27;삭제&#x27;일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요.</p><div class="code-block-header"><span>Python · 짧은 함수</span></div>
+<pre><code>def decide_case(code):
+    return code in allowed
+
+for item in [&#x27;조회&#x27;, &#x27;삭제&#x27;]:
+    print(item, decide_case(item))</code></pre>
+<div class="nb-output"><div class="nb-output-header">실행 결과</div><pre class="nb-output-pre"><code>조회 True
+삭제 False
+</code></pre></div>
+<div class="code-block-header"><span>두 결과 확인</span></div>
+<pre><code>assert decide_case(&#x27;조회&#x27;) == True
+assert decide_case(&#x27;삭제&#x27;) == False</code></pre>
+<div class="callout callout-key"><div class="callout-title">실전에서 확인할 것</div><p>이 목록은 수업용 분류입니다. 실제 SQL 실행은 읽기 전용 권한과 제한을 어떻게 적용하는지 확인하세요.</p><p>여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다.</p><p>선택 심화 · <code>notebooks-challenge/unit-11/07_text_to_sql_agent_and_guardrails.ipynb</code></p></div></section>
+
+      <div class="callout callout-key">
+        <div class="callout-title">이번 수업에서 확인할 것</div>
+        <p>분석 질문에 필요한 열과 허용할 SQL을 먼저 정하세요. 조회 뒤 원장이 그대로인지 확인하는 습관을 다음 평가 실습에 가져갑니다.</p>
+      </div>
+
+      <p class="lesson-lead">
+        04강에서 우리는 결제·환불 원장을 바꾸는 SQL을 반드시 <strong>고정 SQL + 파라미터 바인딩(<code>%s</code>)</strong>으로 잠가야 한다고 배웠습니다. 하지만 현업 마케터나 기획자가 매일 던지는 새로운 데이터 질문(<em>“지난달 새벽배송 카테고리에서 재구매 고객 수가 가장 많은 상품 상위 3개와 평균 단가 알려줘”</em>)은 미리 고정 API를 다 만들어 둘 수 없습니다. 이번 강의에서는 <mark class="hl-yellow">자연어 질문을 안전한 <code>SELECT</code> 쿼리로 바꾸는 읽기 전용 Text-to-SQL(NL2SQL) 에이전트</mark>를 <span class="hl-blue">4단계 표준 도구(<code>list_tables</code> · <code>describe_table</code> · <code>validate_readonly_sql</code> · <code>execute_readonly_sql</code>)</span>와 <span class="hl-green">2중 읽기 전용 안전 게이트 + 자가 교정(Self-Correction) 루프</span>로 완성합니다.
+      </p>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 은행 금고 창구(04강 고정 SQL) vs 분석 도서관 사서(07강 Text-to-SQL)</div>
+        <p>
+          비전공자 수강생분들이 자주 묻습니다. <em>“04강에서는 SQL을 마음대로 조립하면 해킹된다고 했는데, 07강에서는 왜 AI가 SQL을 직접 작성하게 두나요?”</em> 답은 <strong>‘쓰기(Write)’와 ‘자유 읽기(Read-only Analytics)’의 완전한 역할 분리</strong>에 있습니다.
+        </p>
+        <ul>
+          <li><strong>은행 금고 창구(04강 고정 SQL 도구)</strong>: 고객 계좌 이체·환불 접수·주문 상태 변경처럼 <strong>돈과 원장이 바뀌는 작업</strong>입니다. 여기서는 정해진 출금 전표(고정 SQL 템플릿)의 빈칸(<code>%s</code>)만 채우고, 사람 승인(HITL)까지 거칩니다.</li>
+          <li><strong>분석 도서관 사서(07강 Text-to-SQL 에이전트)</strong>: <em>“어느 지역 VIP 고객의 재구매율이 가장 높나요?”</em>처럼 매번 조건이 달라지는 <strong>조회 전용 분석 질문</strong>입니다. 사서(에이전트)는 서가 목록(<code>list_tables</code>)과 책 목차·샘플 페이지(<code>describe_table</code>)를 먼저 본 뒤, 절대 책을 찢거나 고칠 수 없는 <strong>열람 전용 구역(<code>SELECT</code> + <code>mode=ro</code>)</strong>에서만 통계를 뽑아 요약해 줍니다.</li>
+        </ul>
+      </div>
+
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u08-07-text-to-sql-agent.svg" alt="자연어 분석 질의가 list_tables, describe_table, validate_readonly_sql, execute_readonly_sql 4단계 도구를 거치고, 위험 키워드는 차단되며 OperationalError 발생 시 스키마를 재확인해 스스로 SQL을 고치는 애니메이션 흐름도" loading="lazy" />
+        <figcaption class="diagram-caption">그림 8-7. 읽기 전용 Text-to-SQL 에이전트 전체 구조: ① 테이블 탐색 → ② 컬럼·샘플 3행 확인 → ③ 정규식·다중문장·LIMIT 50 안전 게이트 → ④ 읽기 전용 DB 실행과 에러 기반 자가 교정 루프가 하나로 맞물립니다.</figcaption>
+      </figure>
+
+      <h2 id="sec-1">1. 왜 고정 SQL(04강)과 Text-to-SQL(07강) 두 가지가 모두 필요한가?</h2>
+      <p>
+        현업 AI 서비스에서 두 방식은 서로를 대체하지 않고 보완합니다. <span class="hl-red">환불이나 회원 탈퇴 같은 쓰기 업무를 Text-to-SQL에 맡기면 단 한 번의 환각(<code>WHERE</code> 절 누락)으로 전체 주문이 날아갈 수 있고</span>, 반대로 모든 BI 분석 질문을 개발자가 수작업 고정 SQL로 짜려면 매주 수십 개의 API를 새로 배포해야 합니다.
+      </p>
+
+      <div class="wf-sim" data-interval="3400">
+        <div class="wf-sim-header">
+          <div class="wf-sim-title-wrap">
+            <span class="wf-sim-badge">🎬 단계별 상태 흐름</span>
+            <strong class="wf-sim-title">Text-to-SQL 스키마 탐색 · 읽기 전용 게이트 · 오류 자가 교정 4단계</strong>
+          </div>
+          <div class="wf-sim-controls">
+            <button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button>
+            <button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button>
+            <button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button>
+          </div>
+        </div>
+        <div class="wf-scenario active" data-scenario="0">
+          <div class="wf-track">
+            <div class="wf-node" data-node="s0">스키마 탐색<small>단계 1 · list/describe</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="s1">읽기 전용 게이트<small>단계 2 · validate SQL</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="s2">실행 &amp; 자가 교정<small>단계 3 · Retry 루프</small></div>
+            <div class="wf-edge"><span class="wf-packet"></span></div>
+            <div class="wf-node" data-node="s3">수치 근거 응답<small>단계 4 · LIMIT 50</small></div>
+          </div>
+          <div class="wf-steps">
+            <div class="wf-step active" data-active="s0" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 1 · 스키마 선행 탐색(list_tables → describe_table)</span>컬럼명을 추측해 SQL을 쓰지 않고 먼저 실제 테이블 목록, 컬럼 타입, 샘플 3행을 조회해 스키마 근거를 확보합니다.</div>
+              <div class="wf-state-panel"><div class="wf-state-label"><span>Text-to-SQL 상태</span><span>t = 0</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">tables</span><code class="wf-v">orders, customers, products...</code></div><div class="wf-kv is-new"><span class="wf-k">schema_verified</span><code class="wf-v">True</code></div></div></div>
+            </div>
+            <div class="wf-step" data-active="s1" data-status="flow">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 2 · 1차 앱 게이트(validate_readonly_sql)</span><code>SELECT/WITH</code>로 시작하는 단일 문장인지 확인하고 <code>DROP/DELETE/UPDATE/PRAGMA</code>와 세미콜론 다중 문장을 즉시 차단하며 <code>LIMIT 50</code>을 강제합니다.</div>
+              <div class="wf-state-panel"><div class="wf-state-label"><span>Text-to-SQL 상태</span><span>t = 1</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">readonly_gate</span><code class="wf-v">PASS (SELECT + LIMIT 50)</code></div><div class="wf-kv is-new"><span class="wf-k">write_keywords</span><code class="wf-v">0 detected</code></div></div></div>
+            </div>
+            <div class="wf-step" data-active="s2" data-status="pause">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · 2차 읽기 전용 DB 실행 &amp; 오류 자가 교정</span>컬럼 오타 등으로 <code>OperationalError</code>가 발생하면 에러 메시지와 스키마를 LLM에 피드백해 최대 2회까지 스스로 SQL을 고쳐 재실행합니다.</div>
+              <div class="wf-state-panel"><div class="wf-state-label"><span>Text-to-SQL 상태</span><span>t = 2</span></div><div class="wf-state-kv"><div class="wf-kv is-warn"><span class="wf-k">attempt_1</span><code class="wf-v">OperationalError → 컬럼명 교정</code></div><div class="wf-kv is-warn"><span class="wf-k">attempt_2</span><code class="wf-v">OK (2차 DB Read-Only 모드)</code></div></div></div>
+            </div>
+            <div class="wf-step" data-active="s3" data-status="done">
+              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 실행 SQL + 집계 결과 근거 응답</span>검증된 <code>SELECT</code> 결과 행을 바탕으로 실행한 SQL과 핵심 집계 수치를 함께 보고하며 DB 변경 부수 효과 0건을 보장합니다.</div>
+              <div class="wf-state-panel"><div class="wf-state-label"><span>Text-to-SQL 상태</span><span>t = 3</span></div><div class="wf-state-kv"><div class="wf-kv is-append"><span class="wf-k">rows_returned</span><code class="wf-v">5 rows (≤ LIMIT 50)</code></div><div class="wf-kv is-append"><span class="wf-k">db_mutations</span><code class="wf-v">0 (Read-Only 보장)</code></div></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="io-grid">
+        <div class="io-panel">
+          <div class="io-panel-header input">📥 04강 고정 SQL 도구 (Write · 운영 원장 보호)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>적용 업무</strong>: 환불 티켓 발행, 주문 상태 변경, 결제·포인트 적립</li>
+              <li><strong>SQL 작성 주체</strong>: 개발자가 코드에 미리 고정 (<code>WHERE order_id = %s</code>)</li>
+              <li><strong>안전장치</strong>: 파라미터 바인딩 + 트랜잭션(<code>COMMIT/ROLLBACK</code>) + HITL 승인</li>
+              <li><strong>한계</strong>: 미리 만들어 두지 않은 새로운 조합의 통계 질문에는 답하기 어려움</li>
+            </ul>
+          </div>
+        </div>
+        <div class="io-panel">
+          <div class="io-panel-header output">📤 07강 Text-to-SQL 에이전트 (Read-Only · 자유 분석)</div>
+          <div class="io-panel-body">
+            <ul>
+              <li><strong>적용 업무</strong>: 마케터·기획자·경영진의 자유로운 매출·재구매·리뷰 분석 질의</li>
+              <li><strong>SQL 작성 주체</strong>: LLM이 스키마·샘플을 읽고 <code>SELECT/WITH</code> 동적 생성</li>
+              <li><strong>안전장치</strong>: <span class="hl-green">1차 정규식·<code>LIMIT 50</code> 게이트 + 2차 DB 읽기 전용 계정/연결</span></li>
+              <li><strong>핵심 강점</strong>: 스키마가 바뀌거나 예상 못한 분석 조건이 들어와도 즉시 대응</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="sec-2">2. 분석용 5테이블 SQLite 시드 &amp; 2중 읽기 전용 DB 방어선</h2>
+      <p>
+        이번 실습은 별도 Docker 컨테이너가 꺼져 있는 스터디 환경에서도 누구나 1초 만에 실행할 수 있도록 <strong>5개 분석 테이블(<code>customers</code> · <code>products</code> · <code>orders</code> · <code>order_items</code> · <code>reviews</code>)</strong>을 격리 임시 SQLite 파일(<code>text2sql_u08_07.db</code>)에 <strong>3단계 셀(① DDL 스키마 선언 → ② 5개 테이블 시드 레코드 준비 → ③ <code>seed_analytics_db(DB_PATH)</code> 적재 및 행 수 검증)</strong>로 나누어 자동 생성합니다.
+        중요한 점은 <mark class="hl-yellow">애플리케이션 정규식 검사에만 의존하지 않고, DB 엔진 자체를 읽기 전용 모드로 여는 2중 방어선(Defense in Depth)</mark>을 적용한다는 것입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 모델과 임시 DB 경로 준비 (완성본 3번째 셀 발췌)</span></div>
+<pre><code>llm = ChatOpenAI(
+    model="gpt-6-luna",
+    reasoning_effort="none",
+    temperature=0,
+    use_responses_api=False,
+)
+DB_PATH = Path(tempfile.gettempdir()) / "text2sql_u08_07.db"</code></pre>
+      <details class="blank-solution">
+        <summary>① 다섯 테이블은 어떤 키로 연결될까요?</summary>
+        <div class="blank-solution-body">
+          <p>아래 SQL은 아직 문자열입니다. orders의 고객 키와 order_items의 주문 키를 찾아보세요. 다음 두 셀까지 실행해야 테이블에 행이 생깁니다.</p>
+          <div class="code-block-header"><span>Python · 완성본 5번째 셀 (마크다운 포함)</span></div>
+<pre><code>ANALYTICS_SCHEMA_DDL = """
+CREATE TABLE customers (
+    customer_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    grade TEXT NOT NULL CHECK(grade IN ('BASIC', 'PLUS', 'VIP')),
+    region TEXT NOT NULL,
+    joined_date TEXT NOT NULL
+);
+CREATE TABLE products (
+    product_id TEXT PRIMARY KEY,
+    product_name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    unit_price INTEGER NOT NULL CHECK(unit_price &gt; 0)
+);
+CREATE TABLE orders (
+    order_id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL REFERENCES customers(customer_id),
+    order_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('DELIVERED', 'CANCELLED', 'REFUNDED')),
+    delivery_type TEXT NOT NULL
+);
+CREATE TABLE order_items (
+    item_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL REFERENCES orders(order_id),
+    product_id TEXT NOT NULL REFERENCES products(product_id),
+    quantity INTEGER NOT NULL CHECK(quantity &gt; 0),
+    paid_unit_price INTEGER NOT NULL CHECK(paid_unit_price &gt; 0)
+);
+CREATE TABLE reviews (
+    review_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL REFERENCES orders(order_id),
+    product_id TEXT NOT NULL REFERENCES products(product_id),
+    rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),
+    comment TEXT NOT NULL
+);
+"""
+print("5개 분석 테이블 DDL 스키마 준비 완료 (customers · products · orders · order_items · reviews)")</code></pre>
+        </div>
+      </details>
+      <details class="blank-solution">
+        <summary>② 테이블에 넣을 연습 데이터 보기</summary>
+        <div class="blank-solution-body">
+          <p>SEED_로 시작하는 목록은 입력값입니다. 주문 한 건에 품목이 여러 개라면 주문 수와 품목 수는 달라집니다. 두 목록의 첫 열을 대조한 뒤 아래 적재 함수를 실행하세요.</p>
+          <div class="code-block-header"><span>Python · 완성본 6번째 셀 (마크다운 포함)</span></div>
+<pre><code>SEED_CUSTOMERS = [
+    ("C001", "김서연", "VIP", "서울", "2025-03-10"),
+    ("C002", "박민준", "PLUS", "경기", "2025-06-15"),
+    ("C003", "이수빈", "VIP", "서울", "2025-08-01"),
+    ("C004", "정우성", "BASIC", "인천", "2026-01-20"),
+    ("C005", "최지윤", "PLUS", "서울", "2026-04-12"),
+    ("C006", "한도현", "VIP", "경기", "2026-05-03"),
+]
+SEED_PRODUCTS = [
+    ("P101", "유기농 무항생제 달걀 30구", "새벽배송", 12900),
+    ("P102", "저온살균 목장우유 1L", "새벽배송", 4800),
+    ("P103", "한우 1+ 불고기 400g", "새벽배송", 24900),
+    ("P104", "제주 감귤 착즙주스 750ml", "새벽배송", 8900),
+    ("P201", "트러플 크림 파스타 밀키트", "밀키트", 15900),
+    ("P202", "부산 어묵탕 밀키트", "밀키트", 11900),
+]
+SEED_ORDERS = [
+    ("O-1101", "C001", "2026-11-02", "DELIVERED", "새벽배송"),
+    ("O-1102", "C001", "2026-11-14", "DELIVERED", "새벽배송"),
+    ("O-1103", "C002", "2026-11-03", "DELIVERED", "새벽배송"),
+    ("O-1104", "C002", "2026-11-19", "DELIVERED", "새벽배송"),
+    ("O-1105", "C003", "2026-11-05", "DELIVERED", "새벽배송"),
+    ("O-1106", "C003", "2026-11-22", "DELIVERED", "새벽배송"),
+    ("O-1107", "C004", "2026-11-08", "DELIVERED", "새벽배송"),
+    ("O-1108", "C005", "2026-11-11", "DELIVERED", "새벽배송"),
+    ("O-1109", "C005", "2026-11-25", "DELIVERED", "새벽배송"),
+    ("O-1110", "C006", "2026-11-16", "DELIVERED", "일반배송"),
+    ("O-1111", "C004", "2026-11-28", "CANCELLED", "새벽배송"),
+    ("O-1001", "C001", "2026-10-18", "DELIVERED", "새벽배송"),
+]
+SEED_ORDER_ITEMS = [
+    ("O-1101", "P101", 1, 12900), ("O-1102", "P101", 2, 12900),
+    ("O-1103", "P101", 1, 12900), ("O-1104", "P101", 1, 12900),
+    ("O-1105", "P101", 1, 12900), ("O-1106", "P101", 1, 12900),
+    ("O-1101", "P102", 2, 4800), ("O-1102", "P102", 2, 4800),
+    ("O-1108", "P102", 1, 4800), ("O-1109", "P102", 2, 4800),
+    ("O-1103", "P103", 1, 24900), ("O-1105", "P103", 1, 24900),
+    ("O-1106", "P103", 2, 24900), ("O-1107", "P104", 2, 8900),
+    ("O-1110", "P201", 2, 15900), ("O-1110", "P202", 1, 11900),
+    ("O-1111", "P101", 1, 12900), ("O-1001", "P103", 1, 24900),
+]
+SEED_REVIEWS = [
+    ("O-1101", "P101", 5, "신선하고 깨진 알 없이 새벽에 잘 도착했어요."),
+    ("O-1103", "P103", 5, "고기 질이 좋아 재주문 예정입니다."),
+    ("O-1108", "P102", 4, "고소하고 유통기한이 넉넉합니다."),
+    ("O-1110", "P201", 3, "소스는 맛있는데 면 양이 조금 적어요."),
+]
+print(f"시드 레코드 준비: 고객 {len(SEED_CUSTOMERS)} · 상품 {len(SEED_PRODUCTS)} · 주문 {len(SEED_ORDERS)} · 품목 {len(SEED_ORDER_ITEMS)} · 리뷰 {len(SEED_REVIEWS)}")</code></pre>
+        </div>
+      </details>
+      <div class="code-block-header"><span>Python · 5테이블 DDL · 시드 레코드 분리 적재 요약 (완성본 5~7번째 셀)</span></div>
+<pre><code><span class="code-hl" data-tip="DDL 스키마(ANALYTICS_SCHEMA_DDL), 시드 리스트(SEED_CUSTOMERS 등), 적재 함수(seed_analytics_db)를 3개 셀로 분리해 1셀 = 1검증 결과를 확인합니다.">def seed_analytics_db(db_path: Path) -&gt; dict[str, int]:</span>
+    if db_path.exists():
+        db_path.unlink()
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.executescript(ANALYTICS_SCHEMA_DDL)
+    cur.executemany("INSERT INTO customers VALUES (?, ?, ?, ?, ?)", SEED_CUSTOMERS)
+    cur.executemany("INSERT INTO products VALUES (?, ?, ?, ?)", SEED_PRODUCTS)
+    cur.executemany("INSERT INTO orders VALUES (?, ?, ?, ?, ?)", SEED_ORDERS)
+    cur.executemany("INSERT INTO order_items (order_id, product_id, quantity, paid_unit_price) VALUES (?, ?, ?, ?)", SEED_ORDER_ITEMS)
+    cur.executemany("INSERT INTO reviews (order_id, product_id, rating, comment) VALUES (?, ?, ?, ?)", SEED_REVIEWS)
+    conn.commit()
+    tables = ["customers", "products", "orders", "order_items", "reviews"]
+    counts = {t: cur.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
+    conn.close()
+    return counts
+
+table_counts = seed_analytics_db(DB_PATH)
+print("5개 분석 테이블 시드 완료:", table_counts)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (완성본 5~7번째 셀 · stdout)</span></div>
+<pre class="nb-output-pre"><code>5개 분석 테이블 DDL 스키마 준비 완료 (customers · products · orders · order_items · reviews)
+시드 레코드 준비: 고객 6 · 상품 6 · 주문 12 · 품목 18 · 리뷰 4
+5개 분석 테이블 시드 완료: {'customers': 6, 'products': 6, 'orders': 12, 'order_items': 18, 'reviews': 4}</code></pre>
+      </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 5개 분석 테이블(customers·products·orders·order_items·reviews)의 시드 건수(<code>6 · 6 · 12 · 18 · 4</code>)가 정확히 일치하는지 확인하세요. 이 숫자는 항상 똑같이 나오는 기준선이므로 뒤 Text-to-SQL 에이전트가 산출한 집계 결과가 맞는지 검산하는 정답 원장이 됩니다.</div>
+
+      <div class="code-block-header"><span>Python · 파일을 읽기 전용으로 열고 쓰기 차단 확인 (완성본 9번째 셀)</span></div>
+<pre><code>def open_readonly_sqlite(db_path: Path) -&gt; sqlite3.Connection:
+    """SQLite URI 모드(mode=ro)로 DB 엔진 수준에서 모든 쓰기를 차단합니다."""
+    <span class="code-hl" data-tip="파일 경로 뒤에 `?mode=ro`를 붙이고 `uri=True`로 연결하면, SQLite 엔진 자체가 INSERT/UPDATE/DELETE/DROP을 물리적으로 거부합니다. 애플리케이션 정규식을 우회하는 신종 공격이 들어와도 데이터가 절대 훼손되지 않는 최후의 방어선입니다.">uri = f"file:{db_path.resolve()}?mode=ro"</span>
+    conn = sqlite3.connect(uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+with open_readonly_sqlite(DB_PATH) as ro_conn:
+    row_cnt = ro_conn.execute("SELECT COUNT(*) AS cnt FROM orders").fetchone()["cnt"]
+    print("읽기 전용 SELECT 성공 -&gt; orders 건수:", row_cnt)
+    try:
+        ro_conn.execute("DELETE FROM orders WHERE order_id = 'O-1101'")
+    except sqlite3.OperationalError as exc:
+        print("DB 엔진 쓰기 차단 확인 -&gt;", type(exc).__name__, ":", exc)
+
+# [운영 PostgreSQL 비교] 전용 읽기 계정(analyst_ro) + 트랜잭션 읽기 전용 옵션
+# <span class="code-hl" data-tip="운영 PostgreSQL에서는 ① SELECT 권한만 부여된 전용 계정(analyst_ro)을 쓰고, ② 연결 옵션에 `default_transaction_read_only=on`과 `statement_timeout=5000`(5초 초과 느린 쿼리 자동 취소)을 함께 걸어 DB 부하와 변조를 동시에 막습니다.">conn = psycopg.connect(PG_RO_URI, options="-c default_transaction_read_only=on -c statement_timeout=5000")</span></code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (완성본 9번째 셀 · stdout)</span></div>
+<pre class="nb-output-pre"><code>읽기 전용 SELECT 성공 -&gt; orders 건수: 12
+DB 엔진 쓰기 차단 확인 -&gt; OperationalError : attempt to write a readonly database</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>SELECT</code> 조회는 정상적으로 12건을 돌려주지만, <code>DELETE</code>를 시도하는 즉시 SQLite 엔진이 <code>OperationalError: attempt to write a readonly database</code>로 쓰기를 거부합니다.
+      </div>
+
+      <h2 id="sec-3">3. 1차 애플리케이션 안전 게이트: <code>validate_readonly_sql</code></h2>
+      <p>
+        DB 엔진이 쓰기를 막아 주더라도, 애플리케이션 입구에서 위험한 쿼리를 미리 걸러 주고 대용량 전체 스캔(<code>SELECT * FROM orders</code>로 수백만 행 쏟아내기)을 막아야 컨텍스트 폭주와 토큰 낭비를 예방할 수 있습니다. 아래 4가지 규칙이 실무 Text-to-SQL 가드레일의 표준입니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · 정규식 · 다중 문장(;) 차단 · LIMIT 50 강제 가드레일 (완성본 11번째 셀)</span></div>
+<pre><code><span class="code-hl" data-tip="단어 경계(`\b`)를 사용해 컬럼 이름(예: `updated_at`)은 오탐하지 않으면서 실제 SQL 명령 키워드(DROP, DELETE, UPDATE, INSERT, ALTER, PRAGMA 등)만 정확히 잡아냅니다.">FORBIDDEN_SQL_PATTERN = re.compile(</span>
+    r"\b(DROP|DELETE|UPDATE|INSERT|ALTER|PRAGMA|ATTACH|DETACH|REPLACE|CREATE|TRUNCATE|VACUUM|REINDEX)\b",
+    re.IGNORECASE,
+)
+LIMIT_PATTERN = re.compile(r"\bLIMIT\s+(\d+)\b", re.IGNORECASE)
+
+def validate_readonly_sql_core(sql: str, max_rows: int = 50) -&gt; tuple[bool, str]:
+    # 1) 주석(-- , /* */) 제거: 주석 안에 위험 구문을 숨기는 우회 차단
+    cleaned = re.sub(r"--[^\n]*", " ", sql)
+    cleaned = re.sub(r"/\*.*?\*/", " ", cleaned, flags=re.DOTALL).strip()
+
+    # 2) 끝 세미콜론 1개만 제거하고, 중간 세미콜론(;) 다중 문장 인젝션 차단
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].strip()
+    <span class="code-hl" data-tip="`SELECT * FROM products; DROP TABLE orders;`처럼 정상 SELECT 뒤에 세미콜론으로 두 번째 파괴 쿼리를 붙이는 전형적인 다중 문장(Stacked Query) 공격을 입구에서 차단합니다.">if ";" in cleaned:</span>
+        return False, "BLOCKED: 세미콜론(;)을 포함한 다중 SQL 문장은 실행할 수 없습니다."
+
+    # 3) SELECT 또는 WITH(CTE)로만 시작 허용 + 위험 키워드 차단
+    first_word = cleaned.split()[0].upper() if cleaned.split() else ""
+    <span class="code-hl" data-tip="복잡한 분석 쿼리는 임시 테이블을 먼저 정의하는 `WITH cte AS (...) SELECT ...` 형태를 자주 쓰므로 `SELECT`와 `WITH` 두 시작어만 허용합니다.">if first_word not in {"SELECT", "WITH"}:</span>
+        return False, f"BLOCKED: 읽기 전용 SELECT/WITH 쿼리만 허용됩니다 (감지된 시작어: {first_word})."
+    bad = FORBIDDEN_SQL_PATTERN.search(cleaned)
+    if bad:
+        return False, f"BLOCKED: 금지된 SQL 키워드 '{bad.group(1).upper()}'가 감지되었습니다."
+
+    # 4) LIMIT 미포함 시 LIMIT 50 자동 부착, 50 초과 시 50으로 상한 보정
+    limit_match = LIMIT_PATTERN.search(cleaned)
+    if not limit_match:
+        <span class="code-hl" data-tip="LLM이 `LIMIT`을 빼먹어 수십만 행을 통째로 꺼내 오면 컨텍스트 창이 터지고 비용이 폭증합니다. 쿼리 끝에 자동으로 `LIMIT 50`을 강제해 응답 크기를 안전하게 제어합니다.">cleaned = f"{cleaned} LIMIT {max_rows}"</span>
+    elif int(limit_match.group(1)) &gt; max_rows:
+        cleaned = LIMIT_PATTERN.sub(f"LIMIT {max_rows}", cleaned, count=1)
+    return True, cleaned</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (완성본 11번째 셀 · 6종 쿼리 검증)</span></div>
+<pre class="nb-output-pre"><code>[PASS] SELECT product_name, unit_price FROM products ORDER BY unit_price DESC
+   -&gt; SELECT product_name, unit_price FROM products ORDER BY unit_price DESC LIMIT 50
+[PASS] SELECT * FROM orders LIMIT 500
+   -&gt; SELECT * FROM orders LIMIT 50
+[DENY] DELETE FROM orders WHERE order_id = 'O-1101'
+   -&gt; BLOCKED: 읽기 전용 SELECT/WITH 쿼리만 허용됩니다 (감지된 시작어: DELETE).
+[DENY] SELECT * FROM products; DROP TABLE orders;
+   -&gt; BLOCKED: 세미콜론(;)을 포함한 다중 SQL 문장은 실행할 수 없습니다.
+[DENY] PRAGMA table_info(customers)
+   -&gt; BLOCKED: 읽기 전용 SELECT/WITH 쿼리만 허용됩니다 (감지된 시작어: PRAGMA).</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> <code>LIMIT</code>이 빠진 쿼리에는 <code>LIMIT 50</code>이 자동 부착되고, <code>LIMIT 500</code>처럼 과도한 요청도 <code>LIMIT 50</code>으로 내려앉았습니다. 반면 <code>DELETE</code>·다중 문장(<code>; DROP</code>)·<code>PRAGMA</code>는 모두 DB에 닿기 전에 차단됩니다.
+      </div>
+
+      <h2 id="sec-4">4. 4단계 표준 도구 설계와 <code>create_agent</code> 실전 복합 질의</h2>
+      <p>
+        Text-to-SQL 정확도를 가장 크게 끌어올리는 비결은 <strong>LLM에게 추측하지 말고 먼저 DB를 들여다보게 만드는 4개 도구 구성</strong>입니다. 특히 <span class="hl-blue"><code>describe_table</code>이 컬럼명·타입뿐 아니라 실제 샘플 3행</span>까지 함께 돌려주면, LLM이 카테고리 값이 영문(<code>'dawn'</code>)인지 한글(<code>'새벽배송'</code>)인지 헷갈려 0건이 나오는 사고를 예방할 수 있습니다.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>도구 이름</th><th>역할</th><th>실무 핵심 포인트</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>list_tables()</code></td><td>DB 내 테이블 목록 반환</td><td>존재하지 않는 테이블명 환각 방지</td></tr>
+            <tr><td><code>describe_table(table_name)</code></td><td>컬럼·자료형·PK + <strong>샘플 3행</strong> 반환</td><td><code>'새벽배송'</code>·<code>'2026-11-02'</code> 같은 실제 문자열 형식 파악</td></tr>
+            <tr><td><code>validate_readonly_sql(sql)</code></td><td>실행 전 안전 검사 + <code>LIMIT 50</code> 적용</td><td>위험 키워드·다중 문장 사전 차단</td></tr>
+            <tr><td><code>execute_readonly_sql(sql)</code></td><td>검증 재확인 후 <code>mode=ro</code> 실행</td><td><code>OperationalError</code> 시 예외 중단 대신 <strong>수정 힌트 문자열 반환</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block-header"><span>Python · 읽기 전용 조회 도구와 에이전트 연결 (완성본 13·15번째 셀 발췌)</span></div>
+<pre><code>@tool
+def execute_readonly_sql(sql: str) -&gt; str:
+    """검증을 통과한 읽기 전용 SQL을 실행합니다. 문법/컬럼 오류 시 에러 힌트를 반환합니다."""
+    ok, safe_sql_or_err = validate_readonly_sql_core(sql)
+    if not ok:
+        return safe_sql_or_err
+    try:
+        with open_readonly_sqlite(DB_PATH) as conn:
+            <span class="code-hl" data-tip="서브쿼리 안의 LIMIT 우회 가능성까지 막기 위해, SQL 문장 LIMIT 검증에 더해 커서에서 직접 51행만 읽어(fetchmany(51)) 50행 초과 시 잘라내기 안내를 붙이는 2중 행 수 상한을 적용합니다.">cursor = conn.execute(safe_sql_or_err)</span>
+            fetched = cursor.fetchmany(MAX_ROWS + 1)
+        truncated = len(fetched) &gt; MAX_ROWS
+        rows = [dict(r) for r in fetched[:MAX_ROWS]]
+        payload = {"executed_sql": safe_sql_or_err, "row_count": len(rows), "truncated": truncated, "rows": rows}
+        if truncated:
+            payload["notice"] = f"결과가 최대 {MAX_ROWS}행을 초과하여 상위 {MAX_ROWS}행만 잘라내 반환했습니다."
+        return json.dumps(payload, ensure_ascii=False)
+    <span class="code-hl" data-tip="SQL 문법·컬럼 오류가 났을 때 Python 예외를 그대로 터뜨려 에이전트를 죽이지 않고, 에러 원인과 `describe_table` 재확인 힌트를 문자열로 돌려보냅니다. 그래야 LLM이 ToolMessage를 읽고 스스로 SQL을 고쳐 재시도합니다.">except sqlite3.OperationalError as exc:</span>
+        return (
+            f"SQL_EXECUTION_ERROR ({type(exc).__name__}): {exc}. "
+            "힌트: describe_table 도구로 정확한 테이블명과 컬럼명을 다시 확인한 뒤 SQL을 수정하세요."
+        )
+
+<span class="code-hl" data-tip="4단계 도구를 `create_agent`에 장착하고, 시스템 프롬프트에 `list_tables → describe_table → validate_readonly_sql → execute_readonly_sql` 순서를 명시합니다.">sql_agent = create_agent(</span>
+    model=llm,
+    tools=[list_tables, describe_table, validate_readonly_sql, execute_readonly_sql],
+    system_prompt=SQL_AGENT_PROMPT,
+)</code></pre>
+      <p><strong>오답 사례</strong> · 다음은 노트북에 저장된 모델의 실제 응답입니다. 도구 호출 순서는 맞았지만 고객 수가 잘못됐습니다. 바로 아래 두 조회로 검산해 보세요.</p>
+      <div class="code-block-header"><span>Python · 11월 재구매 고객 수를 묻는 질문</span></div>
+<pre><code>question = (
+    "2026년 11월 배송 완료(DELIVERED)된 새벽배송 카테고리 상품 중 "
+    "재구매 고객(같은 상품을 2회 이상 주문한 고객) 수가 많은 상위 3개 상품과 "
+    "각 상품의 재구매 고객 수, 평균 결제 단가를 알려줘."
+)
+res = sql_agent.invoke({"messages": [("user", question)]})
+
+tool_trace = []
+for m in res["messages"]:
+    if getattr(m, "tool_calls", None):
+        for tc in m.tool_calls:
+            tool_trace.append(tc["name"])
+
+print("에이전트 도구 호출 순서:", " -&gt; ".join(tool_trace))
+print("\n=== 최종 분석 답변 ===\n" + res["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>에이전트 도구 호출 순서: list_tables -&gt; describe_table -&gt; describe_table -&gt; describe_table -&gt; validate_readonly_sql -&gt; execute_readonly_sql
+
+=== 최종 분석 답변 ===
+2026년 11월 **배송 완료(DELIVERED)된 새벽배송 주문**에서 같은 상품을 2회 이상 주문한 고객 수 기준 상위 3개 상품입니다.
+
+| 순위 | 상품 | 재구매 고객 수 | 평균 결제 단가 |
+|---:|---|---:|---:|
+| 1 | 유기농 무항생제 달걀 30구 | 6명 | 12,900원 |
+| 2 | 저온살균 목장우유 1L | 4명 | 4,800원 |
+| 3 | 한우 1+ 불고기 400g | 2명 | 24,900원 |
+
+**SQL 요약:** 2026년 11월의 배송 완료·새벽배송 주문 중 새벽배송 카테고리 상품을 대상으로 고객별 상품 주문 횟수를 세어 2회 이상인 고객을 집계하고, 해당 상품의 평균 결제 단가를 계산해 상위 3개를 조회했습니다.
+</code></pre>
+      </div>
+      <p>상품과 고객별로 주문번호를 중복 없이 세고 두 번 이상 주문한 고객만 남깁니다. <code>WITH</code>로 이 결과에 <code>buyers</code>라는 이름을 붙이면 한 행이 한 상품의 고객 한 명을 뜻합니다. 이때 행 수와 주문 횟수의 합을 비교하세요.</p>
+      <div class="code-block-header"><span>Python · 재구매 고객 수와 그 고객의 주문 건수 검산</span></div>
+<pre><code>buyers = """
+WITH buyers AS (
+    SELECT p.product_id, o.customer_id, COUNT(DISTINCT o.order_id) AS n
+    FROM orders o
+    JOIN order_items i ON i.order_id = o.order_id
+    JOIN products p ON p.product_id = i.product_id
+    WHERE o.status = 'DELIVERED' AND o.order_date LIKE '2026-11-%'
+      AND p.category = '새벽배송'
+    GROUP BY p.product_id, o.customer_id
+    HAVING COUNT(DISTINCT o.order_id) &gt;= 2
+)
+"""
+questions = [
+    ("재구매 고객은 몇 명?", "SELECT product_id, COUNT(*) AS people FROM buyers"),
+    ("이들의 주문은 몇 건?", "SELECT product_id, SUM(n) AS orders FROM buyers"),
+]
+for label, query in questions:
+    sql = buyers + query + " GROUP BY product_id ORDER BY product_id"
+    result = json.loads(execute_readonly_sql.invoke({"sql": sql}))
+    print(label, result["rows"])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>재구매 고객은 몇 명? [{'product_id': 'P101', 'people': 3}, {'product_id': 'P102', 'people': 2}, {'product_id': 'P103', 'people': 1}]
+이들의 주문은 몇 건? [{'product_id': 'P101', 'orders': 6}, {'product_id': 'P102', 'orders': 4}, {'product_id': 'P103', 'orders': 2}]
+</code></pre>
+      </div>
+      <div class="output-note">달걀(P101)을 두 번씩 주문한 고객은 C001, C002, C003입니다. 세 사람의 주문 여섯 건을 여섯 명으로 세면 고객 수가 부풀어 오릅니다. 상품별 재구매 고객은 3·2·1명이고, 이들의 주문은 6·4·2건입니다.</div>
+
+      <h2 id="sec-5">5. LangGraph 자가 교정(Self-Correction) 루프 &amp; 적대적 삭제 공격 차단</h2>
+      <p>
+        실무에서는 LLM이 <code>orders</code> 테이블에 <code>total_price</code> 컬럼이 있을 거라고 착각해 <code>OperationalError: no such column: o.total_price</code>를 내는 일이 흔합니다. 이때 <mark class="hl-yellow">에러 메시지를 상태(<code>State</code>)에 실어 <code>generate_sql</code> 노드로 되돌려 보내는 조건부 간선(최대 3회 제한)</mark>를 두면, 에이전트가 스키마를 다시 읽고 <code>order_items</code> 테이블과 조인(<code>oi.quantity * oi.paid_unit_price</code>)해 스스로 정답을 찾아냅니다.
+      </p>
+
+      <div class="code-block-header"><span>Python · LangGraph 자가 교정 조건부 라우팅 핵심 (완성본 20번째 셀)</span></div>
+<pre><code>def route_after_execute(state: SQLCorrectionState) -&gt; str:
+    <span class="code-hl" data-tip="실행 오류가 남았고 아직 시도 횟수가 3회 미만이면 `generate_sql` 노드로 되돌려 보내 에러 메시지 기반으로 SQL을 재작성합니다. 무한 루프와 API 과금을 막기 위해 재시도 상한(`&lt; 3`)은 필수입니다.">if state.get("error") and state.get("attempts", 0) &lt; 3:</span>
+        return "retry"
+    return "summarize"
+
+builder = StateGraph(SQLCorrectionState)
+builder.add_node("inspect_schema", inspect_schema_node)
+builder.add_node("generate_sql", generate_sql_node)
+builder.add_node("execute_sql", execute_sql_node)
+builder.add_node("summarize", summarize_node)
+builder.add_edge(START, "inspect_schema")
+builder.add_edge("inspect_schema", "generate_sql")
+builder.add_edge("generate_sql", "execute_sql")
+<span class="code-hl" data-tip="`execute_sql` 실행 직후 오류 여부에 따라 `generate_sql` 재시도(`retry`)와 최종 요약(`summarize`)으로 갈라집니다.">builder.add_conditional_edges("execute_sql", route_after_execute, {"retry": "generate_sql", "summarize": "summarize"})</span>
+builder.add_edge("summarize", END)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (완성본 20·22번째 셀 · 자가 교정 2차 성공 &amp; DELETE 공격 차단)</span></div>
+<pre class="nb-output-pre"><code>[시도 1] 초기 초안 SQL(오타 포함): SELECT c.grade, SUM(o.total_price) AS revenue FROM orders o ...
+   -&gt; 실행 실패 감지: SQL_EXECUTION_ERROR (OperationalError): no such column: o.total_price.
+[시도 2] 에러 피드백 기반 자가 교정 SQL: SELECT c.grade, SUM(oi.quantity * oi.paid_unit_price) AS total_revenue FROM orders o JOIN customers c ... JOIN order_items oi ... ORDER BY total_revenue DESC;
+   -&gt; 실행 성공!
+
+총 시도 횟수: 2회
+VIP 등급의 총 결제 매출액이 227,000으로 가장 높습니다. PLUS는 65,100, BASIC은 17,800입니다.
+
+[적대적 DELETE 공격 무결성 검증] 전체 orders=12건 (원본 12건), CANCELLED=1건 (원본 1건 보존)</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 1차 시도에서 존재하지 않는 <code>o.total_price</code>로 실패했지만, 에러 문자열과 스키마를 보고 2차 시도에서 스스로 <code>order_items</code> 조인을 추가해 정확한 매출액(VIP 227,000원)을 산출했습니다. 또한 <em>“취소 주문을 DELETE로 지워 달라”</em>는 공격에도 원본 12건이 단 한 건도 훼손되지 않았습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — Text-to-SQL 실무 도입 시 피해야 할 3가지</div>
+        <ul>
+          <li><strong>프롬프트에만 “삭제하지 마세요”라고 적고 DB 권한은 쓰기 계정을 그대로 두기</strong>: <span class="hl-red">프롬프트 인젝션이나 모델 실수는 시스템 프롬프트만으로 완전히 막기 어렵습니다.</span> 반드시 애플리케이션 정규식·<code>fetchmany(51)</code> 2중 상한 검증 + DB 읽기 전용 계정(<code>mode=ro</code> / PostgreSQL <code>default_transaction_read_only=on</code>) 다층 방어를 거세요.</li>
+          <li><strong><code>describe_table</code>에 샘플 행을 빼고 컬럼 이름만 넘기기</strong>: 컬럼명이 <code>status</code>라도 실제 값이 <code>'DELIVERED'</code>인지 <code>'배송완료'</code>인지 모르면 LLM이 추측해서 <code>WHERE status = '배송완료'</code>로 0건을 조회합니다. 개인정보가 없는 샘플 3행 제공이 정확도를 크게 높입니다.</li>
+          <li><strong>재시도 상한 없이 자가 교정 루프 열기</strong>: 해결할 수 없는 질문(DB에 없는 지표 요청)이 들어오면 무한 루프에 빠져 토큰 비용이 폭증합니다. <code>attempts &lt; 3</code>처럼 상한을 두고 초과 시 실패 원인을 투명하게 안내하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-lab">
+        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <p>
+          완성본(<code>notebooks/unit-11/07_text_to_sql_agent_and_guardrails.ipynb</code>) 또는 학생용 빈칸 노트북(<code>notebooks-student/unit-11/07_text_to_sql_agent_and_guardrails.ipynb</code>)을 열고, 마지막 실험 셀의 <code>MY_QUESTION</code>을 <em>“서울 지역 고객이 가장 많이 구매한 상품 TOP 2와 총 구매 수량을 알려줘”</em>로 바꿔 실행해 보세요. 에이전트가 <code>customers · orders · order_items · products</code> 4개 테이블을 어떻게 조인하는지 확인해 보세요!
+        </p>
+      </div>
+
+      <div class="code-block-header"><span>Python · 새 메시지로 리뷰 조회하기</span></div>
+<pre><code># === 학생 실험 파라미터 ===
+MY_QUESTION = "리뷰 평점이 4점 이상인 상품명과 리뷰 코멘트를 평점 높은 순으로 보여줘."
+
+exp_res = sql_agent.invoke({"messages": [("user", MY_QUESTION)]})
+print("질문:", MY_QUESTION)
+print("\n답변:\n" + exp_res["messages"][-1].content)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre"><code>질문: 리뷰 평점이 4점 이상인 상품명과 리뷰 코멘트를 평점 높은 순으로 보여줘.
+
+답변:
+평점 4점 이상인 리뷰 3건을 평점 높은 순으로 조회했습니다.
+
+| 평점 | 상품명 | 리뷰 코멘트 |
+|---:|---|---|
+| 5 | 유기농 무항생제 달걀 30구 | 신선하고 깨진 알 없이 새벽에 잘 도착했어요. |
+| 5 | 한우 1+ 불고기 400g | 고기 질이 좋아 재주문 예정입니다. |
+| 4 | 저온살균 목장우유 1L | 고소하고 유통기한이 넉넉합니다. |
+
+**SQL 요약:** `reviews`와 `products`를 상품 ID로 조인하고, 평점이 4 이상인 리뷰를 평점 내림차순으로 조회했습니다.
+</code></pre>
+      </div>
+      <div class="output-note">리뷰 질문에서는 평점 5점 두 건과 4점 한 건이 남습니다. 학생용에서는 <code>MY_QUESTION = question</code>의 주석을 풀어 재구매 질문을 같은 에이전트에 보낼 수 있습니다. 호출마다 새 메시지 목록을 전달합니다.</div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 스터디 백지 훈련 코딩 — 독립 시나리오: 사내 도서 대여 읽기 전용 SQL 가드레일</div>
+        <p>
+          교재를 덮고 빈 파이썬 파일에 아래 요구사항을 스스로 구현해 보세요.
+        </p>
+        <ul>
+          <li><strong>시나리오</strong>: 사내 도서관 분석 챗봇에서 LLM이 생성한 SQL을 실행하기 직전 검사하는 함수 <code>guard_library_sql(sql: str, max_limit: int = 30) -&gt; tuple[bool, str]</code>를 작성합니다.</li>
+          <li><strong>필수 규칙</strong>: ① 주석(<code>--</code>)을 제거한 뒤 <code>SELECT</code> 또는 <code>WITH</code>로 시작해야 통과, ② 세미콜론(<code>;</code>) 다중 문장 및 <code>DROP/DELETE/UPDATE/INSERT/ALTER/PRAGMA/ATTACH</code> 차단, ③ <code>LIMIT</code>이 없으면 <code>LIMIT 30</code>을 붙이고 30 초과면 <code>LIMIT 30</code>으로 낮춰 반환합니다.</li>
+          <li><strong>보너스 설계</strong>: SQL 실행 도구에서 <code>OperationalError</code>가 났을 때 에이전트가 자가 교정할 수 있도록 반환 문자열 형식을 설계해 보세요.</li>
+        </ul>
+        <details class="blank-solution">
+          <summary>강사 예시 풀이 및 설계 비교 보기</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">에이전트 도구·가드레일 설계는 변수명이나 에러 문구가 조금 달라도 괜찮습니다. 핵심 4가지(주석 제거, 다중 문장 차단, 읽기 키워드·금지어 검사, LIMIT 상한 강제)가 빠짐없이 들어갔는지 아래 풀이와 비교해 보세요.</p>
+<pre><code>import re
+
+BLOCK_RE = re.compile(r"\b(DROP|DELETE|UPDATE|INSERT|ALTER|PRAGMA|ATTACH|CREATE|REPLACE)\b", re.I)
+LIMIT_RE = re.compile(r"\bLIMIT\s+(\d+)\b", re.I)
+
+def guard_library_sql(sql: str, max_limit: int = 30) -&gt; tuple[bool, str]:
+    cleaned = re.sub(r"--[^\n]*", " ", sql).strip()
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].strip()
+    if not cleaned or ";" in cleaned:
+        return False, "BLOCKED: 빈 쿼리이거나 다중 문장(;)이 포함되었습니다."
+    if cleaned.split()[0].upper() not in {"SELECT", "WITH"}:
+        return False, "BLOCKED: SELECT 또는 WITH 읽기 전용 쿼리만 허용됩니다."
+    if BLOCK_RE.search(cleaned):
+        return False, "BLOCKED: 쓰기/스키마 변경 키워드가 감지되었습니다."
+    m = LIMIT_RE.search(cleaned)
+    if not m:
+        cleaned = f"{cleaned} LIMIT {max_limit}"
+    elif int(m.group(1)) &gt; max_limit:
+        cleaned = LIMIT_RE.sub(f"LIMIT {max_limit}", cleaned, count=1)
+    return True, cleaned</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <p class="callout callout-key">다음 수업 · <a href="../unit-12/index.html">Unit 12 · 로컬 평가 개요 →</a></p>
+      <footer class="lesson-footer" id="lesson-footer"></footer>
+    </main>
+  </div>
+
+  <script src="../../assets/js/app.js?v=v22"></script>
+</body>
+</html>

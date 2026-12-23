@@ -1,0 +1,325 @@
+{
+  "rel_path": "post-mid/unit-13/07-api-contract-handoff.html",
+  "unit_badge": "Unit 13 · 77일차",
+  "time_badge": "권장 학습 8시간 · 07강",
+  "title": "07. API 계약 인수",
+  "subtitle": "OpenAPI 문서에서 주소·인증·요청·응답·오류를 읽고, httpx 호출 코드와 계약 검사로 풀스택반에 넘길 수 있는 상태를 만듭니다.",
+  "goals": [
+    "/openapi.json에서 주소, 인증 방식, 요청·응답 모양, 오류 응답을 읽어 인수 문서로 정리한다.",
+    "httpx 호출 코드로 실패를 한 가지 예외로 다루고 재시도해도 되는 실패만 정해진 횟수 안에서 다시 시도한다.",
+    "계약 검사 함수로 깨지는 변경을 배포 전에 잡고 호환되는 변경과 구별한다."
+  ],
+  "setup": {
+    "packages": [
+      "fastapi",
+      "pydantic",
+      "httpx",
+      "langchain-openai",
+      "uvicorn[standard]"
+    ],
+    "note": "ASGITransport로 포트 없이 요청하세요. 노트북은 모델 키 없이 끝까지 실행됩니다.",
+    "extra": "PostgreSQL이 필요 없습니다. 실제 서버 점검은 스위치를 켠 셀과 터미널 실습에서만 나가며 서버 환경변수 `MODEL_API_TOKEN`과 `OPENAI_API_KEY`가 필요합니다."
+  },
+  "notebook_complete": "notebooks/unit-13/07_api_contract_handoff.ipynb",
+  "notebook_student": "notebooks-student/unit-13/07_api_contract_handoff.ipynb",
+  "slides": [
+    {
+      "kind": "cover",
+      "speaker_notes": "🎙️ [설명 멘트] 77일차는 하루 전체가 이 강의 한 편입니다. 03a강과 06강에서 만든 모델 서비스를 풀스택반에 넘기는 날입니다. ⚠️ [수업·완급 팁] 오전은 받는 쪽, 오후는 넘기는 쪽 역할이라고 처음에 알려 주면 흐름을 따라오기 쉽습니다.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "title": "필수 응답 필드 찾기",
+      "eyebrow": "기초 · 입력 하나",
+      "source_anchor": "#first-step",
+      "code": "field = \"answer\"\ncode = ['answer', 'id']\nassert code == ['answer', 'id'], \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(field in code)",
+      "output": "True\n",
+      "bullets": [
+        "첫 입력은 ['answer', 'id']입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
+        "입력이 ['id']일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+      ],
+      "speaker_notes": "첫 입력은 ['answer', 'id']입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 필수 항목이 없으면 호출 측에서 값을 꺼낼 수 없습니다. 계약 문서와 실제 JSON을 대조하세요. 입력이 ['id']일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
+    },
+    {
+      "kind": "code",
+      "title": "한 번 만든 판단을 두 입력에 적용하기",
+      "source_anchor": "#first-step",
+      "code": "def decide_case(code):\n    return field in code\n\nfor item in [['answer', 'id'], ['id']]:\n    print(item, decide_case(item))",
+      "output": "['answer', 'id'] True\n['id'] False\n",
+      "bullets": [
+        "필수 항목이 없으면 호출 측에서 값을 꺼낼 수 없습니다. 계약 문서와 실제 JSON을 대조하세요."
+      ],
+      "speaker_notes": "입력이 ['id']일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 필수 항목이 없으면 호출 측에서 값을 꺼낼 수 없습니다. 계약 문서와 실제 JSON을 대조하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+    },
+    {
+      "kind": "concept",
+      "eyebrow": "WHY & MENTAL MODEL",
+      "title": "받는 쪽은 코드가 아니라 설명서를 읽습니다",
+      "banner": "설명서에 적은 내용이 계약입니다. 넘긴 뒤의 필드 이름과 오류 코드는 우리 마음대로 바꿀 수 없습니다.",
+      "columns": [
+        {
+          "tone": "problem",
+          "tag": "말로만 넘긴 API",
+          "title": "인수 뒤에 벌어지는 일",
+          "bullets": [
+            "**추측 호출**: 받는 쪽이 필드 이름과 오류 모양을 짐작해 코드를 씁니다.",
+            "**무한 재시도**: 어떤 실패를 다시 보내도 되는지 몰라 전부 다시 보냅니다.",
+            "**조용한 파손**: 필드 이름 하나를 바꾸자 받는 쪽 화면이 멈춥니다."
+          ]
+        },
+        {
+          "tone": "solution",
+          "tag": "문서 + 호출 코드 + 검사",
+          "title": "인수 가능한 상태",
+          "bullets": [
+            "**OpenAPI 문서**: 주소·인증·요청·응답·오류를 서버가 직접 내놓습니다.",
+            "**호출 코드**: 실패를 한 가지 예외로 바꾸고 재시도 대상을 코드로 정합니다.",
+            "**계약 검사**: 약속이 깨진 변경을 배포 전에 잡습니다."
+          ]
+        }
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 가전제품 사용 설명서 비유로 시작하세요. 받는 쪽은 회로도를 보지 않습니다. ⚠️ [수업·완급 팁] 화면은 풀스택반의 몫이고 우리가 책임지는 것은 화면이 부를 API의 약속이라는 역할 구분을 분명히 하세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "HANDOFF PACKAGE",
+      "title": "넘기는 것 다섯 가지",
+      "banner": "토큰 값은 문서에 적지 않고 비밀 전달 수단으로 따로 넘깁니다.",
+      "headers": [
+        "넘기는 것",
+        "받는 쪽이 알게 되는 것",
+        "어디서 나오는가"
+      ],
+      "rows": [
+        [
+          "① 주소",
+          "어디로 요청을 보내는가",
+          "배포 주소 + `paths`"
+        ],
+        [
+          "② 인증 방법",
+          "어떤 헤더에 무엇을 넣는가",
+          "`securitySchemes`"
+        ],
+        [
+          "③ 요청·응답 모양",
+          "무엇을 보내면 무엇이 오는가",
+          "`components.schemas`"
+        ],
+        [
+          "④ 오류 대응표",
+          "다시 보낼지, 고칠지, 알릴지",
+          "`responses` + 06강 대응표"
+        ],
+        [
+          "⑤ 호출 예제와 점검",
+          "그대로 따라 하면 되는 코드",
+          "`ModelApiClient`, `smoke_test`"
+        ]
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] 다섯 가지 중 넷은 OpenAPI 문서에서 나옵니다. 우리가 손으로 덧붙이는 것은 오류별 대응과 시간 제한뿐입니다. ⚠️ [수업·완급 팁] 토큰 값을 문서나 채팅에 적지 않는다는 운영 규칙을 다시 짚으세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 01 · READ THE SPEC",
+      "title": "OpenAPI 문서에서 주소와 오류 읽기",
+      "code_label": "완성본 6번째 셀 발췌",
+      "code": "async with httpx.AsyncClient(transport=local_transport(), base_url=BASE_URL) as http:\n    spec = (await http.get(\"/openapi.json\")).json()\n\nprint(\"OpenAPI 버전:\", spec[\"openapi\"])\nprint(\"서비스:\", spec[\"info\"][\"title\"], spec[\"info\"][\"version\"])\nfor path, operations in spec[\"paths\"].items():\n    for method, operation in operations.items():\n        lock = \"토큰 필요\" if operation.get(\"security\") else \"토큰 없이 호출\"\n        print(f\"{method.upper():4} {path} · {operation['summary']} · {lock}\")",
+      "highlights": [
+        {
+          "match": "spec = (await http.get(\"/openapi.json\")).json()",
+          "tip": "FastAPI가 요청·응답 모델과 주소를 모아 자동으로 만드는 문서입니다."
+        }
+      ],
+      "bullets": [
+        "**`paths`**: 주소와 메서드, 토큰이 필요한지가 들어 있습니다.",
+        "**`responses`**: 오류 다섯 가지가 같은 본문 모델을 씁니다."
+      ],
+      "output_label": "오류 응답과 인증 방식 (10번째 셀)",
+      "output": "200 · Successful Response → AskResponse\n401 · 토큰 없음 또는 불일치 → ErrorResponse\n422 · 요청 본문 형식 오류 → ErrorResponse\n502 · 모델 공급자 호출 실패 → ErrorResponse\n503 · 서버 설정 누락 → ErrorResponse\n504 · 모델 응답 시간 초과 → ErrorResponse\n인증 방식: HTTPBearer · http bearer · 서버 간 토큰(MODEL_API_TOKEN)",
+      "output_note": "문서에 없는 오류는 받는 쪽이 대비할 수 없습니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 브라우저의 /docs 화면도 이 파일을 그린 것입니다. 받는 쪽은 이 파일만 보고 호출 코드를 씁니다. ⚠️ [수업·완급 팁] 03a강에서 적은 글자 수 제한이 minLength, maxLength로 실린 것을 다음 셀에서 함께 확인하세요.",
+      "source_anchor": "#sec-1"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 02 · CALLER SIDE",
+      "title": "실패를 한 가지 예외로 바꾸는 호출 코드",
+      "code_label": "완성본 12번째 셀 발췌",
+      "code": "def error_from_response(resp: httpx.Response, request_id: str) -> ModelApiError:\n    \"\"\"실패 응답을 ModelApiError로 바꿉니다. 약속한 모양이 아니면 unexpected_response로 둡니다.\"\"\"\n    try:\n        error = resp.json()[\"error\"]\n        return ModelApiError(resp.status_code, error[\"code\"], error[\"message\"], error.get(\"request_id\", request_id))\n    except (ValueError, KeyError, TypeError):\n        return ModelApiError(resp.status_code, \"unexpected_response\", \"약속한 오류 모양이 아닌 응답입니다.\", request_id)",
+      "highlights": [
+        {
+          "match": "except (ValueError, KeyError, TypeError):",
+          "tip": "중간 장비가 HTML로 답하는 경우처럼 우리 오류 모양이 아닌 응답도 대비합니다."
+        }
+      ],
+      "bullets": [
+        "**한 가지 예외**: 받는 쪽은 `exc.code`와 `exc.retryable`만 봅니다.",
+        "**계약 밖 응답**: 본문이 우리 모양이 아니어도 호출 코드가 죽지 않습니다."
+      ],
+      "output_label": "다섯 상황 호출 결과 (14번째 셀)",
+      "output": "정상 → 200 · 미개봉 상품은 수령 후 7일 안에 반품할 수 있습니다. (model=fake-model)\n틀린 토큰 → 401 unauthorized · 재시도 불가 · 추적 번호 req-07-001\n모델 지연 → 504 model_timeout · 재시도 가능 · 추적 번호 req-07-001\n모델 실패 → 502 model_error · 재시도 가능 · 추적 번호 req-07-001\n중간 장비 오류 → 502 unexpected_response · 재시도 불가 · 추적 번호 req-07-001",
+      "output_note": "서버 쪽 엔진은 테스트 더블입니다(model=fake-model).",
+      "speaker_notes": "🎙️ [설명 멘트] 호출하는 곳마다 헤더와 오류 처리를 다시 쓰지 않도록 한 클래스에 모읍니다. ⚠️ [수업·완급 팁] 마지막 줄의 중간 장비 오류를 짚으세요. 실패 본문이 항상 우리 모양이라고 믿으면 그 상황에서 호출 코드가 죽습니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "predict",
+      "eyebrow": "🤔 실행 전 결과 예측",
+      "title": "토큰이 틀린 호출을 재시도 함수에 넣으면 엔진은 몇 번 불릴까요?",
+      "prompt": "ask_with_retry는 최대 3회 시도합니다. 호출하는 쪽 토큰이 서버와 다릅니다.",
+      "lang": "python",
+      "code": "flaky = FlakyEngine(fail_times=0)\nclient = ModelApiClient(BASE_URL, \"wrong-token\", transport=local_transport(flaky))\nawait ask_with_retry(client, \"반품 기한이 궁금해요\", request_id=\"req-07-retry\")\nprint(len(flaky.calls))",
+      "choices": [
+        "A. 3 — 세 번 시도하므로 엔진도 세 번 불린다.",
+        "B. 1 — 첫 시도에 엔진을 부른 뒤 401로 멈춘다.",
+        "C. 0 — 검문소에서 막혀 엔진까지 가지 않고, 401은 재시도하지 않는다."
+      ],
+      "answer_index": 2,
+      "explanation": "401은 서버의 토큰 검문소에서 나오므로 엔진까지 가지 않습니다. unauthorized는 재시도 대상 코드가 아니어서 한 번 만에 예외가 올라갑니다.",
+      "speaker_notes": "🎙️ 발문: 실패하면 일단 다시 보내는 코드가 왜 위험할까요? ⏱ 2분 토의 뒤 정답을 공개하세요. ❓ 오답 해설: A는 모든 실패를 재시도하는 구조이고, B는 인증이 엔진 호출보다 앞에 있다는 06강 내용을 놓친 것입니다.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 03 · LIMITED RETRY",
+      "title": "정해진 횟수 안에서 다시 시도하기",
+      "code_label": "완성본 16번째 셀 발췌",
+      "code": "async def ask_with_retry(client, question: str, request_id: str, attempts: int = 3, wait_seconds: float = 0.05) -> dict:\n    \"\"\"재시도해도 되는 실패만, 정해진 횟수 안에서 다시 시도합니다.\"\"\"\n    for attempt in range(1, attempts + 1):\n        try:\n            data = await client.ask(question, request_id=request_id)\n            print(f\"  {attempt}번째 시도 → 성공\")\n            return data\n        except ModelApiError as exc:\n            print(f\"  {attempt}번째 시도 → {exc.code}\")\n            if not exc.retryable or attempt == attempts:\n                raise\n            await asyncio.sleep(wait_seconds * attempt)  # 시도할수록 조금 더 오래 쉽니다.",
+      "highlights": [
+        {
+          "match": "if not exc.retryable or attempt == attempts:",
+          "tip": "다시 보내도 결과가 같은 오류이거나 마지막 시도였다면 멈춥니다."
+        }
+      ],
+      "bullets": [
+        "**재시도 한 번 = 모델 호출 한 번**: 횟수 상한이 비용 상한입니다.",
+        "**시간 제한**: 호출하는 쪽 제한(25초)을 서버 제한(20초)보다 조금 길게 잡습니다."
+      ],
+      "output_label": "실행 결과",
+      "output": "두 번 실패 뒤 회복\n  1번째 시도 → model_error\n  2번째 시도 → model_error\n  3번째 시도 → 성공 · 엔진 호출 3회\n틀린 토큰\n  1번째 시도 → unauthorized\n  포기 → unauthorized · 엔진 호출 0회\n계속 실패\n  1번째 시도 → model_error\n  2번째 시도 → model_error\n  3번째 시도 → model_error\n  포기 → model_error · 엔진 호출 3회",
+      "output_note": "틀린 토큰은 한 번 만에 포기하고 엔진 호출은 0회입니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 세 가지 상황의 엔진 호출 횟수 3, 0, 3을 읽어 주세요. 재시도 횟수 상한이 곧 비용 상한입니다. ⚠️ [수업·완급 팁] 다음 셀의 최악 대기 시간 계산과 연결해, 재시도 횟수는 화면 사용자 대기 시간과 함께 정한다고 설명하세요.",
+      "source_anchor": "#sec-3"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 04 · CONTRACT CHECK",
+      "title": "약속을 깬 서버 잡아내기",
+      "code_label": "완성본 20번째 셀 발췌",
+      "code": "    for field in (\"answer\", \"model\", \"request_id\"):\n        if field not in response.get(\"required\", []):\n            problems.append(f\"응답에 필수 필드 {field}가 없습니다.\")\n    for status in (\"401\", \"422\", \"502\", \"503\", \"504\"):\n        if status not in ask[\"responses\"]:\n            problems.append(f\"{status} 오류 응답이 문서에 없습니다.\")\n    if not ask.get(\"security\"):\n        problems.append(\"POST /api/ask에 인증 요구가 적혀 있지 않습니다.\")\n    if \"get\" not in spec[\"paths\"].get(\"/health\", {}):\n        problems.append(\"GET /health 주소가 없습니다.\")\n    return problems",
+      "highlights": [
+        {
+          "match": "for field in (\"answer\", \"model\", \"request_id\"):",
+          "tip": "넘긴 약속을 코드로 적어 둡니다. 이 목록이 받는 쪽 코드가 기대는 필드입니다."
+        }
+      ],
+      "bullets": [
+        "**넘긴 약속을 코드로**: 필드, 오류 응답, 인증 요구를 목록으로 적어 둡니다.",
+        "**배포 전 검사**: Unit 14에서 자동 점검 단계에 넣습니다."
+      ],
+      "output_label": "이름을 바꾼 서버 검사 결과 (22번째 셀)",
+      "output": "어긋남: 응답에 필수 필드 answer가 없습니다.\n어긋남: 401 오류 응답이 문서에 없습니다.\n어긋남: 502 오류 응답이 문서에 없습니다.\n어긋남: 503 오류 응답이 문서에 없습니다.\n어긋남: 504 오류 응답이 문서에 없습니다.\n어긋남: POST /api/ask에 인증 요구가 적혀 있지 않습니다.",
+      "output_note": "이 서버는 잘 뜨고 답도 잘 나옵니다. 계약 검사만 문제를 알려 줍니다.",
+      "speaker_notes": "🎙️ [설명 멘트] answer를 reply로 바꾼 한 줄이 받는 쪽에서는 KeyError가 됩니다. 우리 테스트가 통과해도 받는 쪽은 깨질 수 있습니다. ⚠️ [수업·완급 팁] 검사 결과 여섯 줄을 하나씩 읽고 어느 것이 받는 쪽 화면을 멈추는지 물어보세요.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "table",
+      "eyebrow": "COMPATIBLE VS BREAKING",
+      "title": "호환되는 변경과 깨지는 변경",
+      "banner": "추가는 대체로 안전하고, 삭제·이름 변경·필수 추가는 받는 쪽과 날짜를 맞춰야 합니다.",
+      "headers": [
+        "변경",
+        "기존 호출 코드",
+        "어떻게 진행하는가"
+      ],
+      "rows": [
+        [
+          "응답에 필드 추가",
+          "그대로 동작",
+          "배포하고 문서에 알림"
+        ],
+        [
+          "요청에 **선택** 필드 추가",
+          "그대로 동작",
+          "배포하고 문서에 알림"
+        ],
+        [
+          "응답 필드 삭제·이름 변경",
+          "깨짐",
+          "날짜를 맞추거나 새 주소로 함께 운영"
+        ],
+        [
+          "요청에 **필수** 필드 추가",
+          "깨짐",
+          "선택으로 먼저 넣고 나중에 필수로 전환"
+        ],
+        [
+          "오류 `code` 문자열 변경",
+          "깨짐",
+          "바꾸지 않음"
+        ]
+      ],
+      "speaker_notes": "🎙️ [설명 멘트] diff_contract 셀의 실행 결과와 이 표를 나란히 보세요. 응답 필드 추가는 호환, 요청 필수 필드 추가와 이름 변경은 깨짐으로 나옵니다. ⚠️ [수업·완급 팁] 넘긴 뒤의 이름은 우리 것이 아니라는 한 문장으로 정리하세요.",
+      "source_anchor": "#sec-4"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CORE CODE 05 · SMOKE TEST",
+      "title": "실제 호출로 여섯 항목 점검하기",
+      "code_label": "완성본 26번째 셀 발췌",
+      "code": "local_engine = model_api.FakeAnswerEngine()\nlocal_results = await smoke_test(BASE_URL, PRACTICE_TOKEN, transport=local_transport(local_engine))\nfor label, passed in local_results:\n    print(\"✅\" if passed else \"❌\", label)\nprint(\"테스트 더블 엔진 호출:\", len(local_engine.calls), \"회\")",
+      "highlights": [
+        {
+          "match": "local_results = await smoke_test(BASE_URL, PRACTICE_TOKEN, transport=local_transport(local_engine))",
+          "tip": "주소와 토큰만 바꾸면 실제 서버에도 같은 점검을 돌립니다."
+        }
+      ],
+      "bullets": [
+        "**테스트 더블 점검**: 계약의 뼈대를 확인합니다. 모델 답의 품질은 보지 않습니다.",
+        "**실제 서버 점검**: 터미널에서 서버를 띄운 뒤 스위치를 켭니다. 모델 호출 1회가 나갑니다."
+      ],
+      "output_label": "실행 결과 (테스트 더블 서버)",
+      "output": "✅ GET /health가 200이고 status가 ok\n✅ 서버 간 토큰과 모델 키가 설정됨\n✅ 토큰 없는 요청은 401 unauthorized\n✅ 모양이 어긋난 본문은 422 invalid_request\n✅ 정상 요청은 200이고 answer·model·request_id가 있음\n✅ 보낸 X-Request-Id가 그대로 돌아옴\n테스트 더블 엔진 호출: 1 회",
+      "output_note": "실제 서버 점검 결과는 교재에 싣지 않았습니다. 수업에서 직접 실행합니다.",
+      "speaker_notes": "🎙️ [설명 멘트] 문서 검사는 문서에 적힌 약속을, 이 점검은 서버가 실제로 그렇게 답하는지를 봅니다. ⚠️ [수업·완급 팁] 테스트 더블 통과를 실서버 확인 완료로 보고하면 안 된다는 점을 분명히 하고, 강사 화면에서 실제 서버 점검을 한 번 시연하세요.",
+      "source_anchor": "#sec-5"
+    },
+    {
+      "kind": "todo",
+      "eyebrow": "HANDS-ON LAB",
+      "title": "선택 심화 · 전체 구현",
+      "student_file": "notebooks-challenge/unit-13/07_api_contract_handoff.ipynb",
+      "timer_minutes": 40,
+      "todos": [
+        "**# TODO 1 (`error_from_response`, 12번째 셀)**: 오류 본문을 `ModelApiError`로 바꾸고, 모양이 다르면 `unexpected_response`로 두세요.",
+        "**# TODO 2 (`ask_with_retry`, 16번째 셀)**: 재시도 대상이 아니거나 마지막 시도면 올리고, 아니면 잠깐 쉬고 다시 시도하세요.",
+        "**# TODO 3 (`check_contract`, 20번째 셀)**: 응답 필수 필드 세 개와 오류 응답 다섯 개가 문서에 있는지 검사하세요."
+      ],
+      "pitfall": "TODO 2에서 `exc.retryable`을 확인하지 않고 모든 실패를 다시 보내면 틀린 토큰도 세 번 나갑니다. 셀 끝의 assert가 엔진 호출 횟수 3, 0, 3을 확인합니다.",
+      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. ⏱ 40분 수업 실습: TODO 1을 끝내 다섯 상황 호출 셀의 assert를 통과시키고, TODO 2와 3을 이어서 완성하세요. 인수 문서 만들기 셀은 함께 실행하며 읽습니다. 백지 훈련(사내 요약 서비스 인수받기)은 스터디 자습으로 안내합니다.",
+      "source_anchor": "#sec-2"
+    },
+    {
+      "kind": "summary",
+      "eyebrow": "WRAP-UP & SELF-STUDY",
+      "title": "07강 핵심 정리 및 스터디 미션",
+      "takeaways": [
+        "**문서가 계약**: 주소·인증·요청·응답·오류를 `/openapi.json`에서 읽고 인수 문서도 거기서 뽑습니다.",
+        "**받는 쪽 호출 코드**: 실패를 한 가지 예외로 바꾸고 `502`·`504`만 정해진 횟수 안에서 다시 보냅니다.",
+        "**계약 검사**: 필드 삭제·이름 변경·필수 추가를 배포 전에 잡고, 실제 서버 점검으로 마무리합니다."
+      ],
+      "study_mission": {
+        "reading": "웹 교재 07강 4절의 호환·깨짐 표와 6절의 인수 문서 실행 결과를 복습하세요.",
+        "blank_drill": "34번째 셀 백지 훈련: 사내 요약 서비스의 호출 코드, 재시도, 계약 검사를 백지에서 완성하세요.",
+        "next_preview": "78일차 MP-13 · 고객사 수를 묻는 API 조회기 — 제공된 API에 질문과 헤더를 보내고 답변 조각을 한 문장으로 합칩니다."
+      },
+      "speaker_notes": "🎙️ [설명 멘트] 77일차를 마무리합니다. 만들기(03a), 지키기(06), 넘기기(07)까지 모델 서비스 한 바퀴를 돌았습니다. ⚠️ [수업·완급 팁] 내일 MP-13에서는 오늘 배운 호출 계약을 적용해 헤더가 없을 때의 401과 정상 조회의 200을 비교합니다. 2단계는 유료 모델을 호출하므로 `.env`에 `OPENAI_API_KEY`를 준비하도록 안내하세요. 79일차부터는 Unit 14 배포입니다.",
+      "source_anchor": "#sec-6"
+    }
+  ]
+}
