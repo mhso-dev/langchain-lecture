@@ -352,7 +352,13 @@ def check_post_mid_order(errors: list[str]) -> None:
     if len(electives) != 6 or len(set(electives)) != 6 or set(electives) - files:
         errors.append("[APPENDIX] 부록 D 여섯 실습의 경로를 확인하세요.")
     regular = [p for p in paths if "unit-12/" not in p and p not in electives]
-    if guide_order != regular or paths[:len(regular)] != regular:
+    # 43일차 중간 프로젝트만 MP-09 직후에 읽고, DayPilot은 CI/CD 이후에 시작한다.
+    project = [a["href"].replace("./", "post-mid/", 1) for a in guide.select("table a[href^='./unit-12/']")]
+    course = re.findall(r'path: "/((?:pre|post)-mid/unit-[^"]+\.html)"', nav)
+    mp09 = next((i for i, path in enumerate(course) if path.startswith("pre-mid/unit-06/mp09-")), -1)
+    expected = project[:5] + guide_order + project[5:]
+    if (len(project) != 13 or mp09 < 0 or course[mp09 + 1:mp09 + 1 + len(expected)] != expected
+            or guide_order != regular):
         errors.append("[NAV] 정규 수업 순서와 후반부 학습 가이드가 다릅니다.")
     if [p for p in paths if p in electives] != electives:
         errors.append("[NAV] 부록 D의 실습 순서와 메뉴가 다릅니다.")

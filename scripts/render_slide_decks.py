@@ -606,6 +606,8 @@ def render_deck_file(
     textbook_href = rel_url(slide_web_rel, rel_path)
 
     prev_rel, next_rel = prev_next_map.get(rel_path, (None, None))
+    # 선택 실습을 마친 뒤 정규 수업에 복귀하는 덱은 해당 수업으로 연결한다.
+    next_rel = spec.get("return_to_deck", next_rel)
     prev_deck_href = rel_url(slide_web_rel, f"slides/{prev_rel}") if prev_rel else None
     next_deck_href = rel_url(slide_web_rel, f"slides/{next_rel}") if next_rel else None
 
