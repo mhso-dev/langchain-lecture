@@ -39,6 +39,8 @@ SELF_CHECK_RE = re.compile(
     r"|raise\s+(AssertionError|ValueError|RuntimeError)"
     r"|if\s+not\s+.*?:"
     r"|(?:check|verify|validate)_\w+\("
+    r"|\bpretty_print\s*\("
+    r"|#\s*(?:예상\s*결과|확인\s*포인트|관찰\s*포인트|확인할\s*결과)\s*:"
 )
 FORBIDDEN_BOILERPLATE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("no_hint_core_impl", re.compile(r"핵심\s*(?:동작|로직|코드)을?\s*직접\s*구현해\s*보세요")),

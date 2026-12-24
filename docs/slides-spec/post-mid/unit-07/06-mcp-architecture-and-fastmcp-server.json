@@ -1,13 +1,13 @@
 {
   "rel_path": "post-mid/unit-07/06-mcp-architecture-and-fastmcp-server.html",
-  "title": "06. [축 ③ 표준 연결] MCP 프로토콜 구조와 커스텀 MCP 서버 직접 제작",
-  "subtitle": "N×M → N+M USB-C 표준 · stdio JSON-RPC 2.0 · MCPAdapter · Streamable HTTP · Tools/Resources/Prompts 3대 기능",
+  "title": "06. MCP 프로토콜 구조와 FastMCP 로컬 서버 연동",
+  "subtitle": "N×M → N+M USB-C 표준 · FastMCP 서버 구조 읽기 · MCPAdapter(Client(Path)) · create_agent 비동기 연동",
   "unit_badge": "Unit 07 · 55일차",
   "time_badge": "정규 6시간 · 06강",
   "goals": [
-    "N×M 커스텀 래퍼의 한계를 USB-C 표준(N+M) MCP의 세 역할(Host · Client · Server)으로 해결하는 원리를 설명한다.",
-    "stdio 서브프로세스 핸드셰이크(initialize → list_tools)와 stderr 로깅 원칙, 비동기 ainvoke 실행을 검증한다.",
-    "MCPServer로 Tools · Resources · Prompts 3대 표준 기능을 완비한 커스텀 서버와 Streamable HTTP 원격 연결을 구현한다."
+    "N×M 개별 래퍼의 한계를 USB-C 표준(N+M) MCP의 세 역할(Host · Client · Server)로 해결하는 원리를 설명한다.",
+    "저장소의 FastMCP 날씨 서버(weather_server.py) 코드를 읽고 MCPAdapter(Client(Path))로 list_tools()와 단독 ainvoke()를 확인한다.",
+    "가져온 MCP 도구를 create_agent에 장착해 날씨 질문과 프레시마켓 고객센터 운영시간 질문을 비동기로 실행한다."
   ],
   "notebook_complete": "notebooks/unit-07/06_mcp_architecture_and_fastmcp_server.ipynb",
   "notebook_student": "notebooks-student/unit-07/06_mcp_architecture_and_fastmcp_server.ipynb",
@@ -17,278 +17,184 @@
       "langchain[mcp]",
       "fastmcp"
     ],
-    "note": "서버는 `mcp`에서, 클라이언트는 `fastmcp`에서 불러오세요.",
-    "extra": "langchain[mcp]가 fastmcp를 함께 설치합니다. stdio는 노트북이 자식 프로세스를 띄우며 HTTP 실습은 빈 로컬 포트를 자동으로 씁니다. 09b의 npx와 uvx는 외부 서버 설정 예시입니다."
+    "note": "루트 .env의 OPENAI_API_KEY를 준비하고 로컬 서버는 Path 객체로 Client(...)에 전달합니다(목록·단독 호출은 로컬 실행, create_agent부터 모델 호출)."
   },
   "slides": [
     {
       "kind": "cover",
-      "speaker_notes": "컨텍스트 엔지니어링 세 번째 축인 MCP(Model Context Protocol)의 시작 강의입니다. 사내 전용 수수료 계산기처럼 커스텀 업무 도구는 직접 MCPServer로 만들고, 다음 09b강에서 외부 SDK(Context7)·사내 Filesystem·웹·DB 상용 MCP와 역할 경계를 나누는 흐름으로 연결하세요.",
+      "speaker_notes": "에이전트에 외부 도구 서버를 표준 규격으로 연결하는 MCP 입문 강의입니다. 복잡한 임시 파일이나 중첩 세션 대신 22줄짜리 실제 FastMCP 날씨 서버 파일을 눈으로 읽고 바로 연결해 보며 시작합니다.",
       "source_anchor": "#sec-1"
-    },
-    {
-      "kind": "code",
-      "title": "서버에서 제공하는 도구 찾기",
-      "eyebrow": "기초 · 입력 하나",
-      "source_anchor": "#first-step",
-      "code": "names = [\"재고\", \"배송\"]\ncode = '재고'\nassert code == '재고', \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code in names)",
-      "output": "True\n",
-      "bullets": [
-        "첫 입력은 '재고'입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
-        "입력이 '결제'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
-      ],
-      "speaker_notes": "첫 입력은 '재고'입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 목록에 없는 결제는 요청할 수 없습니다. MCP 서버가 공개한 목록을 먼저 확인하세요. 입력이 '결제'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
-    },
-    {
-      "kind": "code",
-      "title": "한 번 만든 판단을 두 입력에 적용하기",
-      "source_anchor": "#first-step",
-      "code": "def decide_case(code):\n    return code in names\n\nfor item in ['재고', '결제']:\n    print(item, decide_case(item))",
-      "output": "재고 True\n결제 False\n",
-      "bullets": [
-        "목록에 없는 결제는 요청할 수 없습니다. MCP 서버가 공개한 목록을 먼저 확인하세요."
-      ],
-      "speaker_notes": "입력이 '결제'일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 목록에 없는 결제는 요청할 수 없습니다. MCP 서버가 공개한 목록을 먼저 확인하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
     },
     {
       "kind": "concept",
       "eyebrow": "CORE ANALOGY · USB-C STANDARD",
       "title": "기기마다 다르던 전용 충전기(N×M 래퍼)에서 USB-C 표준 포트(MCP)로",
-      "banner": "에이전트 4개 × 시스템 6개 = 24개 어댑터를 따로 짜는 대신, 4+6 = 10개 표준 접점으로 단순화합니다.",
+      "banner": "백엔드 도구를 표준 MCP 서버로 한 번만 열어 두면 어떤 에이전트든 `list_tools()`로 스키마를 자동 조회해 바로 호출합니다.",
       "columns": [
         {
-          "tag": "PROBLEM · 기존 N × M 커스텀 래퍼",
-          "title": "앱마다 중복 구현 · 스키마 수동 동기화",
+          "tag": "PROBLEM · 기존 N × M 전용 래퍼",
+          "title": "앱마다 중복 작성 · 수동 스키마 수정",
           "tone": "problem",
           "bullets": [
-            "**연동 코드 폭발**: 챗봇·코파일럿·음성봇마다 물류·정산·CRM용 파이썬 래퍼를 `N × M`번 중복 작성합니다.",
-            "**스키마 불일치**: 백엔드 API가 바뀌면 모든 에이전트 코드의 `@tool` 정의를 일일이 찾아 고쳐야 합니다.",
-            "**장애 직접 전파**: 인메모리 도구 예외가 에이전트 메인 프로세스 전체를 끌어내립니다."
+            "**연동 코드 중복**: 챗봇·코파일럿·자동화봇마다 동일한 외부 시스템 래퍼를 중복 개발합니다.",
+            "**스키마 불일치**: 서버 인자 이름이 바뀌면 모든 에이전트 저장소의 `@tool` 코드를 찾아 고쳐야 합니다.",
+            "**강한 프로세스 결합**: 도구 코드가 에이전트 프로세스 안에 뒤섞여 독립 배포가 어렵습니다."
           ]
         },
         {
-          "tag": "SOLUTION · MCP 표준 프로토콜 (N + M)",
-          "title": "표준 `MCPServer` + `langchain.mcp.MCPAdapter`",
+          "tag": "SOLUTION · MCP 표준 연결 (N + M)",
+          "title": "FastMCP 서버 + LangChain MCPAdapter",
           "tone": "solution",
           "bullets": [
-            "**동적 스키마 조회**: 서버의 `@mcp.tool()` 타입 힌트에서 실행 시점 `list_tools()`로 자동 발견합니다.",
-            "**표준 2대 전송**: 로컬 서브프로세스 `stdio` 또는 원격 `/mcp` 엔드포인트 `Streamable HTTP`를 지원합니다.",
-            "**최신 생태계 통합**: `mcp.server.mcpserver.MCPServer`와 LangChain 본체 내장 `MCPAdapter`가 표준입니다."
+            "**자동 스키마 공개**: 서버의 `@mcp.tool` 타입 힌트와 독스트링이 표준 입력 스키마로 자동 변환됩니다.",
+            "**간결한 연결**: `MCPAdapter(Client(WEATHER_SERVER))` 한 줄로 LangChain 도구 리스트를 받아 옵니다.",
+            "**즉시 재사용**: 날씨 서버에 쓰던 연결 패턴 그대로 고객행복센터 서버(`mcp_care_server.py`)도 연결합니다."
           ]
         }
       ],
-      "speaker_notes": "예전 블로그의 `FastMCP`나 `MultiServerMCPClient` 대신 `mcp 2.x`의 `MCPServer`와 LangChain 내장 `MCPAdapter`가 최신 정본임을 가볍게 짚어 학생들의 버전 혼동을 없애 주세요.",
+      "speaker_notes": "USB-C 비유로 왜 현업에서 사내 도구를 MCP 서버로 표준화하는지 직관적으로 이해시킨 뒤 서버 코드 읽기로 넘어가세요.",
       "source_anchor": "#sec-1"
     },
     {
       "kind": "visual",
-      "eyebrow": "LIVE SVG DIAGRAM · MCP PROTOCOL FLOW",
-      "title": "Host · Client · Server 사이의 표준 JSON-RPC 2.0 호출 흐름",
+      "eyebrow": "MCP 3-TIER ARCHITECTURE",
+      "title": "Host · Client · Server 사이의 표준 도구 조회와 비동기 호출 흐름",
       "svg": "assets/images/anim-u07-mcp-protocol-exposure.svg",
       "mode": "split",
       "callouts": [
         {
-          "title": "1단계: 핸드셰이크 (`initialize` → `list_tools`)",
-          "text": "클라이언트가 서버명(`FreshMarketCareMCP`)과 프로토콜 버전(`2025-11-25`)을 확인하고 도구 JSON Schema를 받아옵니다."
+          "title": "1단계: 서버 코드 확인 (`FastMCP`)",
+          "text": "`apps/unit-07/servers/weather_server.py`에 `@mcp.tool`로 선언된 `get_weather(city: str)`를 먼저 확인합니다."
         },
         {
-          "title": "2단계: `Client` 연결과 `MCPAdapter` 변환",
-          "text": "서버 도구를 LangChain 비동기 도구 객체로 감싸 `create_agent(tools=mcp_tools)`에 그대로 꽂습니다."
+          "title": "2단계: `MCPAdapter(Client(Path))` 연결",
+          "text": "문자열이 아닌 `Path` 객체를 `Client`에 넘기고 `await adapter.list_tools()`로 도구 명세를 받아 옵니다."
         },
         {
-          "title": "3단계: 구조화된 오류 반환(`ok: false`)",
-          "text": "미지원 사유(`broken_zipper`)가 들어와도 프로세스가 죽지 않고 지원 코드 목록 JSON을 돌려줘 환각을 막습니다."
+          "title": "3단계: `create_agent` + `await ainvoke()`",
+          "text": "변환된 비동기 도구를 `create_agent(model, tools=tools)`에 장착해 자연어 질문을 실행합니다."
         }
       ],
-      "speaker_notes": "Z키로 확대해 프로세스 경계 양쪽에서 JSON-RPC 요청/응답 봉투(`id` 매칭)가 오가는 구조를 보여 주세요. 이 경계 덕분에 서버를 독립적으로 재시작하거나 권한을 분리할 수 있습니다.",
-      "source_anchor": "#sec-2"
+      "speaker_notes": "로컬 stdio 방식에서는 클라이언트가 서버 스크립트를 자식 프로세스로 자동 실행하므로 별도 터미널을 띄울 필요가 없다는 점을 알려 주세요.",
+      "source_anchor": "#sec-1"
     },
     {
-      "kind": "table",
-      "eyebrow": "TRANSPORT COMPARISON",
-      "title": "MCP 2대 전송 방식 총정리: stdio 서브프로세스 vs Streamable HTTP",
-      "headers": [
-        "비교 항목",
-        "`stdio` (로컬 서브프로세스)",
-        "`Streamable HTTP` (원격 `/mcp`)"
+      "kind": "code",
+      "eyebrow": "CODE WALKTHROUGH 1 · FASTMCP SERVER & ADAPTER",
+      "title": "22줄 FastMCP 날씨 서버 구조와 MCPAdapter 도구 조회·단독 호출",
+      "code_label": "Python · weather_server.py + MCPAdapter(Client(WEATHER_SERVER))",
+      "code": "# [apps/unit-07/servers/weather_server.py 핵심 구조]\n# mcp = FastMCP(\"weather\")\n# @mcp.tool\n# def get_weather(city: str) -> str: ...\n\nfrom fastmcp import Client\nfrom langchain.mcp import MCPAdapter\n\nWEATHER_SERVER = ROOT / \"apps/unit-07/servers/weather_server.py\"\n\nasync with MCPAdapter(Client(WEATHER_SERVER)) as adapter:\n    tools = await adapter.list_tools()\n    print(\"도구 목록:\", [t.name for t in tools])\n    seoul_result = await tools[0].ainvoke({\"city\": \"서울\"})\n    print(\"단독 호출:\", seoul_result)",
+      "highlights": [
+        {
+          "match": "WEATHER_SERVER = ROOT / \"apps/unit-07/servers/weather_server.py\"",
+          "tip": "문자열 대신 Path 객체를 넘겨야 로컬 파이썬 스크립트 stdio 전송으로 깔끔하게 연결됩니다."
+        },
+        {
+          "match": "seoul_result = await tools[0].ainvoke({\"city\": \"서울\"})",
+          "tip": "에이전트에 연결하기 전에 도구 단독 비동기 호출로 서버 응답을 먼저 눈으로 확인합니다."
+        }
       ],
-      "rows": [
-        [
-          "**실행 구조**",
-          "클라이언트가 자식 프로세스를 띄워 `stdin/stdout` 파이프 통신",
-          "별도 서버/컨테이너 상시 기동 HTTP 서버와 네트워크 통신"
-        ],
-        [
-          "**주요 활용처**",
-          "로컬 파일 시스템 · IDE(Cursor/Claude Desktop) · 단독 노트북",
-          "사내 공용 마이크로서비스 · 다수 에이전트 공유 API · 상용 원격 MCP"
-        ],
-        [
-          "**치명 주의사항**",
-          "**서버 내부 `print()` 절대 금지!** (`stdout` JSON-RPC 오염)",
-          "Bearer/OAuth 2.1 인증 헤더 + **서버 측 토큰 검증 미들웨어 필수**"
-        ]
+      "bullets": [
+        "**서버 원문 먼저 읽기**: 노트북에서 `WEATHER_SERVER.read_text()`를 출력해 서버에 마법이 없음을 직접 확인합니다.",
+        "**`stdio` 주의점**: 로컬 서버 파일 안에서는 `stdout` 통신선이 깨지지 않도록 일반 `print()`를 쓰지 않습니다."
       ],
-      "speaker_notes": "실습 코드의 `Authorization: Bearer ...` 헤더는 '보내는 문법'일 뿐 교육용 로컬 서버가 실제 토큰 검증을 하지는 않는다는 점을 정직하게 짚고, 실제 운영 서버 인증은 Unit 13에서 이어짐을 안내하세요.",
-      "source_anchor": "#sec-5"
+      "output_label": "▶ 도구 목록 조회 및 서울 날씨 단독 호출 결과",
+      "output": "도구 목록: ['get_weather']\n단독 호출: [{'type': 'text', 'text': '맑음, 기온 18°C, 습도 45%', 'id': '...'}]",
+      "output_note": "단 5줄의 async with 블록만으로 로컬 FastMCP 서버의 스키마 조회와 단독 호출 확인이 끝납니다.",
+      "speaker_notes": "에이전트에 바로 넣기 전에 list_tools()와 tools[0].ainvoke()로 도구 하나를 먼저 단독 호출해 보는 습관이 실무 디버깅 시간을 크게 줄여 줍니다.",
+      "source_anchor": "#sec-2"
     },
     {
       "kind": "checkpoint",
       "eyebrow": "🧭 중간 점검 체크포인트",
-      "title": "전반부 핵심 정리 & 후반부 커스텀 MCPServer 제작 연결",
+      "title": "FastMCP 서버 구조·단독 호출 점검 & create_agent 통합 연결",
       "done_items": [
-        "N×M 개별 래퍼를 N+M USB-C 표준으로 통합하는 MCP 아키텍처와 JSON-RPC 2.0 호출 흐름을 이해했습니다.",
-        "`stdio` 서브프로세스와 `Streamable HTTP` 2대 전송 방식의 운영 선택 기준을 비교했습니다."
+        "`weather_server.py` 원문을 읽어 `FastMCP` 인스턴스와 `@mcp.tool` 선언 구조를 확인했습니다.",
+        "`MCPAdapter(Client(WEATHER_SERVER))`로 도구 스키마를 조회하고 `ainvoke`로 서울 날씨를 단독 호출했습니다."
       ],
       "next_items": [
-        "`initialize → list_tools` 핸드셰이크와 `MCPAdapter` 연동을 코드로 따라갑니다.",
-        "Tools · Resources · Prompts 3대 기능을 갖춘 커스텀 `MCPServer`를 직접 구현하고 단골 실수를 점검합니다."
+        "받아 온 MCP 도구를 `create_agent(model, tools=tools)`에 장착해 자연어 날씨 비교 질문을 실행합니다.",
+        "`mcp_care_server.py`에 연결해 프레시마켓 서울 고객행복센터 운영시간과 대표번호를 질의합니다."
       ],
-      "key_question": "로컬 개발용 `stdio` MCP 서버와 사내 원격 공용 `Streamable HTTP` 서버는 각각 언제 선택하나요?",
-      "speaker_notes": "⏱ 5시간 강의 중간 점검입니다. 프로토콜 개념과 전송 방식 차이를 점검한 뒤, 후반부 커스텀 서버 코드와 실습으로 넘어가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.",
+      "key_question": "Client(...)에 로컬 파이썬 MCP 서버 경로를 전달할 때 문자열 대신 어떤 타입의 객체를 넘겨야 하나요?",
+      "speaker_notes": "Path 객체를 넘겨야 경고 없이 로컬 스크립트로 인식된다는 점과 비동기 await ainvoke 호출 규칙을 다시 한 번 확인하세요.",
       "source_anchor": "#sec-2"
     },
     {
       "kind": "code",
-      "eyebrow": "CODE WALKTHROUGH 1 · STDIO HANDSHAKE & ADAPTER",
-      "title": "stdio 핸드셰이크(initialize → list_tools) & MCPAdapter 연동",
-      "code_label": "Python · 저수준 ClientSession 검사 + MCPAdapter 도구 로드",
-      "code": "from fastmcp import Client\nfrom fastmcp.client.transports import StdioTransport\nfrom langchain.mcp import MCPAdapter\n\n# 1) 절대 경로 + 현재 가상환경 sys.executable 지정 (상대 경로 금지!)\ncare_transport = StdioTransport(\n    command=sys.executable,\n    args=[str(MCP_SERVER_PATH)],\n    env={**os.environ, \"MCP_LOG_LEVEL\": \"ERROR\"},\n)\nasync with MCPAdapter(Client(care_transport)) as adapter:\n    mcp_tools = await adapter.list_tools()\n\ncare_mcp_agent = create_agent(model=llm, tools=mcp_tools,\n    system_prompt=CARE_SYS_PROMPT)\nres = await care_mcp_agent.ainvoke({\"messages\": [HumanMessage(content=question)]})",
+      "eyebrow": "CODE WALKTHROUGH 2 · CREATE_AGENT + MCP TOOLS",
+      "title": "MCP 도구를 create_agent에 장착해 날씨와 고객센터 운영시간 질의하기",
+      "code_label": "Python · create_agent + await agent.ainvoke()",
+      "code": "from langchain.agents import create_agent\n\nasync with MCPAdapter(Client(WEATHER_SERVER)) as adapter:\n    tools = await adapter.list_tools()\n    weather_agent = create_agent(\n        model=model,\n        tools=tools,\n        system_prompt=\"제공된 MCP 날씨 도구로 확인한 사실만 한두 문장으로 답하세요.\",\n    )\n    weather_res = await weather_agent.ainvoke(\n        {\"messages\": [(\"human\", \"오늘 서울과 제주 날씨를 각각 확인해서 알려줘.\")]}\n    )\n\nfor msg in weather_res[\"messages\"]:\n    msg.pretty_print()",
       "highlights": [
         {
-          "match": "command=sys.executable,",
-          "tip": "현재 uv 가상환경의 파이썬 경로와 절대 경로(MCP_SERVER_PATH)를 넘겨야 자식 프로세스 실행 실패를 막습니다."
+          "match": "tools=tools,",
+          "tip": "MCPAdapter.list_tools()가 반환한 도구 리스트를 일반 @tool과 똑같이 장착합니다."
         },
         {
-          "match": "async with MCPAdapter(Client(care_transport)) as adapter:",
-          "tip": "MCP 도구는 비동기 전용이므로 반드시 async with 세션 관리와 await ainvoke()로 호출합니다."
+          "match": "weather_res = await weather_agent.ainvoke(",
+          "tip": "단발 재연결도 가능하지만 동일 서버 상태 유지와 반복 기동 비용 절감을 위해 async with 블록 내 실행을 권장합니다."
         }
       ],
       "bullets": [
-        "**자동 스키마 생성**: `FreshMarketCareMCP`(프로토콜 `2025-11-25`)에서 3개 도구(`estimate_pickup_fee` 등) 스키마를 자동 로드합니다.",
-        "**정상 & 오류 대조**: `thawed_food` → `6,000원` + 서울 센터 시간 결합, `broken_zipper` → `ok=False`로 환각 0건 방어!"
+        "**투명한 도구 호출**: `pretty_print()`로 확인하면 서울·제주 `get_weather`가 차례로 호출되어 답변이 완성됩니다.",
+        "**실전 서버 확장**: `CARE_SERVER = ROOT / 'apps/unit-07/mcp_care_server.py'`로 경로만 바꾸면 고객센터 도구 3종이 즉시 연결됩니다."
       ],
-      "output_label": "▶ 핸드셰이크 & 에이전트 실행 결과 (stdout)",
-      "output": "[MCP 서버 핸드셰이크 완료] 서버명=FreshMarketCareMCP | 프로토콜=2025-11-25\n불러온 MCP 도구: ['estimate_pickup_fee', 'check_ecobag_compatibility', 'get_customer_center_hours']\n호출된 MCP 도구: estimate_pickup_fee({'product_model': 'P100', 'issue_code': 'thawed_food'}) -> get_customer_center_hours({'region': '서울'})\n최종 답변 요약 : 프레시패스 P100 냉동 식품 유상 회수 수수료는 6,000원, 서울 성수·강남 센터 평일 09:00~18:00 (1588-0100).",
-      "output_note": "로컬 MCP 서버의 3종 도구가 MCPAdapter를 통해 create_agent에 자연스럽게 연결되어 2단계 연쇄 조회를 완료했습니다.",
-      "speaker_notes": "MCP 어댑터 도구는 비동기 전용이므로 `.invoke()`를 부르면 즉시 `NotImplementedError`가 납니다. 반드시 `await ainvoke()`를 써야 함을 강조하세요.",
+      "output_label": "▶ 날씨 비교 & 고객센터 실전 적용 요약",
+      "output": "Tool Calls: get_weather(city='서울'), get_weather(city='제주')\n-> 서울은 맑음(18°C, 습도 45%), 제주는 흐림(20°C, 습도 70%)입니다.\n[실전 적용] get_customer_center_hours(region='서울') -> 평일 09:00~18:00, 대표번호 1588-0100",
+      "output_note": "날씨 연습 서버와 프레시마켓 고객행복센터 서버가 완전히 동일한 10줄 패턴으로 연결됩니다.",
+      "speaker_notes": "langchain.mcp 변환 도구는 단발 재연결도 지원하지만, 같은 서버 프로세스 상태를 유지하고 기동 비용을 줄이려면 async with 블록 안에서 await ainvoke를 실행하는 것이 권장됨을 안내해 주세요.",
       "source_anchor": "#sec-3"
-    },
-    {
-      "kind": "code",
-      "eyebrow": "CODE WALKTHROUGH 2 · CUSTOM MCPSERVER 3 PILLARS",
-      "title": "밑바닥 커스텀 MCPServer: Tools · Resources · Prompts 3대 기능 완비",
-      "code_label": "Python · @mcp.tool · @mcp.resource · @mcp.prompt",
-      "code": "from mcp.server.mcpserver import MCPServer\n\nmcp = MCPServer(\"FreshMarketCustomMiniMCP\", log_level=\"ERROR\")\n\n@mcp.tool()\ndef calc_loyalty_points(amount_krw: int, tier: str = \"P100\") -> dict:\n    \"\"\"결제 금액과 멤버십 등급(P100/B200)에 따른 예상 적립 포인트를 계산합니다.\"\"\"\n    rate = 0.03 if tier.upper() == \"P100\" else 0.01\n    return {\"tier\": tier.upper(), \"amount_krw\": amount_krw,\n        \"points\": int(amount_krw * rate)}\n\n@mcp.resource(\"policy://shipping/cutoff\")\ndef get_shipping_cutoff() -> str:\n    return \"프레시마켓 P100 새벽배송 주문 마감: 밤 23:00 (익일 오전 07:00 전 문 앞 도착)\"\n\n@mcp.prompt()\ndef refund_reply_template(customer_name: str, order_id: str) -> str:\n    return f\"{customer_name} 고객님(주문번호 {order_id})께 약관 근거와 예상 금액을 정중한 3문장으로 안내해 주세요.\"",
-      "highlights": [
-        {
-          "match": "@mcp.tool()",
-          "tip": "모델이 호출하는 실행 함수 — 타입 힌트와 기본값에서 필수/선택 JSON Schema가 자동 생성됩니다."
-        },
-        {
-          "match": "@mcp.resource(\"policy://shipping/cutoff\")",
-          "tip": "URI 주소로 읽기 전용 정책 문서·설정을 제공하는 리소스(Client.read_resource) 엔드포인트입니다."
-        },
-        {
-          "match": "@mcp.prompt()",
-          "tip": "팀 전체가 재사용하는 표준 프롬프트 템플릿(get_prompt)을 서버에서 중앙 배포합니다."
-        }
-      ],
-      "bullets": [
-        "**원격 Streamable HTTP 실증**: `astart_http_mcp_server()`로 띄운 `/mcp` 서버에서 `care://guides/P100/v2.0` 리소스를 읽고 블록 종료 시 자동.",
-        "**역할 경계 예고(09b)**: 사내 고유 계산기는 커스텀 `MCPServer`로, 외부 SDK 문서는 `Context7`, 사내 규정 파일은 샌드박스 Filesystem MCP로 분리합니다."
-      ],
-      "output_label": "▶ 커스텀 MCPServer 3대 기능 호출 결과 (stdout)",
-      "output": "① Tools     : ['calc_loyalty_points'] -> {\"tier\": \"P100\", \"amount_krw\": 50000, \"points\": 1500}\n② Resources : ['policy://shipping/cutoff'] -> 프레시마켓 P100 새벽배송 주문 마감: 밤 23:00...\n③ Prompts   : ['refund_reply_template'] -> 김민수 고객님(주문번호 ORD-901)께 약관 근거와 예상 금액을 정중한 3문장으로 안내해 주세요.",
-      "output_note": "단 하나의 경량 MCPServer가 Tools(계산) · Resources(정책 URI) · Prompts(표준 템플릿) 3가지 표준을 모두 응답했습니다.",
-      "speaker_notes": "많은 개발자가 MCP를 '도구(`@mcp.tool`)만 제공하는 규격'으로 오해합니다. `Resources`와 `Prompts`까지 3대 축을 모두 실습해 두면 실무 MCP 설계 시야가 확 트입니다.",
-      "source_anchor": "#sec-6"
-    },
-    {
-      "kind": "concept",
-      "eyebrow": "3 CRITICAL STDIO/MCP PITFALLS",
-      "title": "MCP 서버·클라이언트 개발 시 단골 실수 3가지",
-      "columns": [
-        {
-          "tag": "PITFALL 1 · stdio print() 오염",
-          "title": "서버 내부에서 일반 `print()` 호출",
-          "tone": "problem",
-          "bullets": [
-            "`stdio` 전송은 `stdout` 전체를 JSON-RPC 패킷 전용 통신선으로 사용합니다.",
-            "`{`로 시작하지 않는 디버그 문자열이 1줄만 섞여도 클라이언트 JSON 파서가 즉시 깨집니다.",
-            "**해결**: 로그는 반드시 `print(..., file=sys.stderr)`나 `logging`으로 분리하세요."
-          ]
-        },
-        {
-          "tag": "PITFALL 2 · 상대 경로 하드코딩",
-          "title": "`args=['apps/unit-07/mcp_care_server.py']`",
-          "tone": "amber",
-          "bullets": [
-            "노트북 작업 디렉터리(`notebooks/unit-07/`)와 프로젝트 루트가 달라 자식 프로세스가 즉시 죽습니다.",
-            "**해결**: 항상 `str(ROOT / 'apps/unit-07/mcp_care_server.py')`와 `sys.executable`을 함께 넘기세요."
-          ]
-        },
-        {
-          "tag": "PITFALL 3 · 동기 .invoke() 호출",
-          "title": "MCP 도구가 붙은 에이전트를 동기로 실행",
-          "tone": "problem",
-          "bullets": [
-            "`MCPAdapter`가 변환한 도구는 비동기 전용이므로 `.invoke()` 호출 시 `NotImplementedError`가 납니다.",
-            "**해결**: 노트북·FastAPI 모두 `await agent.ainvoke(...)` 비동기 경로를 사용하세요."
-          ]
-        }
-      ],
-      "speaker_notes": "실습 중 에러가 나면 90%가 위 3가지 중 하나입니다. 특히 stdio 서버에서 디버깅하려고 `print()`를 넣었다가 파서가 깨지는 사례를 꼭 기억시켜 주세요.",
-      "source_anchor": "#sec-2"
     },
     {
       "kind": "predict",
       "eyebrow": "🤔 실행 전 결과 예측",
-      "title": "stdio 기반 MCP 서버 코드 안에 일반 print()를 넣으면 어떤 일이 벌어질까요?",
-      "prompt": "호스트와 stdio 파이프(stdin/stdout)로 JSON-RPC 2.0 메시지를 주고받는 커스텀 MCP 서버 도구 안에 디버깅용 print()를 넣었습니다.",
+      "title": "로컬 stdio MCP 서버의 도구 함수 안에 일반 print()를 넣으면?",
+      "prompt": "클라이언트와 표준 입출력(stdin/stdout) 파이프로 통신하는 로컬 MCP 서버 안에 디버그용 print()를 추가했습니다.",
       "lang": "python",
-      "code": "@mcp.tool()\ndef get_stock(sku: str) -> dict:\n    print(\"DEBUG: get_stock called\")  # stdout 출력!\n    return {\"sku\": sku, \"qty\": 12}",
+      "code": "@mcp.tool\ndef get_weather(city: str) -> str:\n    print(\"DEBUG: 날씨 조회 요청 들어옴!\")  # stdout 출력\n    return WEATHER_DATA.get(city, \"정보 없음\")",
       "choices": [
-        "A. 호스트 클라이언트가 DEBUG 문구를 자동 필터링하고 정상 응답을 파싱한다.",
-        "B. stdout JSON-RPC 스트림이 깨져 클라이언트 파싱 오류·연결 단절이 발생한다.",
-        "C. print() 내용이 자동으로 MCP Resource로 변환되어 모델 컨텍스트에 추가된다."
+        "A. 클라이언트가 DEBUG 줄만 자동으로 걸러 내고 정상 응답을 받는다.",
+        "B. stdout 통신선에 일반 문자열이 섞여 메시지 파싱 오류나 연결 실패가 발생한다.",
+        "C. print 출력이 에이전트 시스템 프롬프트에 자동으로 덧붙는다."
       ],
       "answer_index": 1,
-      "explanation": "stdio 전송에서 stdout은 순수 JSON-RPC 프레임 전용 채널이므로, 디버깅 로그는 반드시 sys.stderr 또는 파일 로거로 출력해야 통신이 깨지지 않습니다.",
-      "speaker_notes": "🎙️ 발문: 파이썬 디버깅할 때 습관적으로 쓰는 print()가 stdio MCP에서는 왜 치명적일까요? ⏱ 2분 예측 후 stderr 원칙을 각인시키세요. ❓ 오답 해설: A·C처럼 자동 분리되지 않고 JSON 파서가 즉시 실패합니다.",
-      "source_anchor": "#sec-2"
+      "explanation": "stdio 전송 방식에서 stdout은 프로토콜 패킷 전용 통로이므로, 서버 디버그 로그는 반드시 sys.stderr나 파일 로거로 출력해야 합니다.",
+      "speaker_notes": "파이썬 습관대로 서버 파일에 print()를 넣었다가 연결이 깨지는 경우가 많으니 이유와 함께 기억하게 해 주세요.",
+      "source_anchor": "#sec-1"
     },
     {
       "kind": "todo",
-      "eyebrow": "HANDS-ON LAB · MCPServer & STDIO/HTTP",
-      "title": "선택 심화 · 전체 구현",
+      "eyebrow": "HANDS-ON LAB · STUDENT NOTEBOOK",
+      "title": "학생용 노트북 실습 가이드 (# TODO 1 ~ # TODO 4)",
       "student_file": "notebooks-student/unit-07/06_mcp_architecture_and_fastmcp_server.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**설명 포함 셀 5, 7** · 앱 한 개 추가 시 전용 연결 수와 표준 접점 수의 변화를 비교하고 서버에서 공개한 함수 이름을 찾으세요.",
-        "**# TODO 3~4 (스키마 검사, 셀 4~5)**: `server_params` 연결과 `inspect_mcp_server_schema()`로 노출 도구 목록을 확인하세요.",
-        "**실행 검증**: 미지원 조합 반례 차단과 정상 도구 호출 결과를 `assert`로 확인하세요."
+        "**# TODO 1 (`list_tools`)**: `MCPAdapter` 세션 안에서 `await adapter.list_tools()` 1줄을 채워 도구 명세를 출력하세요.",
+        "**# TODO 2 (단독 `ainvoke`)**: `await tools[0].ainvoke({'city': '서울'})` 1줄을 작성해 날씨 서버 응답을 확인하세요.",
+        "**# TODO 3 (`weather_agent`)**: `create_agent`의 `tools=tools` 인자를 연결해 서울·제주 날씨 질문을 실행하세요.",
+        "**# TODO 4 (`CARE_SERVER` 실전 적용)**: `await care_agent.ainvoke(...)`로 서울 고객행복센터 운영시간과 대표번호를 질의하세요."
       ],
-      "pitfall": "**`stdout` print 금지 & `await ainvoke()` 필수!** 로컬 stdio 서버 스크립트 안에 디버그 `print()`를 넣지 말고, 노트북에서 도구·에이전트를 부를 때는 항상 `await ...ainvoke()`를 쓰세요.",
-      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 서버나 모델 설정을 임의로 바꾸지 않습니다. 앱 4개와 시스템 6개일 때 24개와 10개, 앱을 하나 늘릴 때 30개와 11개를 비교하고 서버에 선언한 도구와 목록을 대조하세요.",
+      "pitfall": "**`Path` 객체 전달 & `await ainvoke()` 필수!** `Client(WEATHER_SERVER)`에 `Path` 객체를 넘기고, 에이전트는 동기 `.invoke()`가 아닌 `await ...ainvoke()`로 호출하세요.",
+      "speaker_notes": "4개의 TODO가 스키마 조회 -> 단독 호출 -> 에이전트 연결 -> 실전 서버 적용 순서로 자연스럽게 이어집니다.",
       "source_anchor": "#sec-3"
     },
     {
       "kind": "summary",
-      "eyebrow": "WRAP-UP & STUDY MISSION",
-      "title": "09강 핵심 정리 & 스터디 미션",
+      "eyebrow": "WRAP-UP & NEXT LESSON",
+      "title": "06강 핵심 정리 & 다음 강의 예고",
       "takeaways": [
-        "**USB-C 표준(N+M)**: `MCPServer`와 `MCPAdapter`로 에이전트-도구 연동을 표준화하고 `list_tools()`로 스키마를 자동 동기화한다.",
-        "**3대 표준 기능**: 커스텀 MCP 서버 하나로 `@mcp.tool`(실행) · `@mcp.resource`(URI 읽기) · `@mcp.prompt`(표준 템플릿)를 통합 제공한다.",
-        "**실무 안전 수칙**: `stdio` 서버는 `print()` 금지(`stderr`만 허용), 절대 경로 + `sys.executable`, 비동기 `await ainvoke()`를 지킨다."
+        "**USB-C 표준 연결**: `FastMCP` 서버의 `@mcp.tool` 함수는 `list_tools()`를 통해 입력 스키마를 자동으로 공개한다.",
+        "**세션 유지 권장 패턴**: 단발 재연결도 가능하지만 프로세스 상태 유지와 기동 비용 절감을 위해 `async with MCPAdapter(...)` 블록 내 실행을 권장한다.",
+        "**비동기 실행 원칙**: MCP 도구 단독 호출과 `create_agent` 호출 모두 `await ...ainvoke(...)`와 `pretty_print()`로 확인한다."
       ],
       "study_mission": {
-        "reading": "웹 교재 09강의 `stdio` vs `Streamable HTTP` 비교표와 JSON-RPC 2.0 `stderr` 로깅 원칙을 복습하세요.",
-        "blank_drill": "코드셀 23 '사내 회의실·식단 안내용 미니 `MCPServer` 직접 제작(Tools·Resources·Prompts 3종 완비)' 백지 훈련을 완성하세요.",
-        "next_preview": "09b강: 대표 상용·공식 MCP 4종(Context7 · Filesystem · Fetch/Tavily · SQLite/PostgreSQL)과 LangGraph 연동"
+        "reading": "웹 교재 06강의 `N×M` vs `N+M` 비교표와 `weather_server.py` 원문 구조를 다시 읽어 보세요.",
+        "blank_drill": "노트북 마지막 백지 훈련에 따라 `memo_server.py`를 `MCPAdapter`로 연결해 전체 메모 목록 조회를 직접 실행해 보세요.",
+        "next_preview": "07강: 두 외부 MCP 서버를 동시에 열고 읽기 전용 도구만 허용 목록(Allowlist)으로 골라 결합하기"
       },
-      "speaker_notes": "커스텀 MCP 서버를 직접 만들어 보았으니, 이제 09b강에서 현업에서 가장 많이 가져다 쓰는 대표 상용·공식 MCP 4종과 역할 경계·6중 보안 가드레일을 LangGraph 3단계 파이프라인으로 엮어 봅니다.",
-      "source_anchor": "#sec-6"
+      "speaker_notes": "06강에서 서버 1개를 연결했으니 이어지는 07강에서는 서버 2개를 동시에 열고 읽기 전용 도구만 안전하게 선별해 결합합니다.",
+      "source_anchor": "#sec-4"
     }
   ]
 }

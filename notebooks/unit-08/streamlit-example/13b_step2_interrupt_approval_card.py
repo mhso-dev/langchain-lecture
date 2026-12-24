@@ -1,7 +1,7 @@
-"""Unit 10-13b Step 2 · HITL 중단(interrupts) 감지 & 승인/반려 카드
+"""Unit 08-08 Step 2 · HITL 중단(interrupts) 감지 & 승인/반려 카드
 
 실행 (저장소 루트에서):
-    uv run streamlit run notebooks/unit-10/streamlit-example/13b_step2_interrupt_approval_card.py
+    uv run streamlit run notebooks/unit-08/streamlit-example/13b_step2_interrupt_approval_card.py
 
 DB 컨테이너 없이 InMemorySaver 체크포인터와 에이전트를 st.session_state.agent에 1회만 생성하고,
 도구 호출이 멈추면(interrupts) 노란 승인 카드를 띄워 ✅ 승인 / ❌ 반려 버튼으로 Command(resume=...)를 보냅니다.

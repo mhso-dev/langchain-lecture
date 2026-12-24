@@ -1,7 +1,7 @@
-"""Unit 10-13b Step 3 · 조건부 ✏️ 수정 후 승인 · 🔒 금액 수정 금지 · 복수 요청 안전 가드 완성본
+"""Unit 08-08 Step 3 · 조건부 ✏️ 수정 후 승인 · 🔒 금액 수정 금지 · 복수 요청 안전 가드 완성본
 
 실행 (저장소 루트에서):
-    uv run streamlit run notebooks/unit-10/streamlit-example/13b_step3_full_hitl_approval_chatbot.py
+    uv run streamlit run notebooks/unit-08/streamlit-example/13b_step3_full_hitl_approval_chatbot.py
 
 DB 없이 InMemorySaver만으로 동작하며 apps/unit-07/02_hitl_approval_chatbot.py와 동일한 거버넌스 규칙을 구현합니다.
   1) 공지 작성(write_club_notice): allowed_decisions에 "edit" 포함 → ✏️ 문구 수정 후 승인 폼 노출

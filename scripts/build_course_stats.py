@@ -168,6 +168,14 @@ def audit_links_and_svgs() -> dict[str, Any]:
             for m in SVG_NAME_RE.finditer(txt):
                 referenced_svgs.add(m.group(1))
 
+    # notebooks / notebooks-challenge 내 SVG 참조(심화 도전 노트북 전용 도식)도 포함
+    for nb_dir in (ROOT / "notebooks", ROOT / "notebooks-challenge"):
+        if nb_dir.exists():
+            for nb_file in sorted(nb_dir.rglob("*.ipynb")):
+                txt = nb_file.read_text(encoding="utf-8", errors="ignore")
+                for m in SVG_NAME_RE.finditer(txt):
+                    referenced_svgs.add(m.group(1))
+
     orphan_svgs = sorted(disk_svgs - referenced_svgs)
     return {
         "checked_html_files": checked_html_count,

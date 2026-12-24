@@ -1,7 +1,7 @@
-"""Unit 10-13b Step 1 · $0 Rerun & 세션 원장(notices · orders) UI
+"""Unit 08-08 Step 1 · $0 Rerun & 세션 원장(notices · orders) UI
 
 실행 (저장소 루트에서):
-    uv run streamlit run notebooks/unit-10/streamlit-example/13b_step1_session_and_ledger_ui.py
+    uv run streamlit run notebooks/unit-08/streamlit-example/13b_step1_session_and_ledger_ui.py
 
 LLM 호출이나 DB 컨테이너 없이($0), 일반 지역 변수(local_clicks = 0)와
 st.session_state(thread_id · rerun_count · notices · orders)의 Rerun 차이를 클릭으로 확인합니다.
