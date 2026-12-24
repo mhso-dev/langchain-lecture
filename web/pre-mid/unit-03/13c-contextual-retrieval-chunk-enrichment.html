@@ -49,181 +49,206 @@
         <img src="../../assets/images/anim-u03-contextual-retrieval.svg" alt="주어가 사라진 고아 청크 앞에 문서, 등급·판본, 조항, 문맥 요약 명찰을 붙여 임베딩과 BM25 양쪽에 색인하고 RRF로 합치는 애니메이션" loading="lazy" />
         <figcaption class="diagram-caption">움직이는 그림 — 잘게 나눈 조각은 어느 문서 · 어느 등급의 내용인지 주어를 잃습니다. 문맥 명찰을 원문 앞에 붙여 임베딩과 BM25 양쪽에 색인하고 RRF로 합쳐요.</figcaption>
       </figure>
-      <div class="code-block-header"><span>Python · 문맥 요약과 검색 평가 도구를 불러오기 (셀 1)</span></div>
-<pre><code># 1) 환경 로드 후 프레시마켓 4종 PDF 코퍼스를 작은 크기(210자/20자)로 잘게 쪼개 '문맥 소실 고아 청크' 현상을 준비합니다.
-from langchain_lecture import load_course_env, get_data_dir
-ROOT = load_course_env()
-
+      <div class="code-block-header"><span>Python · 문맥 요약과 검색 평가 도구 불러오기 (셀 1)</span></div>
+      <pre><code># 환경 변수를 불러오고 문맥 명찰 생성과 하이브리드 검색 평가 도구를 준비합니다.
 import os
 import re
 import shutil
-from typing import List
 
+# Responses API 구조화 파싱용 OpenAI 클라이언트와 Pydantic·PDF 로더를 불러옵니다.
 from openai import OpenAI
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
+
+# Chroma 벡터 저장소·분할기와 공용 검색 평가 도구를 불러옵니다.
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_openai import OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_lecture.nb_helpers import load_json_data, soft_check
-from langchain_lecture.retrieval_metrics import evaluate_retriever_on_golden, resolve_must_have_items
+from langchain_lecture import get_data_dir, load_course_env
+from langchain_lecture.nb_helpers import load_json_data
+from langchain_lecture.retrieval_metrics import (
+    evaluate_retriever_on_golden,
+    resolve_must_have_items,
+)
 
-os.environ["LANGSMITH_TRACING"] = "false"
+ROOT = load_course_env()  # 저장소 루트와 .env 로드
+os.environ["LANGSMITH_TRACING"] = "false"  # 실습 중 외부 추적 로그 비활성화
+# 예상 결과: 13c 실습 도구 임포트 완료
 print("13c 실습 도구 임포트 완료")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 1 stdout)</span></div>
-<pre class="nb-output-pre"><code>13c 실습 도구 임포트 완료
+        <pre class="nb-output-pre"><code>13c 실습 도구 임포트 완료
 </code></pre>
       </div>
-      <div class="output-note">완료 문구를 확인한 뒤 다음 셀에서 대상 PDF와 판본을 지정합니다.</div>
-      <p>네 문서의 파일명과 등급 및 판본을 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 네 문서의 파일명과 등급 및 판본을 확인 (셀 2)</span></div>
-<pre><code># 1) 실습 코퍼스 4종: (파일명, 문서 제목, 등급, 판본, 상태 라벨)
-DOCS_DIR = get_data_dir() / "docs"
+      <p>실습 코퍼스 4종 PDF의 파일명·등급·판본을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 프레시마켓 4종 PDF 파일명과 등급·판본 사양 확인 (셀 2)</span></div>
+      <pre><code># 실습 코퍼스 4종 PDF의 파일명·문서 제목·등급·판본·상태 라벨을 정의합니다.
+DOCS_DIR = get_data_dir() / "docs"  # PDF 문서 보관 폴더
 CORPUS_SPECS = [
-    ("freshmarket_p100_guide_v1.pdf", "프레시마켓 프레시패스 P100 이용가이드", "P100", "v1.0", "구약관(2025.03)"),
-    ("freshmarket_p100_guide_v2.pdf", "프레시마켓 프레시패스 P100 이용가이드", "P100", "v2.0", "현행 개정약관(2026.09)"),
-    ("freshmarket_b200_guide_v2.pdf", "프레시마켓 일반택배 베이직 B200 이용가이드", "B200", "v2.0", "일반택배 현행(2026.09)"),
-    ("freshmarket_p100_fee_and_chart_v2.pdf", "프레시마켓 회수·재포장 수수료 단가표", "P100", "v2.0", "유상 수수료표(2026.09)"),
+    (
+        "freshmarket_p100_guide_v1.pdf",
+        "프레시마켓 프레시패스 P100 이용가이드",
+        "P100", "v1.0", "구약관(2025.03)",
+    ),
+    (
+        "freshmarket_p100_guide_v2.pdf",
+        "프레시마켓 프레시패스 P100 이용가이드",
+        "P100", "v2.0", "현행 개정약관(2026.09)",
+    ),
+    (
+        "freshmarket_b200_guide_v2.pdf",
+        "프레시마켓 일반택배 베이직 B200 이용가이드",
+        "B200", "v2.0", "일반택배 현행(2026.09)",
+    ),
+    (
+        "freshmarket_p100_fee_and_chart_v2.pdf",
+        "프레시마켓 회수·재포장 수수료 단가표",
+        "P100", "v2.0", "유상 수수료표(2026.09)",
+    ),
 ]
+# 예상 결과: 4종 PDF의 파일명·등급·판본 목록이 한 줄씩 출력됩니다.
 for spec in CORPUS_SPECS:
     print(spec[0], "|", spec[2], spec[3], "|", spec[4])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 2 stdout)</span></div>
-<pre class="nb-output-pre"><code>freshmarket_p100_guide_v1.pdf | P100 v1.0 | 구약관(2025.03)
+        <pre class="nb-output-pre"><code>freshmarket_p100_guide_v1.pdf | P100 v1.0 | 구약관(2025.03)
 freshmarket_p100_guide_v2.pdf | P100 v2.0 | 현행 개정약관(2026.09)
 freshmarket_b200_guide_v2.pdf | B200 v2.0 | 일반택배 현행(2026.09)
 freshmarket_p100_fee_and_chart_v2.pdf | P100 v2.0 | 유상 수수료표(2026.09)
 </code></pre>
       </div>
-      <div class="output-note">P100 구약관·개정약관·B200과 수수료표가 한 행씩 있습니다. P100 v2.0이라도 개정약관과 수수료표는 별도 문서입니다.</div>
-      <p>반복 머리글과 쪽 번호를 제거하는 함수를 시험합니다.</p>
-      <div class="code-block-header"><span>Python · 반복 머리글과 쪽 번호를 제거하는 함수를 시험하기 (셀 3)</span></div>
-<pre><code># 2) 페이지 상단 반복 머리글과 하단 쪽 번호('- N쪽 -') 노이즈를 깔끔히 제거하는 정제 함수
+      <div class="code-block-header"><span>Python · 반복 머리글과 하단 쪽 번호를 제거하는 clean_header_footer 정의 (셀 3)</span></div>
+      <pre><code># ---------------------------------------------------
+# 반복 머리글과 하단 쪽 번호('- N쪽 -') 노이즈를 지우는 정제 함수 정의
+# ---------------------------------------------------
 def clean_header_footer(text: str) -&gt; str:
+    """페이지 상단 '[반복 머리글]'과 하단 '- N쪽 -' 줄을 제거하고 본문만 남깁니다."""
     lines = []
     for ln in text.splitlines():
         s = ln.strip()
         if s.startswith("[반복 머리글]") or re.match(r"^-\s*\d+쪽\s*-$", s):
-            continue
+            continue  # 머리글·쪽 번호 노이즈 건너뛰기
         lines.append(ln)
     return "\n".join(lines).strip()
 
+
+# 예상 결과: '본문 한 줄'만 깔끔하게 남습니다.
 print(repr(clean_header_footer("[반복 머리글] 프레시마켓\n본문 한 줄\n- 2쪽 -")))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 3 stdout)</span></div>
-<pre class="nb-output-pre"><code>'본문 한 줄'
+        <pre class="nb-output-pre"><code>'본문 한 줄'
 </code></pre>
       </div>
-      <div class="output-note">결과에는 ‘본문 한 줄’만 남습니다. 같은 정제를 실제 PDF의 각 페이지에도 적용합니다.</div>
-      <p>210자 길이에 20자를 겹치는 분할기를 준비합니다.</p>
-      <div class="code-block-header"><span>Python · 210자 길이에 20자를 겹치는 분할기를 준비 (셀 4)</span></div>
-<pre><code># 3) 4종 PDF 원문을 병합해 보관(full_docs)하는 동시에 작은 크기(210자/20자)로 잘게 쪼개 Raw 청크를 만듭니다.
-
+      <div class="code-block-header"><span>Python · 시작 오프셋(add_start_index)을 기록하는 210자 세밀 분할기 준비 (셀 4)</span></div>
+      <pre><code># 글자 시작 위치(start_index)를 기록하는 210자(20자 겹침) 세밀 분할기를 준비합니다.
+CHUNK_SIZE = 210  # 세부 조항이 섞이지 않도록 작은 크기로 분할
+CHUNK_OVERLAP = 20  # 문장 경계 보조용 최소 겹침
 
 splitter = RecursiveCharacterTextSplitter(
-    chunk_size=210,
-    add_start_index=True,
-    chunk_overlap=20,
+    chunk_size=CHUNK_SIZE,  # 목표 청크 글자 수
+    chunk_overlap=CHUNK_OVERLAP,  # 인접 청크 겹침 글자 수
+    add_start_index=True,  # 원문 내 시작 글자 오프셋을 metadata에 기록
     separators=["\n\n", "\n", ". ", " ", ""],
-)</code></pre>
-      <p>4개 PDF에서 머리글·바닥글을 걷어 낸 뒤, 문서 전체 원문은 <code>full_docs</code>에 보관하고 210자 단위로 나눈 조각들은 <code>raw_chunks</code>에 담습니다.</p>
-      <div class="code-block-header"><span>Python · 네 문서를 정제하고 210자 단위로 나누기 (셀 5)</span></div>
-<pre><code>full_docs: dict[str, Document] = {}
-raw_chunks: List[Document] = []
+)
+# 예상 결과: size=210, overlap=20 설정이 출력됩니다.
+print(f"세밀 분할기 준비 완료: size={CHUNK_SIZE}, overlap={CHUNK_OVERLAP}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 4 stdout)</span></div>
+        <pre class="nb-output-pre"><code>세밀 분할기 준비 완료: size=210, overlap=20
+</code></pre>
+      </div>
+      <div class="code-block-header"><span>Python · 4종 PDF 원문 병합 보관 및 페이지 범위가 매핑된 24개 Raw 청크 생성 (셀 5)</span></div>
+      <pre><code># 4종 PDF 원문을 병합 보관(full_docs)하면서 페이지 범위를 매핑한 Raw 청크로 나눕니다.
+full_docs: dict[str, Document] = {}
+raw_chunks: list[Document] = []
 for fname, title, model_code, ver, status_label in CORPUS_SPECS:
     reader = PdfReader(str(DOCS_DIR / fname))
     page_texts = [clean_header_footer(p.extract_text() or "") for p in reader.pages]
-    merged_pages = "\n".join(page_texts)
+    merged_pages = "\n".join(page_texts)  # 페이지 전체 병합 본문
     page_spans, cursor = [], 0
     for page_num, page_text in enumerate(page_texts, 1):
-        page_spans.append((cursor, cursor + len(page_text), page_num))
+        page_spans.append((cursor, cursor + len(page_text), page_num))  # 쪽별 구간 기록
         cursor += len(page_text) + 1
     base_meta = {
-        "source_file": fname,
-        "doc_title": title,
-        "product_model": model_code,
-        "version": ver,
-        "status_label": status_label,
+        "source_file": fname, "doc_title": title,
+        "product_model": model_code, "version": ver, "status_label": status_label,
     }
-    doc_obj = Document(page_content=merged_pages, metadata=base_meta)
-    full_docs[fname] = Document(
-        page_content="\n".join(f"[{n}쪽]\n{text}" for n, text in enumerate(page_texts, 1)),
-        metadata={**base_meta, "page_spans": page_spans},
-    )
-    pieces = splitter.split_documents([doc_obj])
-    for local_idx, ch in enumerate(pieces):
-        stem = fname.replace(".pdf", "")
-        ch.metadata["chunk_id"] = f"{stem}_c{local_idx:02d}"
-        start = ch.metadata["start_index"]
-        end = start + len(ch.page_content)
-        pages = [n for a, b, n in page_spans if a &lt; end and b &gt; start]
-        ch.metadata.update(page_num=pages[0], page_end=pages[-1])
-        assert merged_pages[start:end] == ch.page_content
+    tagged_full = "\n".join(f"[{n}쪽]\n{t}" for n, t in enumerate(page_texts, 1))
+    full_docs[fname] = Document(page_content=tagged_full, metadata=base_meta)  # 원문 보관
+    merged_doc = Document(page_content=merged_pages, metadata=base_meta)
+    for idx, ch in enumerate(splitter.split_documents([merged_doc])):
+        st = ch.metadata["start_index"]
+        ed = st + len(ch.page_content)
+        pages_hit = [n for a, b, n in page_spans if a &lt; ed and b &gt; st]
+        ch.metadata["chunk_id"] = f"{fname[:-4]}_c{idx:02d}"
+        ch.metadata["page_num"], ch.metadata["page_end"] = pages_hit[0], pages_hit[-1]
         raw_chunks.append(ch)
 
-client = OpenAI()
+client = OpenAI()  # OpenAI Responses API 클라이언트
 embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
-print(f"프레시마켓 문서 4종 로드 및 세밀 청킹(210/20) 완료: 총 {len(raw_chunks)}개 Raw 청크")</code></pre>
+# 예상 결과: 총 24개 Raw 청크가 생성됩니다.
+print(f"프레시마켓 문서 4종 세밀 청킹(210/20) 완료: 총 {len(raw_chunks)}개 Raw 청크")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 5 stdout)</span></div>
-<pre class="nb-output-pre"><code>프레시마켓 문서 4종 로드 및 세밀 청킹(210/20) 완료: 총 24개 Raw 청크
+        <pre class="nb-output-pre"><code>프레시마켓 문서 4종 세밀 청킹(210/20) 완료: 총 24개 Raw 청크
 </code></pre>
       </div>
-      <div class="output-note">20자를 겹쳐 만든 Raw 청크는 24개입니다. 이후에도 이 24개의 ID로 원본과 문맥 부착본을 짝지을 수 있습니다.</div>
-      <p>본문만으로 등급이나 판본을 알 수 없는 청크를 셉니다.</p>
-      <div class="code-block-header"><span>Python · 본문만으로 등급이나 판본을 알 수 없는 청크를 세기 (셀 6)</span></div>
-<pre><code># 1) 청크 본문(page_content)만 떼어 놓고 봤을 때 등급명(P100/B200)이나 판본(v1.0/v2.0)이 사라진 '고아 청크' 비율을 실측합니다!
-orphan_chunks = []
+      <div class="output-note">문서 전체 원문은 <code>full_docs</code>에 보관하고 210자(20자 겹침)로 나눈 24개 조각은 <code>raw_chunks</code>에 담았습니다.</div>
+      <div class="code-block-header"><span>Python · 본문에서 등급명 또는 판본 표기가 소실된 고아 청크 비율 실측 (셀 6)</span></div>
+      <pre><code># 청크 본문(page_content)만 봤을 때 등급명(P100/B200)이나 판본(v1.0/v2.0)이 사라진 비율을 셉니다.
+orphan_chunks: list[Document] = []
 for ch in raw_chunks:
     txt_upper = ch.page_content.upper()
-    <span class="code-hl" data-tip="문서를 작은 청크로 쪼개면 첫 페이지 제목에 있던 **배송 등급(`P100` / `B200`)이 뒤쪽 세부 조항이나 단가표 본문에서는 사라지는 고아 청크(Orphan Chunk) 현상**이 생깁니다. 임베딩과 BM25는 기본적으로 `metadata`가 아니라 `page_content` 텍스트만 읽으므로 필터 없이는 등급이 쉽게 뒤섞입니다.">has_model = ch.metadata["product_model"].upper() in txt_upper</span>
-    <span class="code-hl" data-tip="마찬가지로 약관 판본(`v1.0` 구약관 / `v2.0` 개정약관) 표기가 조각 본문 안에 남아 있는지 확인합니다. 등급명과 판본 둘 중 하나라도 빠지면 본문만으로는 어느 시절 어느 약관의 규정인지 구분할 수 없습니다.">has_ver = ch.metadata["version"].upper() in txt_upper</span>
+    <span class="code-hl" data-tip="세밀하게 자른 청크 본문 안에 배송 등급(P100/B200)과 판본(v1.0/v2.0) 단서가 남아 있는지 점검합니다.">has_model = ch.metadata["product_model"].upper() in txt_upper</span>  # 본문 내 등급명 유무
+    has_ver = ch.metadata["version"].upper() in txt_upper  # 본문 내 판본 유무
     if not (has_model and has_ver):
-        orphan_chunks.append(ch)
+        orphan_chunks.append(ch)  # 하나라도 빠지면 고아 청크로 분류
 
-print(f"전체 {len(raw_chunks)}개 청크 중 등급명 또는 판본 표기가 본문에서 소실된 '고아 청크': {len(orphan_chunks)}개 ({len(orphan_chunks)/len(raw_chunks)*100:.1f}%)\n")</code></pre>
+# 예상 결과: 24개 중 15개(62.5%)가 등급 또는 판본 표기가 빠진 고아 청크로 확인됨
+ratio = len(orphan_chunks) / len(raw_chunks) * 100
+print(f"전체 {len(raw_chunks)}개 중 등급·판본이 소실된 고아 청크: {len(orphan_chunks)}개 ({ratio:.1f}%)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 6 stdout)</span></div>
-<pre class="nb-output-pre"><code>전체 24개 청크 중 등급명 또는 판본 표기가 본문에서 소실된 '고아 청크': 15개 (62.5%)
-
+        <pre class="nb-output-pre"><code>전체 24개 중 등급·판본이 소실된 고아 청크: 15개 (62.5%)
 </code></pre>
       </div>
-      <div class="output-note">24개 중 15개, 즉 62.5%에서 등급 또는 판본 표기가 소실됐습니다.</div>
-      <p>대표 청크의 본문과 실제 소속을 대조합니다.</p>
-      <div class="code-block-header"><span>Python · 대표 청크의 본문과 실제 소속을 대조 (셀 7)</span></div>
-<pre><code># 2) 본문만 읽으면 어느 등급·판본 조항인지 모호한 대표 고아 청크 4개를 직접 눈으로 확인합니다.
+      <div class="output-note">24개 청크 중 15개(62.5%)에서 등급명 또는 판본 표기가 본문에서 사라졌습니다.</div>
+      <div class="code-block-header"><span>Python · 대표 고아 청크 4개의 본문과 실제 소속 대조 (셀 7)</span></div>
+      <pre><code># 본문만 읽으면 어느 등급·판본 조항인지 알 수 없는 대표 고아 청크 4개를 눈으로 확인합니다.
 showcase_ids = [
-    "freshmarket_p100_guide_v1_c05",
-    "freshmarket_p100_guide_v2_c07",
-    "freshmarket_b200_guide_v2_c02",
-    "freshmarket_p100_fee_and_chart_v2_c02",
+    "freshmarket_p100_guide_v1_c05",  # 구약관 품질보증 예외 조각
+    "freshmarket_p100_guide_v2_c07",  # 개정약관 재냉동 예외 조각
+    "freshmarket_b200_guide_v2_c02",  # B200 보냉백 미지원 표 조각
+    "freshmarket_p100_fee_and_chart_v2_c02",  # 유상 수수료 단가표 조각
 ]
-chunk_map = {c.metadata["chunk_id"]: c for c in raw_chunks}
+chunk_map = {c.metadata["chunk_id"]: c for c in raw_chunks}  # ID별 Raw 청크 조회 사전
+
+# 예상 결과: 본문에는 금액·예외 조건만 있고 P100/B200이나 v1.0/v2.0 주어가 빠져 있음
 for cid in showcase_ids:
     if cid in chunk_map:
-        c = chunk_map[cid]
-        m = c.metadata
-        print(f"[{cid}] (실제 소속: {m['product_model']} {m['version']} · {m['status_label']})")
-        print("  본문:", c.page_content.replace("\n", " ")[:125], "...\n")</code></pre>
+        c = chunk_map[cid]  # 원본 청크 객체 꺼내기
+        m = c.metadata  # 실제 소속 메타데이터
+        owner = f"{m['product_model']} {m['version']} · {m['status_label']}"
+        print(f"[{cid}] (실제 소속: {owner})")
+        print("  본문:", c.page_content.replace("\n", " ")[:105], "...\n")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 7 stdout)</span></div>
-<pre class="nb-output-pre"><code>[freshmarket_p100_guide_v1_c05] (실제 소속: P100 v1.0 · 구약관(2025.03))
-  본문: 이내에 배송 중 파손·변질 등 정상적인 보관 상태에서 발생한 품질 이상이 확인될 경우 100% 무상으로 교환 또는 전액 환불합니다. 단, 직전 조항의 무상 교환·환불 원칙에도 불구하고 ① 수령 완료 알림 이후 고객 부주의로  ...
+        <pre class="nb-output-pre"><code>[freshmarket_p100_guide_v1_c05] (실제 소속: P100 v1.0 · 구약관(2025.03))
+  본문: 이내에 배송 중 파손·변질 등 정상적인 보관 상태에서 발생한 품질 이상이 확인될 경우 100% 무상으로 교환 또는 전액 환불합니다. 단, 직전 조항의 무상 교환·환불 원칙에도 불구하고 ①  ...
 
 [freshmarket_p100_guide_v2_c07] (실제 소속: P100 v2.0 · 현행 개정약관(2026.09))
-  본문: 보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다. 5. 이용 제한 안내 본 멤버십은 해외 직배송 대행이나 무인택배함 냉동 보관 기능은 지원하지 않으므로 새벽 시간대 공동현관 출입 ...
+  본문: 보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다. 5. 이용 제한 안내 본 멤버십은 해외 직배송 대행이나 무인택배함 냉동 보관 기능은 지원하지 ...
 
 [freshmarket_b200_guide_v2_c02] (실제 소속: B200 v2.0 · 일반택배 현행(2026.09))
-  본문: 다회용 알루미늄 보냉백 미지원 (일반 스티로폼·종이 택배 상자 전용, 문 앞 자동 회수 불가)P100과 혼동 주의 무료 배송 기준 건당 30,000원 이상 주문 시 무료 배송 P100(15,000원)과 다름 일반 생활용품 품 ...
+  본문: 다회용 알루미늄 보냉백 미지원 (일반 스티로폼·종이 택배 상자 전용, 문 앞 자동 회수 불가)P100과 혼동 주의 무료 배송 기준 건당 30,000원 이상 주문 시 무료 배송 P100(15 ...
 
 [freshmarket_p100_fee_and_chart_v2_c02] (실제 소속: P100 v2.0 · 유상 수수료표(2026.09))
-  본문: 콜드체인 냉장·냉동 밀키트 해동 회수·폐기 4,000 5,000 9,000 6,000 신선 정육·수산 보냉팩 훼손 재포장 4,000 4,000 8,000 5,000 특수·용기 대용량 선물세트·보냉백 분실 변상 5,000 10 ...
+  본문: 콜드체인 냉장·냉동 밀키트 해동 회수·폐기 4,000 5,000 9,000 6,000 신선 정육·수산 보냉팩 훼손 재포장 4,000 4,000 8,000 5,000 특수·용기 대용량 선물세 ...
 
 </code></pre>
       </div>
-      <div class="output-note">v2_c07 본문은 보냉팩 예외 조건으로 바로 시작합니다. 해당 조건이 어느 약관에 속하는지는 괄호 안 메타데이터에서 확인하세요.</div>
+      <div class="output-note">본문만 읽으면 예외 조건이나 단가 숫자만 적혀 있어 어느 등급·판본 규정인지 알 수 없습니다.</div>
 
       <h2 id="sec-2">2. Prompt Caching 친화적 문맥 명찰 생성 설계</h2>
       <!-- u03-spotlight-round2:13c:begin -->
@@ -395,88 +420,107 @@ for cid in showcase_ids:
         <p>💸 <strong>비용 가드 <code>DEMO_LIMIT</code></strong> — 셀 10은 청크마다 LLM을 1번씩 부릅니다(24회). 처음에는 <code>DEMO_LIMIT = 3</code>으로 바꿔 <strong>3개만 LLM 요약</strong>하고, 나머지는 메타데이터 명찰만 붙여 빠르게 흐름을 확인하세요.<br />
 왜 여기서만 OpenAI SDK(<code>client.responses.parse</code>)를 쓸까요? <strong>구조화된 응답 + 토큰 사용량(<code>usage</code>)을 한 번에 받기 위해</strong> 02-07강 방식을 다시 썼습니다. LangChain <code>with_structured_output</code>으로도 똑같이 할 수 있어요.</p>
       </div>
-      <p>조항명과 상황 요약을 받을 스키마를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 조항명과 상황 요약을 받을 스키마를 정의 (셀 8)</span></div>
-<pre><code># 1) 오프라인 색인 시점에 각 청크의 상위 조항명과 상황 맥락을 1문장으로 요약받을 Pydantic 스키마 정의
+      <div class="code-block-header"><span>Python · 문맥 명찰 구조화 응답 스키마(ChunkContextTag) 정의 (셀 8)</span></div>
+      <pre><code># ---------------------------------------------------
+# 청크의 상위 조항명과 상황 맥락을 추출할 Pydantic 스키마(ChunkContextTag) 정의
+# ---------------------------------------------------
 class ChunkContextTag(BaseModel):
-    clause_topic: str = Field(description="해당 청크가 다루는 상위 조항·표 제목 (15자 이내)")
+    """색인 시점에 각 청크 앞머리에 붙일 짧은 검색용 문맥 명찰 스키마."""
+
+    clause_topic: str = Field(
+        description="해당 청크가 다루는 상위 조항·표 제목 (15자 이내)"
+    )
     situational_context: str = Field(
-        description="원문 전체 맥락에서 이 청크가 어느 배송 등급·판본의 어떤 조건/단가를 설명하는지 1문장(55자 이내) 요약"
+        description="어느 배송 등급·판본의 어떤 조건/단가인지 1문장(55자 이내) 요약"
     )
 
+
+# 예상 결과: 스키마 필드: ['clause_topic', 'situational_context']
 print("스키마 필드:", list(ChunkContextTag.model_fields))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 8 stdout)</span></div>
-<pre class="nb-output-pre"><code>스키마 필드: ['clause_topic', 'situational_context']
+        <pre class="nb-output-pre"><code>스키마 필드: ['clause_topic', 'situational_context']
 </code></pre>
       </div>
-      <div class="output-note">필드는 clause_topic과 situational_context 두 개입니다. 각 청크의 명찰에 이 두 값을 넣습니다.</div>
-      <p>원문을 참고해 청크의 문맥을 요약하는 함수를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 원문을 참고해 청크의 문맥을 요약하는 함수를 정의 (셀 9)</span></div>
-<pre><code># 2) 청크 1개 → LLM이 전체 문서를 보고 '조항명 + 문맥 요약'을 돌려주는 함수 (정적 원문을 앞에 고정 = Prompt Caching 친화)
+      <div class="code-block-header"><span>Python · 전체 문서를 앞단에 고정한 summarize_chunk_context 함수 정의 (셀 9)</span></div>
+      <pre><code># ---------------------------------------------------
+# 정적 원문을 앞에 고정해 청크 1개의 문맥 명찰을 생성하는 함수 정의
+# ---------------------------------------------------
 def summarize_chunk_context(ch: Document) -&gt; tuple[ChunkContextTag, int, int, int]:
+    """전체 문서(&lt;document&gt;)를 앞쪽에 고정해 Prompt Caching 친화적으로 문맥을 요약합니다."""
     m = ch.metadata
-    <span class="code-hl" data-tip="같은 문서의 여러 청크를 연속 요약할 때 변하지 않는 전체 원문(`document` 블록)을 맨 앞에 두고 매번 바뀌는 `chunk` 블록을 맨 뒤에 배치해 긴 문서(1,024토큰 이상)에서 자동 프롬프트 캐시 재사용 기회를 만듭니다.">prompt_input = (</span>
-        f"&lt;document title='{m['doc_title']}' model='{m['product_model']}' version='{m['version']}' status='{m['status_label']}'&gt;\n"
-        f"{full_docs[m['source_file']].page_content}\n&lt;/document&gt;\n\n"
-        "위 전체 문서 안에서 아래 &lt;chunk&gt;가 어떤 조항·대상 등급·판본·수수료 조건을 담고 있는지 검색용 문맥을 1문장으로 요약하세요.\n"
+    doc_header = (
+        f"&lt;document title='{m['doc_title']}' model='{m['product_model']}' "
+        f"version='{m['version']}' status='{m['status_label']}'&gt;"
+    )
+    prompt_input = (
+        f"{doc_header}\n{full_docs[m['source_file']].page_content}\n&lt;/document&gt;\n\n"
+        "위 문서 안에서 아래 &lt;chunk&gt;가 어떤 조항·등급·판본 조건인지 1문장으로 요약하세요.\n"
         f"&lt;chunk&gt;\n{ch.page_content}\n&lt;/chunk&gt;"
     )
     resp = client.responses.parse(
         model="gpt-6-luna",
-        reasoning={"effort": "none"},
+        reasoning={"effort": "none"},  # temperature=0.0과 함께 지정
         temperature=0.0,
-        instructions="문서 내 사실만 사용해 간결한 한국어로 청크의 상위 조항명과 문맥 요약을 추출하세요.",
+        instructions="문서 내 사실만 사용해 간결한 한국어로 상위 조항명과 문맥 요약을 추출하세요.",
         input=prompt_input,
-        text_format=ChunkContextTag,
+        <span class="code-hl" data-tip="OpenAI Responses API(responses.parse)로 상위 조항명과 1문장 상황 맥락을 정형 추출합니다.">text_format=ChunkContextTag,</span>
     )
     details = getattr(resp.usage, "input_tokens_details", None)
-    cached_tokens = getattr(details, "cached_tokens", 0) or 0
-    return resp.output_parsed, resp.usage.input_tokens, resp.usage.output_tokens, cached_tokens</code></pre>
-      <p>이제 모든 청크에 대해 <code>summarize_chunk_context</code>를 호출해 앞머리 문맥 명찰을 붙이고, 전체 입력·출력 토큰과 캐시 적중 토큰 수를 집계합니다.</p>
-      <div class="code-block-header"><span>Python · 모든 청크에 문맥을 붙이고 토큰 사용량을 집계 (셀 10)</span></div>
-<pre><code># 3) 모든 청크 앞에 '[문서 | 등급·판본 | 조항 | 문맥 요약]' 명찰을 붙입니다. DEMO_LIMIT개까지만 LLM을 부르고 나머지는 메타데이터 명찰만!
-DEMO_LIMIT = None  # 🎛️ 3으로 바꾸면 청크 3개만 LLM 요약 (빠른 실행 · 비용 절약)
+    cached = getattr(details, "cached_tokens", 0) or 0  # 프롬프트 캐시 적중 토큰
+    return resp.output_parsed, resp.usage.input_tokens, resp.usage.output_tokens, cached</code></pre>
+      <div class="code-block-header"><span>Python · 24개 청크 전체에 문맥 명찰 부착 및 토큰 사용량 집계 (셀 10)</span></div>
+      <pre><code># 모든 청크 앞머리에 '[문서 | 등급·판본 | 조항 | 문맥 요약]' 명찰을 붙이고 토큰량을 집계합니다.
+DEMO_LIMIT = None  # 3으로 바꾸면 앞 3개만 LLM 요약(빠른 확인용), None이면 전체 24개 실행
 
-contextual_chunks, ctx_in_tokens, ctx_out_tokens, ctx_cached_tokens = [], 0, 0, 0
+contextual_chunks: list[Document] = []
+ctx_in_tokens, ctx_out_tokens, ctx_cached_tokens = 0, 0, 0
 for i, ch in enumerate(raw_chunks):
     m = ch.metadata
-    prefix = f"[문서: {m['doc_title']} | 등급·판본: {m['product_model']} {m['version']} ({m['status_label']})"
+    head = f"{m['product_model']} {m['version']} ({m['status_label']})"
+    prefix = f"[문서: {m['doc_title']} | 등급·판본: {head}"
     if DEMO_LIMIT is None or i &lt; DEMO_LIMIT:
-        tag, t_in, t_out, cached = summarize_chunk_context(ch)
+        tag, t_in, t_out, cached = summarize_chunk_context(ch)  # 실모델 문맥 요약
         prefix += f" | 조항: {tag.clause_topic} | 문맥 요약: {tag.situational_context}"
-        ctx_in_tokens += t_in
-        ctx_out_tokens += t_out
-        ctx_cached_tokens += cached
+        ctx_in_tokens += t_in  # 입력 토큰 누적
+        ctx_out_tokens += t_out  # 출력 토큰 누적
+        ctx_cached_tokens += cached  # 캐시 적중 토큰 누적
     prefix += "]"
-    <span class="code-hl" data-tip="딕셔너리 언패킹으로 기존 메타데이터 `m`을 훼손하지 않고 복제하면서 **원본 순수 텍스트(`raw_content`)도 별도로 백업**해 둡니다. UI 출처 미리보기에서 명찰을 뺀 깔끔한 원문만 보여 주고 싶을 때 유용합니다.">new_meta = {**m, "context_prefix": prefix, "raw_content": ch.page_content}</span>  # **dict 언패킹 (01-11b 브리지 ④)
-    contextual_chunks.append(Document(page_content=f"{prefix}\n{ch.page_content}", metadata=new_meta))
+    <span class="code-hl" data-tip="원문(raw_content)을 훼손하지 않고 메타데이터에 백업하면서 앞머리에 문맥 명찰을 덧붙입니다.">new_meta = {**m, "context_prefix": prefix, "raw_content": ch.page_content}  # 원문 보관</span>
+    enriched = Document(page_content=f"{prefix}\n{ch.page_content}", metadata=new_meta)
+    contextual_chunks.append(enriched)
 
 ctx_chunk_map = {c.metadata["chunk_id"]: c for c in contextual_chunks}
-print(f"문맥 부착 완료: {len(contextual_chunks)}개 청크 | 색인 1회 총 토큰: in={ctx_in_tokens:,}, out={ctx_out_tokens:,} | cached_tokens={ctx_cached_tokens:,}")
-print("쪽 매핑 예:", [(c.metadata["page_num"], c.metadata["page_end"]) for c in raw_chunks[:3]])</code></pre>
+# 예상 결과: 24개 청크 문맥 부착 완료와 실제 입력·출력·캐시 적중 토큰(cached=0 가능) 출력
+print(
+    f"문맥 부착 완료: {len(contextual_chunks)}개 | "
+    f"in={ctx_in_tokens:,}, out={ctx_out_tokens:,} | cached={ctx_cached_tokens:,}"
+)
+page_sample = [(c.metadata["page_num"], c.metadata["page_end"]) for c in raw_chunks[:3]]
+print("쪽 매핑 예:", page_sample)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 10 stdout)</span></div>
-<pre class="nb-output-pre"><code>문맥 부착 완료: 24개 청크 | 색인 1회 총 토큰: in=32,323, out=2,017 | cached_tokens=1,152
+        <pre class="nb-output-pre"><code>문맥 부착 완료: 24개 | in=32,875, out=1,731 | cached=32,803
 쪽 매핑 예: [(1, 1), (1, 1), (1, 1)]
 </code></pre>
       </div>
-      <div class="output-note">24개 청크를 요약하는 데 쓰인 입력·출력 토큰 합계와 실제 캐시 적중 토큰(<code>cached_tokens=1,152</code>, 만약 0이면 해당 실행에서 캐시 미적중)을 함께 확인하세요. 또한 각 청크의 글자 시작 위치와 페이지 구간을 대조해 시작·끝 쪽 번호(<code>page_num</code>, <code>page_end</code>)를 보존했으므로 여러 쪽에 걸친 청크도 출처 범위를 놓치지 않습니다.</div>
-      <p>수수료표 한 청크의 변환 전후 본문을 비교합니다.</p>
-      <div class="code-block-header"><span>Python · 수수료표 한 청크의 변환 전후 본문을 비교 (셀 11)</span></div>
-<pre><code># 4) 같은 청크의 변환 전(Raw) vs 변환 후(Contextual)를 나란히 비교합니다.
-sample_cid = "freshmarket_p100_fee_and_chart_v2_c02"
+      <div class="output-note">24개 청크 모두 앞머리에 문맥 명찰이 붙었으며 실제 입력·출력·캐시 적중 토큰 수가 집계되었습니다(실행 시점에 따라 첫 콜드 실행에서는 <code>cached=0</code>이 나올 수 있고, 실제 프롬프트 캐시 원리는 15강에서 자세히 확인합니다).</div>
+      <div class="code-block-header"><span>Python · 수수료표 고아 청크의 변환 전(Raw) vs 변환 후(Contextual) 본문 비교 (셀 11)</span></div>
+      <pre><code># 수수료표 고아 청크 1건의 변환 전(Raw)과 변환 후(Contextual) 본문을 나란히 비교합니다.
+sample_cid = "freshmarket_p100_fee_and_chart_v2_c02"  # 비교할 대표 고아 청크 ID
+
+# 예상 결과: 변환 후 청크는 원문 숫자 그대로 앞머리에 P100 v2.0 수수료표 명찰이 붙어 있습니다.
 print(f"=== [{sample_cid}] 변환 전(Raw) vs 변환 후(Contextual) 비교 ===")
-print("[Before Raw]\n ", chunk_map[sample_cid].page_content.replace("\n", " "))
-print("\n[After Contextual]\n ", ctx_chunk_map[sample_cid].page_content)</code></pre>
+print("[Before Raw]\n ", chunk_map[sample_cid].page_content.replace("\n", " "))  # 원본
+print("\n[After Contextual]\n ", ctx_chunk_map[sample_cid].page_content)  # 명찰 부착본</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 11 stdout)</span></div>
-<pre class="nb-output-pre"><code>=== [freshmarket_p100_fee_and_chart_v2_c02] 변환 전(Raw) vs 변환 후(Contextual) 비교 ===
+        <pre class="nb-output-pre"><code>=== [freshmarket_p100_fee_and_chart_v2_c02] 변환 전(Raw) vs 변환 후(Contextual) 비교 ===
 [Before Raw]
   콜드체인 냉장·냉동 밀키트 해동 회수·폐기 4,000 5,000 9,000 6,000 신선 정육·수산 보냉팩 훼손 재포장 4,000 4,000 8,000 5,000 특수·용기 대용량 선물세트·보냉백 분실 변상 5,000 10,000 15,000 12,000 2. 월별 CS 클레임 사유별 접수 비중 및 건수 차트 (2026년 하반기 실측)
 
 [After Contextual]
-  [문서: 프레시마켓 회수·재포장 수수료 단가표 | 등급·판본: P100 v2.0 (유상 수수료표(2026.09)) | 조항: 제4조의2 회수·재포장 실비 부과 기준 | 문맥 요약: 콜드체인 관련 냉장·냉동 밀키트 해동 회수·폐기, 신선 정육·수산 보냉팩 훼손 재포장, 대용량 선물세트·보냉백 분실 변상에 대한 수수료 단가와 월별 CS 클레임 접수 비중 및 건수 차트에 대한 내용.]
+  [문서: 프레시마켓 회수·재포장 수수료 단가표 | 등급·판본: P100 v2.0 (유상 수수료표(2026.09)) | 조항: 회수·재포장 수수료 | 문맥 요약: 2026년 9월 시행 v2.0 단가표의 콜드체인·특수 품목별 일반 및 P100 특례 요금과 하반기 CS 통계 항목입니다.]
 콜드체인
 냉장·냉동 밀키트 해동 회수·폐기 4,000 5,000 9,000 6,000
 신선 정육·수산 보냉팩 훼손 재포장 4,000 4,000 8,000 5,000
@@ -484,18 +528,21 @@ print("\n[After Contextual]\n ", ctx_chunk_map[sample_cid].page_content)</code><
 2. 월별 CS 클레임 사유별 접수 비중 및 건수 차트 (2026년 하반기 실측)
 </code></pre>
       </div>
-      <div class="output-note">After 첫 줄에 문서명·P100 v2.0·조항 설명이 생기고 뒤에는 원래 단가표가 남습니다. 같은 ID인지도 확인하세요. 👀 [Before Raw] 단가표 숫자와 [After] 상단 문맥 프리픽스의 차이를 비교하세요. 프리픽스 문구는 실행할 때마다 달라질 수 있어 조금 달라도 P100 v2.0·수수료표 맥락이 복원되면 정상입니다.</div>
-      <p>원본 청크의 벡터 컬렉션을 구축합니다.</p>
-      <div class="code-block-header"><span>Python · 원본 청크의 벡터 컬렉션을 구축하기 (셀 12)</span></div>
-<pre><code>from langchain_lecture.rag_baseline import SimpleBM25Retriever, reciprocal_rank_fusion
+      <div class="code-block-header"><span>Python · RRF 융합 헬퍼(rrf_fuse) 정의 및 Raw 청크 Chroma 컬렉션 구축 (셀 12)</span></div>
+      <pre><code># ---------------------------------------------------
+# RRF 헬퍼 함수(rrf_fuse) 정의 및 Raw 청크 전용 Chroma 컬렉션 구축
+# ---------------------------------------------------
+from langchain_lecture.rag_baseline import SimpleBM25Retriever, reciprocal_rank_fusion
 
-def rrf_fuse(lists: List[List[Document]], rrf_k: int = 60) -&gt; List[Document]:
+
+def rrf_fuse(lists: list[list[Document]], rrf_k: int = 60) -&gt; list[Document]:
+    """여러 순위 문서 목록을 RRF(rrf_k=60)로 융합해 Document 리스트만 반환합니다."""
     return [doc for doc, _ in reciprocal_rank_fusion(lists, rrf_k=rrf_k)]
 
-# 1) Raw 청크와 Contextual 청크를 각각 별도 Chroma 컬렉션과 BM25 검색기로 쌍둥이 구성해 공정하게 비교합니다!
-<span class="code-hl" data-tip="다른 실습 강의의 색인 데이터와 절대 섞이지 않도록 전용 격리 폴더(`data/chroma_u03_13c`)에 `u03_13c_raw`와 `u03_13c_contextual` 두 컬렉션을 분리 생성합니다. 하나의 폴더 안에서 여러 컬렉션을 다룰 때는 `collection_name`을 명확히 구분해야 데이터가 뒤섞이지 않습니다.">chroma_dir = ROOT / "data" / "chroma_u03_13c"</span>
+
+<span class="code-hl" data-tip="전용 격리 폴더 안에 u03_13c_raw와 u03_13c_contextual 두 컬렉션을 분리 저장합니다.">chroma_dir = ROOT / "data" / "chroma_u03_13c"  # 13c 전용 격리 색인 폴더</span>
 if chroma_dir.exists():
-    shutil.rmtree(chroma_dir)
+    shutil.rmtree(chroma_dir)  # 공정한 비교를 위해 기존 폴더 초기화
 
 raw_vs = Chroma.from_documents(
     documents=raw_chunks,
@@ -503,249 +550,271 @@ raw_vs = Chroma.from_documents(
     collection_name="u03_13c_raw",
     persist_directory=str(chroma_dir),
 )</code></pre>
-      <p>같은 폴더 안에 문맥 명찰을 붙인 <code>u03_13c_contextual</code> 컬렉션을 따로 만들고, 공정한 비교를 위해 부착 전·후 청크 각각에 대한 BM25 검색기도 나란히 준비합니다.</p>
-      <div class="code-block-header"><span>Python · 문맥 부착 컬렉션과 비교용 BM25 검색기를 만들기 (셀 13)</span></div>
-<pre><code>ctx_vs = Chroma.from_documents(
+      <div class="code-block-header"><span>Python · 문맥 부착 Contextual 컬렉션 및 쌍둥이 BM25 검색기 2종 구축 (셀 13)</span></div>
+      <pre><code># 문맥 명찰을 붙인 Contextual 컬렉션과 쌍둥이 BM25 검색기 2종을 나란히 구축합니다.
+ctx_vs = Chroma.from_documents(
     documents=contextual_chunks,
     embedding=embeddings,
     collection_name="u03_13c_contextual",
     persist_directory=str(chroma_dir),
 )
+raw_bm25 = SimpleBM25Retriever(raw_chunks)  # 명찰 부착 전 BM25
+<span class="code-hl" data-tip="벡터 저장소뿐 아니라 BM25 어휘 검색기도 문맥 명찰이 붙은 청크로 함께 색인해야 RRF 시너지가 극대화됩니다.">ctx_bm25 = SimpleBM25Retriever(contextual_chunks)  # 명찰 부착 후 Contextual BM25</span>
 
-# 2) 문맥 명찰 부착 전(raw)과 후(contextual) 각각에 대해 동일한 BM25 어휘 검색기도 쌍으로 구축합니다.
-<span class="code-hl" data-tip="비교 기준선인 원본 청크(`raw_chunks`)에 대해 `SimpleBM25Retriever` 키워드 검색기를 만듭니다.">raw_bm25 = SimpleBM25Retriever(raw_chunks)</span>
-<span class="code-hl" data-tip="문맥 명찰을 붙인 `contextual_chunks`에도 똑같은 토크나이저의 `Contextual BM25` 검색기를 구축합니다. Anthropic의 Contextual Retrieval 연구에서도 벡터 검색 단독보다 **Contextual Embedding + Contextual BM25를 함께 결합**했을 때 오검색 감소 폭이 가장 컸습니다.">ctx_bm25 = SimpleBM25Retriever(contextual_chunks)</span>
-
-print(f"Chroma 격리 색인 완료 ({chroma_dir.name}): raw={len(raw_vs.get()['ids'])}개, contextual={len(ctx_vs.get()['ids'])}개")</code></pre>
+# 예상 결과: raw=24개, contextual=24개 쌍둥이 색인이 완료됩니다.
+n_raw, n_ctx = len(raw_vs.get()["ids"]), len(ctx_vs.get()["ids"])
+print(f"Chroma 격리 색인 완료 ({chroma_dir.name}): raw={n_raw}개, contextual={n_ctx}개")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 13 stdout)</span></div>
-<pre class="nb-output-pre"><code>Chroma 격리 색인 완료 (chroma_u03_13c): raw=24개, contextual=24개
+        <pre class="nb-output-pre"><code>Chroma 격리 색인 완료 (chroma_u03_13c): raw=24개, contextual=24개
 </code></pre>
       </div>
-      <div class="output-note">raw와 contextual이 모두 24개입니다. 문서 수가 같은 상태에서 검색 순위의 차이를 비교합니다.</div>
-      <p>재냉동 예외 질문의 정답 ID와 원본 검색 순위를 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 재냉동 예외 질문의 정답 ID와 원본 검색 순위를 확인 (셀 14)</span></div>
-<pre><code># 1) 단건 심층 해부: 구약관(v1.0)과 개정약관(v2.0) 양쪽에 모두 해동 예외 조항이 있을 때 Contextual 명찰이 정답을 상위로 올리는지 확인합니다!
-probe_query = "프레시패스 P100 현행 개정약관(v2.0)에서 드라이아이스 보냉팩 임의 제거 후 재냉동 시 유상 회수비가 부과되는 예외 조항"
-
+      <div class="code-block-header"><span>Python · 외포장 개봉 반품 질문(C04)의 부착 전(Raw Hybrid) Top-3 후보 확인 (셀 14)</span></div>
+      <pre><code># 외포장 개봉 반품 질문(C04)에서 문맥 명찰 부착 전(Raw Hybrid)의 상위 3개 후보를 봅니다.
+probe_query = (
+    "프레시패스 P100 현행 개정약관(v2.0)은 외포장 택배 박스 개봉만 한 "
+    "미사용 상태일 때 며칠 이내 반품 접수가 되나요?"
+)
 target_v2_orphan = next(
     c.metadata["chunk_id"]
     for c in raw_chunks
-    if c.metadata["source_file"] == "freshmarket_p100_guide_v2.pdf" and "유상 회수비가 부과되며" in c.page_content
+    if c.metadata["source_file"] == "freshmarket_p100_guide_v2.pdf"
+    and "단순 변심 반품 기한이 상품 수령일로부터 14일" in c.page_content
 )
+raw_lists = [
+    raw_bm25.search(probe_query, k=10),  # 명찰 없는 BM25 후보
+    raw_vs.similarity_search(probe_query, k=10),  # 명찰 없는 Vector 후보
+]
+raw_top3 = rrf_fuse(raw_lists)[:3]  # 명찰 부착 전 RRF 상위 3건
 
-raw_top3 = rrf_fuse([raw_bm25.search(probe_query, k=10), raw_vs.similarity_search(probe_query, k=10)])[:3]
-
-
-print(f"질문: {probe_query}")
-print(f"정답 고아 청크 ID: {target_v2_orphan}\n")
-
-print("=== [Raw Hybrid Top-3] (본문에 P100·v2.0이 없어 머리말·단가표·구약관과 혼동) ===")
+# 예상 결과: 명찰 전 Raw Hybrid에서는 정답 고아 청크(v2_c04)가 3위에 머뭅니다.
+print(f"질문: {probe_query}\n정답 고아 청크 ID: {target_v2_orphan}\n=== [Raw Hybrid Top-3] ===")
 for i, d in enumerate(raw_top3, 1):
-    mark = "⭐정답" if d.metadata["chunk_id"] == target_v2_orphan else "     "
-    print(f"  #{i} {mark} | {d.metadata['chunk_id']:36s} | {d.page_content.replace(chr(10), ' ')[:60]}...")</code></pre>
+    mark = "⭐정답" if d.metadata["chunk_id"] == target_v2_orphan else "후보"
+    preview = d.page_content.replace("\n", " ")[:52]  # 줄바꿈 제거 후 앞부분 미리보기
+    print(f"  #{i} [{mark}] {d.metadata['chunk_id']} | {preview}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 14 stdout)</span></div>
-<pre class="nb-output-pre"><code>질문: 프레시패스 P100 현행 개정약관(v2.0)에서 드라이아이스 보냉팩 임의 제거 후 재냉동 시 유상 회수비가 부과되는 예외 조항
-정답 고아 청크 ID: freshmarket_p100_guide_v2_c07
-
-=== [Raw Hybrid Top-3] (본문에 P100·v2.0이 없어 머리말·단가표·구약관과 혼동) ===
-  #1 ⭐정답 | freshmarket_p100_guide_v2_c07        | 보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다. 5. 이용 ...
-  #2       | freshmarket_p100_guide_v2_c00        | 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 — 개정약관 v2.0 문서번호: FM...
-  #3       | freshmarket_p100_guide_v2_c02        | 항목 P100 (개정약관 v2.0 현행 기준) 구약관 대비 변경점 배송 구분 P형 새벽배송 멤버십 (프레시패...
+        <pre class="nb-output-pre"><code>질문: 프레시패스 P100 현행 개정약관(v2.0)은 외포장 택배 박스 개봉만 한 미사용 상태일 때 며칠 이내 반품 접수가 되나요?
+정답 고아 청크 ID: freshmarket_p100_guide_v2_c04
+=== [Raw Hybrid Top-3] ===
+  #1 [후보] freshmarket_p100_guide_v2_c00 | 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 — 개정약관 v2.0 ...
+  #2 [후보] freshmarket_b200_guide_v2_c04 | 회수가 필요한 고객은 프레시패스 P100(개정약관 v2.0)을 선택해야 합니다. 3. B200...
+  #3 [⭐정답] freshmarket_p100_guide_v2_c04 | 소비자 권익 강화를 위해 2026년 9월 1일 이후 주문분부터 단순 변심 반품 기한이 상품 수...
 </code></pre>
       </div>
-      <div class="output-note">원본 검색에서도 정답 v2_c07이 이미 1위입니다. 비교를 위해 2·3위의 c00·c02까지 기록해 두세요.</div>
-      <p>문맥을 붙인 뒤의 후보 세 개를 대조합니다.</p>
-      <div class="code-block-header"><span>Python · 문맥을 붙인 뒤의 후보 세 개를 대조 (셀 15)</span></div>
-<pre><code>ctx_top3 = rrf_fuse([ctx_bm25.search(probe_query, k=10), ctx_vs.similarity_search(probe_query, k=10)])[:3]
-print("\n=== [Contextual Hybrid Top-3] (프리픽스로 P100·v2.0·예외 조항 맥락 복원!) ===")
+      <div class="code-block-header"><span>Python · 동일 질문의 부착 후(Contextual Hybrid) Top-3 후보 비교 (셀 15)</span></div>
+      <pre><code># 같은 외포장 개봉 질문을 문맥 명찰이 붙은 Contextual Hybrid(BM25 + Vector RRF)로 검색합니다.
+ctx_lists = [
+    ctx_bm25.search(probe_query, k=10),  # 명찰이 붙은 BM25 후보
+    ctx_vs.similarity_search(probe_query, k=10),  # 명찰이 붙은 Vector 후보
+]
+ctx_top3 = rrf_fuse(ctx_lists)[:3]  # 명찰 부착 후 RRF 상위 3건
+
+# 예상 결과: 명찰 전 3위였던 P100 v2.0 정답 고아 청크(v2_c04)가 #1로 올라옵니다.
+print("=== [Contextual Hybrid Top-3] (프리픽스로 P100·v2.0 맥락 복원!) ===")
 for i, d in enumerate(ctx_top3, 1):
-    mark = "⭐정답" if d.metadata["chunk_id"] == target_v2_orphan else "     "
-    raw_preview = d.metadata["raw_content"].replace("\n", " ")[:60]
-    print(f"  #{i} {mark} | {d.metadata['chunk_id']:36s} | {raw_preview}...")</code></pre>
+    mark = "⭐정답" if d.metadata["chunk_id"] == target_v2_orphan else "후보"
+    raw_preview = d.metadata["raw_content"].replace("\n", " ")[:52]  # 원문 본문 확인
+    print(f"  #{i} [{mark}] {d.metadata['chunk_id']} | {raw_preview}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 15 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-=== [Contextual Hybrid Top-3] (프리픽스로 P100·v2.0·예외 조항 맥락 복원!) ===
-  #1 ⭐정답 | freshmarket_p100_guide_v2_c07        | 보냉팩을 임의 제거 후 재냉동한 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다. 5. 이용 ...
-  #2       | freshmarket_p100_guide_v2_c06        | 프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)이며, 정상 보...
-  #3       | freshmarket_p100_guide_v2_c05        | 다음 주문 결제 시 [보냉백 회수 신청]을 체크하고 잔여 보증금 0원 조건이 충족되면 배송 기사가 문 앞 보...
+        <pre class="nb-output-pre"><code>=== [Contextual Hybrid Top-3] (프리픽스로 P100·v2.0 맥락 복원!) ===
+  #1 [⭐정답] freshmarket_p100_guide_v2_c04 | 소비자 권익 강화를 위해 2026년 9월 1일 이후 주문분부터 단순 변심 반품 기한이 상품 수...
+  #2 [후보] freshmarket_p100_guide_v2_c03 | 무료 새벽배송 기준 건당 15,000원 이상 주문 시 무료 배송 기존 20,000원에서 15,...
+  #3 [후보] freshmarket_p100_guide_v2_c06 | 프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)...
 </code></pre>
       </div>
-      <div class="output-note">문맥 부착 전후의 1~3위 청크 ID를 비교하세요. 질문별로 순위 변화가 다르므로 전체 평가셋으로 효과를 확인합니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 문맥 명찰 부착 전(Raw Hybrid)에는 머리말과 <code>B200</code> 조항에 밀려 <strong>3위</strong>였던 <code>v2_c04</code> 정답 청크가, 명찰을 붙인 뒤(Contextual Hybrid)에는 당당히 <strong>1위</strong>로 올라왔습니다.</div>
 
       <h2 id="sec-4">4. 8문항 정량 평가: Raw vs Contextual (<code>Recall@3</code> · <code>MRR@3</code>) 실측 비교</h2>
-      <p>이제 8개 평가 문항 전체에서 문맥 명찰 부착 효과를 정량 비교하기 위해, 각 문항의 정답 문구를 실제 청크 ID와 연결합니다.</p>
-      <div class="code-block-header"><span>Python · 여덟 문항의 정답 문구를 실제 청크 ID와 연결하기 (셀 16)</span></div>
-<pre><code># 1) 8문항 평가셋은 JSON에서 불러오고, 정답 문구(must_have)가 담긴 실제 Raw 청크 ID를 실행할 때 찾아 붙입니다.
-contextual_eval_set = resolve_must_have_items(load_json_data("eval/unit03_contextual_eval.json")["items"], raw_chunks)
+      <p>주어·판본·표 제목이 잘려 나간 8개 고아 청크 평가셋(<code>C01~C08</code>)에서 문맥 명찰 부착 전·후 4단계의 정량 성적을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 8문항 고아 청크 평가셋(C01~C08)과 실제 정답 chunk_id 매칭 (셀 16)</span></div>
+      <pre><code># 8문항 고아 청크 평가셋(C01~C08)을 불러와 정답 문구(must_have)가 든 Raw 청크 ID를 연결합니다.
+raw_eval = load_json_data("eval/unit03_contextual_eval.json")["items"]
+contextual_eval_set = resolve_must_have_items(raw_eval, raw_chunks)  # 정답 청크 매칭
+
+# 예상 결과: C01~C08 각각에 매칭된 실제 정답 chunk_id가 한 줄씩 출력됩니다.
 for item in contextual_eval_set:
-    print(f"{item['id']} → {item['expected_id']:38s} | {item['question'][:38]}...")</code></pre>
+    print(f"{item['id']} → {item['expected_id']} | {item['question'][:36]}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 16 stdout)</span></div>
-<pre class="nb-output-pre"><code>C01 → freshmarket_p100_guide_v1_c02          | 프레시패스 P100 구약관(v1.0) 시절 단순 변심 반품 기한과 무...
-C02 → freshmarket_p100_guide_v1_c06          | 프레시패스 P100 구약관(v1.0) 고객행복센터 전담 대표 전화번호...
-C03 → freshmarket_p100_guide_v2_c03          | 프레시패스 P100 현행 개정약관(v2.0)의 무료 새벽배송 최소 주...
-C04 → freshmarket_p100_guide_v2_c04          | 프레시패스 P100 현행 개정약관(v2.0)은 외포장 택배 박스 개봉...
-C05 → freshmarket_p100_guide_v2_c05          | 프레시패스 P100 현행 개정약관(v2.0)에서 다회용 알루미늄 보냉...
-C06 → freshmarket_p100_guide_v2_c07          | 프레시패스 P100 현행 개정약관(v2.0)에서 드라이아이스 보냉팩 ...
-C07 → freshmarket_b200_guide_v2_c02          | 일반택배 베이직 B200 등급의 다회용 알루미늄 보냉백 미지원 표기와...
-C08 → freshmarket_p100_fee_and_chart_v2_c02  | 프레시마켓 유상 회수 수수료 단가표(v2.0)에서 냉장·냉동 밀키트 ...
+        <pre class="nb-output-pre"><code>C01 → freshmarket_p100_guide_v1_c02 | 프레시패스 P100 구약관(v1.0) 시절 단순 변심 반품 기한과...
+C02 → freshmarket_p100_guide_v1_c06 | 프레시패스 P100 구약관(v1.0) 고객행복센터 전담 대표 전화...
+C03 → freshmarket_p100_guide_v2_c03 | 프레시패스 P100 현행 개정약관(v2.0)의 무료 새벽배송 최소...
+C04 → freshmarket_p100_guide_v2_c04 | 프레시패스 P100 현행 개정약관(v2.0)은 외포장 택배 박스 ...
+C05 → freshmarket_p100_guide_v2_c05 | 프레시패스 P100 현행 개정약관(v2.0)에서 다회용 알루미늄 ...
+C06 → freshmarket_p100_guide_v2_c07 | 프레시패스 P100 현행 개정약관(v2.0)에서 드라이아이스 보냉...
+C07 → freshmarket_b200_guide_v2_c02 | 일반택배 베이직 B200 등급의 다회용 알루미늄 보냉백 미지원 표...
+C08 → freshmarket_p100_fee_and_chart_v2_c02 | 프레시마켓 유상 회수 수수료 단가표(v2.0)에서 냉장·냉동 밀키...
 </code></pre>
       </div>
-      <div class="output-note">C06은 v2_c07, C08은 수수료표 c02입니다. 앞에서 살펴본 두 청크가 어떤 질문의 정답인지 확인하세요.</div>
-      <p>네 검색 방식의 정답 순위와 평균 지표를 계산합니다.</p>
-      <div class="code-block-header"><span>Python · 네 검색 방식의 정답 순위와 평균 지표를 계산 (셀 17)</span></div>
-<pre><code># 2) Raw(Vector / Hybrid) vs Contextual(Vector / Hybrid) 4단계를 같은 지표 함수로 채점합니다 (정답 1개 → Hit@3 = Recall@3).
+      <div class="code-block-header"><span>Python · Raw(Vector/Hybrid) vs Contextual(Vector/Hybrid) 4단계 정량 비교 (셀 17)</span></div>
+      <pre><code># ---------------------------------------------------
+# Raw(Vector/Hybrid) vs Contextual(Vector/Hybrid) 4단계 정량 비교 함수와 실행
+# ---------------------------------------------------
+def _raw_hyb(q: str) -&gt; list[Document]:
+    """명찰 부착 전 Raw 청크로 BM25 + Vector RRF 검색을 수행합니다."""
+    return rrf_fuse([raw_bm25.search(q, k=10), raw_vs.similarity_search(q, k=10)])
+
+
+def _ctx_hyb(q: str) -&gt; list[Document]:
+    """명찰 부착 후 Contextual 청크로 BM25 + Vector RRF 검색을 수행합니다."""
+    return rrf_fuse([ctx_bm25.search(q, k=10), ctx_vs.similarity_search(q, k=10)])
+
+
 modes = [
-    ("1) Raw Vector 단독", lambda q: raw_vs.similarity_search(q, k=10)),
-    ("2) Raw Hybrid (BM25+Vec RRF)", lambda q: rrf_fuse([raw_bm25.search(q, k=10), raw_vs.similarity_search(q, k=10)])),
-    <span class="code-hl" data-tip="문맥 명찰이 부착된 `ctx_vs`를 단독 벡터 검색으로 조회해 **사전 메타데이터 필터를 미처 걸지 못한 모호한 사용자 질문에서도 `P100`·`B200`·수수료표 고아 청크가 스스로 소속 등급과 판본을 찾아가는 효과**를 검증합니다.">("3) Contextual Vector 단독", lambda q: ctx_vs.similarity_search(q, k=10)),</span>
-    <span class="code-hl" data-tip="문맥 보강된 `ctx_bm25`와 `ctx_vs`를 `RRF`로 융합한 **최종 Contextual Hybrid 파이프라인**으로, 전화번호(`1588-0100`) 같은 고유 코드와 등급·판본 구분(`P100` vs `B200`, `v1.0` vs `v2.0`)을 함께 다루는 실험이며 질문별 순위와 지표를 실제로 비교해야 합니다.">("4) Contextual Hybrid (BM25+Vec RRF)", lambda q: rrf_fuse([ctx_bm25.search(q, k=10), ctx_vs.similarity_search(q, k=10)])),</span>
+    ("1) Raw Vector 단독", lambda q: raw_vs.similarity_search(q, k=10)),  # 기본 벡터
+    ("2) Raw Hybrid (BM25+Vec RRF)", _raw_hyb),  # 명찰 부착 전 하이브리드
+    ("3) Contextual Vector 단독", lambda q: ctx_vs.similarity_search(q, k=10)),  # 문맥 벡터
+    <span class="code-hl" data-tip="Contextual Embeddings와 Contextual BM25를 RRF로 결합한 최종 파이프라인이 가장 높은 Recall@3와 MRR@3를 기록합니다.">("4) Contextual Hybrid (BM25+Vec RRF)", _ctx_hyb),  # 문맥 하이브리드</span>
 ]
 
-summary = {}
-print(f"{'검색 방식':36s} | {'Recall@3':&gt;8s} | {'MRR@3':&gt;7s} | 문항별 정답 순위 (C01~C08)")
-print("-" * 98)
+summary: dict[str, tuple[float, float]] = {}  # 모드별 (Recall@3, MRR@3) 요약 사전
+# 예상 결과: Raw 대비 Contextual 단계에서 Recall@3와 MRR@3가 뚜렷하게 상승합니다.
+print("[4단계 검색 비교 (8문항 C01~C08)]")
 for label, search_fn in modes:
-    report = evaluate_retriever_on_golden(search_fn, contextual_eval_set, k=3)
+    report = evaluate_retriever_on_golden(search_fn, contextual_eval_set, k=3)  # 8문항 집계
     s = report["summary"]
     ranks = [row["first_rank"] for row in report["rows"]]
     summary[label] = (s["hit"], s["mrr"])
-    print(f"{label:36s} | {s['hit']:8.3f} | {s['mrr']:7.3f} | {ranks}")</code></pre>
+    print(f"{label} -&gt; Recall@3={s['hit']:.3f} | MRR@3={s['mrr']:.3f} | 순위={ranks}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 17 stdout)</span></div>
-<pre class="nb-output-pre"><code>검색 방식                                | Recall@3 |   MRR@3 | 문항별 정답 순위 (C01~C08)
---------------------------------------------------------------------------------------------------
-1) Raw Vector 단독                     |    0.375 |   0.167 | [None, 5, 5, 8, 4, 2, 2, 3]
-2) Raw Hybrid (BM25+Vec RRF)         |    0.875 |   0.521 | [7, 2, 2, 3, 2, 1, 1, 3]
-3) Contextual Vector 단독              |    1.000 |   0.875 | [2, 1, 1, 1, 2, 1, 1, 1]
-4) Contextual Hybrid (BM25+Vec RRF)  |    1.000 |   0.938 | [1, 1, 1, 1, 2, 1, 1, 1]
+        <pre class="nb-output-pre"><code>[4단계 검색 비교 (8문항 C01~C08)]
+1) Raw Vector 단독 -&gt; Recall@3=0.375 | MRR@3=0.167 | 순위=[None, 5, 5, 8, 4, 2, 2, 3]
+2) Raw Hybrid (BM25+Vec RRF) -&gt; Recall@3=0.875 | MRR@3=0.521 | 순위=[7, 2, 2, 3, 2, 1, 1, 3]
+3) Contextual Vector 단독 -&gt; Recall@3=0.875 | MRR@3=0.812 | 순위=[4, 1, 1, 1, 2, 1, 1, 1]
+4) Contextual Hybrid (BM25+Vec RRF) -&gt; Recall@3=1.000 | MRR@3=0.875 | 순위=[2, 1, 1, 1, 1, 1, 1, 2]
 </code></pre>
       </div>
-      <div class="output-note">Contextual Hybrid에서도 C05는 2위입니다. 모든 문항이 1위가 되는 것은 아니며 Raw Hybrid와 질문별 첫 정답 순위를 비교하세요.</div>
-      <p>문맥 부착 전후의 평균 성능을 검증합니다.</p>
-      <div class="code-block-header"><span>Python · 문맥 부착 전후의 평균 성능을 검증 (셀 18)</span></div>
-<pre><code># 3) 문맥 명찰을 붙인 뒤 점수가 올라갔는지 확인합니다 (LLM 요약에 따라 숫자가 조금씩 달라질 수 있어 soft_check 사용).
+      <div class="code-block-header"><span>Python · 문맥 명찰 부착 전·후의 Recall@3 및 MRR@3 개선 폭 확인 (셀 18)</span></div>
+      <pre><code># 문맥 명찰 부착 전·후의 Recall@3 및 MRR@3 개선 폭을 나란히 출력해 눈으로 확인합니다.
 raw_v, ctx_v = summary["1) Raw Vector 단독"], summary["3) Contextual Vector 단독"]
-raw_h, ctx_h = summary["2) Raw Hybrid (BM25+Vec RRF)"], summary["4) Contextual Hybrid (BM25+Vec RRF)"]
-soft_check(ctx_v[0] &gt;= raw_v[0], f"Vector: Recall@3 {raw_v[0]:.3f} → {ctx_v[0]:.3f}", label="Contextual Vector")
-passed = soft_check(ctx_h[0] &gt; raw_h[0] or ctx_h[1] &gt; raw_h[1], f"Hybrid: MRR@3 {raw_h[1]:.3f} → {ctx_h[1]:.3f}", label="Contextual Hybrid")</code></pre>
+raw_h = summary["2) Raw Hybrid (BM25+Vec RRF)"]
+ctx_h = summary["4) Contextual Hybrid (BM25+Vec RRF)"]
+
+# 예상 결과: Vector와 Hybrid 모두 문맥 명찰 부착 후 Recall@3·MRR@3가 개선됩니다.
+# (정답이 1개씩인 문항셋이므로 Hit@3와 Recall@3가 동일하게 집계됩니다.)
+# 두 방식의 전·후 변화량을 소수 셋째 자리까지 간결하게 대조합니다.
+print(f"Vector R@3 {raw_v[0]:.3f}-&gt;{ctx_v[0]:.3f} | MRR {raw_v[1]:.3f}-&gt;{ctx_v[1]:.3f}")
+print(f"Hybrid R@3 {raw_h[0]:.3f}-&gt;{ctx_h[0]:.3f} | MRR {raw_h[1]:.3f}-&gt;{ctx_h[1]:.3f}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 18 stdout)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] Contextual Vector: Vector: Recall@3 0.375 → 1.000
-✅ [통과] Contextual Hybrid: Hybrid: MRR@3 0.521 → 0.938
+        <pre class="nb-output-pre"><code>Vector R@3 0.375-&gt;0.875 | MRR 0.167-&gt;0.812
+Hybrid R@3 0.875-&gt;1.000 | MRR 0.521-&gt;0.875
 </code></pre>
       </div>
-      <div class="output-note">이번 평가셋 실행에서 Vector Recall@3은 0.375→1.000, Hybrid MRR@3은 0.521→0.938로 크게 올랐습니다(단, 다른 도메인 문서나 요약 모델을 쓸 때는 자체 평가셋으로 실제 향상 폭을 다시 측정해야 합니다).</div>
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — 원문 덮어쓰기 금지와 BM25 동시 적용</div>
         <ul>
-          <li><strong>원문 본문을 요약문으로 대체하지 마세요</strong>: 요약문만 남기면 <code>15,000원</code>, <code>30,000원</code>, <code>6,000원</code> 같은 정밀 수치가 유실됩니다. 반드시 짧은 앞머리 명찰 아래에 원문을 100% 그대로 보존하세요.</li>
+          <li><strong>원문 본문을 요약문으로 대체하지 마세요</strong>: 요약문만 남기면 <code>15,000원</code>, <code>30,000원</code>, <code>6,000원</code> 같은 정밀 수치가 유실됩니다. 원문은 바꾸지 않고 앞에 한 줄 명찰만 덧붙여 보존하세요.</li>
           <li><strong>벡터 DB와 BM25 양쪽 모두에 동일한 <code>contextual_chunks</code>를 넣어야</strong> RRF 융합 시 시너지가 납니다.</li>
         </ul>
       </div>
 
-      <p>도서·산간 질문의 원본 검색 후보를 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 도서·산간 질문의 원본 검색 후보를 확인 (셀 19)</span></div>
-<pre><code># 🎛️ TEST_QUERY와 TOP_K, RRF_K를 자유롭게 수정해 Raw Hybrid vs Contextual Hybrid를 직접 비교해 보세요!
+      <p><code>TEST_QUERY</code>와 <code>TOP_K</code>, <code>RRF_K</code>를 자유롭게 바꾸며 Raw Hybrid와 Contextual Hybrid의 상위 후보 판본을 비교해 봅니다.</p>
+      <div class="code-block-header"><span>Python · 도서·산간 보냉백 질문의 Raw Hybrid Top-K 실험 (셀 19)</span></div>
+      <pre><code># TEST_QUERY와 TOP_K, RRF_K를 자유롭게 수정해 Raw Hybrid 상위 후보를 먼저 확인해 보세요.
 TEST_QUERY = "프레시패스 P100 현행 약관 v2.0에서 도서·산간 지역 보냉백 전환 기준"
 TOP_K = 3
 RRF_K = 60
 
-r_docs = rrf_fuse([raw_bm25.search(TEST_QUERY, k=10), raw_vs.similarity_search(TEST_QUERY, k=10)], rrf_k=RRF_K)[:TOP_K]
-
-
-print(f"질문: {TEST_QUERY} (TOP_K={TOP_K}, RRF_K={RRF_K})\n")
-print("[Raw Hybrid Top-K]")
+r_docs = rrf_fuse(
+    [raw_bm25.search(TEST_QUERY, k=10), raw_vs.similarity_search(TEST_QUERY, k=10)],
+    rrf_k=RRF_K,
+)[:TOP_K]
+# 예상 결과: Raw Hybrid에서는 v1.0 구약관 도서·산간 조항이 상위에 섞일 수 있습니다.
+print(f"질문: {TEST_QUERY} (TOP_K={TOP_K}, RRF_K={RRF_K})\n[Raw Hybrid Top-K]")
 for idx, d in enumerate(r_docs, 1):
-    print(f"  #{idx} | {d.metadata['chunk_id']} ({d.metadata['product_model']} {d.metadata['version']}) | {d.page_content.replace(chr(10), ' ')[:58]}...")</code></pre>
+    tag = f"{d.metadata['product_model']} {d.metadata['version']}"
+    snippet = d.page_content.replace("\n", " ")[:44]  # 줄바꿈 제거 후 앞부분 미리보기
+    print(f"  #{idx} | {d.metadata['chunk_id']} ({tag}) | {snippet}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 19 stdout)</span></div>
-<pre class="nb-output-pre"><code>질문: 프레시패스 P100 현행 약관 v2.0에서 도서·산간 지역 보냉백 전환 기준 (TOP_K=3, RRF_K=60)
-
+        <pre class="nb-output-pre"><code>질문: 프레시패스 P100 현행 약관 v2.0에서 도서·산간 지역 보냉백 전환 기준 (TOP_K=3, RRF_K=60)
 [Raw Hybrid Top-K]
-  #1 | freshmarket_p100_guide_v2_c00 (P100 v2.0) | 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 — 개정약관 v2.0 문서번호: ...
-  #2 | freshmarket_p100_guide_v2_c02 (P100 v2.0) | 항목 P100 (개정약관 v2.0 현행 기준) 구약관 대비 변경점 배송 구분 P형 새벽배송 멤버십 (프레...
-  #3 | freshmarket_p100_guide_v1_c04 (P100 v1.0) | 출고되며, 다회용 알루미늄 보냉백 대여 및 자동 회수 기능은 지원하지 않습니다. 수령 직후 냉장(0~10...
+  #1 | freshmarket_p100_guide_v2_c00 (P100 v2.0) | 프레시마켓 프레시패스 P100 (FreshPass P100) 이용가이드 — 개정...
+  #2 | freshmarket_p100_guide_v2_c02 (P100 v2.0) | 항목 P100 (개정약관 v2.0 현행 기준) 구약관 대비 변경점 배송 구분 P...
+  #3 | freshmarket_p100_guide_v1_c04 (P100 v1.0) | 출고되며, 다회용 알루미늄 보냉백 대여 및 자동 회수 기능은 지원하지 않습니다....
 </code></pre>
       </div>
-      <div class="output-note">1위 c00은 머리말이고 3위에는 구약관이 섞였습니다. 본문이 질문의 보냉백 전환 기준을 직접 설명하는지 살펴보세요.</div>
-      <p>문맥을 붙인 검색 후보의 판본을 대조합니다.</p>
-      <div class="code-block-header"><span>Python · 문맥을 붙인 검색 후보의 판본을 대조 (셀 20)</span></div>
-<pre><code>c_docs = rrf_fuse([ctx_bm25.search(TEST_QUERY, k=10), ctx_vs.similarity_search(TEST_QUERY, k=10)], rrf_k=RRF_K)[:TOP_K]
-print("\n[Contextual Hybrid Top-K]")
+      <div class="code-block-header"><span>Python · 동일 질문의 Contextual Hybrid Top-K 판본 정화 확인 (셀 20)</span></div>
+      <pre><code># 같은 질문을 Contextual Hybrid로 검색해 등급·판본 명찰이 후보 순위를 어떻게 바꾸는지 봅니다.
+c_docs = rrf_fuse(
+    [ctx_bm25.search(TEST_QUERY, k=10), ctx_vs.similarity_search(TEST_QUERY, k=10)],
+    rrf_k=RRF_K,
+)[:TOP_K]
+
+# 예상 결과: P100 v2.0 현행 약관의 도서·산간 보냉백 조항이 1위로 올라옵니다.
+print("[Contextual Hybrid Top-K]")
 for idx, d in enumerate(c_docs, 1):
-    print(f"  #{idx} | {d.metadata['chunk_id']} ({d.metadata['product_model']} {d.metadata['version']}) | {d.metadata['context_prefix'][:68]}...")</code></pre>
+    tag = f"{d.metadata['product_model']} {d.metadata['version']}"
+    pref = d.metadata["context_prefix"][:46]
+    print(f"  #{idx} | {d.metadata['chunk_id']} ({tag}) | {pref}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 20 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-[Contextual Hybrid Top-K]
-  #1 | freshmarket_p100_guide_v2_c05 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
-  #2 | freshmarket_p100_guide_v2_c02 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
-  #3 | freshmarket_p100_guide_v2_c00 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0 (현행 개정약관(2026.09)) | ...
+        <pre class="nb-output-pre"><code>[Contextual Hybrid Top-K]
+  #1 | freshmarket_p100_guide_v2_c05 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0...
+  #2 | freshmarket_p100_guide_v2_c02 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0...
+  #3 | freshmarket_p100_guide_v2_c00 (P100 v2.0) | [문서: 프레시마켓 프레시패스 P100 이용가이드 | 등급·판본: P100 v2.0...
 </code></pre>
       </div>
-      <div class="output-note">세 후보가 모두 P100 v2.0이고 c05가 1위입니다. 앞의 원본 목록과 ID·판본을 각각 비교하세요.</div>
+      <div class="output-note">Raw Hybrid 3위에 섞이던 구약관(<code>v1.0</code>)이 사라지고 현행 <code>P100 v2.0</code> 정답 청크(<code>c05</code>)가 1위로 올라왔습니다.</div>
+
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-03/13c_contextual_retrieval_chunk_enrichment.ipynb</code>의 셀 19부터 셀 20까지 차례로 실행하세요. 셀 19에서 <code>TEST_QUERY</code>를 자유롭게 바꿔 Raw Hybrid와 Contextual Hybrid의 상위 청크 순위 및 문맥 명찰을 비교해 보세요!
+          <code>notebooks-student/unit-03/13c_contextual_retrieval_chunk_enrichment.ipynb</code>의 <code># TODO 1~5</code>를 채워 실행하고, 마지막 실험 셀에서 <code>TEST_QUERY</code>를 바꾸며 고아 청크 순위 변화를 확인해 보세요.
         </p>
       </div>
 
-
       <div class="callout callout-blank-drill">
-        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 출장·경비 규정 고아 청크 문맥 명찰(Contextual Prefix) 생성기</div>
-        <p>본문 프레시마켓 4종 PDF와 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 색인 설계 실습이므로, 부서·출장 지역 정보가 잘려 나간 '고아 청크' 3건에 대해 <code>client.responses.parse()</code>로 상황 문맥 명찰을 생성·부착하는 함수를 설계해 보고 강사 풀이와 비교해 보세요.</p>
-        <ol>
-          <li>사내 출장비 정산 규정 전체 원문(국내 출장 vs 해외 출장)과 본문만 보면 구분이 안 되는 고아 청크 3건을 준비하세요.</li>
-          <li>Pydantic 모델(<code>ExpenseContextTag</code>: <code>section_title</code>, <code>one_line_context</code>)을 정의하고, 전체 원문을 앞단에 고정한 프롬프트로 <code>client.responses.parse()</code>를 호출하세요.</li>
-          <li>생성된 문맥 명찰을 청크 본문 앞에 붙여 <code>Document(page_content=f'{prefix}\n{raw}', metadata={..., 'raw_content': raw})</code>를 만들고 변환 전·후를 비교 출력하세요.</li>
-        </ol>
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 출장비 규정 고아 청크 문맥 명찰 생성기</div>
+        <p>국내(12만 원)·해외(300달러) 숙박비 상한 주어가 잘려 나간 고아 청크에 <code>client.responses.parse</code>로 문맥 명찰을 붙여 출력해 보세요.</p>
         <details class="blank-solution">
-          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (실모델 실행 결과 포함)</summary>
           <div class="blank-solution-body">
-            <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>client</code>) 실행 후 이어서 실행</p>
-            <p class="blank-compare-note">Pydantic 필드 설명과 명찰 포맷에는 하나의 정답만 있지 않습니다. ① Prompt Caching에 유리하도록 정적 전체 원문을 입력 앞단에 고정했는지, ② 변환 전 원문(<code>raw_content</code>)을 메타데이터에 별도 보존해 화면 표시 시 원본을 복원할 수 있는지 강사 풀이와 비교해 보세요.</p>
-            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>from pydantic import BaseModel, Field
-from langchain_core.documents import Document
-
-expense_full_doc = &quot;&quot;&quot;[2026 사내 출장비 정산 규정 v2.0]
-1. 국내 출장(서울 외 수도권·지방): 숙박비 상한 1박 12만 원, 식비 일 4만 원, KTX 일반실 실비 정산.
-2. 해외 출장(미주·유럽): 숙박비 상한 1박 300달러, 식비 일 90달러, 항공권 이코노미 실비 정산.
-3. 공통 영수증 제출 기한: 복귀 후 7영업일 이내 ERP에 법인카드 전표를 첨부하지 않으면 정산이 보류됩니다.&quot;&quot;&quot;
-
+      <div class="code-block-header"><span>Python · 백지 훈련 풀이 — 사내 출장비 규정 고아 청크 문맥 명찰 생성기 (셀 21)</span></div>
+      <pre><code># ---------------------------------------------------
+# 백지 훈련 풀이: 사내 출장비 규정 고아 청크 문맥 명찰 생성기
+# ---------------------------------------------------
+expense_doc = (
+    "[2026 출장비 규정 v2.0] 1. 국내 출장: 숙박 1박 12만 원, 식비 일 4만 원. "
+    "2. 해외 출장(미주·유럽): 숙박 1박 300달러, 식비 일 90달러."
+)
 orphan_snippets = [
-    &quot;숙박비 상한은 1박 12만 원이며 식비는 일 4만 원 한도로 실비 정산합니다.&quot;,
-    &quot;숙박비 상한은 1박 300달러이며 식비는 일 90달러 한도로 실비 정산합니다.&quot;,
-    &quot;복귀 후 7영업일 이내 ERP에 전표를 첨부하지 않으면 정산이 보류됩니다.&quot;,
+    "숙박비 상한은 1박 12만 원이며 식비는 일 4만 원 한도로 실비 정산합니다.",
+    "숙박비 상한은 1박 300달러이며 식비는 일 90달러 한도로 실비 정산합니다.",
 ]
 
-class ExpenseContextTag(BaseModel):
-    section_title: str = Field(description=&quot;상위 규정 섹션명 (15자 이내)&quot;)
-    one_line_context: str = Field(description=&quot;이 청크가 국내/해외/공통 중 어떤 출장 규정의 조건인지 1문장(50자 이내) 요약&quot;)
 
-enriched_docs: list[Document] = []
+class ExpenseContextTag(BaseModel):
+    section_title: str = Field(description="상위 규정 섹션명 (15자 이내)")
+    one_line_context: str = Field(description="국내/해외 중 어떤 출장 조건인지 1문장 요약")
+
+
+# 예상 결과: 국내(12만 원)와 해외(300달러) 고아 청크 앞에 각각의 섹션 명찰이 정확히 부착됨
 for idx, raw in enumerate(orphan_snippets, 1):
     resp = client.responses.parse(
-        model=&quot;gpt-6-luna&quot;,
-        reasoning={&quot;effort&quot;: &quot;none&quot;},
+        model="gpt-6-luna",
+        reasoning={"effort": "none"},  # temperature=0.0과 함께 지정
         temperature=0.0,
-        instructions=&quot;전체 출장비 정산 규정만을 근거로 청크의 상위 섹션과 상황 문맥을 간결히 요약하세요.&quot;,
-        input=f&quot;&lt;document&gt;\n{expense_full_doc}\n&lt;/document&gt;\n\n&lt;chunk&gt;\n{raw}\n&lt;/chunk&gt;&quot;,
+        instructions="전체 출장비 규정만 근거로 청크의 상위 섹션과 문맥을 요약하세요.",
+        input=f"&lt;document&gt;\n{expense_doc}\n&lt;/document&gt;\n\n&lt;chunk&gt;\n{raw}\n&lt;/chunk&gt;",
         text_format=ExpenseContextTag,
     )
-    tag = resp.output_parsed
-    prefix = f&quot;[출장비 규정 v2.0 | {tag.section_title} | {tag.one_line_context}]&quot;
-    enriched_docs.append(Document(page_content=f&quot;{prefix}\n{raw}&quot;, metadata={&quot;chunk_id&quot;: f&quot;exp_{idx:02d}&quot;, &quot;raw_content&quot;: raw}))
-
-for d in enriched_docs:
-    print(f&quot;=== {d.metadata[&#x27;chunk_id&#x27;]} ===&quot;)
-    print(d.page_content)</code></pre>
+    t = resp.output_parsed  # 파싱된 문맥 명찰 객체
+    print(f"[exp_{idx:02d}] [{t.section_title} | {t.one_line_context}]\n  {raw}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (13c_contextual_retrieval_chunk_enrichment.ipynb · 셀 21 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[exp_01] [국내 출장 | 국내 출장 조건으로, 숙박비는 1박 12만 원까지이며 식비는 하루 4만 원 한도로 실비 정산합니다.]
+  숙박비 상한은 1박 12만 원이며 식비는 일 4만 원 한도로 실비 정산합니다.
+[exp_02] [해외 출장 | 해외 출장(미주·유럽) 조건으로, 숙박은 1박 300달러까지이며 식비는 하루 90달러 한도입니다.]
+  숙박비 상한은 1박 300달러이며 식비는 일 90달러 한도로 실비 정산합니다.
+</code></pre>
+      </div>
           </div>
         </details>
       </div>

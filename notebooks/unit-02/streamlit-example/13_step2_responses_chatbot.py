@@ -27,8 +27,12 @@ def get_openai_client() -> OpenAI:
 
 
 def build_api_input(messages: list[dict]) -> list[dict[str, str]]:
-    """미완료(incomplete) 질문·답변 쌍을 제외하고 API가 받는 role·content만 남깁니다."""
-    return [{"role": m["role"], "content": m["content"]} for m in messages if not m.get("incomplete")]
+    """완료되지 않았거나 본문이 빈 턴을 빼고 role·content만 남깁니다."""
+    return [
+        {"role": m["role"], "content": m["content"]}
+        for m in messages
+        if not m.get("incomplete") and str(m.get("content", "")).strip()
+    ]
 
 
 # ① 세션 상태 초기화: 처음 접속했을 때 딱 한 번만 실행됩니다.
@@ -101,7 +105,12 @@ if prompt := st.chat_input("메시지를 입력하세요..."):
             # 실패 시 고립 user 턴을 기록에 남기지 않고 안내 후 중단합니다.
             st.error(f"API 호출에 실패해 이번 질문은 대화 기록에 저장하지 않았습니다. ({type(error).__name__})")
             st.stop()
-        st.markdown(response.output_text)
+        text = (response.output_text or "").strip()
+        is_completed = response.status == "completed" and bool(text)
+        if text:
+            st.markdown(text)
+        else:
+            st.warning("응답 본문이 비어 있어 다음 API 요청에서 제외합니다.")
 
     warning = None
     if response.status == "incomplete":
@@ -110,13 +119,29 @@ if prompt := st.chat_input("메시지를 입력하세요..."):
             warning = "⚠️ 최대 출력 토큰에 도달해 답이 잘렸습니다. 사이드바에서 한도를 늘려 보세요."
         else:
             warning = f"⚠️ 답변이 완결되지 않았습니다(사유: {reason}). 질문·지시문을 점검해 주세요."
+    elif response.status != "completed":
+        warning = f"⚠️ 답변이 완료되지 않았습니다(상태: {response.status}). 다음 요청에서 제외합니다."
+    elif not text:
+        warning = "⚠️ 빈 응답이 반환되었습니다. 다음 요청에서 제외합니다."
 
-    incomplete = response.status == "incomplete"
-    user_msg["incomplete"] = incomplete
-    st.session_state["messages"].extend([
-        user_msg,
-        {"role": "assistant", "content": response.output_text, "warning": warning, "incomplete": incomplete},
-    ])
+    if is_completed:
+        # status가 completed이고 본문이 있을 때만 정상 턴으로 누적합니다.
+        st.session_state["messages"].extend([
+            user_msg,
+            {"role": "assistant", "content": text, "warning": None, "incomplete": False},
+        ])
+    else:
+        user_msg["incomplete"] = True
+        st.session_state["messages"].extend([
+            user_msg,
+            {
+                "role": "assistant",
+                "content": text or "(빈 응답)",
+                "warning": warning,
+                "incomplete": True,
+            },
+        ])
     st.session_state["api_call_count"] += 1
-    st.session_state["total_tokens"] += response.usage.total_tokens
+    if response.usage is not None:
+        st.session_state["total_tokens"] += response.usage.total_tokens
     st.rerun()  # 사이드바 숫자를 최신 값으로 바로 갱신

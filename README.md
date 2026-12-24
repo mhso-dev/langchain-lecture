@@ -6,7 +6,7 @@
   - 13강은 `Hello` 한 줄만 있는 조별 원본에서 새로 시작합니다. 강의 저장소와 12강 폴더는 올리지 마세요. 동료가 인사말 PR을 승인하고 병합하면 [나눗셈 버그를 Issue로 신고하고 수정합니다](web/pre-mid/unit-01/13-github-pr-conflict-repro.html#git-issue). 계정이 없어도 예시 화면 28장으로 Issue 자동 종료까지 따라갈 수 있습니다.
   - 전반부·전체 ZIP을 풀고 위 12·13강 HTML 파일을 브라우저에서 여세요. `notebooks-student/unit-01/`의 두 파일은 같은 명령을 읽어 보는 안내서입니다. 실행할 셀은 없습니다.
 - **웹 교재** [온라인 포털](https://hankyung-tossbank-llm-textbook.vercel.app/) · [로컬 수업일별 목차](web/post-mid/reading-guide.html) · [부록 D](web/appendix-d/index.html)
-- **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 221개 덱 · 2,537장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
+- **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 221개 덱 · 2,478장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
 - **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니 프로젝트 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
 - **전반부 개정 목차 · 학습 가이드 (`1~42일 · Unit 01~06`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/pre-mid/reading-guide.html)
 - **후반부 개정 목차 · 학습 가이드 (`53~85일 · Unit 07~14 + Unit 15 Special`)**: [https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html](https://hankyung-tossbank-llm-textbook.vercel.app/post-mid/reading-guide.html)
@@ -32,7 +32,7 @@
 |---|---|---|---|
 | **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 15 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **108페이지**(개요 6 + 강의 92 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 101개(총 202개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
 | **후반부** (53~120일) | 일반 264h + 최종 프로젝트 248h + 특강·현장실습 32h | 에이전트 개발(도구·MCP → 컨텍스트·하네스 → 루프·그래프 → Deep Agents), 모델 평가, FastAPI 서비스와 운영·배포 | 웹 교재 94페이지 · 노트북 73쌍 (바이브 코딩 선택 자료와 부록 D 실습 포함) |
-| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 226페이지 · 슬라이드 221개 덱 · 2,537장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 880개 · SVG 343종 |
+| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 226페이지 · 슬라이드 221개 덱 · 2,478장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 925개 · SVG 343종 |
 
 ## 미니 프로젝트 진행 방법
 

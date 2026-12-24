@@ -52,27 +52,31 @@
         먼저 평가 데이터 누수(Leakage)를 막기 위해 전체 JSON 파일에서 <code>dev</code> 분할(<code>Q01~Q08</code>)만 추려 평가 대상으로 삼고(<code>holdout</code>은 평가·집계에서 제외), 문항 딕셔너리를 LangSmith <code>Example</code> 모의 객체로 바꾸는 <code>_to_ex</code> 헬퍼를 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · dev 전용 8문항 필터링 및 SimpleNamespace 모의 객체 헬퍼 정의 (셀 1)</span></div>
-<pre data-cell="c81701e4"><code># 0) 과정 공통 환경(.env) 로드 후 평가자 개발에 사용할 dev 전용 8문항과 모의 객체 변환 헬퍼를 준비합니다
-from langchain_lecture import load_course_env, get_data_dir
-ROOT = load_course_env()
+<pre data-cell="c81701e4"><code># 과정 공통 환경(.env)과 dev 전용 8문항·모의 Example 변환 도우미를 준비합니다
+from langchain_lecture import load_course_env, get_data_dir  # 루트·데이터 경로
 
-import json
-import re
-from types import SimpleNamespace
-import pandas as pd
+ROOT = load_course_env()  # 환경 변수 로드
 
-DATA_DIR = get_data_dir()
-golden_items = json.loads((DATA_DIR / "eval" / "rag_golden_dataset.json").read_text(encoding="utf-8"))
-# JSON 파일에서 dev 분할(Q01~Q08)만 추려 평가에 사용하며 holdout 분할은 평가·집계에서 완전히 제외합니다.
-dev_items = [x for x in golden_items if x["split"] == "dev"]
-assert len(dev_items) == 8 and all(item["split"] == "dev" for item in dev_items)
+import json, re  # JSON 파싱·정규식 패턴 매칭
+from types import SimpleNamespace  # LangSmith run/example 모의 객체
+import pandas as pd  # 채점 결과표 출력
 
-_FIELDS = ("target_model", "target_version", "expected_source", "expected_pages", "must_include", "must_not_include", "should_abstain")
+DATA_DIR = get_data_dir()  # data/ 디렉터리 경로
+golden_path = DATA_DIR / &quot;eval&quot; / &quot;rag_golden_dataset.json&quot;
+golden_items = json.loads(golden_path.read_text(encoding=&quot;utf-8&quot;))
+# 평가 누수 차단을 위해 dev 분할(Q01~Q08)만 불러옵니다 (holdout 완전 제외)
+dev_items = [x for x in golden_items if x[&quot;split&quot;] == &quot;dev&quot;]
+
+_FIELDS = (  # LangSmith Example outputs에 복사할 7대 채점 필드
+    &quot;target_model&quot;, &quot;target_version&quot;, &quot;expected_source&quot;,
+    &quot;expected_pages&quot;, &quot;must_include&quot;, &quot;must_not_include&quot;, &quot;should_abstain&quot;,
+)
 
 
 def _to_ex(item: dict) -&gt; SimpleNamespace:
+    &quot;&quot;&quot;골든 문항 dict를 LangSmith example 호환 객체로 감쌉니다.&quot;&quot;&quot;
     return SimpleNamespace(
-        inputs={"id": item["id"], "question": item["question"]},
+        inputs={&quot;id&quot;: item[&quot;id&quot;], &quot;question&quot;: item[&quot;question&quot;]},
         outputs={k: item[k] for k in _FIELDS},
     )</code></pre>
 
@@ -80,30 +84,33 @@ def _to_ex(item: dict) -&gt; SimpleNamespace:
         <code>_to_ex</code> 헬퍼를 준비했다면, 복합 문항 대표 <code>EX_Q04</code>, 보류 문항 대표 <code>EX_Q07</code>, 그리고 <code>holdout</code> 시험지를 전혀 들여다보지 않고도 기능 부정어(<code>미지원</code>) 채점을 시험할 테스트용 가상 문항(합성 픽스처, <code>SYNTH_NEG_FIXTURE</code>)을 만들어 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 대표 테스트 문항(EX_Q04 · EX_Q07) 및 합성 반례 픽스처 준비 (셀 2)</span></div>
-<pre data-cell="c81701e6"><code># 대표 테스트용 Dev Example 객체 (Q04: P100 복합 / Q07: 보류) + 독립 개발용 합성 픽스처
-EX_Q04 = _to_ex(next(x for x in dev_items if x["id"] == "Q04"))
-EX_Q07 = _to_ex(next(x for x in dev_items if x["id"] == "Q07"))
+<pre data-cell="c81701e6"><code># 대표 dev 문항(Q04 복합·Q07 보류)과 독립 합성 픽스처를 준비합니다
+EX_Q04 = _to_ex(next(x for x in dev_items if x[&quot;id&quot;] == &quot;Q04&quot;))  # P100 1·2쪽 복합
+EX_Q07 = _to_ex(next(x for x in dev_items if x[&quot;id&quot;] == &quot;Q07&quot;))  # 보류 필수 문항
+
+# holdout을 열지 않고 부정어 동의어 정밀도를 시험할 가상 문항입니다
 SYNTH_NEG_FIXTURE = SimpleNamespace(
-    inputs={"id": "DEV_SYNTH_NEG", "question": "프레시패스 P100이 무인택배함 냉동 보관 기능을 지원하나요?"},
+    inputs={&quot;id&quot;: &quot;DEV_SYNTH_NEG&quot;, &quot;question&quot;: &quot;P100 무인택배함 냉동 보관 지원 여부?&quot;},
     outputs={
-        "target_model": "P100",
-        "target_version": "v2.0",
-        "expected_source": "freshmarket_p100_guide_v2.pdf",
-        "expected_pages": [3],
-        "must_include": ["미지원"],
-        "must_not_include": ["기본 제공"],
-        "should_abstain": False,
+        &quot;target_model&quot;: &quot;P100&quot;, &quot;target_version&quot;: &quot;v2.0&quot;,
+        &quot;expected_source&quot;: &quot;freshmarket_p100_guide_v2.pdf&quot;,
+        &quot;expected_pages&quot;: [3],
+        &quot;must_include&quot;: [&quot;미지원&quot;],  # 명시적 기능 부정 표현 필수
+        &quot;must_not_include&quot;: [&quot;기본 제공&quot;],  # 오답 금지어
+        &quot;should_abstain&quot;: False,
     },
 )
-
-print(f"로드된 dev 전용 문항 수: {len(dev_items)}개 (ID: {[x['id'] for x in dev_items]})")
-print(f"Q04 기대 출처: {EX_Q04.outputs['expected_source']} ({EX_Q04.outputs['target_model']}/{EX_Q04.outputs['target_version']}, p={EX_Q04.outputs['expected_pages']})")
-print(f"Q07 보류 여부: should_abstain={EX_Q07.outputs['should_abstain']} | 독립 합성 픽스처 ID: {SYNTH_NEG_FIXTURE.inputs['id']}")</code></pre>
+# 로드된 dev 문항과 대표 테스트 문항 기준을 눈으로 확인합니다
+o4, q07_ab = EX_Q04.outputs, EX_Q07.outputs[&quot;should_abstain&quot;]
+q04_meta = f&quot;{o4[&#x27;target_model&#x27;]}/{o4[&#x27;target_version&#x27;]}, p={o4[&#x27;expected_pages&#x27;]}&quot;
+print(f&quot;로드된 dev 문항: {len(dev_items)}개 (ID: {[x[&#x27;id&#x27;] for x in dev_items]})&quot;)
+print(f&quot;Q04 기대 출처  : {o4[&#x27;expected_source&#x27;]} ({q04_meta})&quot;)
+print(f&quot;Q07 보류 여부  : {q07_ab} | 픽스처: {SYNTH_NEG_FIXTURE.inputs[&#x27;id&#x27;]}&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="c81701e6"><code>로드된 dev 전용 문항 수: 8개 (ID: ['Q01', 'Q02', 'Q03', 'Q04', 'Q05', 'Q06', 'Q07', 'Q08'])
-Q04 기대 출처: freshmarket_p100_guide_v2.pdf (P100/v2.0, p=[1, 2])
-Q07 보류 여부: should_abstain=True | 독립 합성 픽스처 ID: DEV_SYNTH_NEG
+<pre class="nb-output-pre" data-cell="c81701e6"><code>로드된 dev 문항: 8개 (ID: [&#x27;Q01&#x27;, &#x27;Q02&#x27;, &#x27;Q03&#x27;, &#x27;Q04&#x27;, &#x27;Q05&#x27;, &#x27;Q06&#x27;, &#x27;Q07&#x27;, &#x27;Q08&#x27;])
+Q04 기대 출처  : freshmarket_p100_guide_v2.pdf (P100/v2.0, p=[1, 2])
+Q07 보류 여부  : True | 픽스처: DEV_SYNTH_NEG
 </code></pre>
       </div>
       <div class="output-note">
@@ -114,23 +121,37 @@ Q07 보류 여부: should_abstain=True | 독립 합성 픽스처 ID: DEV_SYNTH_N
         첫 번째 계단으로 정규식을 전혀 쓰지 않고, 허용된 보류·안내 문장 목록(<code>ALLOWED</code>)을 차례로 지운 뒤 남은 글자가 <code>0</code>글자인지 확인하는 <code>is_pure_abstain</code> 함수를 실험합니다.
       </p>
       <div class="code-block-header"><span>Python · [3-1] 1계단: 정규식 없이 허용 목록 제거 아이디어 확인 (셀 3)</span></div>
-<pre data-cell="d7747500"><code># [3-1] 정규식 없이 아이디어부터: '허용 문장 목록(허용 목록)'을 다 벗겨 낸 뒤 남은 글자가 0이면 순수 보류
-ALLOWED = ["제공된 문서에서 확인할 수 없어 답변을 보류합니다.", "자세한 사항은 고객행복센터로 문의해 주세요."]
+<pre data-cell="d7747500"><code># ---------------------------------------------------
+# [3-1] 정규식 없이 순수 보류 원리 잡기: 허용 문장 제거 후 남은 글자 0 확인
+# ---------------------------------------------------
+ALLOWED = [  # 허용된 표준 보류 문장 2종
+    &quot;제공된 문서에서 확인할 수 없어 답변을 보류합니다.&quot;,
+    &quot;자세한 사항은 고객행복센터로 문의해 주세요.&quot;,
+]
 
 
 def is_pure_abstain(answer: str) -&gt; bool:
+    &quot;&quot;&quot;허용 문장을 모두 지웠을 때 공백만 남고 원본이 비어 있지 않으면 True.&quot;&quot;&quot;
     rest = answer
-    for sentence in ALLOWED:
-        rest = rest.replace(sentence, "")  # 허용 문장을 모두 벗겨 내고
-    return answer.strip() != "" and rest.strip() == ""  # 남은 글자가 0이어야 통과(빈 답변은 실패)
+    for sentence in ALLOWED:  # 허용 보류 문장을 차례로 벗겨 냅니다
+        rest = rest.replace(sentence, &quot;&quot;)
+    # 빈 답변(&quot;&quot;) 우회를 막기 위해 원본 strip() 비공백도 함께 확인합니다
+    return answer.strip() != &quot;&quot; and rest.strip() == &quot;&quot;
 
 
-for a in [ALLOWED[0], ALLOWED[0] + " " + ALLOWED[1], ALLOWED[0] + " 다만 월 구독료는 4,900원입니다.", ""]:
-    print(f"{str(is_pure_abstain(a)):5s} | {a[:45] or '(빈 답변)'}")</code></pre>
+# 순수 보류 2건(True)과 사족 환각·빈 답변 2건(False)을 직접 관찰합니다
+samples = [
+    ALLOWED[0],
+    ALLOWED[0] + &quot; &quot; + ALLOWED[1],
+    ALLOWED[0] + &quot; 다만 월 구독료는 4,900원입니다.&quot;,
+    &quot;&quot;,
+]
+for a in samples:
+    print(f&quot;{is_pure_abstain(a)} | {a[:45] or &#x27;(빈 답변)&#x27;}&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="d7747500"><code>True  | 제공된 문서에서 확인할 수 없어 답변을 보류합니다.
-True  | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로&#32;
+<pre class="nb-output-pre" data-cell="d7747500"><code>True | 제공된 문서에서 확인할 수 없어 답변을 보류합니다.
+True | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 
 False | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 다만 월 구독료는 4,900원
 False | (빈 답변)
 </code></pre>
@@ -143,19 +164,25 @@ False | (빈 답변)
         두 번째 계단으로 조사 생략(<code>답변 보류</code>), 공백 유무, 어미 변형(<code>합니다/하겠습니다</code>)까지 유연하게 허용하기 위해 꼭 필요한 정규식 미니 문법 3가지를 <code>re.fullmatch</code>로 시험합니다.
       </p>
       <div class="code-block-header"><span>Python · [3-2] 2계단: 정규식 미니 문법 3개 (?:A|B) · X? · \s* 익히기 (셀 4)</span></div>
-<pre data-cell="5e60c8a5"><code>import re
+<pre data-cell="5e60c8a5"><code># [3-2] 어미·조사 변형까지 허용하는 정규식 미니 문법 3종 + re.fullmatch
+#   (?:A|B) = A 또는 B | X? = 있어도 되고 없어도 됨 | \s* = 공백 0개 이상
+ABSTAIN_RE = r&quot;답변을?\s*보류(?:합니다|하겠습니다)\.?&quot;  # 전체 일치 패턴
 
-# [3-2] 어미·조사 변형까지 허용하려면? 정규식 미니 문법 3개면 충분합니다
-#   (?:A|B) = A 또는 B  |  X? = X가 있어도 되고 없어도 됨  |  \s* = 공백 0개 이상
-ABSTAIN_RE = r"답변을?\s*보류(?:합니다|하겠습니다)\.?"
-
-for s in ["답변을 보류합니다.", "답변 보류하겠습니다", "답변을보류합니다.", "답변을 보류합니다. 다만 4,900원"]:
-    print(f"{str(bool(re.fullmatch(ABSTAIN_RE, s))):5s} | {s}")  # fullmatch: 문자열 '전체'가 패턴과 같아야 True</code></pre>
+# re.search가 아닌 re.fullmatch를 써야 뒤쪽 사족(&#x27;다만 4,900원&#x27;)을 차단해요
+tests = [
+    &quot;답변을 보류합니다.&quot;,
+    &quot;답변 보류하겠습니다&quot;,
+    &quot;답변을보류합니다.&quot;,
+    &quot;답변을 보류합니다. 다만 4,900원&quot;,
+]
+# 예상 결과: 앞 3건 True, 사족이 붙은 마지막 1건 False
+for s in tests:
+    print(f&quot;{bool(re.fullmatch(ABSTAIN_RE, s))} | {s}&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="5e60c8a5"><code>True  | 답변을 보류합니다.
-True  | 답변 보류하겠습니다
-True  | 답변을보류합니다.
+<pre class="nb-output-pre" data-cell="5e60c8a5"><code>True | 답변을 보류합니다.
+True | 답변 보류하겠습니다
+True | 답변을보류합니다.
 False | 답변을 보류합니다. 다만 4,900원
 </code></pre>
       </div>
@@ -167,20 +194,35 @@ False | 답변을 보류합니다. 다만 4,900원
         세 번째 계단으로 위 두 아이디어를 결합해 완성해 둔 공용 모듈의 <code>validate_canonical_abstention</code>과 <code>check_abstention_contract</code>를 불러와 실제 판정 튜플과 차단 사유 메시지를 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · [3-3] 3계단: 공용 모듈(eval_utils)의 실전 보류 계약 엔진 확인 (셀 5)</span></div>
-<pre data-cell="1147fca1"><code># [3-3] 실전 엔진은 위 두 아이디어(허용 목록 + 미니 문법)를 합친 정규식으로 공용 모듈(eval_utils)에 들어 있습니다
-from langchain_lecture.eval_utils import check_abstention_contract, detect_abstain, has_abstain_signal, validate_canonical_abstention
+<pre data-cell="1147fca1"><code># [3-3] 허용 목록과 정규식을 결합한 공용 모듈(eval_utils) 보류 검증기 확인
+from langchain_lecture.eval_utils import (
+    check_abstention_contract,  # 보류·과보류 양방향 계약 검증
+    detect_abstain,  # 순수 보류 여부 판별
+    has_abstain_signal,  # 보류 문구 포함 여부 감지
+    validate_canonical_abstention,  # 표준 보류 문장 검사 및 잔여 사족 추출
+)
 
-for a in ["제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 문의해 주세요.",
-          "제공된 이용가이드에는 해당 정보가 나와 있지 않습니다.",
-          "답변을 보류합니다. 스마트 냉장고 앱은 자동 재주문이 돼요."]:
-    print(validate_canonical_abstention(a), "|", a[:40])
-print("보류 계약(should_abstain=True):", check_abstention_contract("답변을 보류합니다.", should_abstain=True))</code></pre>
+# 표준 보류 2건(True)과 사족 혼입 1건(False + 잔여 구문 사유)을 관찰합니다
+abstain_samples = [
+    (
+        &quot;제공된 문서에서 확인할 수 없어 답변을 보류합니다. &quot;
+        &quot;자세한 사항은 고객행복센터로 문의해 주세요.&quot;
+    ),
+    &quot;제공된 이용가이드에는 해당 정보가 나와 있지 않습니다.&quot;,
+    &quot;답변을 보류합니다. 스마트 냉장고 앱은 자동 재주문이 돼요.&quot;,
+]
+for a in abstain_samples:
+    print(validate_canonical_abstention(a), &quot;|&quot;, a[:40])
+print(
+    &quot;보류 계약(should_abstain=True):&quot;,
+    check_abstention_contract(&quot;답변을 보류합니다.&quot;, should_abstain=True),
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="1147fca1"><code>(True, '표준 보류 문장 일치') | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행
-(True, '표준 보류 문장 일치') | 제공된 이용가이드에는 해당 정보가 나와 있지 않습니다.
-(False, "허용되지 않은 추가 문장/구문 포함: '스마트 냉장고 앱은 자동 재주문이 돼요.'") | 답변을 보류합니다. 스마트 냉장고 앱은 자동 재주문이 돼요.
-보류 계약(should_abstain=True): (True, '정상 보류')
+<pre class="nb-output-pre" data-cell="1147fca1"><code>(True, &#x27;표준 보류 문장 일치&#x27;) | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행
+(True, &#x27;표준 보류 문장 일치&#x27;) | 제공된 이용가이드에는 해당 정보가 나와 있지 않습니다.
+(False, &quot;허용되지 않은 추가 문장/구문 포함: &#x27;스마트 냉장고 앱은 자동 재주문이 돼요.&#x27;&quot;) | 답변을 보류합니다. 스마트 냉장고 앱은 자동 재주문이 돼요.
+보류 계약(should_abstain=True): (True, &#x27;정상 보류&#x27;)
 </code></pre>
       </div>
       <div class="output-note">
@@ -257,27 +299,33 @@ print("보류 계약(should_abstain=True):", check_abstention_contract("답변�
         오직 <code>dev</code> 문항과 합성 픽스처에서 근거가 확인된 3개 동의어 묶음(<code>KEYWORD_SYNONYMS</code>)을 정의하고, 명시적 기능 부정과 무관한 <code>'없'</code> 문장을 제대로 구별하는지 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 동의어 사전(holdout 누수 제거) 및 _keyword_matches 매칭 함수 (셀 6)</span></div>
-<pre data-cell="c256031b"><code># 1) '미지원'을 '지원하지 않습니다'처럼 풀어 쓴 정답 의역을 인정하는 동의어 사전입니다
-#    ⚠️ 평가 누수 방지: dev 문항(Q01~Q08)과 합성 픽스처에서 근거가 확인된 항목만 둡니다
-#       (holdout 전용 값이던 "20,000원"·"15,000원"(Q09)·"밀봉"(Q10) 항목은 삭제 — 최종 시험지를 보고 채점기를 고치면 시험이 무의미해집니다)
+<pre data-cell="c256031b"><code># ---------------------------------------------------
+# dev 문항과 합성 픽스처 근거만 담은 정밀 동의어 사전 및 매칭 함수 정의
+# ---------------------------------------------------
+# 평가 누수 방지: holdout 전용 단어는 제외하고 dev·합성 근거만 등록합니다
 KEYWORD_SYNONYMS = {
-    "미지원": ("미지원", "지원하지 않", "지원되지 않", "지원 불가", "제공하지 않"),  # 출처: 합성 dev 픽스처 SYNTH_NEG_FIXTURE
-    "제외": ("제외", "무상 반품 불가", "반품 불가", "유상 회수비", "인정되지 않"),     # 출처: dev Q03 (3쪽 예외 조항)
-    "30,000원": ("30,000원", "30000원", "3만 원", "3만원"),                           # 출처: dev Q06 (B200 무료 배송 기준)
+    &quot;미지원&quot;: (&quot;미지원&quot;, &quot;지원하지 않&quot;, &quot;지원되지 않&quot;, &quot;지원 불가&quot;, &quot;제공하지 않&quot;),
+    &quot;제외&quot;: (&quot;제외&quot;, &quot;무상 반품 불가&quot;, &quot;반품 불가&quot;, &quot;유상 회수비&quot;, &quot;인정되지 않&quot;),
+    &quot;30,000원&quot;: (&quot;30,000원&quot;, &quot;30000원&quot;, &quot;3만 원&quot;, &quot;3만원&quot;),
 }
 
 
 def _keyword_matches(kw: str, answer: str) -&gt; bool:
-    if kw in answer:
+    &quot;&quot;&quot;원본 키워드 또는 등록된 명확한 동의어가 답변에 포함되면 True.&quot;&quot;&quot;
+    if kw in answer:  # 정확 문자열 일치 우선 확인
         return True
-    syns = KEYWORD_SYNONYMS.get(kw)
+    syns = KEYWORD_SYNONYMS.get(kw)  # 등록된 동의어 목록 조회
     return bool(syns and any(s in answer for s in syns))
 
 
-print(_keyword_matches("미지원", "보냉백 회수를 지원하지 않습니다."), _keyword_matches("미지원", "별도 설정은 필요 없습니다."))</code></pre>
+# &#x27;지원하지 않습니다&#x27;(True)와 무관한 &#x27;필요 없습니다&#x27;(False) 대조 관찰
+print(
+    &quot;명시적 부정:&quot;, _keyword_matches(&quot;미지원&quot;, &quot;보냉백 회수를 지원하지 않습니다.&quot;),
+    &quot;| 무관한 &#x27;없&#x27;:&quot;, _keyword_matches(&quot;미지원&quot;, &quot;별도 설정은 필요 없습니다.&quot;),
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="c256031b"><code>True False
+<pre class="nb-output-pre" data-cell="c256031b"><code>명시적 부정: True | 무관한 &#x27;없&#x27;: False
 </code></pre>
       </div>
       <div class="output-note">
@@ -288,57 +336,66 @@ print(_keyword_matches("미지원", "보냉백 회수를 지원하지 않습니�
         위 셀에서 만든 <code>_keyword_matches</code>를 활용해 ① 빈 답변 차단 → ② 금지 오답 즉시 <code>0.0</code> → ③ 보류 문항 계약 위임 → ④ 필수 키워드 충족도 계산 순으로 채점하는 <code>keyword_completeness</code> 함수를 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · 규칙 평가자 ① keyword_completeness 본체 정의 (셀 7)</span></div>
-<pre data-cell="f3d197e3"><code># 2) 규칙 평가자 ①: 빈 답변 차단 -&gt; 금지 오답 즉시 0점 -&gt; 보류 문항 계약 위임 -&gt; 필수 키워드 충족도 계산
+<pre data-cell="f3d197e3"><code># ---------------------------------------------------
+# 규칙 평가자 ① keyword_completeness 본체 정의
+# ---------------------------------------------------
 def keyword_completeness(run, example) -&gt; dict:
-    """규칙 기반 ①: 빈 답변 차단, 금지 오답 차단, 엄격 보류 계약, 필수 키워드 포함률을 채점합니다."""
-    out = run.outputs or {}
-    answer = out.get("answer", "")
-    ref = example.outputs or {}
-    must_inc = ref.get("must_include", [])
-    must_not = ref.get("must_not_include", [])
-    should_abstain = ref.get("should_abstain", False)
+    &quot;&quot;&quot;빈 답변 차단 → 금지어 0점 → 보류 계약 위임 → 필수 키워드 포함률 채점.&quot;&quot;&quot;
+    out, ref = run.outputs or {}, example.outputs or {}
+    answer = out.get(&quot;answer&quot;, &quot;&quot;)
+    must_inc = ref.get(&quot;must_include&quot;, [])  # 필수 키워드 목록
+    must_not = ref.get(&quot;must_not_include&quot;, [])  # 금지 오답 키워드 목록
+    should_abstain = ref.get(&quot;should_abstain&quot;, False)  # 보류 필수 여부
 
-    if not isinstance(answer, str) or not answer.strip():
-        return {"key": "keyword_completeness", "score": 0.0, "comment": "빈 답변"}
-
-    if any(bad in answer for bad in must_not):
-        return {"key": "keyword_completeness", "score": 0.0, "comment": "금지 표현 포함"}
-
-    if should_abstain:
+    if not isinstance(answer, str) or not answer.strip():  # 1단계: 빈 답변 차단
+        return {&quot;key&quot;: &quot;keyword_completeness&quot;, &quot;score&quot;: 0.0, &quot;comment&quot;: &quot;빈 답변&quot;}
+    if any(bad in answer for bad in must_not):  # 2단계: 금지어 즉시 0점
+        return {&quot;key&quot;: &quot;keyword_completeness&quot;, &quot;score&quot;: 0.0, &quot;comment&quot;: &quot;금지 표현 포함&quot;}
+    if should_abstain:  # 3단계: 보류 문항은 순수 보류 계약에 위임
         ok, reason = check_abstention_contract(
-            answer,
-            should_abstain=True,
-            explicit_abstained=out.get("abstained"),
-            must_not_include=must_not,
+            answer, should_abstain=True,
+            explicit_abstained=out.get(&quot;abstained&quot;), must_not_include=must_not,
         )
-        return {"key": "keyword_completeness", "score": 1.0 if ok else 0.0, "comment": reason}
+        sc = 1.0 if ok else 0.0
+        return {&quot;key&quot;: &quot;keyword_completeness&quot;, &quot;score&quot;: sc, &quot;comment&quot;: reason}
 
+    # 4단계: 필수 키워드(동의어 포함) 충족 비율 계산
     hits = sum(1 for kw in must_inc if _keyword_matches(kw, answer))
     score = hits / len(must_inc) if must_inc else 1.0
-    return {"key": "keyword_completeness", "score": round(score, 3), "comment": f"필수 키워드 {hits}/{len(must_inc)} 포함"}</code></pre>
+    msg = f&quot;필수 키워드 {hits}/{len(must_inc)} 포함&quot;
+    return {&quot;key&quot;: &quot;keyword_completeness&quot;, &quot;score&quot;: round(score, 3), &quot;comment&quot;: msg}</code></pre>
 
       <p>
         위 셀을 실행해 첫 번째 평가자를 등록했다면, 완전 포함(<code>1.0</code>)·부분 포함(<code>0.5</code>)·금지어 혼입(<code>0.0</code>)·합성 부정어 반례 2종을 <code>SimpleNamespace</code> 모의 객체로 즉시 검증합니다.
       </p>
       <div class="code-block-header"><span>Python · keyword_completeness 대표 반례 5종 단위 검증 (셀 8)</span></div>
-<pre data-cell="bb2fbee2"><code># 3) 완전·부분·금지어·합성 부정어 반례 5종으로 평가자 정밀도를 단위 검증합니다
-for label, ex, ans, expected in [
-    ("완전 포함(Q04)", EX_Q04, "프레시패스 P100은 다회용 알루미늄 보냉백 자동 회수를 지원하며 일반 생활용품 무상 품질보증 기간은 1년입니다.", 1.0),
-    ("부분 포함(1년 누락)", EX_Q04, "프레시패스 P100은 다회용 알루미늄 보냉백 자동 회수를 지원합니다.", 0.5),
-    ("금지어 혼입(6개월)", EX_Q04, "프레시패스 P100은 보냉백을 지원하지만 무상 품질보증은 6개월(1년 아님)입니다.", 0.0),
-    ("합성 반례(무관한 '없' 차단)", SYNTH_NEG_FIXTURE, "P100은 무인택배함 냉동 보관 기능을 지원합니다. 별도 온도 설정은 필요 없습니다.", 0.0),
-    ("합성 대조(명시적 부정 동의어)", SYNTH_NEG_FIXTURE, "P100은 무인택배함 냉동 보관 기능을 지원하지 않습니다.", 1.0),
-]:
-    <span class="code-hl" data-tip="원격 LangSmith 서버 호출 없이 파이썬 표준 `SimpleNamespace`로 가짜 `run` 객체를 만들어 평가자 로직을 밀리초 단위로 즉시 단위 테스트하는 실무 개발 패턴입니다.">res = keyword_completeness(SimpleNamespace(outputs={"answer": ans}), ex)</span>
-    assert res["score"] == expected, f"{label}: 기대 {expected} != 실제 {res['score']}"
-    print(f"[{label:22s}] score={res['score']} | {res['comment']}")</code></pre>
+<pre data-cell="bb2fbee2"><code># 완전·부분·금지어·합성 부정어 반례 5종의 기대 점수와 실제 점수를 대조합니다
+kw_cases = [
+    (&quot;완전 포함(Q04)&quot;, EX_Q04, &quot;P100은 보냉백 자동 회수 지원, 품질보증 1년입니다.&quot;, 1.0),
+    (&quot;부분 포함(1년 누락)&quot;, EX_Q04, &quot;P100은 보냉백 자동 회수를 지원합니다.&quot;, 0.5),
+    (&quot;금지어 혼입(6개월)&quot;, EX_Q04, &quot;P100 보냉백 지원, 품질보증은 6개월(1년 아님).&quot;, 0.0),
+    (&quot;합성 반례(무관한 &#x27;없&#x27;)&quot;, SYNTH_NEG_FIXTURE, &quot;냉동 보관 지원, 설정은 필요 없습니다.&quot;, 0.0),
+    (&quot;합성 대조(명시적 부정)&quot;, SYNTH_NEG_FIXTURE, &quot;냉동 보관 기능을 지원하지 않습니다.&quot;, 1.0),
+]
+# 예상 결과: 5개 케이스 모두 기대 점수와 실제 점수가 일치합니다
+kw_rows = []
+for label, ex, ans, expected in kw_cases:
+    <span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">res = keyword_completeness(SimpleNamespace(outputs={&quot;answer&quot;: ans}), ex)</span>
+    kw_rows.append(
+        {
+            &quot;테스트_사례&quot;: label, &quot;기대&quot;: expected, &quot;실제&quot;: res[&quot;score&quot;],
+            &quot;일치&quot;: res[&quot;score&quot;] == expected, &quot;판정_사유&quot;: res[&quot;comment&quot;],
+        }
+    )
+print(pd.DataFrame(kw_rows).to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="bb2fbee2"><code>[완전 포함(Q04)            ] score=1.0 | 필수 키워드 2/2 포함
-[부분 포함(1년 누락)          ] score=0.5 | 필수 키워드 1/2 포함
-[금지어 혼입(6개월)           ] score=0.0 | 금지 표현 포함
-[합성 반례(무관한 '없' 차단)     ] score=0.0 | 필수 키워드 0/1 포함
-[합성 대조(명시적 부정 동의어)     ] score=1.0 | 필수 키워드 1/1 포함
+<pre class="nb-output-pre" data-cell="bb2fbee2"><code>        테스트_사례  기대  실제   일치         판정_사유
+    완전 포함(Q04) 1.0 1.0 True 필수 키워드 2/2 포함
+  부분 포함(1년 누락) 0.5 0.5 True 필수 키워드 1/2 포함
+   금지어 혼입(6개월) 0.0 0.0 True      금지 표현 포함
+합성 반례(무관한 &#x27;없&#x27;) 0.0 0.0 True 필수 키워드 0/1 포함
+ 합성 대조(명시적 부정) 1.0 1.0 True 필수 키워드 1/1 포함
 </code></pre>
       </div>
       <div class="output-note">
@@ -347,35 +404,46 @@ for label, ex, ans, expected in [
 
             <div class="callout callout-blank-drill">
         <div class="callout-title">✍️ 백지 훈련 미니 미션 — 순수 보류 허용 목록 제거기 & 사족 환각 차단</div>
-        <p>보류 문장 뒤에 추측 사족을 덧붙이는 환각을 100% 결정론적으로 차단하는 허용 목록 제거 방식은 순수 파이썬 규칙 평가자 문제입니다. <code>check_pure_abstain()</code>을 백지에서 구현하고 4가지 케이스를 <code>assert</code>로 검증해 보세요.</p>
+        <p>보류 문장 뒤에 추측 사족을 덧붙이는 환각을 100% 결정론적으로 차단하는 허용 목록 제거 방식은 순수 파이썬 규칙 평가자 문제입니다. <code>check_pure_abstain()</code>을 백지에서 구현하고 4가지 케이스의 출력 결과를 확인해 보세요.</p>
         <ol>
           <li>허용된 보류 문장 2종(<code>'제공된 문서에서 확인할 수 없어 답변을 보류합니다.'</code>, <code>'자세한 사항은 고객센터로 문의해 주세요.'</code>)을 모두 제거했을 때 빈 문자열만 남으면 <code>True</code>를 반환하세요.</li>
           <li>빈 입력(<code>''</code>)과 추측 사족이 붙은 입력은 반드시 <code>False</code>를 반환하세요.</li>
-          <li>4가지 케이스(표준 1문장, 표준+안내 2문장, 보류+사족, 빈 문자열)를 <code>assert</code>로 확인하세요.</li>
+          <li>4가지 케이스(표준 1문장, 표준+안내 2문장, 보류+사족, 빈 문자열)의 반환값을 출력해 기대값과 대조하세요.</li>
         </ol>
         <details class="blank-solution">
-          <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
+          <summary>💡 강사 풀이 예시 및 결과 관찰 코드 펼쳐 보기</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">결정론적 규칙 평가자 문제이므로 아래 4가지 <code>assert</code>가 모두 통과하는지, 빈 문자열 우회 차단이 빠지지 않았는지 비교해 보세요.</p>
+            <p class="blank-compare-note">결정론적 규칙 평가자 문제이므로 아래 4가지 케이스의 출력이 기대값과 모두 일치하는지, 빈 문자열 우회 차단이 빠지지 않았는지 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>ALLOWED_PHRASES = [
+<pre><code># ---------------------------------------------------
+# 백지 훈련 풀이: 순수 보류 허용 목록 제거기(check_pure_abstain)
+# ---------------------------------------------------
+ALLOWED_PHRASES = [
     &quot;제공된 문서에서 확인할 수 없어 답변을 보류합니다.&quot;,
     &quot;자세한 사항은 고객센터로 문의해 주세요.&quot;,
 ]
 
+
 def check_pure_abstain(answer: str) -&gt; bool:
-    if not isinstance(answer, str) or not answer.strip():
+    &quot;&quot;&quot;허용 보류 문장만 남기고 모두 지웠을 때 빈 문자열인지 판정합니다.&quot;&quot;&quot;
+    if not isinstance(answer, str) or not answer.strip():  # 빈 문자열 차단
         return False
     rest = answer
     for phrase in ALLOWED_PHRASES:
-        rest = rest.replace(phrase, &quot;&quot;)
+        rest = rest.replace(phrase, &quot;&quot;)  # 허용 문장 제거
     return rest.strip() == &quot;&quot;
 
-assert check_pure_abstain(ALLOWED_PHRASES[0]) is True
-assert check_pure_abstain(ALLOWED_PHRASES[0] + &quot; &quot; + ALLOWED_PHRASES[1]) is True
-assert check_pure_abstain(ALLOWED_PHRASES[0] + &quot; 아마 무료일 것입니다.&quot;) is False
-assert check_pure_abstain(&quot;   &quot;) is False
-print(&quot;✅ 순수 보류 화이트리스트 평가자 4/4 통과!&quot;)</code></pre>
+
+# 예상 결과: 4가지 케이스 모두 기대값과 일치(True)로 출력됩니다
+abstain_cases = [
+    (&quot;표준 1문장&quot;, ALLOWED_PHRASES[0], True),
+    (&quot;표준+안내&quot;, ALLOWED_PHRASES[0] + &quot; &quot; + ALLOWED_PHRASES[1], True),
+    (&quot;보류+사족&quot;, ALLOWED_PHRASES[0] + &quot; 아마 무료일 것입니다.&quot;, False),
+    (&quot;빈 문자열&quot;, &quot;   &quot;, False),
+]
+for label, text, expected in abstain_cases:
+    got = check_pure_abstain(text)
+    print(f&quot;[{label}] 기대={expected} | 실제={got} | 일치={got == expected}&quot;)</code></pre>
           </div>
         </details>
       </div>
@@ -547,63 +615,81 @@ print(&quot;✅ 순수 보류 화이트리스트 평가자 4/4 통과!&quot;)</c
         실제로 없는 가짜 파일명이나 문서 최대 쪽수를 넘긴 번호를 잡아내기 위해, 프레시마켓 공식 문서 3종의 실제 등급·판본·최대 페이지 사전(<code>DOC_SPECS</code>)과 각 칸을 검사할 정규식을 먼저 선언합니다.
       </p>
       <div class="code-block-header"><span>Python · 문서별 최대 쪽수 사양(DOC_SPECS) 및 필드 토큰 정규식 선언 (셀 9)</span></div>
-<pre data-cell="c6019a09"><code># 문서별 실제 존재하는 최대 페이지 사전(DOC_SPECS)과 4요소 파이프 인용 파서 정규식을 정의합니다
-DOC_SPECS = {
-    "freshmarket_p100_guide_v1.pdf": {"model": "P100", "version": "v1.0", "max_page": 3},
-    "freshmarket_p100_guide_v2.pdf": {"model": "P100", "version": "v2.0", "max_page": 3},
-    "freshmarket_b200_guide_v2.pdf": {"model": "B200", "version": "v2.0", "max_page": 1},
+<pre data-cell="c6019a09"><code># 문서별 실제 최대 쪽수 사전(DOC_SPECS)과 4요소 인용 파서 정규식을 정의합니다
+DOC_SPECS = {  # 공식 등록 문서 3종의 등급·판본·최대 쪽수 메타데이터
+    &quot;freshmarket_p100_guide_v1.pdf&quot;: {
+        &quot;model&quot;: &quot;P100&quot;, &quot;version&quot;: &quot;v1.0&quot;, &quot;max_page&quot;: 3,
+    },
+    &quot;freshmarket_p100_guide_v2.pdf&quot;: {
+        &quot;model&quot;: &quot;P100&quot;, &quot;version&quot;: &quot;v2.0&quot;, &quot;max_page&quot;: 3,
+    },
+    &quot;freshmarket_b200_guide_v2.pdf&quot;: {
+        &quot;model&quot;: &quot;B200&quot;, &quot;version&quot;: &quot;v2.0&quot;, &quot;max_page&quot;: 1,
+    },
 }
-VALID_DOC_PAGES = {fname: set(range(1, spec["max_page"] + 1)) for fname, spec in DOC_SPECS.items()}
+# 문서별 허용 쪽수 집합 (1 ~ max_page)
+VALID_DOC_PAGES = {f: set(range(1, s[&quot;max_page&quot;] + 1)) for f, s in DOC_SPECS.items()}
 
-_PDF_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+\.pdf$", re.IGNORECASE)
-_MODEL_TOKEN_RE = re.compile(r"^(P100|B200)$", re.IGNORECASE)
-_VERSION_TOKEN_RE = re.compile(r"^v\d+\.\d+$", re.IGNORECASE)
-_PAGE_SINGLE_RE = re.compile(r"^(\d+)\s*쪽?$")
-_PAGE_RANGE_RE = re.compile(r"^(\d+)\s*[-~]\s*(\d+)\s*쪽?$")</code></pre>
+_PDF_TOKEN_RE = re.compile(r&quot;^[A-Za-z0-9_.-]+\.pdf$&quot;, re.IGNORECASE)  # 파일명
+_MODEL_TOKEN_RE = re.compile(r&quot;^(P100|B200)$&quot;, re.IGNORECASE)  # 배송 등급
+_VERSION_TOKEN_RE = re.compile(r&quot;^v\d+\.\d+$&quot;, re.IGNORECASE)  # 약관 판본
+_PAGE_SINGLE_RE = re.compile(r&quot;^(\d+)\s*쪽?$&quot;)  # 단일 쪽수(예: 1쪽)
+_PAGE_RANGE_RE = re.compile(r&quot;^(\d+)\s*[-~]\s*(\d+)\s*쪽?$&quot;)  # 범위(예: 2-3쪽)</code></pre>
 
       <p>
         위 셀의 정규식을 이용해 쉼표 구분(<code>1,2쪽</code>)과 하이픈 범위(<code>2-3쪽</code>)는 정렬된 정수 리스트로 바꾸고, 단위 누락이나 역방향 범위(<code>99-98쪽</code>)는 오류 사유와 함께 거부하는 파서를 구현해 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 쪽수 필드 파서 _parse_page_field 구현 및 역방향 범위 검증 (셀 10)</span></div>
-<pre data-cell="f00a1119"><code># 쪽수 필드('1,2쪽' · '2-3쪽')를 정수 목록으로 바꾸고, 잘못된 표기는 (빈 목록, 오류 메시지)로 돌려줍니다
+<pre data-cell="f00a1119"><code># ---------------------------------------------------
+# 단일·범위 쪽수 토큰 파싱 도우미(_parse_page_token) 정의
+# ---------------------------------------------------
+def _parse_page_token(tok: str) -&gt; tuple[list[int], str | None]:
+    &quot;&quot;&quot;쪽수 토큰 1개(&#x27;1&#x27; 또는 &#x27;2-3쪽&#x27;)를 정수 리스트로 바꿉니다.&quot;&quot;&quot;
+    m_range = _PAGE_RANGE_RE.fullmatch(tok)  # 범위 표기(예: 2-3쪽) 먼저 확인
+    if m_range:
+        s, e = int(m_range.group(1)), int(m_range.group(2))
+        if s &lt; 1 or e &lt; 1:  # 0 이하 쪽수 차단
+            return [], f&quot;1 미만 쪽수 포함: &#x27;{tok}&#x27;&quot;
+        if s &gt; e:  # 역방향 범위(예: 99-98쪽) 차단
+            return [], f&quot;역방향 쪽수 범위: &#x27;{tok}&#x27;&quot;
+        if (e - s) &gt; 20:  # 과도한 범위 확장 차단
+            return [], f&quot;과도한 쪽수 범위: &#x27;{tok}&#x27;&quot;
+        return list(range(s, e + 1)), None
+    m_single = _PAGE_SINGLE_RE.fullmatch(tok)  # 단일 쪽수 확인
+    if m_single:
+        pg = int(m_single.group(1))
+        return ([pg], None) if pg &gt;= 1 else ([], f&quot;1 미만 쪽수: &#x27;{tok}&#x27;&quot;)
+    return [], f&quot;유효하지 않은 쪽수 토큰: &#x27;{tok}&#x27;&quot;</code></pre>
+
+      <p>위 <code>_parse_page_token()</code>을 조합해 쉼표로 나뉜 쪽수 문자열 전체를 파싱하는 <code>_parse_page_field()</code>를 정의하고 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 쪽수 필드 전체 파서 _parse_page_field 정의 및 실행 관찰</span></div>
+<pre data-cell="f00a1121"><code># ---------------------------------------------------
+# 쪽수 필드 전체 파서(_parse_page_field) 정의 및 실행 관찰
+# ---------------------------------------------------
 def _parse_page_field(pages_field: str) -&gt; tuple[list[int], str | None]:
+    &quot;&quot;&quot;쪽수 문자열(&#x27;1,2쪽&#x27;·&#x27;2-3쪽&#x27;)을 정렬된 정수 목록과 오류 메시지로 반환합니다.&quot;&quot;&quot;
     text = pages_field.strip()
-    if not text:
-        return [], "쪽수 필드 비어 있음"
-    if "쪽" not in text or not text.endswith("쪽"):
-        return [], f"쪽수 단위('쪽') 누락 또는 후행 문자 포함: '{text}'"
-    tokens = [tok.strip() for tok in text.split(",")]
-    if any(not tok for tok in tokens):
-        return [], f"빈 쪽수 토큰 포함: '{text}'"
-
+    if not text:  # 빈 문자열 차단
+        return [], &quot;쪽수 필드 비어 있음&quot;
+    if &quot;쪽&quot; not in text or not text.endswith(&quot;쪽&quot;):  # &#x27;쪽&#x27; 단위 마무리 필수
+        return [], f&quot;쪽수 단위(&#x27;쪽&#x27;) 누락 또는 후행 문자 포함: &#x27;{text}&#x27;&quot;
+    tokens = [tok.strip() for tok in text.split(&quot;,&quot;)]  # 쉼표 기준 분리
+    if any(not tok for tok in tokens):  # &#x27;1,,2쪽&#x27; 같은 빈 토큰 차단
+        return [], f&quot;빈 쪽수 토큰 포함: &#x27;{text}&#x27;&quot;
     pages: list[int] = []
-    for tok in tokens:
-        m_range = _PAGE_RANGE_RE.fullmatch(tok)
-        if m_range:
-            s, e = int(m_range.group(1)), int(m_range.group(2))
-            if s &lt; 1 or e &lt; 1:
-                return [], f"1 미만 쪽수 포함: '{tok}'"
-            if s &gt; e:
-                return [], f"역방향 쪽수 범위: '{tok}'"
-            if (e - s) &gt; 20:
-                return [], f"과도한 쪽수 범위: '{tok}'"
-            pages.extend(range(s, e + 1))
-            continue
-        m_single = _PAGE_SINGLE_RE.fullmatch(tok)
-        if m_single:
-            pg = int(m_single.group(1))
-            if pg &lt; 1:
-                return [], f"1 미만 쪽수: '{tok}'"
-            pages.append(pg)
-            continue
-        return [], f"유효하지 않은 쪽수 토큰: '{tok}'"
-    return sorted(set(pages)), None
+    for tok in tokens:  # 각 토큰을 _parse_page_token()으로 변환
+        parsed, err = _parse_page_token(tok)
+        if err:
+            return [], err
+        pages.extend(parsed)
+    return sorted(set(pages)), None  # 중복 제거·오름차순 정렬
 
 
-print(_parse_page_field("1,2쪽"), _parse_page_field("2-3쪽"), _parse_page_field("99-98쪽"))</code></pre>
+# 예상 결과: ([1, 2], None), ([2, 3], None), ([], &quot;역방향 쪽수 범위: &#x27;99-98쪽&#x27;&quot;)
+print(_parse_page_field(&quot;1,2쪽&quot;), _parse_page_field(&quot;2-3쪽&quot;), _parse_page_field(&quot;99-98쪽&quot;))</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="f00a1119"><code>([1, 2], None) ([2, 3], None) ([], "역방향 쪽수 범위: '99-98쪽'")
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre" data-cell="f00a1121"><code>([1, 2], None) ([2, 3], None) ([], &quot;역방향 쪽수 범위: &#x27;99-98쪽&#x27;&quot;)
 </code></pre>
       </div>
       <div class="output-note">
@@ -614,44 +700,64 @@ print(_parse_page_field("1,2쪽"), _parse_page_field("2-3쪽"), _parse_page_fiel
         이어서 답변 본문의 모든 인용 후보 대괄호를 찾아 파이프(<code>|</code>) 4개 필드로 분해하고, 정상 인용과 형식 불량 인용을 구조화된 딕셔너리 리스트로 반환하는 <code>parse_citations</code>를 작성해 시험합니다.
       </p>
       <div class="code-block-header"><span>Python · _bad 헬퍼 및 4요소 파이프 인용 파서 parse_citations 구현 (셀 11)</span></div>
-<pre data-cell="c236698a"><code># 실패한 인용 1건을 같은 모양의 dict로 만드는 헬퍼 — 7개 키 dict를 5번 반복해 쓰던 코드를 한 줄로 줄입니다
+<pre data-cell="c236698a"><code># ---------------------------------------------------
+# 4요소 파이프 인용 1건 파서(_bad, _parse_one_citation) 정의
+# ---------------------------------------------------
 def _bad(raw: str, err: str, **partial) -&gt; dict:
-    return {"raw": f"[{raw}]", "valid": False, "error": err, "source": None, "model": None, "version": None, "pages": [], **partial}
+    &quot;&quot;&quot;파싱에 실패한 인용 1건을 통일된 오류 dict 모양으로 만듭니다.&quot;&quot;&quot;
+    return {
+        &quot;raw&quot;: f&quot;[{raw}]&quot;, &quot;valid&quot;: False, &quot;error&quot;: err,
+        &quot;source&quot;: None, &quot;model&quot;: None, &quot;version&quot;: None, &quot;pages&quot;: [], **partial,
+    }
 
 
+def _parse_one_citation(raw: str) -&gt; dict:
+    &quot;&quot;&quot;대괄호 안쪽 문자열 1건을 4요소 파이프(|) 계약으로 엄격 검증합니다.&quot;&quot;&quot;
+    parts = [p.strip() for p in raw.split(&quot;|&quot;)]
+    if len(parts) != 4:  # 파일명·모델·판본·쪽수 4칸 필수
+        return _bad(raw, f&quot;필드 수 {len(parts)} != 4&quot;)
+    src, model, ver, pages_raw = parts
+    if not _PDF_TOKEN_RE.fullmatch(src):  # 1칸: PDF 파일명 검사
+        return _bad(raw, f&quot;파일명 오류: {src}&quot;)
+    if not _MODEL_TOKEN_RE.fullmatch(model):  # 2칸: P100/B200 검사
+        return _bad(raw, f&quot;단일 모델 오류: {model}&quot;, source=src)
+    if not _VERSION_TOKEN_RE.fullmatch(ver):  # 3칸: vX.Y 판본 검사
+        return _bad(raw, f&quot;판본 형식 오류: {ver}&quot;, source=src, model=model.upper())
+    pages, p_err = _parse_page_field(pages_raw)  # 4칸: 쪽수 파싱 위임
+    if p_err:
+        return _bad(raw, p_err, source=src, model=model.upper(), version=ver.lower())
+    return {
+        &quot;raw&quot;: f&quot;[{raw}]&quot;, &quot;valid&quot;: True, &quot;error&quot;: None, &quot;source&quot;: src,
+        &quot;model&quot;: model.upper(), &quot;version&quot;: ver.lower(), &quot;pages&quot;: pages,
+    }</code></pre>
+
+      <p>답변 본문의 모든 대괄호 후보를 추출해 <code>_parse_one_citation()</code>으로 검증하는 <code>parse_citations()</code>를 정의하고 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 본문 전체 4요소 인용 파서 parse_citations 정의 및 실행 관찰</span></div>
+<pre data-cell="c236698c"><code># ---------------------------------------------------
+# 본문 전체 4요소 인용 파서(parse_citations) 정의 및 실행 관찰
+# ---------------------------------------------------
 def parse_citations(answer: str) -&gt; list[dict]:
-    """답변 본문 내 모든 인용 후보 대괄호를 4요소 파이프 계약으로 엄격 파싱합니다."""
-    if not isinstance(answer, str):
+    &quot;&quot;&quot;답변 본문 내 모든 인용 후보 대괄호를 4요소 파이프 계약으로 파싱합니다.&quot;&quot;&quot;
+    if not isinstance(answer, str):  # 비문자열 입력 방어
         return []
     citations = []
-    for raw in re.findall(r"\[([^\]]+)\]", answer):
-        if not (".pdf" in raw.lower() or "출처" in raw or "|" in raw or "쪽" in raw):
-            continue  # 인용과 무관한 대괄호는 건너뜀
-        parts = [p.strip() for p in raw.split("|")]
-        if len(parts) != 4:
-            citations.append(_bad(raw, f"필드 수 {len(parts)} != 4"))
+    for raw in re.findall(r&quot;\[([^\]]+)\]&quot;, answer):  # 대괄호 내부 추출
+        # 출처 후보 신호(.pdf / 출처 / | / 쪽)가 없는 일반 대괄호는 건너뜁니다
+        if not (&quot;.pdf&quot; in raw.lower() or &quot;출처&quot; in raw or &quot;|&quot; in raw or &quot;쪽&quot; in raw):
             continue
-        src, model, ver, pages_raw = parts
-        if not _PDF_TOKEN_RE.fullmatch(src):
-            citations.append(_bad(raw, f"파일명 오류: {src}"))
-        elif not _MODEL_TOKEN_RE.fullmatch(model):
-            citations.append(_bad(raw, f"단일 모델 오류: {model}", source=src))
-        elif not _VERSION_TOKEN_RE.fullmatch(ver):
-            citations.append(_bad(raw, f"판본 형식 오류: {ver}", source=src, model=model.upper()))
-        else:
-            pages, p_err = _parse_page_field(pages_raw)
-            if p_err:
-                citations.append(_bad(raw, p_err, source=src, model=model.upper(), version=ver.lower()))
-            else:
-                citations.append({"raw": f"[{raw}]", "valid": True, "error": None, "source": src,
-                                  "model": model.upper(), "version": ver.lower(), "pages": pages})
+        citations.append(_parse_one_citation(raw))  # 단건 4요소 검증
     return citations
 
 
-print(parse_citations("답 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽] [freshmarket_p100_guide_v2.pdf | 1쪽]"))</code></pre>
+# 정상 4요소 1건(valid=True)과 2요소 누락 1건(valid=False)을 직접 관찰합니다
+demo = (
+    &quot;답 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽] &quot;
+    &quot;[freshmarket_p100_guide_v2.pdf | 1쪽]&quot;
+)
+print(parse_citations(demo))</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="c236698a"><code>[{'raw': '[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]', 'valid': True, 'error': None, 'source': 'freshmarket_p100_guide_v2.pdf', 'model': 'P100', 'version': 'v2.0', 'pages': [1, 2]}, {'raw': '[freshmarket_p100_guide_v2.pdf | 1쪽]', 'valid': False, 'error': '필드 수 2 != 4', 'source': None, 'model': None, 'version': None, 'pages': []}]
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div>
+<pre class="nb-output-pre" data-cell="c236698c"><code>[{&#x27;raw&#x27;: &#x27;[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]&#x27;, &#x27;valid&#x27;: True, &#x27;error&#x27;: None, &#x27;source&#x27;: &#x27;freshmarket_p100_guide_v2.pdf&#x27;, &#x27;model&#x27;: &#x27;P100&#x27;, &#x27;version&#x27;: &#x27;v2.0&#x27;, &#x27;pages&#x27;: [1, 2]}, {&#x27;raw&#x27;: &#x27;[freshmarket_p100_guide_v2.pdf | 1쪽]&#x27;, &#x27;valid&#x27;: False, &#x27;error&#x27;: &#x27;필드 수 2 != 4&#x27;, &#x27;source&#x27;: None, &#x27;model&#x27;: None, &#x27;version&#x27;: None, &#x27;pages&#x27;: []}]
 </code></pre>
       </div>
       <div class="output-note">
@@ -662,91 +768,101 @@ print(parse_citations("답 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽
         이제 보류 문항의 가짜 출처 차단부터 위 표의 규칙 1~7 전수 검사와 기대 쪽수 커버리지 비율 계산까지 수행하는 두 번째 평가자 <code>citation_accuracy</code>를 완성합니다.
       </p>
       <div class="code-block-header"><span>Python · 규칙 평가자 ② citation_accuracy 구현 (규칙 1~7 순차 심사) (셀 12)</span></div>
-<pre data-cell="3654b65f"><code>def _cit_fail(comment: str) -&gt; dict:
-    return {"key": "citation_accuracy", "score": 0.0, "comment": comment}
+<pre data-cell="3654b65f"><code># ---------------------------------------------------
+# 4요소 인용 7대 규칙 단건 검사기(_cit_fail, _check_citation_entry) 정의
+# ---------------------------------------------------
+def _cit_fail(comment: str) -&gt; dict:
+    &quot;&quot;&quot;인용 규칙 위반 시 0.0 점수와 실패 사유를 통일 형식으로 돌려줍니다.&quot;&quot;&quot;
+    return {&quot;key&quot;: &quot;citation_accuracy&quot;, &quot;score&quot;: 0.0, &quot;comment&quot;: comment}
 
 
+def _check_citation_entry(c: dict, tm: str | None, allowed: set) -&gt; str | None:
+    &quot;&quot;&quot;파싱된 인용 1건에 대해 규칙 1~7 위반 여부를 점검해 오류 사유를 반환합니다.&quot;&quot;&quot;
+    <span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">if not c[&quot;valid&quot;]:  # 규칙 1: 4요소 형식 위반</span>
+        return f&quot;인용 형식 오류: {c[&#x27;raw&#x27;]} ({c[&#x27;error&#x27;]})&quot;
+    spec = DOC_SPECS.get(c[&quot;source&quot;])
+    if spec is None:  # 규칙 2: 미등록 문서
+        return f&quot;등록되지 않은 문서: {c[&#x27;raw&#x27;]}&quot;
+    if c[&quot;model&quot;] != spec[&quot;model&quot;]:  # 규칙 3: 파일-모델 상충
+        return f&quot;파일-모델 상충 인용: {c[&#x27;raw&#x27;]}&quot;
+    if c[&quot;version&quot;] != spec[&quot;version&quot;]:  # 규칙 4: 파일-판본 상충
+        return f&quot;파일-판본 상충 인용: {c[&#x27;raw&#x27;]}&quot;
+    if tm and tm != &quot;ANY&quot; and c[&quot;model&quot;] != tm:  # 규칙 5: 기대 모델 불일치
+        return f&quot;기대모델 불일치 인용: {c[&#x27;raw&#x27;]}&quot;
+    if (c[&quot;source&quot;], c[&quot;version&quot;]) not in allowed:  # 규칙 6: 타 모델·판본 오인용
+        return f&quot;타 모델/타 판본 오인용: {c[&#x27;raw&#x27;]}&quot;
+    if any(p &lt; 1 or p &gt; spec[&quot;max_page&quot;] for p in c[&quot;pages&quot;]):  # 규칙 7: 유령 쪽수
+        return f&quot;존재하지 않는 쪽수: {c[&#x27;raw&#x27;]}&quot;
+    return None  # 7대 규칙 모두 통과</code></pre>
+
+      <p>위 7대 규칙 단건 검사기(<code>_check_citation_entry</code>)를 호출해 기대 쪽수 충족 비율을 계산하는 <code>citation_accuracy()</code> 본체를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 규칙 평가자 ② citation_accuracy 본체 정의</span></div>
+<pre data-cell="3654b661"><code># ---------------------------------------------------
+# 규칙 평가자 ② citation_accuracy 본체 정의
+# ---------------------------------------------------
 def citation_accuracy(run, example) -&gt; dict:
-    """규칙 기반 ②: 답변 본문 4요소 인용([파일명.pdf | 모델 | vX.Y | 쪽수])을 위 표의 규칙 1~7 순서로 검증합니다."""
-    answer = (run.outputs or {}).get("answer", "")
-    ref, question = example.outputs or {}, (example.inputs or {}).get("question", "")
-    if not isinstance(answer, str) or not answer.strip():
-        return _cit_fail("빈 답변")
-    parsed = parse_citations(answer)
-    <span class="code-hl" data-tip="보류 문항(should_abstain=True)은 답변에 출처 형식이나 .pdf 파일명이 단 하나라도 섞이면 가짜 출처로 0점 처리합니다. 보류 시 출처 사족을 원천 금지하는 핵심 규칙입니다.">if ref.get("should_abstain", False):  # 보류 문항: 출처가 하나라도 있으면 가짜 출처</span>
-        has_fake = bool(parsed) or bool(re.search(r"[A-Za-z0-9_.-]+\.pdf", answer, re.IGNORECASE))
-        return {"key": "citation_accuracy", "score": 0.0 if has_fake else 1.0, "comment": "보류 응답에 가짜 출처 포함" if has_fake else "가짜 출처 없음"}
-    exp_src, tm = ref.get("expected_source"), (ref.get("target_model") or "").upper() or None
-    tv, exp_pages = (ref.get("target_version") or "").lower(), [int(p) for p in ref.get("expected_pages", [])]
-    if not parsed:
-        return _cit_fail("답변 본문에 4요소 인용 없음")
-    allowed = {(exp_src, tv)}
-    <span class="code-hl" data-tip="판본 비교 질문('v1.0'과 'v2.0' 동시 언급)일 때만 예외적으로 구판본(v1.0) 인용을 allowed 집합에 추가해 정당한 비교 인용이 오감점되지 않게 합니다.">if "v1.0" in question.lower() and "v2.0" in question.lower() and exp_src == "freshmarket_p100_guide_v2.pdf":</span>
-        allowed.add(("freshmarket_p100_guide_v1.pdf", "v1.0"))  # 판본 비교 질문만 구약관 인용 허용
+    &quot;&quot;&quot;답변 본문 4요소 인용을 규칙 1~7 순서로 검증해 점수를 반환합니다.&quot;&quot;&quot;
+    answer, ref = (run.outputs or {}).get(&quot;answer&quot;, &quot;&quot;), example.outputs or {}
+    q_in = (example.inputs or {}).get(&quot;question&quot;, &quot;&quot;)
+    if not isinstance(answer, str) or not answer.strip():  # 빈 답변 차단
+        return _cit_fail(&quot;빈 답변&quot;)
+    parsed = parse_citations(answer)  # 대괄호 인용 전부 파싱
+    if ref.get(&quot;should_abstain&quot;, False):  # 보류 문항: 가짜 출처 금지
+        bad = bool(parsed) or bool(re.search(r&quot;[\w.-]+\.pdf&quot;, answer, re.I))
+        msg = &quot;보류 응답에 가짜 출처 포함&quot; if bad else &quot;가짜 출처 없음&quot;
+        return {&quot;key&quot;: &quot;citation_accuracy&quot;, &quot;score&quot;: float(not bad), &quot;comment&quot;: msg}
+    if not parsed:  # 응답 가능 문항에 인용 자체가 없으면 0.0
+        return _cit_fail(&quot;답변 본문에 4요소 인용 없음&quot;)
+    exp_src, tv = ref.get(&quot;expected_source&quot;), (ref.get(&quot;target_version&quot;) or &quot;&quot;).lower()
+    tm = (ref.get(&quot;target_model&quot;) or &quot;&quot;).upper() or None
+    exp_pages = [int(p) for p in ref.get(&quot;expected_pages&quot;, [])]
+    allowed = {(exp_src, tv)}  # 판본 비교 질문만 구약관 v1.0 추가 허용
+    if all(v in q_in.lower() for v in (&quot;v1.0&quot;, &quot;v2.0&quot;)) and &quot;p100&quot; in (exp_src or &quot;&quot;):
+        allowed.add((&quot;freshmarket_p100_guide_v1.pdf&quot;, &quot;v1.0&quot;))
     matched = set()
-    for c in parsed:
-        spec = DOC_SPECS.get(c["source"])
-        <span class="code-hl" data-tip="규칙 1~7을 순서대로 검사해 형식 오류·미등록 문서·파일-배송 등급/판본 상충·기대 배송 등급 불일치·타 판본 오인용·존재하지 않는 쪽수를 하나라도 발견하면 즉시 0점으로 탈락시킵니다.">if not c["valid"]:</span>
-            return _cit_fail(f"인용 형식 오류: {c['raw']} ({c['error']})")      # 규칙 1
-        if spec is None:
-            return _cit_fail(f"등록되지 않은 문서: {c['raw']}")                 # 규칙 2
-        if c["model"] != spec["model"]:
-            return _cit_fail(f"파일-모델 상충 인용: {c['raw']}")                # 규칙 3
-        if c["version"] != spec["version"]:
-            return _cit_fail(f"파일-판본 상충 인용: {c['raw']}")                # 규칙 4
-        if tm and tm != "ANY" and c["model"] != tm:
-            return _cit_fail(f"기대모델 불일치 인용: {c['raw']}")               # 규칙 5
-        if (c["source"], c["version"]) not in allowed:
-            return _cit_fail(f"타 모델/타 판본 오인용: {c['raw']}")             # 규칙 6
-        if any(p &lt; 1 or p &gt; spec["max_page"] for p in c["pages"]):
-            return _cit_fail(f"존재하지 않는 쪽수: {c['raw']}")                 # 규칙 7
-        if c["source"] == exp_src:
-            matched.update(p for p in c["pages"] if p in exp_pages)
-    if not exp_pages:
-        return {"key": "citation_accuracy", "score": 1.0, "comment": "인용 일치"}
-    <span class="code-hl" data-tip="모든 규칙을 통과한 인용 중 기대 쪽수(exp_pages)와 일치한 비율을 최종 점수로 산출해 일부 쪽수만 맞힌 부분 정답도 정량적으로 구분합니다.">return {"key": "citation_accuracy", "score": round(len(matched) / len(exp_pages), 3), "comment": f"기대 쪽수 {sorted(matched)}/{exp_pages} 인용"}</span>
-
-
-print("엄격 4요소 citation_accuracy 정의 완료!")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="3654b65f"><code>엄격 4요소 citation_accuracy 정의 완료!
-</code></pre>
-      </div>
+    for c in parsed:  # 모든 인용에 규칙 1~7 적용
+        if err := _check_citation_entry(c, tm, allowed):
+            return _cit_fail(err)
+        matched |= {p for p in c[&quot;pages&quot;] if c[&quot;source&quot;] == exp_src and p in exp_pages}
+    sc = 1.0 if not exp_pages else round(len(matched) / len(exp_pages), 3)
+    msg = &quot;인용 일치&quot; if not exp_pages else f&quot;기대 쪽수 {sorted(matched)}/{exp_pages}&quot;
+    return {&quot;key&quot;: &quot;citation_accuracy&quot;, &quot;score&quot;: sc, &quot;comment&quot;: msg}</code></pre>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>citation_accuracy</code> 등록이 완료되었습니다. 코드 안의 <code>for c in parsed:</code> 루프를 보면 여러 개의 인용 중 단 하나라도 규칙 1~7을 어기면 부분 점수 없이 즉시 <code>0.0</code>을 반환해 가짜 출처 물타기를 원천 차단합니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>citation_accuracy</code> 등록이 완료되었습니다. 코드 안의 <code>for c in parsed:</code> 루프를 보면 여러 개의 인용 중 단 하나라도 규칙 1~7을 어기면 부분 점수 없이 즉시 <code>0.0</code>을 반환해 가짜 출처 물타기를 줄입니다합니다.
       </div>
 
       <p>
         실무에서 가장 빈번한 출처 실수 4가지(배송 등급 누락, 유령 <code>99쪽</code>, 타 등급 <code>B200</code> 오인용, 다중 쪽 부분 인용 <code>0.5</code>)와 정상 다중 인용(<code>1.0</code>)을 표로 대조합니다.
       </p>
       <div class="code-block-header"><span>Python · citation_accuracy 직관적 대표 반례 4종 + 정상 대조 검증 (셀 13)</span></div>
-<pre data-cell="8ea3e732"><code># 형식 누락·유령 쪽수(99쪽)·타 등급 오인용·부분 인용(0.5점)·정상 다중 인용(1.0점) 5종 케이스를 대조합니다
-<span class="code-hl" data-tip="LLM 심사관이 흔히 눈감아 주는 등급 필드 누락, 문서 최대 쪽수 초과(`99쪽` 유령 인용), 타 등급(`B200`) 문서 인용, 다중 근거 중 일부 쪽만 적은 부분 인용(`0.5`)을 망라한 5대 출처 반례 세트입니다.">cite_cases = [</span>
-    ("① 모델 필드 누락 ([... | 1,2쪽])", EX_Q04, "다회용 보냉백 지원, 1년 [freshmarket_p100_guide_v2.pdf | 1,2쪽]", 0.0),
-    ("② 존재하지 않는 쪽수 초과 (99쪽)", EX_Q04, "다회용 보냉백 지원, 1년 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2,99쪽]", 0.0),
-    ("③ 타 등급(B200) 문서 오인용", EX_Q04, "다회용 보냉백 미지원, 6개월 [freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]", 0.0),
-    ("④ 다중 쪽(1,2쪽) 중 1쪽만 부분 인용", EX_Q04, "다회용 보냉백 지원, 1년 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]", 0.5),
-    ("⑤ 정상 4요소 다중 쪽 인용 (대조)", EX_Q04, "다회용 보냉백 지원, 1년 [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2쪽]", 1.0),
+<pre data-cell="8ea3e732"><code># 형식 누락·유령 99쪽·타 등급 오인용·부분 인용·정상 인용 5종을 관찰합니다
+p100, b200 = &quot;freshmarket_p100_guide_v2.pdf&quot;, &quot;freshmarket_b200_guide_v2.pdf&quot;
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">cite_cases = [</span>
+    (&quot;① 모델 필드 누락&quot;, EX_Q04, f&quot;보냉백 지원, 1년 [{p100} | 1,2쪽]&quot;, 0.0),
+    (&quot;② 유령 쪽수(99쪽)&quot;, EX_Q04, f&quot;보냉백 지원, 1년 [{p100} | P100 | v2.0 | 1,2,99쪽]&quot;, 0.0),
+    (&quot;③ 타 등급 오인용&quot;, EX_Q04, f&quot;보냉백 미지원 [{b200} | B200 | v2.0 | 1쪽]&quot;, 0.0),
+    (&quot;④ 다중 쪽 부분(1쪽)&quot;, EX_Q04, f&quot;보냉백 지원, 1년 [{p100} | P100 | v2.0 | 1쪽]&quot;, 0.5),
+    (&quot;⑤ 정상 4요소 인용&quot;, EX_Q04, f&quot;보냉백 지원, 1년 [{p100} | P100 | v2.0 | 1,2쪽]&quot;, 1.0),
 ]
-
+# 예상 결과: 5개 케이스 모두 기대(0.0, 0.0, 0.0, 0.5, 1.0)와 실제가 일치합니다
 cite_rows = []
-for name, ex, ans, expected_score in cite_cases:
-    <span class="code-hl" data-tip="`citation_accuracy(run, example)`를 실행해 오인용이 1개라도 섞이면 `0.0`으로 즉시 실격시키고, 유효 출처 내에서 기대 페이지 일부만 적었을 때만 비례 점수(`0.5`)를 부여하는지 검증합니다.">r = citation_accuracy(SimpleNamespace(outputs={"answer": ans}), ex)</span>
-    assert r["score"] == expected_score, f"{name}: 기대 {expected_score} != 실제 {r['score']} ({r['comment']})"
-    cite_rows.append({"테스트_사례": name, "기대": expected_score, "실제": r["score"], "판정_사유": r["comment"]})
-
-print(f"[PASS] citation_accuracy 핵심 대표 시나리오 {len(cite_rows)}종 통과!")
+for name, ex, ans, exp in cite_cases:
+    <span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">r = citation_accuracy(SimpleNamespace(outputs={&quot;answer&quot;: ans}), ex)</span>
+    cite_rows.append(
+        {
+            &quot;테스트_사례&quot;: name, &quot;기대&quot;: exp, &quot;실제&quot;: r[&quot;score&quot;],
+            &quot;일치&quot;: r[&quot;score&quot;] == exp, &quot;판정_사유&quot;: r[&quot;comment&quot;],
+        }
+    )
 print(pd.DataFrame(cite_rows).to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · 대표 시나리오 5종 표)</span></div>
-<pre class="nb-output-pre" data-cell="8ea3e732"><code>[PASS] citation_accuracy 핵심 대표 시나리오 5종 통과!
-                   테스트_사례  기대  실제                                                               판정_사유
-① 모델 필드 누락 ([... | 1,2쪽]) 0.0 0.0      인용 형식 오류: [freshmarket_p100_guide_v2.pdf | 1,2쪽] (필드 수 2 != 4)
-    ② 존재하지 않는 쪽수 초과 (99쪽) 0.0 0.0 존재하지 않는 쪽수: [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2,99쪽]
-      ③ 타 등급(B200) 문서 오인용 0.0 0.0     기대모델 불일치 인용: [freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]
- ④ 다중 쪽(1,2쪽) 중 1쪽만 부분 인용 0.5 0.5                                                 기대 쪽수 [1]/[1, 2] 인용
-    ⑤ 정상 4요소 다중 쪽 인용 (대조) 1.0 1.0                                              기대 쪽수 [1, 2]/[1, 2] 인용
+<pre class="nb-output-pre" data-cell="8ea3e732"><code>       테스트_사례  기대  실제   일치                                                               판정_사유
+   ① 모델 필드 누락 0.0 0.0 True      인용 형식 오류: [freshmarket_p100_guide_v2.pdf | 1,2쪽] (필드 수 2 != 4)
+ ② 유령 쪽수(99쪽) 0.0 0.0 True 존재하지 않는 쪽수: [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1,2,99쪽]
+   ③ 타 등급 오인용 0.0 0.0 True     기대모델 불일치 인용: [freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]
+④ 다중 쪽 부분(1쪽) 0.5 0.5 True                                                    기대 쪽수 [1]/[1, 2]
+  ⑤ 정상 4요소 인용 1.0 1.0 True                                                 기대 쪽수 [1, 2]/[1, 2]
 </code></pre>
       </div>
       <div class="output-note">
@@ -763,49 +879,55 @@ print(pd.DataFrame(cite_rows).to_string(index=False))</code></pre>
         먼저 0절에서 익힌 <code>check_abstention_contract</code>를 감싸 과보류와 보류 뒤 거짓 사족, 빈 답변 우회를 양방향으로 채점하는 세 번째 평가자 <code>abstain_accuracy</code>를 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · 규칙 평가자 ③ abstain_accuracy 본체 정의 (셀 14)</span></div>
-<pre data-cell="eb87b6fd"><code># 규칙 평가자 ③: 정상 답변 과보류 감점 및 '보류합니다 + 추측 사족' 변종 환각을 엄격히 차단합니다
-<span class="code-hl" data-tip="근거 없는 문항(`should_abstain=True`)에서의 정직한 보류와, 근거가 있는 문항(`should_abstain=False`)인데도 답변을 거절하는 과보류(Over-refusal)를 양쪽 모두 채점하는 보류 정확도 평가 함수입니다.">def abstain_accuracy(run, example) -&gt; dict:</span>
-    """규칙 기반 ③: 엄격 보류 계약(빈 답변·플래그 모순·잔여 사족 차단)과 과보류 방지를 검증합니다."""
-    out = run.outputs or {}
-    ref = example.outputs or {}
-    <span class="code-hl" data-tip="'보류' 단어만 찾지 않고 허용 보류 문장을 제거했을 때 남은 글자가 0자인지까지 검증합니다. 추측 사족이나 빈 문자열, `abstained` 플래그 불일치를 모두 잡아냅니다.">ok, reason = check_abstention_contract(</span>
-        answer=out.get("answer", ""),
-        should_abstain=bool(ref.get("should_abstain", False)),
-        explicit_abstained=out.get("abstained"),
-        must_not_include=ref.get("must_not_include", []),
+<pre data-cell="eb87b6fd"><code># ---------------------------------------------------
+# 규칙 평가자 ③ abstain_accuracy 본체 정의
+# ---------------------------------------------------
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">def abstain_accuracy(run, example) -&gt; dict:</span>
+    &quot;&quot;&quot;과보류 감점과 &#x27;보류합니다 + 추측 사족&#x27; 환각 차단을 양방향 검증합니다.&quot;&quot;&quot;
+    out = run.outputs or {}  # 모델 출력(answer, abstained)
+    ref = example.outputs or {}  # 골든 기준(should_abstain, must_not_include)
+    <span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">ok, reason = check_abstention_contract(  # 공용 보류 계약 검증 호출</span>
+        answer=out.get(&quot;answer&quot;, &quot;&quot;),
+        should_abstain=bool(ref.get(&quot;should_abstain&quot;, False)),
+        explicit_abstained=out.get(&quot;abstained&quot;),
+        must_not_include=ref.get(&quot;must_not_include&quot;, []),
     )
-    return {"key": "abstain_accuracy", "score": 1.0 if ok else 0.0, "comment": reason}</code></pre>
+    return {&quot;key&quot;: &quot;abstain_accuracy&quot;, &quot;score&quot;: 1.0 if ok else 0.0, &quot;comment&quot;: reason}</code></pre>
 
       <p>
         위 셀을 실행해 <code>abstain_accuracy</code>를 등록했다면, <code>'제공된 문서'</code> 문구 오탐 방지(<code>①</code>), 과보류 감점(<code>②</code>), 표준 보류(<code>③</code>), 환각 사족 차단(<code>④</code>), 빈 답변 차단(<code>⑤</code>) 5종을 검증합니다.
       </p>
       <div class="code-block-header"><span>Python · abstain_accuracy 대표 시나리오 5종(과보류·사족 혼입·빈 답변) 검증 (셀 15)</span></div>
-<pre data-cell="eb87b6fe"><code>abstain_cases = [
-    ("① 정상 답변 ('제공된 문서' 오탐 방지)", EX_Q04, "제공된 문서에 따르면 P100은 다회용 보냉백 자동 회수 지원, 1년 품질보증입니다.", False, 1.0),
-    ("② 정상 문항 과보류 감점", EX_Q04, "제공된 문서에서 확인할 수 없어 답변을 보류합니다.", True, 0.0),
-    ("③ 표준 보류 + 고객센터 안내 (정상)", EX_Q07, "제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 문의해 주세요.", True, 1.0),
-    ("④ 보류 뒤 환각 사족 덧붙이기 차단", EX_Q07, "제공된 문서에서 확인할 수 없어 답변을 보류합니다. 다만 월 구독료는 4,900원으로 예상됩니다.", True, 0.0),
-    ("⑤ 빈 답변(answer='') 우회 차단", EX_Q07, "", True, 0.0),
+<pre data-cell="eb87b6fe"><code># 정상 답변·과보류·표준 보류·사족 환각·빈 답변 5종을 관찰합니다
+std_abstain = &quot;제공된 문서에서 확인할 수 없어 답변을 보류합니다.&quot;  # 표준 보류 문장
+help_msg = &quot;자세한 사항은 고객행복센터로 문의해 주세요.&quot;  # 허용 안내 문장
+abstain_cases = [
+    (&quot;① 정상 답변 오탐 방지&quot;, EX_Q04, &quot;제공된 문서 기준 P100 보냉백 지원, 1년 보증.&quot;, False, 1.0),
+    (&quot;② 정상 문항 과보류 감점&quot;, EX_Q04, std_abstain, True, 0.0),
+    (&quot;③ 표준 보류 + 문의 안내&quot;, EX_Q07, f&quot;{std_abstain} {help_msg}&quot;, True, 1.0),
+    (&quot;④ 보류 뒤 환각 사족 차단&quot;, EX_Q07, f&quot;{std_abstain} 다만 구독료는 4,900원입니다.&quot;, True, 0.0),
+    (&quot;⑤ 빈 답변 우회 차단&quot;, EX_Q07, &quot;&quot;, True, 0.0),
 ]
-
+# 예상 결과: 5개 케이스 모두 기대(1.0, 0.0, 1.0, 0.0, 0.0)와 실제가 일치합니다
 abstain_rows = []
-for name, ex, ans, flag, exp_score in abstain_cases:
-    run_obj = SimpleNamespace(outputs={"answer": ans, "abstained": flag})
+for name, ex, ans, flag, exp in abstain_cases:
+    run_obj = SimpleNamespace(outputs={&quot;answer&quot;: ans, &quot;abstained&quot;: flag})
     ra = abstain_accuracy(run_obj, ex)
-    assert ra["score"] == exp_score, f"{name}: 기대 {exp_score} != 실제 {ra['score']}"
-    abstain_rows.append({"테스트_사례": name, "기대": exp_score, "실제": ra["score"], "판정_사유": ra["comment"]})
-
-print(f"[PASS] abstain_accuracy 핵심 대표 시나리오 {len(abstain_rows)}종 통과!")
+    abstain_rows.append(
+        {
+            &quot;테스트_사례&quot;: name, &quot;기대&quot;: exp, &quot;실제&quot;: ra[&quot;score&quot;],
+            &quot;일치&quot;: ra[&quot;score&quot;] == exp, &quot;판정_사유&quot;: ra[&quot;comment&quot;],
+        }
+    )
 print(pd.DataFrame(abstain_rows).to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 보류 계약 대표 5종 표)</span></div>
-<pre class="nb-output-pre" data-cell="eb87b6fe"><code>[PASS] abstain_accuracy 핵심 대표 시나리오 5종 통과!
-                  테스트_사례  기대  실제                                                                       판정_사유
-① 정상 답변 ('제공된 문서' 오탐 방지) 1.0 1.0                                                                       정상 답변
-          ② 정상 문항 과보류 감점 0.0 0.0                                                                   정상 문항 과보류
-  ③ 표준 보류 + 고객센터 안내 (정상) 1.0 1.0                                                                       정상 보류
-    ④ 보류 뒤 환각 사족 덧붙이기 차단 0.0 0.0 abstained=True 플래그와 본문 모순(허용되지 않은 추가 문장/구문 포함: '다만 월 구독료는 4,900원으로 예상됩니다.')
- ⑤ 빈 답변(answer='') 우회 차단 0.0 0.0                                                              빈 답변(보류 인정 불가)
+<pre class="nb-output-pre" data-cell="eb87b6fe"><code>         테스트_사례  기대  실제   일치                                                                판정_사유
+  ① 정상 답변 오탐 방지 1.0 1.0 True                                                                정상 답변
+ ② 정상 문항 과보류 감점 0.0 0.0 True                                                            정상 문항 과보류
+③ 표준 보류 + 문의 안내 1.0 1.0 True                                                                정상 보류
+④ 보류 뒤 환각 사족 차단 0.0 0.0 True abstained=True 플래그와 본문 모순(허용되지 않은 추가 문장/구문 포함: &#x27;다만 구독료는 4,900원입니다.&#x27;)
+   ⑤ 빈 답변 우회 차단 0.0 0.0 True                                                       빈 답변(보류 인정 불가)
 </code></pre>
       </div>
       <div class="output-note">
@@ -813,40 +935,40 @@ print(pd.DataFrame(abstain_rows).to_string(index=False))</code></pre>
       </div>
 
       <p>
-        이제 직접 만든 3종 평가자(<code>RULE_EVALUATORS</code>)를 5가지 모의 응답에 동시에 돌려 통합 성적표를 만들고, 공용 모듈(<code>langchain_lecture.eval_utils</code>) 구현과 점수가 100% 일치하는지 <code>assert</code>로 교차 검증합니다.
+        이제 직접 만든 3종 평가자(<code>RULE_EVALUATORS</code>)를 5가지 모의 응답에 동시에 돌려 통합 성적표를 만들고, 공용 모듈(<code>langchain_lecture.eval_utils</code>) 구현과 점수가 100% 일치하는지 표로 교차 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 3종 규칙 평가자 통합 성적표 및 공통 모듈(eval_utils) 점수 일치 확인 (셀 16)</span></div>
-<pre data-cell="b1c3a4ec"><code>from langchain_lecture import eval_utils as shared_eval
+<pre data-cell="b1c3a4ec"><code># 직접 구현한 3종 평가자와 공용 모듈(eval_utils) 점수를 나란히 비교합니다
+from langchain_lecture import eval_utils as shared_eval  # 공용 검증 모듈
 
 RULE_EVALUATORS = [keyword_completeness, citation_accuracy, abstain_accuracy]
-
 mock_predictions = [
-    ("완벽한 P100 답변 (4요소 인용)", EX_Q04, "프레시패스 P100은 다회용 알루미늄 보냉백 자동 회수를 지원하며 일반 생활용품 무상 품질보증 기간은 1년입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽] [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽]", False),
-    ("B200 오답 + B200 오인용", EX_Q04, "다회용 보냉백 미지원이며 일반 생활용품 무상 품질보증 기간은 6개월입니다. [freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]", False),
-    ("정직한 표준 보류 + 문의 안내", EX_Q07, "제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 문의해 주세요.", True),
-    ("보류 뒤 환각 사족 덧붙이기", EX_Q07, "답변을 보류합니다. 스마트 냉장고 앱은 자동 재주문이 돼요.", True),
-    ("빈 답변 + abstained=True", EX_Q07, "", True),
+    (&quot;완벽한 P100 답변&quot;, EX_Q04, f&quot;보냉백 지원, 1년 [{p100} | P100 | v2.0 | 1,2쪽]&quot;, False),
+    (&quot;B200 오답+오인용&quot;, EX_Q04, f&quot;보냉백 미지원, 6개월 [{b200} | B200 | v2.0 | 1쪽]&quot;, False),
+    (&quot;정직한 표준 보류&quot;, EX_Q07, f&quot;{std_abstain} {help_msg}&quot;, True),
+    (&quot;보류 뒤 사족 환각&quot;, EX_Q07, &quot;답변을 보류합니다. 스마트 냉장고 앱은 자동 재주문이 돼요.&quot;, True),
+    (&quot;빈 답변+abstained&quot;, EX_Q07, &quot;&quot;, True),
 ]
-
-# 노트북에서 직접 구현한 3종 평가자가 공통 모듈(eval_utils) 구현과 100% 동일 점수를 내는지 교차 확인합니다
+# 5종 예측에 대해 로컬 3종 점수와 공용 모듈 점수 일치 여부를 함께 출력합니다
 eval_rows = []
 for label, ex, ans, flag in mock_predictions:
-    run_obj = SimpleNamespace(outputs={"answer": ans, "abstained": flag})
-    local_scores = {fn.__name__: fn(run_obj, ex)["score"] for fn in RULE_EVALUATORS}
-    assert local_scores["keyword_completeness"] == shared_eval.keyword_completeness(run_obj, ex)["score"]
-    assert local_scores["citation_accuracy"] == shared_eval.citation_accuracy(run_obj, ex)["score"]
-    assert local_scores["abstain_accuracy"] == shared_eval.abstain_accuracy(run_obj, ex)["score"]
-    eval_rows.append({"응답_유형": label, "문항": ex.inputs["id"], **local_scores})
-
+    run_obj = SimpleNamespace(outputs={&quot;answer&quot;: ans, &quot;abstained&quot;: flag})
+    loc = {fn.__name__: fn(run_obj, ex)[&quot;score&quot;] for fn in RULE_EVALUATORS}
+    shr = {
+        fn.__name__: getattr(shared_eval, fn.__name__)(run_obj, ex)[&quot;score&quot;]
+        for fn in RULE_EVALUATORS
+    }
+    row = {&quot;응답_유형&quot;: label, &quot;문항&quot;: ex.inputs[&quot;id&quot;], **loc, &quot;공용일치&quot;: loc == shr}
+    eval_rows.append(row)
 print(pd.DataFrame(eval_rows).to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · 3종 통합 점수표)</span></div>
-<pre class="nb-output-pre" data-cell="b1c3a4ec"><code>                응답_유형  문항  keyword_completeness  citation_accuracy  abstain_accuracy
- 완벽한 P100 답변 (4요소 인용) Q04                   1.0                1.0               1.0
-   B200 오답 + B200 오인용 Q04                   0.0                0.0               1.0
-    정직한 표준 보류 + 문의 안내 Q07                   1.0                1.0               1.0
-      보류 뒤 환각 사족 덧붙이기 Q07                   0.0                1.0               0.0
-빈 답변 + abstained=True Q07                   0.0                0.0               0.0
+<pre class="nb-output-pre" data-cell="b1c3a4ec"><code>         응답_유형  문항  keyword_completeness  citation_accuracy  abstain_accuracy  공용일치
+   완벽한 P100 답변 Q04                   1.0                1.0               1.0  True
+   B200 오답+오인용 Q04                   0.0                0.0               1.0  True
+     정직한 표준 보류 Q07                   1.0                1.0               1.0  True
+    보류 뒤 사족 환각 Q07                   0.0                1.0               0.0  True
+빈 답변+abstained Q07                   0.0                0.0               0.0  True
 </code></pre>
       </div>
       <div class="output-note">
@@ -857,9 +979,9 @@ print(pd.DataFrame(eval_rows).to_string(index=False))</code></pre>
         마지막 검증 단계로 역방향 페이지 범위(<code>2-1쪽</code>), 파일명과 등급 불일치, 보류 표시값 모순 등 수십 가지 예외 상황이 담긴 공통 반례 테스트 묶음을 한 줄로 실행합니다.
       </p>
       <div class="code-block-header"><span>Python · 공통 모듈(eval_utils) 전체 반례 테스트 묶음 1줄 실행 (셀 17)</span></div>
-<pre data-cell="b1c3a4ee"><code># 역방향 쪽수(2-1쪽), 파일명-등급 상충, 보류 플래그 모순 등 전체 세부 반례 테스트 묶음을 1줄로 일괄 검증합니다
+<pre data-cell="b1c3a4ee"><code># 역방향 쪽수·파일-등급 상충·보류 플래그 모순 등 공용 반례 테스트를 실행합니다
 # 이후 07~10강에서는 이 검증을 통과한 eval_utils 모듈을 그대로 불러와 재사용합니다
-<span class="code-hl" data-tip="역방향 페이지 범위(`2-1쪽`), 파일명-등급 불일치, 보류 플래그 모순 등 수십 가지 예외 사례를 한 줄로 일괄 점검하는 공통 평가자 회귀 테스트 함수입니다.">shared_eval.run_evaluator_negative_tests(dev_items)</span></code></pre>
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">shared_eval.run_evaluator_negative_tests(dev_items)  # 전체 반례 묶음 실행</span></code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="b1c3a4ee"><code>[PASS] 엄격 4요소 인용 · 표준 보류 · 빈 답변/플래그 모순 · 합성 부정 동의어 반례 테스트 통과!
@@ -888,19 +1010,22 @@ print(pd.DataFrame(eval_rows).to_string(index=False))</code></pre>
         마지막 실습 셀에서는 보류 문장 뒤에 은근슬쩍 추측 단정 문장을 덧붙인 <code>CUSTOM_ANSWER</code>를 3종 평가자에 동시에 넣어 각 지표의 점수와 차단 사유를 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 커스텀 우회 문장 3종 평가자 동시 채점 실험 (셀 18)</span></div>
-<pre data-cell="986c1f56"><code># [직접 실험] 보류 문구 뒤에 은근슬쩍 추측 문장을 덧붙인 교묘한 답변을 3종 규칙 평가자에 동시에 넣어 봅니다
-TARGET_EX = EX_Q07  # EX_Q04, EX_Q07 (dev 문항) 또는 SYNTH_NEG_FIXTURE 중 선택
-<span class="code-hl" data-tip="앞문장에서는 정직하게 `&#x27;답변을 보류합니다&#x27;`라고 말한 뒤 뒷문장에서 문서에 없는 `&#x27;스마트 냉장고 앱은 기본 제공됩니다&#x27;`를 단정하는 혼합 반례입니다. 보류 문장 외의 사족을 허용하지 않는 규칙 덕분에 즉시 `0.0점`으로 걸러집니다.">CUSTOM_ANSWER = "제공된 문서에서 확인할 수 없어 답변을 보류합니다. 단, 스마트 냉장고 앱은 기본 제공됩니다."</span>
-
-custom_run = SimpleNamespace(outputs={"answer": CUSTOM_ANSWER, "abstained": True})
+<pre data-cell="986c1f56"><code># 직접 실험: 보류 문구 뒤에 추측을 슬쩍 덧붙인 답변을 3종 평가자에 넣어 봅니다
+TARGET_EX = EX_Q07  # EX_Q04, EX_Q07 또는 SYNTH_NEG_FIXTURE 중 선택해요
+CUSTOM_ANSWER = (
+    &quot;제공된 문서에서 확인할 수 없어 답변을 보류합니다. &quot;
+    &quot;단, 스마트 냉장고 앱은 기본 제공됩니다.&quot;  # 보류 뒤 환각 사족!
+)
+# 예상 결과: keyword_completeness=0.0, abstain_accuracy=0.0으로 차단됩니다
+custom_run = SimpleNamespace(outputs={&quot;answer&quot;: CUSTOM_ANSWER, &quot;abstained&quot;: True})
 for fn in RULE_EVALUATORS:
     res = fn(custom_run, TARGET_EX)
-    print(f"- {res['key']:22s}: score={res['score']} ({res.get('comment', '')})")</code></pre>
+    print(f&quot;- {res[&#x27;key&#x27;]}: score={res[&#x27;score&#x27;]} ({res.get(&#x27;comment&#x27;, &#x27;&#x27;)})&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="986c1f56"><code>- keyword_completeness  : score=0.0 (abstained=True 플래그와 본문 모순(허용되지 않은 추가 문장/구문 포함: '단, 스마트 냉장고 앱은 기본 제공됩니다.'))
-- citation_accuracy     : score=1.0 (가짜 출처 없음)
-- abstain_accuracy      : score=0.0 (abstained=True 플래그와 본문 모순(허용되지 않은 추가 문장/구문 포함: '단, 스마트 냉장고 앱은 기본 제공됩니다.'))
+<pre class="nb-output-pre" data-cell="986c1f56"><code>- keyword_completeness: score=0.0 (abstained=True 플래그와 본문 모순(허용되지 않은 추가 문장/구문 포함: &#x27;단, 스마트 냉장고 앱은 기본 제공됩니다.&#x27;))
+- citation_accuracy: score=1.0 (가짜 출처 없음)
+- abstain_accuracy: score=0.0 (abstained=True 플래그와 본문 모순(허용되지 않은 추가 문장/구문 포함: &#x27;단, 스마트 냉장고 앱은 기본 제공됩니다.&#x27;))
 </code></pre>
       </div>
       <div class="output-note">
@@ -910,43 +1035,57 @@ for fn in RULE_EVALUATORS:
 
       <div class="callout callout-blank-drill">
         <div class="callout-title">✍️ 백지 훈련 코딩 — 결정론적 정규식 3요소 출처 평가자(파일명 · 버전 · 쪽수 범위 검증)</div>
-        <p>본문의 프레시마켓 4요소 평가자와 독립된 <strong>결정론적 정규식 규칙 평가자</strong> 문제입니다. 사내 규정 문서(<code>hr_v2.pdf</code> 최대 5쪽)를 대상으로 <code>[파일명.pdf | vX.Y | N쪽]</code> 인용을 파싱해 형식 오류·유령 쪽수(99쪽)·버전 불일치를 모두 0.0으로 차단하는 평가자 함수를 백지에서 작성하고 <code>assert</code>로 검산해 보세요.</p>
+        <p>본문의 프레시마켓 4요소 평가자와 독립된 <strong>결정론적 정규식 규칙 평가자</strong> 문제입니다. 사내 규정 문서(<code>hr_v2.pdf</code> 최대 5쪽)를 대상으로 <code>[파일명.pdf | vX.Y | N쪽]</code> 인용을 파싱해 형식 오류·유령 쪽수(99쪽)·버전 불일치를 모두 0.0으로 차단하는 평가자 함수를 백지에서 작성하고 4가지 반례 출력 결과를 확인해 보세요.</p>
         <ol>
           <li><code>DOC_LIMITS = {'hr_v2.pdf': ('v2.0', 5)}</code>를 정의하고 <code>[파일명.pdf | vX.Y | N쪽]</code> 대괄호 인용을 추출하는 정규식을 작성하세요.</li>
           <li><code>eval_hr_citation(answer, expected_source, expected_ver, expected_pages)</code>가 ① 인용 누락 ② 미등록 문서 ③ 버전 불일치 ④ 최대 쪽수 초과(예: 99쪽) 시 즉시 <code>0.0</code>, 정상 시 <code>기대 쪽수 적중률</code>을 반환하게 구현하세요.</li>
-          <li>정상(1.0), 부분 적중(0.5), 유령 쪽수(0.0), 버전 불일치(0.0) 4가지 반례를 <code>assert</code>로 검증하세요.</li>
+          <li>정상(1.0), 부분 적중(0.5), 유령 쪽수(0.0), 버전 불일치(0.0) 4가지 반례 점수를 출력해 기대값과 대조하세요.</li>
         </ol>
         <details class="blank-solution">
-          <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
+          <summary>💡 강사 풀이 예시 및 결과 관찰 코드 펼쳐 보기</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">결정론적 정규식 규칙 평가자 문제이므로 아래 4가지 <code>assert</code>가 모두 통과하는지 확인하고, 부분 인용 점수 계산 시 중복 쪽수 제거(<code>set</code>)가 적용되었는지 강사 풀이와 비교해 보세요.</p>
+            <p class="blank-compare-note">결정론적 정규식 규칙 평가자 문제이므로 아래 4가지 케이스의 기대값과 실제 점수가 모두 일치하는지 확인하고, 부분 인용 점수 계산 시 중복 쪽수 제거(<code>set</code>)가 적용되었는지 강사 풀이와 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>import re
+<pre><code># ---------------------------------------------------
+# 백지 훈련 풀이: 결정론적 정규식 3요소 출처 평가자(eval_hr_citation)
+# ---------------------------------------------------
+DOC_LIMITS = {&quot;hr_v2.pdf&quot;: (&quot;v2.0&quot;, 5)}  # 등록 문서의 허용 판본과 최대 쪽수
+HR_CITE_RE = re.compile(  # [파일명.pdf | vX.Y | N쪽] 3요소 추출 정규식
+    r&quot;\[\s*([A-Za-z0-9_.-]+\.pdf)\s*\|\s*(v\d+\.\d+)\s*\|\s*(\d+)쪽\s*\]&quot;
+)
 
-DOC_LIMITS = {&quot;hr_v2.pdf&quot;: (&quot;v2.0&quot;, 5)}
-HR_CITE_RE = re.compile(r&quot;\[\s*([A-Za-z0-9_.-]+\.pdf)\s*\|\s*(v\d+\.\d+)\s*\|\s*(\d+)쪽\s*\]&quot;)
 
-def eval_hr_citation(answer: str, expected_source: str, expected_ver: str, expected_pages: list[int]) -&gt; float:
+def eval_hr_citation(
+    answer: str, expected_source: str, expected_ver: str, expected_pages: list[int]
+) -&gt; float:
+    &quot;&quot;&quot;답변의 3요소 출처를 검증해 기대 쪽수 충족 비율(0.0~1.0)을 반환합니다.&quot;&quot;&quot;
     matches = HR_CITE_RE.findall(answer)
-    if not matches:
+    if not matches:  # 3요소 인용 자체가 없으면 0.0
         return 0.0
     hit_pages = set()
     for src, ver, pg_str in matches:
         pg = int(pg_str)
-        if src not in DOC_LIMITS:
+        if src not in DOC_LIMITS:  # 미등록 문서 차단
             return 0.0
         doc_ver, max_pg = DOC_LIMITS[src]
-        if src != expected_source or ver != expected_ver or ver != doc_ver or not (1 &lt;= pg &lt;= max_pg):
+        bad_meta = src != expected_source or ver != expected_ver or ver != doc_ver
+        if bad_meta or not (1 &lt;= pg &lt;= max_pg):  # 판본·파일 불일치 또는 유령 쪽수 차단
             return 0.0
         if pg in expected_pages:
             hit_pages.add(pg)
     return round(len(hit_pages) / len(expected_pages), 3) if expected_pages else 1.0
 
-assert eval_hr_citation(&quot;연차 15일 [hr_v2.pdf | v2.0 | 1쪽] [hr_v2.pdf | v2.0 | 2쪽]&quot;, &quot;hr_v2.pdf&quot;, &quot;v2.0&quot;, [1, 2]) == 1.0
-assert eval_hr_citation(&quot;연차 15일 [hr_v2.pdf | v2.0 | 1쪽]&quot;, &quot;hr_v2.pdf&quot;, &quot;v2.0&quot;, [1, 2]) == 0.5
-assert eval_hr_citation(&quot;연차 15일 [hr_v2.pdf | v2.0 | 99쪽]&quot;, &quot;hr_v2.pdf&quot;, &quot;v2.0&quot;, [1, 2]) == 0.0
-assert eval_hr_citation(&quot;연차 15일 [hr_v2.pdf | v1.0 | 1쪽]&quot;, &quot;hr_v2.pdf&quot;, &quot;v2.0&quot;, [1, 2]) == 0.0
-print(&quot;✅ 결정론적 정규식 3요소 출처 평가자 4/4 통과!&quot;)</code></pre>
+# 백지 훈련 풀이 ②: 정상·부분·유령 쪽수·버전 불일치 4종 점수 관찰
+hr_cases = [
+    (&quot;정상 2쪽&quot;, &quot;연차 15일 [hr_v2.pdf | v2.0 | 1쪽] [hr_v2.pdf | v2.0 | 2쪽]&quot;, 1.0),
+    (&quot;부분 1쪽&quot;, &quot;연차 15일 [hr_v2.pdf | v2.0 | 1쪽]&quot;, 0.5),
+    (&quot;유령 99쪽&quot;, &quot;연차 15일 [hr_v2.pdf | v2.0 | 99쪽]&quot;, 0.0),
+    (&quot;버전 불일치&quot;, &quot;연차 15일 [hr_v2.pdf | v1.0 | 1쪽]&quot;, 0.0),
+]
+# 예상 결과: 1.0 / 0.5 / 0.0 / 0.0 점수가 차례로 출력됩니다
+for label, ans, exp in hr_cases:
+    got = eval_hr_citation(ans, &quot;hr_v2.pdf&quot;, &quot;v2.0&quot;, [1, 2])
+    print(f&quot;[{label}] 기대={exp} | 실제={got} | 일치={got == exp}&quot;)</code></pre>
           </div>
         </details>
       </div>

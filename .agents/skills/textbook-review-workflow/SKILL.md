@@ -68,9 +68,10 @@ description: >-
    ```
    - 단, 엣지 케이스 방어를 이유로 본문 셀에 복잡한 검증 하네스나 `assert`를 추가하자는 제안이 나오면 **본문에 넣지 않고 `src/langchain_lecture/` 제공 모듈 또는 `tests/` 회귀 테스트로 분리**해 정확성과 평평한 난이도를 동시에 달성합니다.
 
-3. **최종 원고 반영 일원화 (Single Writer 원칙)**
-   - 집필·개편 및 검수 피드백 반영은 **파일 소유권이 분리된 `Gemini 4 Carbon` 또는 `Gemini 4 Neon` 워커**만 수행합니다.
-   - 여러 모델이 같은 파일을 직접 고쳐 문체와 코드 호흡이 파편화되는 것을 원천 차단합니다.
+3. **최종 원고 반영 일원화 (Single Writer 원칙 및 Claude 대체 집필 호환)**
+   - 집필·개편 및 검수 피드백 반영은 **파일 소유권이 분리된 단일 편집자(Single Writer)**만 수행합니다.
+   - 기본 단일 편집자는 `Gemini 4 Carbon` / `Gemini 4 Neon`이나, **Gemini 쿼터 제한 등으로 `Claude Opus 5.6`이 단일 편집자(교재 수정·개편)를 맡을 때는 반드시 [docs/claude-handoff-gemini-style-guide.md](../../../docs/claude-handoff-gemini-style-guide.md)의 Gemini 단행본 문체·HTML 4색 하이라이트·레퍼런스 코드 난이도 DNA(`G1~G8`) 규격을 100% 그대로 준수**하여 스타일 파편화를 방지합니다.
+   - 여러 모델이 같은 파일을 동시에 고쳐 문체와 코드 호흡이 파편화되는 것을 원천 차단합니다.
 
 4. **라운드 운영 원칙**
    - **집필·난이도 개편 단계**: 파일 샤드별로 분리된 `Gemini 4 Carbon`(또는 `Neon`) 워커가 §2의 6대 표준에 맞춰 개편하고 `OPENAI_API_KEY`로 실제 실행·동기화합니다.

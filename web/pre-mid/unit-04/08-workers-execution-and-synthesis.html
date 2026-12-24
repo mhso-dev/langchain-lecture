@@ -67,7 +67,7 @@
       <div class="focus-map">
         <div class="focus-map-head">
           <span class="focus-map-badge">🎯 현재 집중 구축 구간</span>
-          <strong class="focus-map-title">오케스트레이터–워커 2부 중 「병렬 워커(<code>run_worker</code>) + 정직한 결과 취합기(<code>synthesize_results</code>)」</strong>
+          <strong class="focus-map-title">오케스트레이터–워커 2부 중 「병렬 워커(<code>run_worker</code>) + 못 한 일을 따로 적는 결과 취합기(<code>synthesize_results</code>)」</strong>
         </div>
         <div class="focus-map-pipeline">
           <div class="focus-stage is-done"><span class="focus-stage-tag">✓ 07강</span>plan_subtasks<small>동적 계획</small></div>
@@ -96,141 +96,193 @@
 
       <p>과정 환경을 불러오고 프로젝트 루트와 데이터 폴더 위치를 출력합니다.</p>
       <div class="code-block-header"><span>Python · 실습 경로 확인 (셀 1)</span></div>
-<pre data-cell="dad2ed2b"><code># 0) 과정 공통 환경(.env) 로드 및 데이터 폴더 경로를 확인합니다
-from langchain_lecture import load_course_env, get_data_dir
+<pre data-cell="dad2ed2b"><code># 0) 과정 공통 환경(.env)을 불러오고 프로젝트 경로를 확인합니다
+from langchain_lecture import load_course_env, get_data_dir  # 환경·경로 도우미
+
+# .env 파일에서 OPENAI_API_KEY를 읽어 환경 변수로 등록합니다
 ROOT = load_course_env()
 
+# 예상 결과: 프로젝트 루트와 data 폴더 경로가 출력됩니다
 print("프로젝트 루트:", ROOT)
 print("데이터 폴더:", get_data_dir())</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="dad2ed2b"><code>프로젝트 루트: /Users/mhso/working/lecture/langchain-lecture
-데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data
-</code></pre>
+데이터 폴더: /Users/mhso/working/lecture/langchain-lecture/data</code></pre>
       </div>
       <div class="output-note">프로젝트 루트 폴더 아래에 data 폴더 경로가 정상적으로 잡혔는지 확인해 보세요. 앞부분 경로는 실행하는 컴퓨터마다 달라집니다. 👀 프로젝트 루트와 data 폴더 경로를 확인하세요. 사용자 경로 앞부분만 실행 환경마다 다르며 끝부분에 langchain-lecture/data가 잡히면 정상입니다.</div>
       <p>비동기 클라이언트(<code>AsyncOpenAI</code>)를 만들고, 07강에서 작성했던 계획 스키마와 상한 제한 함수(<code>clamp_plan</code>)를 공용 모듈에서 그대로 불러옵니다.</p>
       <div class="code-block-header"><span>Python · 비동기 계획 환경 (셀 2)</span></div>
-<pre data-cell="2c7fe353"><code># 1) 비동기 클라이언트(AsyncOpenAI), 여행 작업 스키마(SubTask, OrchestratorPlan), 비동기 계획 함수를 준비합니다
-import asyncio
-import time
-from typing import List, Optional
-from openai import AsyncOpenAI
-# 04-07에서 만든 계획 스키마 · 상한 제한 · 토큰 집계 함수는 이름 그대로 공용 모듈에서 가져옵니다
-from langchain_lecture.workflow_lab import OrchestratorPlan, SubTask, clamp_plan, usage_tuple
+<pre data-cell="2c7fe353"><code># ---------------------------------------------------
+# 1) 비동기 클라이언트 및 07강 공용 스키마·상한 함수 준비
+# ---------------------------------------------------
+import asyncio                            # 비동기 병렬 실행(gather)
+import time                               # 단계별 소요 시간(ms) 계측
+from typing import List, Optional         # 리스트·선택 인자 타입 힌트
+from openai import AsyncOpenAI            # 비동기 OpenAI Responses API 클라이언트
+# 04-07에서 익힌 스키마·상한 절단·토큰 집계 함수를 공용 모듈에서 가져옵니다
+from langchain_lecture.workflow_lab import (
+    OrchestratorPlan,
+    SubTask,
+    clamp_plan,
+    usage_tuple,
+)
 
-async_client = AsyncOpenAI()
-MODEL = "gpt-6-luna"
-MAX_WORKERS = 4</code></pre>
+async_client = AsyncOpenAI()              # .env의 OPENAI_API_KEY 자동 사용
+MODEL = "gpt-6-luna"                      # 과정 표준 실모델
+MAX_WORKERS = 4                           # 최대 동시 실행 워커 수</code></pre>
       <p>전체 흐름을 비동기로 맞추기 위해 여행 계획 함수(<code>plan_subtasks</code>)도 <code>async def</code>와 <code>await async_client</code>로 정의하고 소요 시간과 토큰 사용량을 함께 돌려주게 합니다.</p>
       <div class="code-block-header"><span>Python · 비동기 여행 계획자 (셀 3)</span></div>
-<pre data-cell="c25889b2cb0a"><code># 2) [04-07 → 04-08 변경점] 계획 함수도 async def + await async_client로 바꿔 비동기 실행하며 소요 시간과 토큰을 계측합니다
-async def plan_subtasks(user_goal: str) -&gt; tuple[OrchestratorPlan, float, tuple[int, int]]:
+<pre data-cell="c25889b2cb0a"><code># ---------------------------------------------------
+# 2) 비동기 동적 계획 수립 및 소요 시간·토큰 계측 함수
+# ---------------------------------------------------
+PLAN_GUIDE = (
+    "너는 맞춤 여행 총괄 플래너(Orchestrator)야. 단순 요청이면 1개, "
+    "복합 여행 요청이면 세부 항목별로 5~6개의 독립 하위 과제로 분해해 "
+    "priority(1=최우선)와 함께 제안해."
+)
+
+
+async def plan_subtasks(
+    user_goal: str,
+) -&gt; tuple[OrchestratorPlan, float, tuple[int, int]]:
+    # 시작 시각을 기록한 뒤 비동기 구조화 파싱을 호출합니다
     t0 = time.perf_counter()
     parsed = await async_client.responses.parse(
-        model=MODEL,
-        instructions=(
-            "너는 맞춤 여행 총괄 플래너(Orchestrator)야. 사용자의 여행 목표를 보고 단순 요청이면 1개, "
-            "여러 영역이 필요한 복합 여행 요청이면 요청된 세부 항목별로 5~6개의 독립 하위 과제로 분해해 priority(1=최우선)와 함께 제안해."
-        ),
-        input=user_goal,
-        text_format=OrchestratorPlan,
-        reasoning={"effort": "none"},
-        temperature=0.1,
+        model=MODEL,                      # 과정 표준 실모델
+        instructions=PLAN_GUIDE,          # 총괄 플래너 지시문
+        input=user_goal,                  # 사용자 여행 목표
+        text_format=OrchestratorPlan,     # Pydantic 계획표 스키마
+        reasoning={"effort": "none"},     # temperature 사용 시 none 명시
+        temperature=0.1,                  # 안정적 분해를 위한 낮은 온도
     )
-    return parsed.output_parsed, round((time.perf_counter() - t0) * 1000, 1), usage_tuple(parsed)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+    return parsed.output_parsed, elapsed_ms, usage_tuple(parsed)
 
 
+# 예상 결과: 오케스트레이터 여행 계획 함수 준비 완료 | MAX_WORKERS = 4
 print("오케스트레이터 여행 계획 함수 준비 완료 | MAX_WORKERS =", MAX_WORKERS)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="c25889b2cb0a"><code>오케스트레이터 여행 계획 함수 준비 완료 | MAX_WORKERS = 4
-</code></pre>
+<pre class="nb-output-pre" data-cell="c25889b2cb0a"><code>오케스트레이터 여행 계획 함수 준비 완료 | MAX_WORKERS = 4</code></pre>
       </div>
       <div class="output-note">최대 워커 상한이 4명으로 설정되어 있습니다. 실제 실행되는 워커 수는 여행 목표의 복잡도에 따라 정해집니다.</div>
       <p>각 워커가 다른 영역을 넘보지 않고 자기 담당 역할만 간결하게 작성하도록 전용 지시문 생성 함수(<code>worker_instructions</code>)를 먼저 만듭니다.</p>
       <div class="code-block-header"><span>Python · 담당 과제의 작업 지시 (셀 4)</span></div>
-<pre data-cell="6af54cb6"><code>def worker_instructions(task: SubTask) -&gt; str:
+<pre data-cell="6af54cb6"><code># ---------------------------------------------------
+# 담당 역할에 집중하도록 워커 전용 지시문을 만드는 함수
+# ---------------------------------------------------
+def worker_instructions(task: SubTask) -&gt; str:  # 역할별 지시문 생성
+    # 다른 워커 영역과 중복되지 않도록 자기 과제만 3~4개 불릿으로 제한합니다
     return (
         f"너는 '{task.role}' 역할의 전문 여행 플래너 워커야. "
-        "전체 여행 맥락 중 네게 배정된 하위 과제만 3~4개 불릿으로 현실적이고 간결하게 작성해. "
+        "전체 여행 맥락 중 배정된 하위 과제만 3~4개 불릿으로 간결하게 작성해. "
         "다른 워커의 영역까지 넘보지 마."
     )</code></pre>
       <p>배정된 세부 과제 1건을 비동기로 수행하고 작성 본문과 토큰 사용량, 소요 시간을 묶어 돌려주는 개별 워커 함수(<code>run_worker</code>)를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 단일 과제 워커 (셀 5)</span></div>
-<pre data-cell="3ed2763c2cf7"><code># 1) 개별 비동기 워커: 전체 여행 맥락은 참고하되 자신에게 배정된 하위 과제 1건만 집중 작성합니다
-async def run_worker(task: SubTask, user_goal: str, fail_task_id: Optional[str] = None) -&gt; dict:
-    """개별 워커: 배정된 하위 여행 과제 1건만 집중 수행합니다."""
+<pre data-cell="3ed2763c2cf7"><code># ---------------------------------------------------
+# 1) 개별 비동기 워커: 배정된 하위 과제 1건만 집중 실행
+# ---------------------------------------------------
+async def run_worker(
+    task: SubTask, user_goal: str, fail_task_id: Optional[str] = None
+) -&gt; dict:
     t0 = time.perf_counter()
-    # 특정 워커 ID에 인위적 503 장애를 주입해 부분 실패 복원력을 테스트할 수 있게 합니다
+    # 장애 시뮬레이션 대상 ID와 일치하면 의도적 503 예외를 발생시킵니다
     if fail_task_id and task.task_id == fail_task_id:
         await asyncio.sleep(0.1)
         raise RuntimeError(f"워커 {task.task_id} 일시 장애 시뮬레이션 (503)")
 
+    # 전체 목표를 맥락으로 주되 담당 과제 1건만 작성하도록 호출합니다
+    prompt = f"[전체 여행 목표]\n{user_goal}\n\n[내 담당 과제]\n{task.instruction}"
     resp = await async_client.responses.create(
-        model=MODEL,
+        model=MODEL,                      # 과정 표준 실모델
         instructions=worker_instructions(task),
-        input=f"[전체 여행 목표]\n{user_goal}\n\n[내 담당 과제]\n{task.instruction}",
-        reasoning={"effort": "none"},
-        temperature=0.2,
+        input=prompt,                     # 전체 맥락 + 개별 과제 지시문
+        reasoning={"effort": "none"},     # temperature 사용 시 none 명시
+        temperature=0.2,                  # 자연스럽고 일관된 여행 안내 문체
     )
     in_tok, out_tok = usage_tuple(resp)
     return {
-        "task_id": task.task_id,
-        "role": task.role,
-        "priority": task.priority,
-        "instruction": task.instruction,
-        "output": resp.output_text.strip(),
+        "task_id": task.task_id, "role": task.role, "priority": task.priority,
+        "instruction": task.instruction, "output": resp.output_text.strip(),
         "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
-        "input_tokens": in_tok,
-        "output_tokens": out_tok,
+        "input_tokens": in_tok, "output_tokens": out_tok,
     }</code></pre>
       <p>이어서 마지막 결과 취합기(<code>synthesize_results</code>)에 넘길 '성공 워커 결과', '상한 보류 항목', '실패 기록' 세 구역의 문자열을 깔끔하게 만들어 주는 보조 함수(<code>format_blocks</code>)를 작성하고 출력 형태를 확인해 봅시다.</p>
       <div class="code-block-header"><span>Python · 성공·보류·실패 입력 구분 (셀 6)</span></div>
-<pre data-cell="2b682c5b"><code># 결과 취합기 입력 블록 3종(워커 산출물 · 상한 보류 · 실패)을 문자열로 만드는 작은 보조 함수
-def format_blocks(worker_outputs: List[dict], dropped_tasks: List[SubTask], failed_notes: List[str]) -&gt; tuple[str, str, str]:
-    joined = "\n\n".join(f"### [{w['task_id']} · {w['role']}]\n{w['output']}" for w in worker_outputs)
-    dropped = "\n".join(f"- [{t.task_id}] {t.role}: {t.instruction}" for t in dropped_tasks) or "없음"
+<pre data-cell="2b682c5b"><code># ---------------------------------------------------
+# 취합기 입력 블록 3종(성공·보류·실패)을 문자열로 묶는 보조 함수
+# ---------------------------------------------------
+def format_blocks(
+    worker_outputs: List[dict],
+    dropped_tasks: List[SubTask],
+    failed_notes: List[str],
+) -&gt; tuple[str, str, str]:
+    # 1) 성공한 워커 산출물을 역할 제목과 함께 마크다운 블록으로 합칩니다
+    joined = "\n\n".join(
+        f"### [{w['task_id']} · {w['role']}]\n{w['output']}"
+        for w in worker_outputs
+    )
+    # 2) 상한 초과 보류 항목과 실패 기록은 비어 있을 때 '없음'으로 채웁니다
+    dropped = "\n".join(
+        f"- [{t.task_id}] {t.role}: {t.instruction}" for t in dropped_tasks
+    ) or "없음"
     failed = "\n".join(f"- {n}" for n in failed_notes) or "없음"
-    return joined, dropped, failed
+    return joined, dropped, failed         # 3개 구역 문자열 반환
 
 
-print(format_blocks([], [SubTask(task_id="T5", role="사진 가이드", priority=5, instruction="포토존 정리")], ["[T1] 실행 실패: 503"]))</code></pre>
+# 예상 결과: ('', '- [T5] 사진 가이드: 포토존 정리', '- [T1] 실행 실패: 503')
+sample_drop = [
+    SubTask(task_id="T5", role="사진 가이드", priority=5, instruction="포토존 정리")
+]
+print(format_blocks([], sample_drop, ["[T1] 실행 실패: 503"]))  # 형식 확인</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="2b682c5b"><code>('', '- [T5] 사진 가이드: 포토존 정리', '- [T1] 실행 실패: 503')
-</code></pre>
+<pre class="nb-output-pre" data-cell="2b682c5b"><code>(&#x27;&#x27;, &#x27;- [T5] 사진 가이드: 포토존 정리&#x27;, &#x27;- [T1] 실행 실패: 503&#x27;)</code></pre>
       </div>
       <div class="output-note">첫 번째 문자열(성공 결과)은 비어 있고, 두 번째는 상한 보류(<code>T5</code>), 세 번째는 503 오류 실패(<code>T1</code>)로 뚜렷이 나뉩니다.</div>
       <p>성공한 워커 결과만 본문에 합치고 보류·실패 항목은 마지막 안내 구역에 정직하게 적어 주는 최종 결과 취합기 함수(<code>synthesize_results</code>)를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 여행 계획 결과 취합기 (셀 7)</span></div>
-<pre data-cell="1ab866cb"><code># 2) 최종 결과 취합기: 성공한 워커 산출물만 통합하고 상한 보류·실패 항목은 정직하게 분리 고지합니다
-<span class="code-hl" data-tip="병렬 워커 산출물과 보류·실패 기록을 모아 중복을 정리하고 통일된 말투의 마크다운 여행 계획서로 통합하는 최종 결과 취합기(Synthesizer)입니다.">async def synthesize_results(</span>user_goal: str, worker_outputs: List[dict], dropped_tasks: List[SubTask],
-                             failed_notes: List[str]) -&gt; tuple[str, float, tuple[int, int]]:
-    """최종 편집장(Synthesizer): 워커 결과를 중복 없이 하나의 여행 일정표로 통합합니다."""
-    t0 = time.perf_counter()
-    joined_workers, dropped_block, failed_block = format_blocks(worker_outputs, dropped_tasks, failed_notes)
-    resp = await async_client.responses.create(
-        model=MODEL,
-        instructions=(
-            "너는 최종 여행 일정 편집장(Synthesizer)이야. 아래 '워커 산출물'에 제출된 내용만 중복·충돌 없이 통합해 "
-            "깔끔한 한국어 마크다운 맞춤 여행 계획서로 정리해. "
-            <span class="code-hl" data-tip="결과 취합기 모델이 원래 사용자 요청(`user_goal`)만 보고 **개수 상한으로 보류되었거나 오류로 실패한 워커의 몫까지 임의로 상상해 채워 넣는 환각을 막는 핵심 안전 문구**입니다. 이 지시가 빠지면 일부 워커가 실패했다는 사실이 그럴듯한 가짜 본문 뒤에 가려져 운영자가 문제를 눈치채지 못하게 됩니다.">"중요: '상한 초과로 미수행된 항목'이나 '실패한 워커'의 내용은 절대 임의로 지어내지 말고, "</span>
-            "보고서 마지막에 '## 보류 / 미수행 항목' 섹션으로 제목만 투명하게 안내해."
-        ),
-        input=(f"[원래 여행 목표]\n{user_goal}\n\n[워커 산출물 (이 내용만 통합)]\n{joined_workers}\n\n"
-               f"[상한 초과로 미수행된 항목]\n{dropped_block}\n\n[실행 중 실패한 워커]\n{failed_block}"),
-        reasoning={"effort": "none"},
-        temperature=0.2,
+<pre data-cell="1ab866cb"><code># ---------------------------------------------------
+# 2) 정직한 최종 결과 취합기: 성공 결과만 통합 + 보류/실패 투명 고지
+# ---------------------------------------------------
+SYNTH_GUIDE = (
+    "너는 최종 여행 일정 편집장(Synthesizer)이야. 아래 '워커 산출물'만 "
+    "중복·충돌 없이 통합해 한국어 마크다운 여행 계획서로 정리해. "
+    <span class="code-hl" data-tip="결과 취합기 모델이 미수행·실패 항목을 임의로 지어내지 못하도록 시스템 지시문에 명시합니다.">"중요: '상한 초과 보류 항목'이나 '실패한 워커' 내용은 절대 지어내지 말고, "</span>
+    "마지막에 '## 보류 / 미수행 항목' 섹션으로 제목만 따로 안내해."
+)
+
+
+<span class="code-hl" data-tip="병렬 워커 산출물과 보류·실패 기록을 모아 중복을 정리하고 통일된 말투의 여행 계획서로 통합하는 못 한 일을 따로 적는 결과 취합기 함수입니다.">async def synthesize_results(</span>
+    user_goal: str,
+    worker_outputs: List[dict],
+    dropped_tasks: List[SubTask],
+    failed_notes: List[str],
+) -&gt; tuple[str, float, tuple[int, int]]:
+    t0 = time.perf_counter()               # 취합 소요 시간 계측 시작
+    # 성공·보류·실패 3개 구역을 명확히 분리해 편집장 입력으로 넘깁니다
+    joined, dropped_blk, failed_blk = format_blocks(
+        worker_outputs, dropped_tasks, failed_notes
     )
-    return resp.output_text.strip(), round((time.perf_counter() - t0) * 1000, 1), usage_tuple(resp)
+    body = (
+        f"[원래 여행 목표]\n{user_goal}\n\n[워커 산출물 (이 내용만 통합)]\n{joined}"
+        f"\n\n[상한 초과 보류 항목]\n{dropped_blk}\n\n[실행 실패 워커]\n{failed_blk}"
+    )
+    resp = await async_client.responses.create(  # 최종 계획서 합성 호출
+        model=MODEL, instructions=SYNTH_GUIDE, input=body,
+        reasoning={"effort": "none"}, temperature=0.2,  # 사실 기반 정리
+    )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)  # ms 환산
+    return resp.output_text.strip(), elapsed_ms, usage_tuple(resp)
 
 
+# 예상 결과: run_worker() 및 synthesize_results() 준비 완료
 print("run_worker() 및 synthesize_results() 준비 완료")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="1ab866cb"><code>run_worker() 및 synthesize_results() 준비 완료
-</code></pre>
+<pre class="nb-output-pre" data-cell="1ab866cb"><code>run_worker() 및 synthesize_results() 준비 완료</code></pre>
       </div>
       <div class="output-note">워커와 최종 결과 취합기 함수가 모두 준비되었습니다. 이제 다음 절에서 전체 파이프라인으로 이어 붙여 실행합니다.</div>
 
@@ -248,69 +300,98 @@ print("run_worker() 및 synthesize_results() 준비 완료")</code></pre>
 
       <p>상한을 통과한 과제들만 동시에 실행하고 성공한 결과와 실패 기록을 나누어 모으는 함수(<code>execute_workers</code>)를 먼저 작성합니다.</p>
       <div class="code-block-header"><span>Python · 워커 묶음 실행 (셀 8)</span></div>
-<pre data-cell="750b68c9"><code>async def execute_workers(capped_tasks, user_goal, fail_task_id=None):
-    started = time.perf_counter()
-    # 3) 워커 병렬 실행 + 부분 실패 방어: 한 워커가 실패해도 나머지 성공 워커 산출물을 보존합니다
-    <span class="code-hl" data-tip="개수 상한을 통과한 `capped_tasks`(최대 4개)만 골라 **별표(`*`) 펼치기로 모든 담당 워커를 한꺼번에 출발시키는 동시 실행 구간**입니다. 워커들이 서로를 기다리지 않고 동시에 돌아가므로 4명이 작업하더라도 이 구간의 대기 시간은 가장 느린 워커 1명의 응답 시간과 비슷해집니다.">raw_worker_res = await asyncio.gather(</span>
-        *(run_worker(t, user_goal, fail_task_id=fail_task_id) for t in capped_tasks),
-        <span class="code-hl" data-tip="`return_exceptions=True`를 켜서 **워커 1명의 일시 오류(`503`/타임아웃)가 다른 정상 워커들의 조사 결과까지 날려 버리지 못하도록 막아 주는 옵션**입니다. 실패한 과제는 `failed_notes`에 따로 모아 계획서 맨 아래 `&#x27;보류 / 미수행 항목&#x27;`에 투명하게 표시합니다.">return_exceptions=True,</span>
-    )
-    worker_outputs: List[dict] = []
-    failed_notes: List[str] = []
-    for task, res in zip(capped_tasks, raw_worker_res):
-        if isinstance(res, Exception):
+<pre data-cell="750b68c9"><code># ---------------------------------------------------
+# 3) 병렬 워커 실행 + 부분 실패 분리 함수(execute_workers)
+# ---------------------------------------------------
+async def execute_workers(
+    capped_tasks: List[SubTask],
+    user_goal: str,
+    fail_task_id: Optional[str] = None,
+) -&gt; tuple[List[dict], List[str], float]:
+    started = time.perf_counter()          # 병렬 실행 구간 계측 시작
+    # return_exceptions=True 덕분에 워커 1명이 실패해도 나머지를 보존합니다
+    coros = (run_worker(t, user_goal, fail_task_id=fail_task_id) for t in capped_tasks)
+    <span class="code-hl" data-tip="`return_exceptions=True`를 켜서 워커 1명의 일시 장애가 나머지 성공 워커 결과를 날리지 않도록 격리합니다.">raw_res = await asyncio.gather(*coros, return_exceptions=True)</span>
+
+    # 성공 산출물과 실패 노트를 분리해 취합기로 넘깁니다
+    worker_outputs: List[dict] = []        # 성공한 워커 산출물 목록
+    failed_notes: List[str] = []           # 실패한 워커 오류 기록
+    for task, res in zip(capped_tasks, raw_res):
+        if isinstance(res, Exception):     # 예외 객체를 실패 기록으로 분리
             failed_notes.append(f"[{task.task_id} · {task.role}] 실행 실패: {res}")
         else:
-            worker_outputs.append(res)
+            worker_outputs.append(res)     # 정상 결과만 취합 대상에 추가
     worker_ms = (time.perf_counter() - started) * 1000
     return worker_outputs, failed_notes, worker_ms</code></pre>
       <p>이어서 계획·워커·편집 결과를 하나로 묶고 전체 단계의 소요 시간과 입출력 토큰을 합산하는 마무리 함수(<code>finish_plan</code>)를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 합성 결과와 비용 집계 (셀 9)</span></div>
-<pre data-cell="695f5951e326"><code>async def finish_plan(user_goal, plan_data, clamped, worker_data):
-    plan, plan_ms, plan_tok = plan_data
-    capped_tasks, dropped_tasks = clamped["executed_tasks"], clamped["dropped_tasks"]
+<pre data-cell="695f5951e326"><code># ---------------------------------------------------
+# 4) 최종 여행 계획서 취합 및 전체 시간·토큰 합산 함수
+# ---------------------------------------------------
+async def finish_plan(
+    user_goal: str, plan_data: tuple, clamped: dict, worker_data: tuple
+) -&gt; dict:
+    plan, plan_ms, plan_tok = plan_data    # 계획기 결과·시간·토큰
+    capped_tasks = clamped["executed_tasks"]  # 실행 허용된 과제
+    dropped_tasks = clamped["dropped_tasks"]  # 상한 초과 보류 과제
     worker_outputs, failed_notes, worker_ms = worker_data
-    # 4) 최종 여행 계획서 취합: 성공 워커 본문 + 보류/실패 안내를 통합합니다
+
+    # 성공 워커 결과 + 보류/실패 안내를 하나의 계획서로 취합합니다
     final_brief, synth_ms, synth_tok = await synthesize_results(
         user_goal, worker_outputs, dropped_tasks, failed_notes
     )
-
-    # 계획기 + 성공 워커 전체 + 결과 취합기까지 모든 호출의 입출력 토큰을 빠짐없이 합산합니다
-    total_in = plan_tok[0] + synth_tok[0] + sum(w["input_tokens"] for w in worker_outputs)
-    total_out = plan_tok[1] + synth_tok[1] + sum(w["output_tokens"] for w in worker_outputs)
-
-    return {"complexity": plan.complexity, "proposed_count": len(plan.tasks), "executed_count": len(capped_tasks),
-            "succeeded_workers": len(worker_outputs), "failed_notes": failed_notes, "dropped_tasks": dropped_tasks,
-            "worker_outputs": worker_outputs, "plan_ms": plan_ms, "synth_ms": synth_ms,
-            "total_ms": round(plan_ms + worker_ms + synth_ms, 1),
-            "total_tokens": {"input": total_in, "output": total_out}, "final_brief": final_brief}</code></pre>
+    # 계획기 + 성공 워커 전체 + 취합기의 입출력 토큰을 모두 합산합니다
+    w_in = sum(w["input_tokens"] for w in worker_outputs)
+    w_out = sum(w["output_tokens"] for w in worker_outputs)
+    total_in = plan_tok[0] + synth_tok[0] + w_in    # 총 입력 토큰
+    total_out = plan_tok[1] + synth_tok[1] + w_out  # 총 출력 토큰
+    return {
+        "complexity": plan.complexity, "proposed_count": len(plan.tasks),
+        "executed_count": len(capped_tasks), "succeeded_workers": len(worker_outputs),
+        "failed_notes": failed_notes, "dropped_tasks": dropped_tasks,
+        "worker_outputs": worker_outputs, "plan_ms": plan_ms, "synth_ms": synth_ms,
+        "total_ms": round(plan_ms + worker_ms + synth_ms, 1),
+        "total_tokens": {"input": total_in, "output": total_out},
+        "final_brief": final_brief,        # 최종 마크다운 여행 계획서
+    }</code></pre>
       <p>이제 여행 목표 하나를 넣으면 계획 수립부터 상한 제한, 병렬 워커 실행, 최종 편집까지 차례대로 처리하는 전체 실행 함수(<code>run_orchestrator_workers</code>)를 완성합니다.</p>
       <div class="code-block-header"><span>Python · 전체 실행 함수 (셀 10)</span></div>
-<pre data-cell="e43ac95f6d0d"><code># 계획(Plan) -&gt; 상한 제한(Clamp) -&gt; 병렬 워커 실행(Workers) -&gt; 정직한 취합(Synthesize) 전 과정을 연결합니다
+<pre data-cell="e43ac95f6d0d"><code># ---------------------------------------------------
+# 5) 계획 → 상한 → 병렬 워커 → 취합 전체 파이프라인 조립
+# ---------------------------------------------------
 async def run_orchestrator_workers(
     user_goal: str,
     max_workers: int = MAX_WORKERS,
     fail_task_id: Optional[str] = None,
 ) -&gt; dict:
+    # 전체 처음부터 끝까지 실행 시간을 기록합니다
     started = time.perf_counter()
-    plan_data = await plan_subtasks(user_goal)
-    clamped = clamp_plan(plan_data[0], max_workers)
-    worker_data = await execute_workers(clamped["executed_tasks"], user_goal, fail_task_id)
-    result = await finish_plan(user_goal, plan_data, clamped, worker_data)
+    plan_data = await plan_subtasks(user_goal)          # ① 동적 계획 수립
+    clamped = clamp_plan(plan_data[0], max_workers)     # ② Python 상한 제한
+    worker_data = await execute_workers(                # ③ 병렬 워커 실행
+        clamped["executed_tasks"], user_goal, fail_task_id
+    )
+    result = await finish_plan(                         # ④ 정직한 최종 취합
+        user_goal, plan_data, clamped, worker_data
+    )
     result["total_ms"] = round((time.perf_counter() - started) * 1000, 1)
     return result
 
+
+# 예상 결과: End-to-End run_orchestrator_workers() 조립 완료
 print("End-to-End run_orchestrator_workers() 조립 완료")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="e43ac95f6d0d"><code>End-to-End run_orchestrator_workers() 조립 완료
-</code></pre>
+<pre class="nb-output-pre" data-cell="e43ac95f6d0d"><code>run_orchestrator_workers() 조립 완료</code></pre>
       </div>
       <div class="output-note">조립이 끝났으니 똑같은 함수 하나로 단순 목표, 복합 목표, 워커 장애 실험까지 모두 실행해 볼 수 있습니다.</div>
 
       <p>실험에 사용할 강릉 안목해변 한 줄 소개(<code>SIMPLE_GOAL</code>)와 제주 2박 3일 효도 여행 6항목 요청(<code>COMPLEX_GOAL</code>)을 준비합니다.</p>
       <div class="code-block-header"><span>Python · 단순 목표와 복합 목표 (셀 11)</span></div>
-<pre data-cell="dddc3b42"><code>SIMPLE_GOAL = "강릉 당일치기 기차 여행에서 안목해변 카페거리 한 줄 소개 문구만 작성해 줘."
+<pre data-cell="dddc3b42"><code># 단순 목표(강릉 1줄)와 복합 목표(제주 효도 여행 6항목)를 준비합니다
+SIMPLE_GOAL = (
+    "강릉 당일치기 기차 여행에서 안목해변 카페거리 한 줄 소개 문구만 작성해 줘."
+)
 
 COMPLEX_GOAL = """
 제주 2박 3일 부모님 효도 여행 맞춤 코스 종합 계획서를 만들어 줘.
@@ -323,177 +404,185 @@ COMPLEX_GOAL = """
 """.strip()</code></pre>
       <p>먼저 강릉 단순 목표에 전체 파이프라인을 실행해 워커가 몇 명 배정되는지와 단계별 소요 시간을 살펴봅시다.</p>
       <div class="code-block-header"><span>Python · 단순 여행 전체 실행 (셀 12)</span></div>
-<pre data-cell="cb456e664fda"><code><span class="code-hl" data-tip="강릉 안목해변 한 줄 소개만 요청하는 `SIMPLE_GOAL`을 넣어 **불필요한 쪼개기 없이 워커 1명만으로 가볍게 처리되는지 확인하는 기준 실행**입니다. 동시에 계획 수립과 최종 편집 호출에 드는 기본 시간·토큰 비용도 함께 확인해 두면, 단순 작업에는 단일 호출이 더 경제적이라는 판단 기준이 또렷해집니다.">simple_res = await run_orchestrator_workers(SIMPLE_GOAL, max_workers=MAX_WORKERS)</span>
-r = simple_res
-name = "단순 여행 목표"
-print(f"================ [{name}] ================")
-print(f"복잡도: {r['complexity']} | 제안 {r['proposed_count']}개 → 실행 {r['executed_count']}개 (보류 {len(r['dropped_tasks'])}개)")
-print(f"시간  : 전체 {r['total_ms']} ms (계획 {r['plan_ms']} ms + 워커 병렬 + 합성 {r['synth_ms']} ms)")
+<pre data-cell="cb456e664fda"><code># 단순 여행 목표로 전체 파이프라인을 실행하고 워커 수·시간·토큰을 관찰합니다
+# 예상 결과: complexity=simple, 실행 1개(보류 0개)
+<span class="code-hl" data-tip="강릉 안목해변 한 줄 소개만 요청하는 `SIMPLE_GOAL`을 넣어 **불필요한 쪼개기 없이 워커 1명만으로 가볍게 처리되는지 확인하는 기준 실행**입니다. 동시에 계획 수립과 최종 편집 호출에 드는 기본 시간·토큰 비용도 함께 확인해 두면, 단순 작업에는 단일 호출이 더 경제적이라는 판단 기준이 또렷해집니다.">simple_res = await run_orchestrator_workers(SIMPLE_GOAL, max_workers=MAX_WORKERS)</span>
+r = simple_res                             # 출력 가독성을 위한 별칭
+print("================ [단순 여행 목표] ================")
+print(
+    f"복잡도: {r['complexity']} | 제안 {r['proposed_count']}개 → "
+    f"실행 {r['executed_count']}개 (보류 {len(r['dropped_tasks'])}개)"
+)
+print(f"시간  : 전체 {r['total_ms']} ms "
+    f"(계획 {r['plan_ms']} + 워커 {r['workers_ms']} + 합성 {r['synth_ms']})")
 print(f"토큰  : 입력 {r['total_tokens']['input']} / 출력 {r['total_tokens']['output']}")
-for w in r["worker_outputs"]:
-    print(f"  - 워커 [{w['task_id']}] {w['role']}: {w['duration_ms']} ms ({len(w['output'])}자)")
-print()</code></pre>
+for w in r["worker_outputs"]:              # 실행된 워커별 지표 확인
+    tid, role, ms, chars = w["task_id"], w["role"], w["duration_ms"], len(w["output"])
+    print(f"  - 워커 [{tid}] {role}: {ms} ms ({chars}자)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="cb456e664fda"><code>================ [단순 여행 목표] ================
 복잡도: simple | 제안 1개 → 실행 1개 (보류 0개)
-시간  : 전체 5950.9 ms (계획 2221.1 ms + 워커 병렬 + 합성 1978.3 ms)
-토큰  : 입력 1337 / 출력 179
-  - 워커 [T1] 여행 작가: 1751.2 ms (52자)
-
-</code></pre>
+시간  : 전체 4171.2 ms (계획 1569.5 + 워커 1286.7 + 합성 1314.8)
+토큰  : 입력 1320 / 출력 191
+  - 워커 [T1] 강릉 여행 카피라이터: 1286.5 ms (55자)</code></pre>
       </div>
-      <div class="output-note">한 과제를 제안해 한 워커가 실행됐습니다. 52자 산출물과 전체 시간, 계획·합성 시간을 구별하세요. 👀 단순 목표의 제안 1→실행 1(보류 0)과 계획·합성·워커별 ms 및 토큰을 확인하세요. 시간과 글자 수는 실행마다 달라도 단순 요청이 1워커로 끝나는 구조는 같습니다.</div>
+      <div class="output-note">한 과제를 제안해 한 워커가 실행됐습니다. 55자 산출물과 전체 시간, 계획·합성 시간을 구별하세요. 👀 단순 목표의 제안 1→실행 1(보류 0)과 계획·합성·워커별 ms 및 토큰을 확인하세요. 시간과 글자 수는 실행마다 달라도 단순 요청이 1워커로 끝나는 구조는 같습니다.</div>
 
       <p>제주 목표의 계획만 만들고 상한으로 실행 대상과 보류 대상을 나눕니다.</p>
       <div class="code-block-header"><span>Python · 복합 목표의 실행 계획 (셀 13)</span></div>
-<pre data-cell="c26aad9b4579"><code>plan_data = await plan_subtasks(COMPLEX_GOAL)
+<pre data-cell="c26aad9b4579"><code># 복합 효도 여행 목표의 동적 계획을 세우고 MAX_WORKERS=4 상한을 적용합니다
+# 예상 결과: 제안 5~6개 → 실행 4개, 나머지 보류
+plan_data = await plan_subtasks(COMPLEX_GOAL)  # 1단계: 동적 분해
 plan, plan_ms, plan_tokens = plan_data
-clamped = clamp_plan(plan, MAX_WORKERS)
+clamped = clamp_plan(plan, MAX_WORKERS)    # 2단계: 최대 4개 상한 적용
 print("================ [복합 효도 여행 목표] ================")
-print(f"복잡도: {plan.complexity} | 제안 {len(plan.tasks)}개 → 실행 {len(clamped['executed_tasks'])}개 (보류 {len(clamped['dropped_tasks'])}개)")</code></pre>
+print(
+    f"복잡도: {plan.complexity} | 제안 {len(plan.tasks)}개 → "
+    f"실행 {len(clamped['executed_tasks'])}개 (보류 {len(clamped['dropped_tasks'])}개)"
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="c26aad9b4579"><code>================ [복합 효도 여행 목표] ================
-복잡도: complex | 제안 6개 → 실행 4개 (보류 2개)
-</code></pre>
+복잡도: complex | 제안 6개 → 실행 4개 (보류 2개)</code></pre>
       </div>
       <div class="output-note">여섯 건을 제안했지만 실행할 워커는 네 명입니다. 이 개수를 다음 결과의 행 수와 대조하세요. 👀 복합 목표의 complexity=complex와 '제안 6개 → 실행 4개 (보류 2개)' 줄을 확인하세요. 제안 총수는 조금 달라도 상한 클램핑으로 실행이 4명으로 제한되는 점이 핵심입니다.</div>
 
       <p>상한 안의 과제를 병렬로 보내고 워커별 역할, 소요 시간과 본문 길이를 읽습니다.</p>
       <div class="code-block-header"><span>Python · 제주 워커 네 명 실행 (셀 14)</span></div>
-<pre data-cell="66975e5cd097"><code>worker_data = await execute_workers(clamped["executed_tasks"], COMPLEX_GOAL)
-worker_outputs, failed_notes, worker_ms = worker_data
+<pre data-cell="66975e5cd097"><code># 상한을 통과한 워커 4명을 비동기로 동시 실행하고 각 소요 시간을 관찰합니다
+# 예상 결과: 워커 4건의 역할·소요 시간(ms)·글자 수가 출력됩니다
+worker_data = await execute_workers(clamped["executed_tasks"], COMPLEX_GOAL)
+worker_outputs, failed_notes, worker_ms = worker_data  # 성공·실패 분리
 for w in worker_outputs:
-    print(f"  - 워커 [{w['task_id']}] {w['role']}: {w['duration_ms']} ms ({len(w['output'])}자)")
-print()
-for failure in failed_notes:
-    print(failure)</code></pre>
+    tid, role, ms, chars = w["task_id"], w["role"], w["duration_ms"], len(w["output"])
+    print(f"  - 워커 [{tid}] {role}: {ms} ms ({chars}자)")
+for failure in failed_notes:               # 실패 워커가 있으면 출력
+    print("  ⚠️ 실패:", failure)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="66975e5cd097"><code>  - 워커 [T1] 여행 계획자: 5298.0 ms (449자)
-  - 워커 [T2] 맛집 추천가: 5595.7 ms (492자)
-  - 워커 [T3] 실내 활동 제안자: 4593.5 ms (491자)
-  - 워커 [T4] 산책 코스 안내자: 5006.0 ms (630자)
-
-</code></pre>
+<pre class="nb-output-pre" data-cell="66975e5cd097"><code>  - 워커 [T1] 제주 숙소·교통 및 일정 동선 플래너: 3580.5 ms (673자)
+  - 워커 [T2] 제주 한식·해산물 맛집 큐레이터: 3769.1 ms (686자)
+  - 워커 [T3] 우천 실내 코스·전통 찻집 담당: 4157.0 ms (814자)
+  - 워커 [T4] 저강도 산책·접근성 코스 플래너: 3860.7 ms (702자)</code></pre>
       </div>
       <div class="output-note">T1부터 T4까지 네 건이 돌아왔습니다. 449자부터 630자까지 각 산출물이 어느 역할에서 왔는지 확인하세요. 👀 T1~T4 네 워커의 개별 소요 시간(4.5~5.6초)과 산출물 글자 수를 확인하세요. 시간과 분량은 실행마다 조금 달라도 4명이 동시에 실행되어 병렬 시간이 절약됩니다.</div>
 
       <p>성공한 네 결과를 합성하고 계획부터 합성까지의 지연 시간과 토큰을 집계합니다.</p>
       <div class="code-block-header"><span>Python · 제주 결과 합성과 비용 (셀 15)</span></div>
-<pre data-cell="cf7a1d824a1a"><code><span class="code-hl" data-tip="6가지 영역이 섞인 제주 2박 3일 부모님 효도 여행 목표에서 **상위 우선순위 4개 과제(숙소·동선, 맛집, 우천 실내 대안, 평지 산책로)만 병렬 실행되고 나머지 2개(스냅 사진·쇼핑 리스트)는 보류 섹션으로 정직하게 안내되는지 검증하는 실행**입니다.">complex_res = await finish_plan(COMPLEX_GOAL, plan_data, clamped, worker_data)</span>
+<pre data-cell="cf7a1d824a1a"><code># 4명의 워커 산출물을 하나의 여행 계획서로 취합하고 총 시간·토큰을 확인합니다
+# 예상 결과: 전체 소요 시간과 계획+워커+합성 누적 입출력 토큰이 출력됩니다
+<span class="code-hl" data-tip="6가지 영역이 섞인 제주 2박 3일 부모님 효도 여행 목표에서 **상위 우선순위 4개 과제(숙소·동선, 맛집, 우천 실내 대안, 평지 산책로)만 병렬 실행되고 나머지 2개(스냅 사진·쇼핑 리스트)는 보류 섹션으로 정직하게 안내되는지 검증하는 실행**입니다.">complex_res = await finish_plan(COMPLEX_GOAL, plan_data, clamped, worker_data)</span>
 r = complex_res
-print(f"시간  : 전체 {r['total_ms']} ms (계획 {r['plan_ms']} ms + 워커 병렬 + 합성 {r['synth_ms']} ms)")
+print(f"시간  : 전체 {r['total_ms']} ms "
+    f"(계획 {r['plan_ms']} + 워커 {r['workers_ms']} + 합성 {r['synth_ms']})")
 print(f"토큰  : 입력 {r['total_tokens']['input']} / 출력 {r['total_tokens']['output']}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="cf7a1d824a1a"><code>시간  : 전체 33367.7 ms (계획 7003.2 ms + 워커 병렬 + 합성 20767.0 ms)
-토큰  : 입력 3758 / 출력 2972
-</code></pre>
+<pre class="nb-output-pre" data-cell="cf7a1d824a1a"><code>시간  : 전체 18765.9 ms (계획 5247.5 + 워커 4158.2 + 합성 9360.2)
+토큰  : 입력 4627 / 출력 4590</code></pre>
       </div>
-      <div class="output-note">입력 3758, 출력 2972토큰은 세 단계의 합계입니다. 합성에만 걸린 시간도 전체 시간과 비교하세요. 👀 전체 시간(33.4초) 중 합성 시간(20.8초)이 차지하는 비중과 총 입출력 토큰을 보세요. 네트워크에 따라 ms는 달라도 4명 결과를 통합하는 합성 단계가 가장 긴 패턴이 나타납니다.</div>
+      <div class="output-note">입력 3758, 출력 2972토큰은 세 단계의 합계입니다. 합성에만 걸린 시간도 전체 시간과 비교하세요. 👀 전체 시간(18.8초) 중 합성 시간(20.8초)이 차지하는 비중과 총 입출력 토큰을 보세요. 네트워크에 따라 ms는 달라도 4명 결과를 통합하는 합성 단계가 가장 긴 패턴이 나타납니다.</div>
 
       <p>합성한 계획서를 펼쳐 실제 수행한 분야와 보류 항목을 대조합니다.</p>
       <div class="code-block-header"><span>Python · 최종 제주 계획서 읽기 (셀 16)</span></div>
-<pre data-cell="849b81d4cfb3"><code>print("=== [제주 2박 3일 부모님 효도 여행 최종 합성 계획서] ===")
+<pre data-cell="849b81d4cfb3"><code># 최종 합성된 제주 효도 여행 계획서와 하단 보류 항목 섹션을 눈으로 확인합니다
+print("=== [제주 2박 3일 부모님 효도 여행 최종 합성 계획서] ===")
 print(complex_res["final_brief"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="849b81d4cfb3"><code>=== [제주 2박 3일 부모님 효도 여행 최종 합성 계획서] ===
-# 제주 2박 3일 부모님 효도 여행 맞춤 코스 계획서
+# 제주 2박 3일 부모님 효도 여행 계획서
 
-## 1. 숙소 및 렌터카 이동 동선 계획
+## 여행 운영 원칙
 
-- **숙소 선정**: 제주 서귀포시 중문관광단지 내 한옥 스타일의 숙소 추천. 부모님이 편안하게 쉴 수 있는 온돌방과 바다 전망이 있는 곳으로 선택.
+- **숙소:** 제주시 또는 애월 동쪽 권역에 2박 연박을 권합니다. 식당·편의시설과 공항 접근성이 좋고, 짐을 옮기지 않아도 됩니다. 동부 관광 비중이 크다면 함덕·조천권도 고려할 수 있습니다.
+- **이동:** 렌터카를 이용해 첫날 서부권, 둘째 날 동부권, 마지막 날 제주시·공항권을 둘러보는 흐름입니다. 관광지 간 이동은 대체로 **30~60분 여유**를 두고 잡으세요.
+- **일정 강도:** 하루 관광지는 2~3곳 정도로 제한하고, 먼 거리 이동은 하루 한 번만 계획합니다. 점심과 오후 휴식을 넉넉히 두고, 주차장에서 입구까지의 거리와 경사도도 확인하세요.
+- **공항 이동:** 도착일에는 렌터카 셔틀·인수 시간을 감안해 가볍게 시작합니다. 귀가일에는 주유와 차량 반납, 셔틀 이동 시간을 고려해 공항으로 여유 있게 출발하세요. 반납 위치와 셔틀 운행 여부는 렌터카 업체에 미리 확인합니다.
 
-- **렌터카 픽업 및 반납**: 제주공항에서 렌터카 픽업 후, 숙소까지 약 40분 소요. 여행 마지막 날 공항 근처에서 반납 가능하도록 예약.
+## 2박 3일 추천 동선
 
-- **이동 동선 계획**:
-  - **1일차**: 공항 → 숙소 → 중문관광단지 탐방 (약 10분) → 저녁식사 (근처 한식당)
-  - **2일차**: 숙소 → 성산일출봉 (약 50분) → 우도 (페리 이용) → 저녁식사 (해산물 맛집)
-  - **3일차**: 숙소 → 한라산 국립공원 (평지 산책) → 기념품 쇼핑 (공항 근처) → 공항
+| 날짜 | 권역과 일정 | 식사·휴식 |
+|---|---|---|
+| **1일 차** | 공항 도착 → 렌터카 인수 → 서부권 일정 → 제주시·애월 동쪽 숙소 체크인 | 저녁은 숙소에서 가까운 제주시내 식당을 우선 고려 |
+| **2일 차** | 동부권 이동 → 함덕해수욕장 포장 산책로 등 짧은 코스 → 숙소 복귀 | 점심 후 충분히 쉬고, 날씨가 나쁘면 제주시권 실내 코스로 변경 |
+| **3일 차** | 숙소 출발 → 이호테우해변 산책로 등 제주시 인근 일정 → 공항 방향 이동 | 공항 인근에서 주유·렌터카 반납을 마칠 수 있도록 시간 확보 |
 
-- **주차 정보**: 숙소 및 주요 관광지에 주차 공간 확보, 부모님이 편리하게 이동할 수 있도록 주차 위치 안내.
+서부·동부 관광지는 실제 방문 장소와 숙소 위치에 따라 이동 시간이 달라질 수 있습니다. 부모님 컨디션이 좋지 않거나 비가 오면 산책 일정을 줄이고, 가까운 실내 장소에서 쉬는 편이 좋습니다.
 
-## 2. 부모님 맞춤 한식·해산물 맛집 추천
+## 부모님 맞춤 식사 추천
 
-- **제주 흑돼지 거리**
-  - **위치**: 제주시 연동
-  - **추천 메뉴**: 흑돼지 구이, 제주식 된장찌개
-  - **특징**: 신선한 재료와 제주 전통 방식으로 조리된 흑돼지 요리
+### 제주시내: 은희네해장국 본점
 
-- **해녀의 집**
-  - **위치**: 서귀포시 성산읍
-  - **추천 메뉴**: 해물뚝배기, 전복죽
-  - **특징**: 신선한 해산물을 사용한 전통 제주 해녀 요리
+- 해장국은 약 **1만~1만 3천 원대**입니다.
+- 국물 음식이라 비교적 편하게 먹을 수 있습니다. 맵게 느껴질 수 있으니 양념을 덜어 달라고 요청하거나, 주문 전에 맵지 않은 메뉴가 있는지 문의하세요.
+- 식사 시간에는 대기할 수 있고, 주차 공간과 영업시간은 방문 전 확인이 필요합니다.
 
-- **올레국수**
-  - **위치**: 제주시 구좌읍
-  - **추천 메뉴**: 제주 올레국수, 고기국수
-  - **특징**: 제주 특산물로 만든 국수, 담백한 맛이 일품
+### 서귀포·중문권: 갈치조림·구이 전문점
 
-- **제주 바다**
-  - **위치**: 서귀포시 중문관광단지
-  - **추천 메뉴**: 회덮밥, 생선구이
-  - **특징**: 바다 전망과 함께 신선한 회를 즐길 수 있는 곳
+- 갈치구이·조림은 대체로 **1인 2만~4만 원대**이며, 통갈치 세트는 더 비쌀 수 있습니다.
+- 조림 양념을 따로 요청하거나 구이로 선택하면 덜 맵게 먹기 좋습니다. 가시가 부담되면 순살·손질 가능 여부를 미리 문의하세요.
+- 가족 좌석, 주차, 가격, 영업시간, 대기 여부는 업소마다 다르므로 예약할 때 확인하는 것이 좋습니다.
 
-각 맛집은 부모님이 편안하게 식사할 수 있는 분위기를 갖추고 있으며, 제주 특유의 맛을 경험할 수 있는 곳들입니다.
+### 식사 선택 팁
 
-## 3. 우천 시 실내 활동 제안
+- 부모님께는 **전복죽, 성게미역국, 맑은 생선탕**처럼 부드럽고 자극이 적은 메뉴를 우선 고려하세요.
+- 해산물 식당에 죽이나 맑은 국물 메뉴가 있는지, 생선 가시 손질이 가능한지 전화로 확인하면 편합니다.
+- 주말 저녁은 예약하거나 이른 시간에 식사하는 편이 좋습니다. 해산물 메뉴와 영업시간은 재료 소진 등에 따라 달라질 수 있습니다.
 
-- **미술관 추천**
-  - **제주 현대미술관**
-    - **특징**: 현대 미술 작품 전시, 다양한 문화 프로그램 운영.
-    - **위치**: 제주시 애월읍, 공항에서 약 20분 거리.
+## 우천 시 실내 미술관·전통 찻집 대안
 
-  - **제주도립미술관**
-    - **특징**: 제주 지역 작가들의 작품 전시, 아름다운 정원과 카페도 있음.
-    - **위치**: 제주시, 공항에서 약 15분 거리.
+비가 오면 해당 권역의 해안·숲길 산책을 아래 코스로 바꾸세요. 미술관 개관일·전시 운영과 찻집 영업시간·주차·좌석은 당일 확인이 필요합니다.
 
-- **전통 찻집 추천**
-  - **오설록 티 뮤지엄**
-    - **특징**: 다양한 차 시음 가능, 차 관련 전시와 기념품 판매.
-    - **위치**: 서귀포시, 공항에서 약 40분 거리.
+### 제주시권: 제주도립미술관 → 제주시권 찻집
 
-  - **차마시는곳**
-    - **특징**: 전통 차와 다과 제공, 아늑한 분위기.
-    - **위치**: 제주시, 공항에서 약 20분 거리.
+- 미술관에서 실내 전시를 **1~1.5시간** 관람한 뒤, 찻집에서 **1시간 안팎** 쉬는 일정입니다.
+- 주차장이 있고 엘리베이터를 이용할 수 있어 비 오는 날 이동 부담을 줄이기 좋습니다.
+- 찻집은 좌석과 주차 여건이 가게마다 다르므로 방문 전 확인하세요.
 
-이 두 가지 카테고리의 장소들은 우천 시 부모님과 함께 편안하게 시간을 보낼 수 있는 좋은 선택입니다.
+### 서귀포권: 이중섭미술관 → 서귀포 전통 찻집
 
-## 4. 평지 해안 및 숲길 산책 명소 추천
+- 미술관 관람은 약 **1시간**, 찻집 휴식은 **1시간 정도**로 잡을 수 있습니다.
+- 두 장소가 서귀포 시내권이라 차량 이동을 짧게 구성하기 좋습니다.
+- 미술관 주차 공간이 넉넉하지 않을 수 있어 주변 공영주차장을 고려하세요. 비 오는 날에는 언덕·계단 구간을 천천히 이동합니다.
 
-- **한림공원**
-  - **접근성**: 렌터카로 약 30분 소요, 주차 공간 넉넉함.
-  - **경로**: 제주 시내에서 1132번 도로 이용 후 한림공원 표지판 따라 이동.
-  - **특징**: 평지 산책로와 다양한 식물원, 조용한 분위기.
+### 중산간권: 본태박물관 → 안덕·중문권 찻집
 
-- **협재 해수욕장**
-  - **접근성**: 한림공원에서 차로 10분 거리.
-  - **경로**: 1132번 도로를 따라 협재 해수욕장 방향으로 이동.
-  - **특징**: 넓은 백사장과 평탄한 산책로, 바다 경치 감상 가능.
+- 실내 전시를 **1.5~2시간** 관람한 뒤 가까운 찻집에서 쉬는 반나절 코스입니다.
+- 주차장이 있고 실내 관람 비중이 높지만, 전시동 사이에 야외 이동 구간이 있습니다. 우산과 미끄럼 방지 신발을 준비하고, 무릎 상태에 따라 전시를 일부만 관람하세요.
 
-- **제주 올레길 7코스 (서귀포 방향)**
-  - **접근성**: 서귀포 시내에서 시작, 평지 구간 많음.
-  - **경로**: 서귀포 시내에서 1코스 시작 후 7코스 방향으로 이동.
-  - **특징**: 해안선을 따라 걷는 길, 경치가 아름다움.
+## 무릎 부담을 줄이는 산책 코스
 
-- **산굼부리**
-  - **접근성**: 제주시에서 차로 약 40분 소요.
-  - **경로**: 1139번 도로를 따라 산굼부리 표지판 따라 이동.
-  - **특징**: 평지 산책로와 함께 자연경관 감상 가능, 편안한 산책에 적합.
+### 함덕해수욕장 해변 산책로
 
-각 명소는 부모님이 편안하게 산책할 수 있도록 평지로 구성되어 있으며, 주차 공간도 충분해 접근성이 좋습니다.
+- 해변 주변이 대체로 평탄하며 포장·데크 구간을 짧게 골라 걸을 수 있습니다.
+- 주차장과 화장실 접근이 비교적 편리하고 주변에 쉴 곳도 있습니다.
+- 모래사장은 발이 빠질 수 있으니 포장로 위주로 걷고, 컨디션에 따라 해변 입구에서 되돌아오세요.
+
+### 이호테우해변 산책로
+
+- 해변 옆 평탄한 포장 구간을 왕복하는 방식으로 짧게 조절하기 좋습니다.
+- 공영주차장과 화장실을 이용할 수 있으며, 말 등대 주변까지 가지 않아도 바다 풍경을 즐길 수 있습니다.
+- 모래사장 진입이나 방파제·등대 쪽은 노면이 고르지 않거나 단차가 있을 수 있어 피하는 편이 안전합니다.
+
+### 사려니숲길 붉은오름 입구 구간
+
+- 숲길 전체를 걷기보다 입구에서 평탄한 구간만 짧게 왕복하세요.
+- 흙·자갈 노면은 비 온 뒤 미끄럽거나 질척일 수 있고, 벤치·화장실이 구간마다 충분하지 않을 수 있습니다.
+- 붉은오름 입구 쪽 주차를 고려하되, 주말 혼잡과 주차 위치에 따른 보행 거리를 감안하세요. 날씨가 건조하고 보행 상태가 좋은 날에만 이용하는 편이 좋습니다.
+
+**선택 우선순위:** 가장 부담이 적은 코스는 해변의 포장 산책로입니다. 계단이나 긴 오르막이 포함된 우회로는 피하고, 주차·화장실 운영과 공사·통제 여부를 방문 당일 확인하세요.
 
 ## 보류 / 미수행 항목
-- [T5] 사진 촬영 가이드
-- [T6] 쇼핑 리스트 작성자
-</code></pre>
+
+- **가족 스냅 촬영 포토 가이드:** 상한 초과 보류 항목으로, 장소별 배경·촬영 시간대·주차 후 이동 거리·무릎 부담·혼잡도·우천 대안 및 단체 사진 구도 팁은 제공된 산출물에 없습니다.
+- **공항 인근 기념품 쇼핑:** 상한 초과 보류 항목으로, 구매처·품목별 가격대·보관 및 기내 반입 유의사항은 제공된 산출물에 없습니다.
+- **실행 실패 워커:** 없음.</code></pre>
       </div>
       <div class="output-note">본문 1~4절에는 실행된 워커 4명의 결과가 담겼고, 맨 마지막 <code>## 보류 / 미수행 항목</code>에 사진 촬영과 쇼핑 리스트 과제가 정직하게 분리되어 있는지 확인해 보세요.</div>
       <p>
-        <strong>🔍 출력 결과 읽기:</strong> 복합 효도 여행 실험에서 두 가지를 함께 눈여겨보세요. ① 4명의 워커 개별 소요 시간을 단순히 더하면 <code>5,298 + 5,596 + 4,594 + 5,006 = 20,494 ms</code>이지만, <code>asyncio.gather</code> 동시 실행 덕분에 워커 구간 전체는 가장 느린 <code>T2</code> 시간인 <strong>약 <code>5,596 ms</code></strong> 만에 끝났습니다. ② 계획서 맨 끝의 <code>[T5] 사진 촬영 가이드</code>와 <code>[T6] 쇼핑 리스트 작성자</code>는 상한 제한 때문에 보류되었음을 투명하게 알려 줍니다. 참고로 1절 동선 요약 중 3일차 줄에 적힌 <code>"기념품 쇼핑 (공항 근처)"</code> 한 마디가 <code>T1</code>(동선 워커)의 초안에서 온 것인지, 결과 취합기가 원래 요청을 보고 덧붙인 것인지 궁금하다면 노트북에서 <code>complex_res["worker_outputs"]</code>의 각 워커 원문을 직접 열어 출처를 대조해 볼 수 있습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 복합 효도 여행 실험에서 두 가지를 함께 눈여겨보세요. ① 4명의 워커 개별 소요 시간을 단순히 더하면 <code>3,580.5 + 3,769.1 + 4,157.0 + 3,860.7 = 15,367.3 ms</code>이지만, <code>asyncio.gather</code> 동시 실행 덕분에 워커 구간 전체는 가장 느린 <code>T3</code> 시간인 <strong>약 <code>4,158.2 ms</code></strong> 만에 끝났습니다. ② 계획서 맨 끝의 <code>[T5] 사진 촬영 가이드</code>와 <code>[T6] 쇼핑 리스트 작성자</code>는 상한 제한 때문에 보류되었음을 따로 알려 줍니다. 참고로 1절 동선 요약 중 3일차 줄에 적힌 <code>"기념품 쇼핑 (공항 근처)"</code> 한 마디가 <code>T1</code>(동선 워커)의 초안에서 온 것인지, 결과 취합기가 원래 요청을 보고 덧붙인 것인지 궁금하다면 노트북에서 <code>complex_res["worker_outputs"]</code>의 각 워커 원문을 직접 열어 출처를 대조해 볼 수 있습니다.
       </p>
 
       <h2 id="sec-3">3. 워커 1명 장애(503) 시뮬레이션과 복원력 검증</h2>
@@ -503,58 +592,50 @@ print(complex_res["final_brief"])</code></pre>
 
       <p>첫 번째 워커에 인위적인 503 오류를 주입한 뒤 성공한 워커 수와 실패 기록을 확인합니다.</p>
       <div class="code-block-header"><span>Python · 워커 장애 격리 (셀 17)</span></div>
-<pre data-cell="7f2d360d"><code>from langchain_lecture import soft_check  # LLM 결과 확인은 assert 대신 soft_check(멈추지 않음)
-# 1) 첫 번째 워커 ID를 골라 인위적인 503 런타임 장애를 주입해 부분 완료 복원력을 시험합니다
-first_task_id = complex_res["worker_outputs"][0]["task_id"]
+<pre data-cell="7f2d360d"><code># 첫 번째 워커 ID에 의도적 503 장애를 주입해 부분 완료 복원력을 관찰합니다
+first_task_id = complex_res["worker_outputs"][0]["task_id"]  # 첫 워커 선택
 <span class="code-hl" data-tip="4명의 워커 중 1명이 실패하는 부분 장애 상황에서도 `run_orchestrator_workers()`가 **중간에 멈추지 않고 나머지 3명의 결과로 부분 완료 여행 계획서를 만들어 내는지 확인하는 장애 복원 테스트**입니다.">degraded_res = await run_orchestrator_workers(</span>
     COMPLEX_GOAL,
-    max_workers=MAX_WORKERS,
-    <span class="code-hl" data-tip="`fail_task_id=first_task_id` 인자를 넘겨 **실제 API 연결을 끊지 않고도 첫 번째 워커에만 일부러 `503` 오류를 발생시키는 테스트 장치**입니다. 덕분에 `failed_notes` 기록(`1건`)과 성공 워커 수(`3/4`)를 코드로 손쉽게 재현하고 검증할 수 있습니다.">fail_task_id=first_task_id,</span>
+    max_workers=MAX_WORKERS,               # 상한 4명 유지
+    <span class="code-hl" data-tip="`fail_task_id=first_task_id` 인자를 넘겨 **실제 API 연결을 끊지 않고도 첫 번째 워커에만 일부러 `503` 오류를 발생시키는 테스트 장치**입니다. 덕분에 `failed_notes` 기록(`1건`)과 성공 워커 수(`3/4`)를 코드로 손쉽게 재현하고 검증할 수 있습니다.">fail_task_id=first_task_id,</span>           # 이 워커만 RuntimeError(503) 발생
 )
 
-# 2) 전체 파이프라인이 멈추지 않고 나머지 워커 결과만으로 부분 여행 계획서가 완성되었는지 검증합니다
+# 예상 결과: 성공 워커 수 = (실행 수 - 1), 실패 기록 1건이 남고 파이프라인은 완주합니다
 print(f"장애 시뮬레이션 대상: {first_task_id}")
-print(f"성공 워커 수: {degraded_res['succeeded_workers']}/{degraded_res['executed_count']}")
-print("실패 기록:", degraded_res["failed_notes"])
-soft_check(degraded_res["succeeded_workers"] == degraded_res["executed_count"] - 1, 'degraded_res["succeeded_workers"] == degraded_res["executed_count"] …')
-_ = soft_check(len(degraded_res["failed_notes"]) == 1, 'len(degraded_res["failed_notes"]) == 1')</code></pre>
+print(
+    f"성공 워커 수: {degraded_res['succeeded_workers']}/"
+    f"{degraded_res['executed_count']}"
+)
+print(f"실패 기록 ({len(degraded_res['failed_notes'])}건):", degraded_res["failed_notes"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="7f2d360d"><code>장애 시뮬레이션 대상: T1
 성공 워커 수: 3/4
-실패 기록: ['[T1 · 여행 계획자] 실행 실패: 워커 T1 일시 장애 시뮬레이션 (503)']
-✅ [통과] 검증: degraded_res["succeeded_workers"] == degraded_res["executed_count"] …
-✅ [통과] 검증: len(degraded_res["failed_notes"]) == 1
-</code></pre>
+실패 기록 (1건): [&#x27;[T1 · 제주 숙소·교통 및 일정 동선 플래너] 실행 실패: 워커 T1 일시 장애 시뮬레이션 (503)&#x27;]</code></pre>
       </div>
       <div class="output-note">실행 대상 4명 중 3명이 성공했고, <code>failed_notes</code>에는 일부러 오류를 낸 <code>T1</code> 한 건만 정확히 기록되었습니다.</div>
 
       <p>오류가 있었던 실행에서도 전체 프로그램이 멈추지 않고 계획서가 생성되었는지 앞부분을 펼쳐 확인합니다.</p>
       <div class="code-block-header"><span>Python · 부분 완료 계획서 (셀 18)</span></div>
-<pre data-cell="70b931d9a42e"><code>print("\n--- 장애 시 최종 여행 계획서 일부 ---")
+<pre data-cell="70b931d9a42e"><code># 1명 장애 상황에서도 나머지 워커 결과로 생성된 부분 계획서를 확인합니다
+print("--- 장애 시 최종 여행 계획서 일부 ---")
 print(degraded_res["final_brief"][:600], "...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="70b931d9a42e"><code>
---- 장애 시 최종 여행 계획서 일부 ---
-# 제주 2박 3일 부모님 효도 여행 맞춤 코스 계획서
+<pre class="nb-output-pre" data-cell="70b931d9a42e"><code>--- 장애 시 최종 여행 계획서 일부 ---
+# 제주 2박 3일 부모님 효도 여행 계획서
 
-## 1. 숙소 권역 및 렌터카 이동수단 동선
-- **숙소 추천**: 제주 시내 또는 서귀포 지역의 편안한 호텔 또는 펜션.
-- **렌터카 이동**: 제주 공항에서 렌터카 픽업 후, 주요 관광지 및 맛집으로의 이동 경로를 설정합니다.
+부모님의 컨디션과 날씨에 맞춰 일정을 짧게 조절할 수 있도록 구성했습니다. 이동은 렌터카를 기본으로 하되, 산책은 평지 위주로 10~20분 걷고 되돌아오는 방식이 좋습니다. 숙소 권역과 전체 이동 동선은 제공된 자료에 구체 정보가 없어 확정하지 않았습니다.
 
-## 2. 부모님 맞춤 한식·해산물 맛집 추천
-- **제주 전통 한식당 '한라산'**: 제주산 재료로 만든 건강한 한정식 제공.
-- **해물탕 전문점 '해물나라'**: 신선한 해산물 해물탕, 매운맛 조절 가능.
-- **제주 흑돼지 전문점 '흑돼지 마을'**: 제주 특산물인 흑돼지를 사용한 다양한 요리.
-- **회 전문점 '제주 바다회'**: 신선한 회와 해산물 요리를 저렴한 가격에 제공.
+## 1일 차 — 제주시권 해안 산책과 편안한 식사
 
-## 3. 우천 시 실내 미술관 및 전통 찻집 대안
-- **제주 현대미술관**: 다양한 현대 미술 작품 감상 및 편안한 카페 운영.
-- **제주도립미술관**: 제주 지역 작가들의 작품 전시, 넓은 공간과 쾌적한 환경.
-- **전통 찻집 '차와 다도'**: 제주 전통 차와 다도를 경험할 수 있는 조용한 장소.
-- **전통 찻집 '오름차'**: 제주산 재료로 만든 다양한 차와 디저트 제공 ...
-</code></pre>
+- **산책 선택:** 함덕해수욕장 또는 이호테우해변 중 당일 동선에 가까운 곳을 고릅니다.
+  - 함덕은 비교적 평탄한 포장·데크 구간을 짧게 걷기 좋습니다. 모래사장은 발이 빠질 수 있어 포장로 위주로 이용하세요.
+  - 이호테우는 평지 해안길을 컨디션에 맞춰 왕복할 수 있고, 말 등대 주변은 사진만 찍고 돌아와도 좋습니다. 모래 구간과 강한 바람에 유의하세요.
+- **식사:** 제주시·공항권의 **은희네해장국**을 후보로 둡니다. 해장국은 약 1만~1만 2천 원대이며, 맵게 느껴지면 양념을 따로 요청하거나 선지·내장 없이 가능한지 확인하세요.
+- **방문 전 확인:** 영업시간·휴무·가격은 변동될 수 있습니다. 주차, 좌석, 대기 상황도 시간대에 따라 달라질 수 있으니 출발 전 문의를 권합니다.
+
+# ...</code></pre>
       </div>
       <div class="output-note">나머지 워커 결과로 계획서가 생성되었습니다. 다만 위 출력의 1절처럼 결과 취합기가 원래 요청 제목을 보고 일반적인 안내 두 줄을 보태 넣기도 하므로, 하단 보류/실패 섹션과 함께 대조해 어디까지가 실제 워커 결과인지 확인하는 습관이 중요합니다.</div>
       <p>
@@ -567,7 +648,7 @@ print(degraded_res["final_brief"][:600], "...")</code></pre>
           <div class="io-panel-body">
             <ul>
               <li><strong>단순 목표</strong>: 제안 1개 → 실행 1개 (보류 0) | 전체 <code>5,950.9 ms</code> | 토큰 in 1,337 / out 179</li>
-              <li><strong>복합 목표</strong>: 제안 6개 → 실행 4개 (보류 2) | 전체 <code>33,367.7 ms</code> (계획 7,003.2 ms + 워커 병렬 및 기타 처리 + 합성 20,767.0 ms) | 토큰 in 3,758 / out 2,972</li>
+              <li><strong>복합 목표</strong>: 제안 6개 → 실행 4개 (보류 2) | 전체 <code>18,765.9 ms</code> (계획 5,247.5 ms + 워커 4,158.2 ms + 합성 9,360.2 ms) | 토큰 in 4,627 / out 4,590</li>
             </ul>
           </div>
         </div>
@@ -590,20 +671,22 @@ print(degraded_res["final_brief"][:600], "...")</code></pre>
 
       <p>같은 목표에 상한 2와 4를 차례로 적용해 처리 범위와 시간을 측정합니다.</p>
       <div class="code-block-header"><span>Python · 워커 상한과 비용 비교 (셀 19)</span></div>
-<pre data-cell="15807590"><code># 워커 상한(max_workers)을 2명 vs 4명으로 바꿨을 때 커버리지·지연 시간·누적 토큰의 변화를 실측합니다
-for cap in [2, 4]:
+<pre data-cell="15807590"><code># 워커 상한을 2명 vs 4명으로 바꿨을 때 커버리지·지연·토큰 변화를 실측합니다
+# 예상 결과: MAX_WORKERS=2가 보류 항목이 더 많고 누적 토큰이 적게 듭니다
+for cap in [2, 4]:                         # 상한 2명 vs 4명 비교 실험
     <span class="code-hl" data-tip="`max_workers` 상한을 `2`와 `4`로 바꿔 가며 **여행 계획서 포함 범위(커버리지)와 누적 입출력 토큰·합성 지연 사이의 비용 트레이드오프를 정량 비교하는 실험 줄**입니다. 워커는 병렬로 돌아도 각 워커마다 목표 맥락이 입력되고 결과 취합기 입력 길이도 길어져 토큰 비용은 워커 수에 비례해 증가합니다.">r = await run_orchestrator_workers(COMPLEX_GOAL, max_workers=cap)</span>
+    tok = r["total_tokens"]                # 누적 입출력 토큰
     print(
-        f"[MAX_WORKERS={cap}] 제안 {r['proposed_count']}개 → 실행 {r['executed_count']}개 (보류 {len(r['dropped_tasks'])}개) | "
-        f"소요 {r['total_ms']} ms | 토큰 in={r['total_tokens']['input']}/out={r['total_tokens']['output']}"
+        f"[MAX_WORKERS={cap}] 제안 {r['proposed_count']}개 → 실행 {r['executed_count']}개 "
+        f"(보류 {len(r['dropped_tasks'])}개) | {r['total_ms']} ms | "
+        f"토큰 in={tok['input']}/out={tok['output']}"
     )</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="15807590"><code>[MAX_WORKERS=2] 제안 6개 → 실행 2개 (보류 4개) | 소요 20362.5 ms | 토큰 in=2539/out=1575
-[MAX_WORKERS=4] 제안 6개 → 실행 4개 (보류 2개) | 소요 27354.2 ms | 토큰 in=3715/out=2765
-</code></pre>
+<pre class="nb-output-pre" data-cell="15807590"><code>[MAX_WORKERS=2] 제안 6개 → 실행 2개 (보류 4개) | 14960.0 ms | 토큰 in=3149/out=2825
+[MAX_WORKERS=4] 제안 6개 → 실행 4개 (보류 2개) | 17172.3 ms | 토큰 in=4352/out=4156</code></pre>
       </div>
-      <div class="output-note">각 행의 실행 수와 보류 수의 합이 제안 수와 같은지 보고, 처리 범위를 넓힐 때의 시간과 토큰 변화를 비교하세요. 👀 MAX_WORKERS=2(보류 4개, 20.4초)와 MAX_WORKERS=4(보류 2개, 27.4초)의 시간·토큰 증가를 비교하세요. ms와 토큰은 조금 달라도 실행 워커가 늘수록 비용·시간이 커지는 트레이드오프는 같습니다.</div>
+      <div class="output-note">각 행의 실행 수와 보류 수의 합이 제안 수와 같은지 보고, 처리 범위를 넓힐 때의 시간과 토큰 변화를 비교하세요. 👀 MAX_WORKERS=2(보류 4개, 15.0초)와 MAX_WORKERS=4(보류 2개, 17.2초)의 시간·토큰 증가를 비교하세요. ms와 토큰은 조금 달라도 실행 워커가 늘수록 비용·시간이 커지는 트레이드오프는 같습니다.</div>
       <p>
         <strong>🔍 출력 결과 읽기:</strong> 실행 워커 수를 <code>2개 → 4개</code>로 두 배 늘리자 총 토큰 합계가 <code>4,114 tok → 6,480 tok</code>으로 약 <strong>57.5%</strong> 증가했고, 결과 취합기가 읽고 정리해야 할 분량도 커졌습니다. 서비스 과금 예산과 목표 품질에 맞춰 <code>MAX_WORKERS</code> 상한을 설정해야 하는 이유입니다.
       </p>
@@ -656,7 +739,7 @@ for cap in [2, 4]:
 
 
       <div class="callout callout-blank-drill">
-        <div class="callout-title">✍️ 백지 훈련 코딩 — 부분 실패(503)에 견디는 비동기 워커 병렬 실행 + 정직한 결과 취합기</div>
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 부분 실패(503)에 견디는 비동기 워커 병렬 실행 + 못 한 일을 따로 적는 결과 취합기</div>
         <p>본문의 제주 효도 여행과 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 오케스트레이터–워커 설계 실습이므로, <strong>사내 해커톤 기획서 작성</strong>(3개 워커 병렬 실행 + 1개 워커 장애 시뮬레이션 + 보류/실패 투명 고지 결과 취합기)을 직접 구현해 강사 풀이와 비교해 보세요.</p>
         <ol>
           <li>3개의 독립 하위 과제(<code>H1</code> 일정표, <code>H2</code> 심사 기준표, <code>H3</code> 경품·케이터링 예산)를 정의하고 비동기 워커 <code>run_hack_worker()</code>를 작성하세요(특정 ID에 <code>RuntimeError</code> 장애 주입 가능).</li>
@@ -667,53 +750,73 @@ for cap in [2, 4]:
           <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
           <div class="blank-solution-body">
             <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>async_client</code> / <code>MODEL</code>) 실행 후 이어서 실행</p>
-            <p class="blank-compare-note">비동기 워커 프롬프트와 결과 취합기 마크다운 형식에는 하나의 정답만 있지 않습니다. ① <code>return_exceptions=True</code>로 1개 워커 예외가 전체 파이프라인을 중단시키지 않도록 방어했는지, ② 결과 취합기가 실패한 워커의 내용을 환각으로 채워 넣지 않고 투명하게 분리 고지했는지 강사 풀이와 비교해 보세요.</p>
+            <p class="blank-compare-note">비동기 워커 프롬프트와 결과 취합기 마크다운 형식에는 하나의 정답만 있지 않습니다. ① <code>return_exceptions=True</code>로 1개 워커 예외가 전체 파이프라인을 중단시키지 않도록 방어했는지, ② 결과 취합기가 실패한 워커의 내용을 환각으로 채워 넣지 않고 따로 분리 고지했는지 강사 풀이와 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>import asyncio
-
+<pre><code># ---------------------------------------------------
+# [백지 훈련] 해커톤 하위 과제 3건과 비동기 워커 정의
+# ---------------------------------------------------
 HACK_TASKS = [
-    (&quot;H1&quot;, &quot;일정 담당&quot;, &quot;1박 2일 사내 AI 해커톤 핵심 타임테이블 3줄 작성&quot;),
-    (&quot;H2&quot;, &quot;심사 담당&quot;, &quot;해커톤 4대 심사 기준(완성도·실용성·창의성·발표) 배점표 3줄 작성&quot;),
-    (&quot;H3&quot;, &quot;예산 담당&quot;, &quot;참가자 40명 기준 간식·식사·시상 예산 구성 3줄 작성&quot;),
+    ("H1", "일정 담당", "1박 2일 사내 AI 해커톤 핵심 타임테이블 3줄 작성"),
+    ("H2", "심사 담당", "해커톤 4대 심사 기준(완성도·실용성·창의성·발표) 3줄 작성"),
+    ("H3", "예산 담당", "참가자 40명 기준 간식·식사·시상 예산 구성 3줄 작성"),
 ]
 
-async def run_hack_worker(tid: str, role: str, brief: str, fail_id: str | None = None) -&gt; dict:
-    if fail_id == tid:
-        raise RuntimeError(f&quot;{tid} 워커 일시 장애(503)&quot;)
+
+async def run_hack_worker(
+    tid: str, role: str, brief: str, fail_id: str | None = None
+) -&gt; dict:
+    # 지정된 fail_id 워커에서만 일시 장애(503)를 시뮬레이션합니다
+    if fail_id == tid:                     # 장애 시뮬레이션 대상 확인
+        raise RuntimeError(f"{tid} 워커 일시 장애(503)")
     resp = await async_client.responses.create(
-        model=MODEL,
-        instructions=f&quot;너는 해커톤 &#x27;{role}&#x27; 워커야. 담당 영역만 간결한 3줄 불릿으로 작성해.&quot;,
-        input=brief,
-        reasoning={&quot;effort&quot;: &quot;none&quot;},
-        temperature=0.2,
+        model=MODEL,                       # 과정 표준 실모델
+        instructions=f"해커톤 '{role}' 워커야. 담당 영역만 3줄 불릿으로 작성해.",
+        input=brief,                       # 담당 하위 과제 지시문
+        reasoning={"effort": "none"},      # temperature 사용 시 none 명시
+        temperature=0.2,                   # 간결한 불릿 작성 온도
     )
-    return {&quot;id&quot;: tid, &quot;role&quot;: role, &quot;text&quot;: resp.output_text.strip()}
+    return {"id": tid, "role": role, "text": resp.output_text.strip()}
 
-async def run_hackathon_pipeline(fail_id: str | None = &quot;H3&quot;) -&gt; str:
-    <span class="code-hl" data-tip="asyncio.gather(..., return_exceptions=True)로 모든 워커를 병렬 실행하고 H3 실패 예외를 객체로 받아 다른 워커(H1·H2) 결과를 보존합니다.">raw = await asyncio.gather(</span>
-        *(run_hack_worker(tid, role, brief, fail_id=fail_id) for tid, role, brief in HACK_TASKS),
-        return_exceptions=True,
+# ---------------------------------------------------
+# [백지 훈련] 부분 실패 허용 병렬 실행 + 정직한 취합 파이프라인 정의
+# ---------------------------------------------------
+HACK_SYNTH_GUIDE = (
+    "최종 해커톤 기획서 편집장이야. [성공 워커] 내용만 통합하고, "
+    "[실패 워커] 영역은 절대 지어내지 말고 마지막에 "
+    "'## 미수행 / 실패 항목' 섹션으로 따로 남겨."
+)
+
+
+async def run_hackathon_pipeline(fail_id: str | None = "H3") -&gt; str:
+    # 1) 3개 워커를 병렬 호출하되 예외가 발생해도 중단하지 않습니다
+    coros = (
+        run_hack_worker(tid, role, brief, fail_id=fail_id)
+        for tid, role, brief in HACK_TASKS
     )
-    ok_blocks, fail_notes = [], []
+    raw = await asyncio.gather(*coros, return_exceptions=True)  # 예외 격리
+
+    # 2) 성공 본문과 실패 기록을 분리합니다
+    ok_blocks, fail_notes = [], []         # 성공 본문 vs 실패 로그
     for (tid, role, _), r in zip(HACK_TASKS, raw):
-        <span class="code-hl" data-tip="성공 결과(ok_blocks)와 실패 기록(fail_notes)을 명시적으로 분리해 편집장(Synthesizer) 입력에 구분해 전달합니다. 실패를 숨기면 편집장이 빈 영역을 임의로 지어냅니다.">if isinstance(r, Exception):</span>
-            fail_notes.append(f&quot;- [{tid} · {role}] {r}&quot;)
+        if isinstance(r, Exception):       # 실패한 워커만 따로 기록
+            fail_notes.append(f"- [{tid} · {role}] {r}")
         else:
-            ok_blocks.append(f&quot;### [{r[&#x27;id&#x27;]} · {r[&#x27;role&#x27;]}]\n{r[&#x27;text&#x27;]}&quot;)
+            ok_blocks.append(f"### [{r['id']} · {r['role']}]\n{r['text']}")
 
-    synth = await async_client.responses.create(
-        model=MODEL,
-        instructions=(
-            <span class="code-hl" data-tip="편집장 지시문에 '실패 워커 영역은 절대 지어내지 말고 미수행 섹션으로 남기라'고 못 박아 부분 장애 시 환각을 차단합니다. 투명한 부분 실패 보고가 실무 신뢰의 핵심입니다.">&quot;최종 해커톤 기획서 편집장이야. [성공 워커] 내용만 깔끔히 통합하고, &quot;</span>
-            &quot;[실패 워커] 영역은 절대 지어내지 말고 마지막에 &#x27;## 미수행 / 실패 항목&#x27; 섹션으로 투명하게 남겨.&quot;
-        ),
-        input=f&quot;[성공 워커]\n&quot; + &quot;\n\n&quot;.join(ok_blocks) + &quot;\n\n[실패 워커]\n&quot; + (&quot;\n&quot;.join(fail_notes) or &quot;없음&quot;),
-        reasoning={&quot;effort&quot;: &quot;none&quot;},
-        temperature=0.2,
+    # 3) 성공 본문만 취합하고 실패 항목은 미수행 섹션으로 안내합니다
+    body = (
+        "[성공 워커]\n" + "\n\n".join(ok_blocks)
+        + "\n\n[실패 워커]\n" + ("\n".join(fail_notes) or "없음")
     )
-    return synth.output_text.strip()
+    synth = await async_client.responses.create(
+        model=MODEL, instructions=HACK_SYNTH_GUIDE, input=body,
+        reasoning={"effort": "none"}, temperature=0.2,
+    )
+    return synth.output_text.strip()       # 최종 해커톤 기획서 반환
 
-print(await run_hackathon_pipeline(fail_id=&quot;H3&quot;))</code></pre>
+# [백지 훈련 실행] H3(예산 담당)에 503 장애를 주입해 정직한 부분 보고서를 관찰합니다
+# 예상 결과: H1·H2 본문만 통합되고 H3는 '## 미수행 / 실패 항목'에 따로 안내됩니다
+print(await run_hackathon_pipeline(fail_id="H3"))</code></pre>
           </div>
         </details>
       </div>

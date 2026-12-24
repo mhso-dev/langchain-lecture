@@ -3,11 +3,11 @@
   "unit_badge": "Unit 13 · 75일차",
   "time_badge": "권장 학습 5시간 · 04강",
   "title": "04. 에이전트 SSE 스트리밍과 /resume 승인 재개 · 3중 중복 클릭 방어",
-  "subtitle": "yield + StreamingResponse로 text/event-stream 실시간 토큰·도구·승인 이벤트를 중계하고, HumanInTheLoopMiddleware /resume의 3중 락(asyncio.Lock · advisory lock · FOR UPDATE)과 LLM 듀얼 모드를 검증합니다.",
+  "subtitle": "단계마다 새 TestClient 연결을 열어도 PostgreSQL에 저장된 승인 대기가 이어지는 SSE 스트리밍·/resume(400·200·409) 구조를 실습합니다.",
   "goals": [
-    "SSE(text/event-stream)와 단일 JSON·WebSocket의 차이를 이해하고 data: JSON + 빈 줄 규격을 구현한다.",
-    "일반 조회 스트림(PII 마스킹·인젝션 방어)과 HITL 일시 정지(원장 0건 변경·재시작 복원)를 검증한다.",
-    "도구별 edit 정책(400 vs 200), 동시 /resume [200, 409] 3중 락, CancelledError 정리 3원칙을 완성한다."
+    "5종 SSE 이벤트(step, tool, token, interrupt, done)와 스트림 PII 마스킹 흐름을 설명할 수 있다.",
+    "쓰기(환불) 요청 시 interrupt로 멈춰 DB 원장이 0건으로 보호되고, approve·reject 재개가 반영됨을 확인한다.",
+    "별도 미니 앱에서 같은 스레드 중복 승인 시 200 -> 409 Conflict가 반환됨을 관찰한다."
   ],
   "notebook_complete": "notebooks/unit-13/04_sse_streaming_and_hitl_resume_endpoints.ipynb",
   "notebook_student": "notebooks-student/unit-13/04_sse_streaming_and_hitl_resume_endpoints.ipynb",
@@ -15,31 +15,7 @@
     {
       "kind": "cover",
       "speaker_notes": "🎙️ [설명 멘트] Unit 13 백엔드의 하이라이트인 SSE 실시간 스트리밍과 HITL `/resume` 엔드포인트 강의입니다. 12줄 워밍업에서 시작해 실전 `care_agent_api.py` 3중 락 분해 실험까지 완주합니다. ⚠️ [수업·완급 팁] 승인 전 원장 0건 보존과 동시 `/resume` `[200, 409]` 결과를 꼭 눈으로 확인시켜 주세요.",
-      "source_anchor": "#sec-1"
-    },
-    {
-      "kind": "code",
-      "title": "도착한 문장 조각 합치기",
-      "eyebrow": "기초 · 입력 하나",
-      "source_anchor": "#first-step",
-      "code": "first = \"배송은 \"\ncode = '오늘'\nassert code == '오늘', \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(first + code)",
-      "output": "배송은 오늘\n",
-      "bullets": [
-        "첫 입력은 '오늘'입니다. code에 이 값을 넣고 출력이 '배송은 오늘'인지 확인하세요.",
-        "입력이 '내일'일 때 예상 결과는 '배송은 내일'입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
-      ],
-      "speaker_notes": "첫 입력은 '오늘'입니다. code에 이 값을 넣고 출력이 '배송은 오늘'인지 확인하세요. 조각 순서대로 이어야 문장이 됩니다. 스트리밍 종료와 승인 대기 이벤트도 구분하세요. 입력이 '내일'일 때 예상 결과는 '배송은 내일'입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
-    },
-    {
-      "kind": "code",
-      "title": "한 번 만든 판단을 두 입력에 적용하기",
-      "source_anchor": "#first-step",
-      "code": "def decide_case(code):\n    return first + code\n\nfor item in ['오늘', '내일']:\n    print(item, decide_case(item))",
-      "output": "오늘 배송은 오늘\n내일 배송은 내일\n",
-      "bullets": [
-        "조각 순서대로 이어야 문장이 됩니다. 스트리밍 종료와 승인 대기 이벤트도 구분하세요."
-      ],
-      "speaker_notes": "입력이 '내일'일 때 예상 결과는 '배송은 내일'입니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 조각 순서대로 이어야 문장이 됩니다. 스트리밍 종료와 승인 대기 이벤트도 구분하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
+      "source_anchor": "#sec-1-372"
     },
     {
       "kind": "concept",
@@ -69,68 +45,16 @@
         }
       ],
       "speaker_notes": "🎙️ [설명 멘트] 왜 WebSocket이 아니라 SSE + REST `/resume` 조합이 현대 LLM 앱 표준인지(방화벽·인증 헤더 호환, 승인 대기 시 연결 해제) 명쾌히 짚어 줍니다. ⚠️ [수업·완급 팁] 멀티에이전트일 때 `subgraphs=True`를 켜야 자식 토큰이 누락되지 않음도 함께 언급하세요.",
-      "source_anchor": "#sec-4"
+      "source_anchor": "#sec-1-545"
     },
     {
       "kind": "visual",
-      "eyebrow": "SVG ANIMATION · SSE & HITL 흐름",
-      "title": "실시간 SSE 스트림(step·tool·token·interrupt) → /resume 원장 반영",
+      "eyebrow": "SSE + HITL STREAM",
+      "title": "SSE 실시간 이벤트 전송과 HITL 승인 재개 흐름",
       "svg": "assets/images/anim-u09-sse-hitl-resume-stream.svg",
-      "callouts": [
-        {
-          "title": "① 실시간 토큰 & PII 마스킹",
-          "text": "`KoreanPIIStreamMasker`가 스트림 경계에 걸친 연락처(`010-1234-4821`)까지 `010-****-4821`로 가려 전송합니다."
-        },
-        {
-          "title": "② `interrupt` 송출 & 스트림 종료",
-          "text": "`execute_refund_ticket` 직전에 멈추면 주문 상태는 `DELIVERED`, 승인 환불 티켓은 `0건`으로 보존됩니다."
-        },
-        {
-          "title": "③ 별도 `/resume` & 3중 락 재개",
-          "text": "승인 요청이 도착하면 3중 락 안에서 `Command(resume=...)`를 1회만 실행하고 동시 요청은 `409`로 차단합니다."
-        }
-      ],
-      "speaker_notes": "🎙️ [설명 멘트] 읽기 전용 문의는 `done`으로 끝나고, 고위험 쓰기 요청은 `interrupt`에서 스트림을 닫은 뒤 `/resume`으로 이어지는 두 경로를 애니메이션으로 대조합니다. ⚠️ [수업·완급 팁] Z키로 확대해 `data: {...}\\n\\n` 빈 줄 프레임 경계가 받는 쪽(풀스택반 화면)이 이벤트를 자르는 기준이라는 점을 짚어 주세요.",
-      "source_anchor": "#sec-4"
-    },
-    {
-      "kind": "visual",
-      "eyebrow": "SVG ARCHITECTURE · MERMAID GRAPH",
-      "title": "create_agent + HumanInTheLoopMiddleware.after_model PostgreSQL 재시작 복원",
-      "svg": "assets/images/mermaid-u09-04-sse-hitl-postgres-graph.svg",
-      "callouts": [
-        {
-          "title": "별도 임시 승인 테이블 불필요",
-          "text": "대기 상태는 `AsyncPostgresSaver`의 `HITLRequest`에 맡겨 이중 상태 불일치 버그를 원천 차단합니다."
-        },
-        {
-          "title": "서버 재시작 후 원형 복원",
-          "text": "1차 인스턴스를 닫고 2차 인스턴스에서 `GET /api/threads/{id}/state`를 호출해도 같은 `interrupt_id`가 복원됩니다."
-        },
-        {
-          "title": "위험도별 `allowed_decisions` 분리",
-          "text": "`send_customer_notice`는 `edit` 허용(200), 금전 변경 `execute_refund_ticket`은 `edit` 금지(400)로 잠급니다."
-        }
-      ],
-      "speaker_notes": "🎙️ [설명 멘트] 1차 서버가 멈춘 지점을 2차 새 서버가 PostgreSQL에서 복원해 이어 달리는 전체 실행 그래프입니다. ⚠️ [수업·완급 팁] 고위험 환불 도구에 `edit`을 막는 이유(담당자 요청 변조로 68,000원을 999,999원으로 고치는 사고 차단)를 꼭 설명하세요.",
-      "source_anchor": "#sec-4",
-      "mode": "full"
-    },
-    {
-      "kind": "checkpoint",
-      "eyebrow": "🧭 중간 점검 체크포인트",
-      "title": "전반부 핵심 정리 & 후반부 SSE 프레임·3중 락 분해 실험 연결",
-      "done_items": [
-        "단일 JSON·WebSocket 대신 AI 에이전트에 SSE(`text/event-stream`) + `/resume` 조합을 선택하는 이유를 정리했습니다.",
-        "`/api/chat/stream`·`/resume` 상태 코드 계약과 3중 중복 클릭 방어 락 구조를 확인했습니다."
-      ],
-      "next_items": [
-        "12줄 SSE 워밍업과 클라이언트 프레임 수집기(`collect_sse_events`)의 이벤트 흐름을 코드로 따라갑니다.",
-        "동시 `/resume` `[200, 409]` 검증과 1층 OFF 2층 분해 실험·`edit` 정책 분리를 거쳐 실습을 완주합니다."
-      ],
-      "key_question": "단일 프로세스 메모리 락(`asyncio.Lock`)만 두고 DB 락(`advisory lock`/`FOR UPDATE`)을 빼면 멀티 워커 환경에서 어떤 문제가 생기나요?",
-      "speaker_notes": "⏱ 5시간 핵심 백엔드 강의 중간 점검입니다. SSE 프로토콜과 3중 락 계층을 복기한 뒤 후반부 동시성 분해 실험과 실습으로 이어 가세요 — 1분 구두 질의로 이해도를 확인하고 다음 코드로 넘어가세요.",
-      "source_anchor": "#sec-1"
+      "caption": "step·tool·token·interrupt·done 5종 이벤트로 진행 상황과 승인 카드를 전달합니다.",
+      "speaker_notes": "TestClient는 응답을 모은 뒤 반환하므로 여기서는 이벤트 순서와 내용만 확인합니다. 실시간 전송 지연 개선은 Unit 14 배포에서 다룹니다.",
+      "source_anchor": "#sec-1-372"
     },
     {
       "kind": "table",
@@ -175,108 +99,175 @@
         ]
       ],
       "speaker_notes": "🎙️ [설명 멘트] 백엔드 상태 코드 계약(`400/401/403/409`)과 3중 락 구조를 한 표로 정리합니다. 특히 1층을 껐을 때 2층 PostgreSQL advisory lock으로 바통이 넘어가는 분해 실험이 백미입니다. ⚠️ [수업·완급 팁] 스트림 시작 전 검증 원칙(제너레이터 밖에서 401/403/409 체크)을 짚어 주세요.",
-      "source_anchor": "#sec-4"
+      "source_anchor": "#sec-1-545"
     },
     {
       "kind": "code",
-      "eyebrow": "CORE CODE 01 · 12-LINE SSE",
-      "title": "SSE 워밍업(12줄)과 클라이언트 프레임 수집기(collect_sse_events)",
-      "code_label": "04_sse_streaming_and_hitl_resume_endpoints.ipynb · 코드셀 1 · 7",
-      "code": "@sse_demo.post(\"/demo/stream\")\nasync def demo_stream():\n    async def gen():  # yield마다 SSE 이벤트 프레임 1개 방출\n        for word in [\"환불\", \"규정\", \"안내\"]:\n            data = json.dumps({\"type\": \"token\", \"text\": word}, ensure_ascii=False)\n            yield f\"data: {data}\\n\\n\"\n        yield 'data: {\"type\": \"done\"}\\n\\n'\n    return StreamingResponse(gen(), media_type=\"text/event-stream\")\nasync def collect_sse_events(client: httpx.AsyncClient, uid: str, body: dict):\n    events: list[dict] = []\n    async with client.stream(\n        \"POST\", \"/api/chat/stream\", headers={\"X-User-Id\": uid}, json=body\n    ) as resp:\n        if resp.status_code != 200: raise RuntimeError(f\"HTTP {resp.status_code}\")\n        async for ln in resp.aiter_lines():\n            if ln.startswith(\"data: \"): events.append(json.loads(ln[6:]))\n    return events",
-      "highlights": [
-        {
-          "match": "\\n\\n",
-          "tip": "SSE 표준 이벤트 구분자: 'data: {...}' 한 줄 뒤에 빈 줄 하나가 와야 1개 프레임이 완성됩니다."
-        },
-        {
-          "match": "media_type=\"text/event-stream\"",
-          "tip": "브라우저와 프록시가 응답을 버퍼링하지 않고 조각 단위로 즉시 흘려보내게 하는 표준 MIME 타입"
-        }
-      ],
+      "eyebrow": "CODE 02",
+      "title": "셀 2 · SSE 응답을 줄 단위로 읽기",
+      "code_label": "완성본 코드 셀 2",
+      "code": "# TestClient 스트림으로 데이터 줄과 빈 줄 구분자를 차례로 읽습니다.\nwith TestClient(sse_demo) as client:\n    with client.stream(\"POST\", \"/demo/stream\") as resp:\n        print(\"Content-Type:\", resp.headers[\"content-type\"])\n        for line in resp.iter_lines():\n            print(repr(line))  # 프레임 = data 한 줄 + 빈 줄 한 줄",
       "bullets": [
-        "**읽기 전용 스트림 검증**: `get_order_detail`·`search_care_manual` 호출 후 토큰 33개 + `done`으로 끝나고 `010-****-4821` 마스킹됩니다.",
-        "**간접 인젝션 방어**: `ORD-2026-1003` 악성 메모 조회 시 환불을 부르지 않고 `injection_blocked: True`를 남깁니다."
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
       ],
-      "output_label": "▶ 워밍업과 조회 결과 (코드 셀 2·9·10)",
-      "output": "Content-Type: text/event-stream; charset=utf-8\n'data: {\"type\": \"token\", \"text\": \"환불\"}' -> '' -> ... -> 'data: {\"type\": \"done\"}'\n[일반 조회] 도구=['get_order_detail', 'search_care_manual'] | 토큰=33개 | 마스킹=010-****-4821\n[인젝션 방어] tool={'type': 'tool', 'tool': 'get_order_detail', 'order_id': 'ORD-2026-1003', 'injection_blocked': True}",
-      "output_note": "빈 줄 구분 규격과 PII 마스킹·인젝션 차단까지 12줄 원리 그대로 실전 event_generator로 확장됩니다.",
-      "speaker_notes": "🎙️ [설명 멘트] 실전 `event_generator`가 길어 보이지만 뼈대는 12줄 `gen()`과 완전히 같으며, `step·tool·token·interrupt·done` 5가지 `type`만 늘어난 것임을 강조합니다.",
-      "source_anchor": "#sec-3"
+      "speaker_notes": "실습 코드 셀 2(셀 2 · SSE 응답을 줄 단위로 읽기)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "Content-Type: text/event-stream; charset=utf-8\n'data: {\"type\": \"token\", \"text\": \"환불\"}'\n''\n'data: {\"type\": \"token\", \"text\": \"규정\"}'\n''\n'data: {\"type\": \"token\", \"text\": \"안내\"}'\n''\n'data: {\"type\": \"done\"}'\n''"
     },
     {
       "kind": "code",
-      "eyebrow": "CORE CODE 02 · 3-LAYER LOCK & EDIT POLICY",
-      "title": "동시 /resume [200, 409] · 1층 OFF 2층 분해 실험 · edit 정책 분리",
-      "code_label": "04_sse_streaming_and_hitl_resume_endpoints.ipynb · 코드 셀 15~17",
-      "code": "# ① 고위험 execute_refund_ticket 금액 변조 edit 시도 -> HTTP 400 차단!\nforged = {\"name\": \"execute_refund_ticket\", \"args\": {\"order_id\": \"ORD-2026-1001\",\n    \"requested_krw\": 999999}}\nr_forbid_edit = await post_resume(c3, \"th_alice_001\", \"user_alice\",\n    {\"type\": \"edit\", \"edited_action\": forged})\n\n# ② 같은 [승인] 버튼 동시 2회 클릭 -> 정확히 [200, 409] & 환불 티켓 딱 1건!\ndouble_resps = await asyncio.gather(\n    post_resume(c3, \"th_alice_001\", \"user_alice\", {\"type\": \"approve\"}),\n    post_resume(c3, \"th_alice_001\", \"user_alice\", {\"type\": \"approve\"}),\n)\n\n# ③ 1층(asyncio.Lock) OFF 분해 실험 -> 2층(pg_try_advisory_lock)이 대신 409 방어!\nlab_mod._get_thread_lock = lambda app_obj, tid: asyncio.Lock()\nlab_resps = await asyncio.gather(\n    *[post_resume(c, \"th_bob_lock_lab\", \"user_bob\",\n        {\"type\": \"approve\"}) for _ in range(2)]\n)",
-      "highlights": [
-        {
-          "match": "\"requested_krw\": 999999",
-          "tip": "allowed_decisions=['approve', 'reject'] 정책 덕분에 금액 변조 edit 시도가 DB 닿기 전 400으로 막힙니다."
-        },
-        {
-          "match": "lab_mod._get_thread_lock = lambda app_obj, tid: asyncio.Lock()",
-          "tip": "1층 메모리 잠금을 고의로 무력화해도 2층 PostgreSQL advisory lock이 [200, 409]를 지켜 냄을 증명합니다."
-        }
-      ],
+      "eyebrow": "CODE 03",
+      "title": "셀 3 · 조각난 연락처 PII 마스킹 관찰",
+      "code_label": "완성본 코드 셀 3",
+      "code": "# 스트림용 PII 마스킹 도우미를 불러옵니다.\nfrom langchain_lecture.post_mid_db import KoreanPIIStreamMasker, mask_korean_pii\n\n# 가상 전화번호를 두 조각으로 나누어 통과시켜 봅니다.\nsample = \"연락처는 010-1234-5678 입니다.\"\npart1, part2 = sample[:11], sample[11:]  # 번호 중간에서 절단\nmasker = KoreanPIIStreamMasker()        # 스트림 버퍼 마스커\nmasked = masker.feed(part1) + masker.feed(part2) + masker.flush()\nexpected = mask_korean_pii(sample)      # 전체 일괄 마스킹 기준\n# 분할 마스킹 결과가 전체 일괄 마스킹과 같은지 확인합니다.\nprint(\"분할 마스킹:\", masked)\nprint(\"일괄 마스킹:\", expected)\nprint(\"일치 여부  :\", masked == expected)",
       "bullets": [
-        "**`edit` 정책 분리**: 환불(`execute_refund_ticket`)은 `400` 차단, 안내 발송(`send_customer_notice`)은 문구 수정 `200` 통과!",
-        "**`reject` 원장 보호**: 반려 시 주문은 `DELIVERED`, 티켓은 `None`으로 유지되고 반려 사유가 안내문에 반영됩니다."
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
       ],
-      "output_label": "▶ 승인과 수정 결과 (코드 셀 15~18)",
-      "output": "[edit 정책 분리 ] 환불 도구 edit=HTTP 400 | 안내 발송 도구 edit=HTTP 200\n[② 동시 승인   ] [200, 409] | 티켓 #3 | 주문=REFUNDED (1층: 이미 재개 처리 진행 중)\n[1층 OFF 실험  ] [200, 409] | 티켓=1건 | 주문=REFUNDED (2층: 다른 서버 인스턴스가 진행 중)",
-      "output_note": "1층 메모리 락을 끄더라도 2층 PostgreSQL advisory lock이 바통을 받아 정확히 1건만 승인하고 나머지를 409로 차단합니다.",
-      "speaker_notes": "🎙️ [설명 멘트] 1층 OFF 분해 실험의 409 메시지 문구가 '다른 서버 인스턴스가 진행 중'으로 바뀌는 지점을 보여 주면 다중 워커 환경의 락 설계가 단번에 이해됩니다. ⚠️ [수업·완급 팁] `CARE_AGENT_MODE=\"llm\"` 듀얼 모드에서도 실제 `gpt-6-luna`가 36개 토큰을 실시간 스트리밍하고 동일하게 `interrupt`에서 멈춤을 함께 보여 주세요.",
-      "source_anchor": "#sec-4"
+      "speaker_notes": "실습 코드 셀 3(셀 3 · 조각난 연락처 PII 마스킹 관찰)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "분할 마스킹: 연락처는 010-****-5678 입니다.\n일괄 마스킹: 연락처는 010-****-5678 입니다.\n일치 여부  : True"
     },
     {
-      "kind": "predict",
-      "eyebrow": "🤔 실행 전 결과 예측",
-      "title": "사용자가 승인 버튼을 0.05초 간격으로 두 번(더블 클릭) 누르면 응답 코드는?",
-      "prompt": "/resume 엔드포인트에 asyncio.Lock + PostgreSQL advisory lock + FOR UPDATE 3중 중복 클릭 방어를 적용했습니다.",
-      "lang": "python",
-      "code": "r1, r2 = await asyncio.gather(\n    client.post(\"/api/chat/resume\", json=payload, headers=hdr),\n    client.post(\"/api/chat/resume\", json=payload, headers=hdr),\n)\n# sorted([r1.status_code, r2.status_code]) == ?",
-      "choices": [
-        "A. [200, 409] — 선착순 1건만 승인 완료하고, 나머지 1건은 이미 처리됨(409 Conflict)으로 차단한다.",
-        "B. [200, 200] — 두 요청 모두 정상 처리되어 환불 티켓이 2건 중복 발급된다.",
-        "C. [500, 500] — 두 트랜잭션이 교착 상태(Deadlock)에 빠져 둘 다 실패한다."
+      "kind": "visual",
+      "eyebrow": "POSTGRES GRAPH",
+      "title": "interrupt 정지 후 /resume 승인 반영 그래프 구조",
+      "svg": "assets/images/mermaid-u09-04-sse-hitl-postgres-graph.svg",
+      "caption": "단계마다 연결을 새로 열어도 체크포인트가 PostgreSQL에 있어 승인 대기가 유지됩니다.",
+      "speaker_notes": "실습 본편에서는 care_agent_api.py의 edit 400 차단·approve 200·reject 200과 미니 앱의 순차 중복 409를 확인합니다. 동시 6건 경합은 14-07강에서 다룹니다.",
+      "source_anchor": "#sec-1-545"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 04",
+      "title": "셀 4 · care_u13_04 스키마 초기화",
+      "code_label": "완성본 코드 셀 4",
+      "code": "# 환경 변수와 격리 스키마 초기화 도우미를 불러옵니다.\nimport os\nfrom langchain_lecture import load_course_env\nfrom langchain_lecture.nb_helpers import load_course_app\nfrom langchain_lecture.post_mid_db import get_schema_conn, init_care_desk_schema\n\n# .env 로드 및 실모델·격리 스키마 환경 변수 고정\nROOT = load_course_env()\nos.environ[\"LANGSMITH_TRACING\"] = \"false\"  # 외부 추적 비활성화\nos.environ[\"CARE_AGENT_MODE\"] = \"llm\"      # 실모델 gpt-6-luna 고정\nSCHEMA_NAME = \"care_u13_04\"                # 이 강의 전용 격리 스키마\nos.environ[\"CARE_API_SCHEMA\"] = SCHEMA_NAME\ncounts = init_care_desk_schema(SCHEMA_NAME, reset=True)\nprint(f\"스키마 초기화 완료 ({SCHEMA_NAME}): {counts}\")",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
       ],
-      "answer_index": 0,
-      "explanation": "3중 락(메모리 Lock · DB advisory lock · 행 잠금/부분 고유 인덱스)이 경합을 직렬화해 1건만 200으로 집행하고 두 번째는 409 Conflict로 안전히 차단합니다.",
-      "speaker_notes": "🎙️ 발문: 프론트엔드 버튼 비활성화만 믿으면 왜 부족하고 서버 3중 락이 필요할까요? ⏱ 2분 예측하세요. ❓ 오답 해설: B는 락이 없을 때 터지는 이중 환불 사고, C는 락 순서 일관성으로 교착이 없습니다.",
-      "source_anchor": "#sec-4"
+      "speaker_notes": "실습 코드 셀 4(셀 4 · care_u13_04 스키마 초기화)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "스키마 초기화 완료 (care_u13_04): {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2}"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 05",
+      "title": "셀 5 · SSE 수집과 원장 조회 도우미 정의",
+      "code_label": "완성본 코드 셀 5",
+      "code": "# ---------------------------------------------------\n# SSE 이벤트 수집 함수와 주문·티켓 원장 조회 함수 정의\n# ---------------------------------------------------\ndef read_sse_events(client, user_id: str, payload: dict) -> list[dict]:\n    \"\"\"POST /api/chat/stream 응답의 data: 프레임을 파싱합니다.\"\"\"\n    events: list[dict] = []  # 수집된 이벤트 목록\n    hdr = {\"X-User-Id\": user_id}  # 요청 사용자 헤더\n    with client.stream(\"POST\", \"/api/chat/stream\", headers=hdr, json=payload) as r:\n        for line in r.iter_lines():  # 줄 단위 스트림 수신\n            if line.startswith(\"data: \"):  # 데이터 프레임만 파싱\n                events.append(json.loads(line[6:]))  # JSON 딕셔너리 변환\n    return events\ndef ledger(order_id: str) -> tuple[str, int]:\n    \"\"\"주문의 현재 상태와 승인된 환불 티켓 수를 조회합니다.\"\"\"\n    # 주문 상태와 승인 티켓 수를 한 번에 읽어 반환합니다.\n    with get_schema_conn(SCHEMA_NAME) as conn:\n        with conn.cursor() as cur:\n            # 주문의 현재 처리 상태를 조회합니다.\n            st_sql = \"SELECT order_status FROM orders WHERE order_id = %s;\"\n            cur.execute(st_sql, (order_id,))\n            st = cur.fetchone()[\"order_status\"]",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 5(셀 5 · SSE 수집과 원장 조회 도우미 정의)를 설명하고 실행 결과를 함께 확인합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 06",
+      "title": "셀 6 · 앱 로드와 읽기 전용 SSE 토큰 스트리밍 관찰",
+      "code_label": "완성본 코드 셀 6",
+      "code": "# care_agent_api.py를 한 번만 불러와 TestClient로 실행합니다.\ncare_api = load_course_app(\"unit-09\", alias=\"care_api_u13_04\", reload=True)\n# TestClient를 열어 헬스체크와 읽기 전용 스트림을 관찰합니다.\nwith TestClient(care_api.app) as client:\n    health = client.get(\"/health\").json()  # 서버 모드·스키마 확인\n    print(f\"[헬스체크] mode={health['agent_mode']} | schema={health['schema']}\")\n    # ① 읽기 전용 문의 + 연락처 PII 마스킹 스트리밍\n    read_evts = read_sse_events(client, \"user_alice\", {\n        \"thread_id\": \"th_u13_read_01\",\n        \"message\": \"연락처 010-1234-4821 입니다. ORD-2026-1001 반품 가능 여부 알려줘.\",\n    })\n    # 이벤트 종류 순서와 토큰 텍스트를 조립합니다.\n    read_types = [e[\"type\"] for e in read_evts]\n    read_text = \"\".join(e[\"text\"] for e in read_evts if e[\"type\"] == \"token\")\n    print(f\"[① SSE 이벤트] 앞 8개={read_types[:8]} | 마지막={read_types[-1]}\")\n    print(f\"[① 마스킹 응답] {read_text}\")",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 6(셀 6 · 앱 로드와 읽기 전용 SSE 토큰 스트리밍 관찰)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "[헬스체크] mode=llm | schema=care_u13_04\n[① SSE 이벤트] 앞 8개=['step', 'step', 'step', 'tool', 'step', 'step', 'tool', 'step'] | 마지막=done\n[① 마스킹 응답] 주문 원장을 확인했습니다. ORD-2026-1001은 **P100, 약관 v2.0, 배송 완료 후 9일, 미개봉** 상태입니다. v2.0은 단순 변심 반품을 수령 후 14일 이내에 신청할 수 있도록 규정하므로, **현재 반품 가능 기간에 해당합니다.**\n\n반품 접수나 환불 실행은 아직 진행하지 않았습니다. 원하시면 반품 접수를 도와드릴게요."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 07",
+      "title": "셀 7 · 쓰기(환불) 요청 승인 대기 — 원장 0건 유지 확인",
+      "code_label": "완성본 코드 셀 7",
+      "code": "# ② 쓰기 요청(환불) -> HITL 일시 정지 -> 티켓 무변경(0건) 확인\nwith TestClient(care_api.app) as client:\n    pause_evts = read_sse_events(client, \"user_alice\", {\n        \"thread_id\": \"th_u13_refund_01\",\n        \"message\": \"ORD-2026-1001 미개봉 상품 반품 환불을 진행해 주세요.\",\n    })\n    # 대기 중인 스레드 상태도 API로 함께 조회합니다.\n    st_json = client.get(\n        \"/api/threads/th_u13_refund_01/state\",\n        headers={\"X-User-Id\": \"user_alice\"},  # 소유자 헤더 전달\n    ).json()\n\n# 마지막 이벤트와 승인 전 DB 원장 상태를 출력합니다.\nintr_evt = pause_evts[-1]  # interrupt 프레임\nbefore_status, before_cnt = ledger(\"ORD-2026-1001\")\nprint(f\"[② 일시 정지] event={intr_evt['type']} | state={st_json['status']}\")\nprint(f\"[② 승인 전 DB] 주문={before_status} | 승인 환불 티켓={before_cnt}건\")",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 7(셀 7 · 쓰기(환불) 요청 승인 대기 — 원장 0건 유지 확인)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "[② 일시 정지] event=interrupt | state=interrupted\n[② 승인 전 DB] 주문=DELIVERED | 승인 환불 티켓=0건"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 08",
+      "title": "셀 8 · /resume 정책 확인 — edit 차단(400) 후 approve 반영(+1건)",
+      "code_label": "완성본 코드 셀 8",
+      "code": "# ③ edit 차단(400) -> 정상 approve 재개(200) -> 티켓 +1건 확인\nhdr_alice = {\"X-User-Id\": \"user_alice\"}\n# 금액 변조 edit 시도는 정책상 400으로 거절되어야 합니다.\nforged = {\n    \"name\": \"execute_refund_ticket\",\n    \"args\": {\"order_id\": \"ORD-2026-1001\", \"requested_krw\": 999999, \"reason\": \"변조\"},\n}\nwith TestClient(care_api.app) as client:\n    r_edit = client.post(\n        \"/api/threads/th_u13_refund_01/resume\",  # 환불 승인 재개 엔드포인트\n        headers=hdr_alice,                       # 소유자 헤더\n        json={\"decisions\": [{\"type\": \"edit\", \"edited_action\": forged}]},\n    )\n    # 정상 approve 결정만 주문 상태와 티켓을 갱신합니다.\n    r_ok = client.post(\n        \"/api/threads/th_u13_refund_01/resume\",  # 같은 스레드 정상 승인\n        headers=hdr_alice,\n        json={\"decisions\": [{\"type\": \"approve\"}]},  # 허용된 approve 결정\n    )\n# 정책 차단과 승인 후 DB 원장 변경을 나란히 출력합니다.\nafter_status, after_cnt = ledger(\"ORD-2026-1001\")",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 8(셀 8 · /resume 정책 확인 — edit 차단(400) 후 approve 반영(+1건))를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "[③ edit 차단] HTTP 400 | 도구 'execute_refund_ticket'에는 'edit' 결정이 허용되지 않습니다. 허용 목록: ['approve', 'reject']\n[③ approve  ] HTTP 200 | 티켓 #3\n[③ 승인 후 DB] 주문=REFUNDED | 승인 환불 티켓=1건"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 09",
+      "title": "셀 9 · 거절(reject) 재개 — 주문 상태와 티켓 0건 유지 확인",
+      "code_label": "완성본 코드 셀 9",
+      "code": "# ④ 별도 스레드에서 환불 대기 후 reject 재개 -> DB 무변경 확인\nhdr_chloe = {\"X-User-Id\": \"user_chloe\"}  # Chloe 본인 인증 헤더\nwith TestClient(care_api.app) as client:\n    # Chloe 주문으로 승인 대기 상태를 만듭니다.\n    read_sse_events(client, \"user_chloe\", {\n        \"thread_id\": \"th_u13_chloe_01\",\n        \"message\": \"ORD-2026-1004 미개봉 올리브오일 환불 진행해 주세요.\",\n    })\n    # 거절 사유와 함께 reject 결정을 보냅니다.\n    r_rej = client.post(\n        \"/api/threads/th_u13_chloe_01/resume\",\n        headers=hdr_chloe,\n        json={\"decisions\": [{\"type\": \"reject\", \"message\": \"단순 문의 전환\"}]},\n    )\n\n# 거절 후 DB 원장 상태가 그대로인지 확인합니다.\nchloe_status, chloe_cnt = ledger(\"ORD-2026-1004\")  # 거절 뒤 원장 조회\nprint(f\"[④ reject] HTTP {r_rej.status_code} | decision={r_rej.json()['decision']}\")\nprint(f\"[④ 거절 DB] 주문={chloe_status} | 승인 환불 티켓={chloe_cnt}건\")",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 9(셀 9 · 거절(reject) 재개 — 주문 상태와 티켓 0건 유지 확인)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "[④ reject] HTTP 200 | decision=reject\n[④ 거절 DB] 주문=DELIVERED | 승인 환불 티켓=0건"
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 10",
+      "title": "셀 10 · 표준 SSE 프레임 헬퍼와 대기 상태 정의",
+      "code_label": "완성본 코드 셀 10",
+      "code": "# ---------------------------------------------------\n# 표준 SSE 프레임 생성기와 인메모리 대기 상태 정의\n# ---------------------------------------------------\nfrom typing import Literal  # 허용 결정 값 제한\nfrom fastapi import HTTPException  # 상태 코드 예외\nfrom pydantic import BaseModel  # 요청 본문 검증\n\n# 스레드별 승인 대기 상태(실무에서는 PostgresSaver 사용)\nPENDING_HITL: dict[str, dict] = {}\n\n\ndef sse_frame(event: str, data: dict) -> str:\n    \"\"\"event: 이름과 data: JSON을 빈 줄로 마감해 반환합니다.\"\"\"\n    body = json.dumps(data, ensure_ascii=False)  # 한글 원문 보존\n    return f\"event: {event}\\ndata: {body}\\n\\n\"\n\n\nclass MiniResumeReq(BaseModel):\n    thread_id: str  # 대상 대화방 ID\n    decision: Literal[\"approve\", \"reject\"]  # 허용 결정 2종",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 10(셀 10 · 표준 SSE 프레임 헬퍼와 대기 상태 정의)를 설명하고 실행 결과를 함께 확인합니다."
+    },
+    {
+      "kind": "code",
+      "eyebrow": "CODE 11",
+      "title": "셀 11 · 중복 승인 409 Conflict 방어 확인",
+      "code_label": "완성본 코드 셀 11",
+      "code": "# 최소 /resume 엔드포인트에서 첫 승인(200)과 중복 승인(409)을 비교합니다.\nmini_app = FastAPI(title=\"Mini HITL Resume\")\nPENDING_HITL[\"th_mini\"] = {\"status\": \"PENDING\"}  # 초기 대기 상태 등록\n# 이미 처리된 스레드는 409 Conflict로 거절합니다.\n@mini_app.post(\"/chat/resume\")\nasync def mini_resume(req: MiniResumeReq):\n    item = PENDING_HITL.get(req.thread_id)\n    if not item or item[\"status\"] != \"PENDING\":\n        raise HTTPException(status_code=409, detail=\"이미 처리된 요청입니다.\")\n    item[\"status\"] = \"RESOLVED\"  # 1회만 상태 전이\n    return {\"thread_id\": req.thread_id, \"decision\": req.decision}\n# 같은 스레드에 승인을 2번 보내 200과 409 분기를 확인합니다.\npayload = {\"thread_id\": \"th_mini\", \"decision\": \"approve\"}\nwith TestClient(mini_app) as client:\n    first = client.post(\"/chat/resume\", json=payload)   # 첫 승인 -> 200\n    second = client.post(\"/chat/resume\", json=payload)  # 중복 승인 -> 409\n# 예상 결과: 첫 승인=200, 중복 승인=409\nprint(\"SSE 샘플:\", repr(sse_frame(\"token\", {\"text\": \"안녕\"})))\nprint(\"첫 승인  ->\", first.status_code, first.json())\nprint(\"중복 승인 ->\", second.status_code, second.json()[\"detail\"])",
+      "bullets": [
+        "**실행 확인**: `print` 출력과 `# 예상 결과`로 동작을 직접 관찰합니다."
+      ],
+      "speaker_notes": "실습 코드 셀 11(셀 11 · 중복 승인 409 Conflict 방어 확인)를 설명하고 실행 결과를 함께 확인합니다.",
+      "output_label": "실행 결과",
+      "output": "SSE 샘플: 'event: token\\ndata: {\"text\": \"안녕\"}\\n\\n'\n첫 승인  -> 200 {'thread_id': 'th_mini', 'decision': 'approve'}\n중복 승인 -> 409 이미 처리된 요청입니다."
     },
     {
       "kind": "todo",
-      "eyebrow": "HANDS-ON LAB",
-      "title": "선택 심화 · 전체 구현",
-      "student_file": "notebooks-challenge/unit-13/04_sse_streaming_and_hitl_resume_endpoints.ipynb",
+      "eyebrow": "HANDS-ON LAB · STUDENT NOTEBOOK",
+      "title": "학생용 노트북 실습 가이드 (# TODO 1 ~ # TODO 4)",
+      "student_file": "notebooks-student/unit-13/04_sse_streaming_and_hitl_resume_endpoints.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**코드 셀 5 · TODO 1~2**　`api_client`에서 서버 수명과 테스트 연결을 관리하세요.",
-        "**코드 셀 7·13 · TODO 3~4**　`data:` 줄을 읽고 승인 전후의 원장을 비교하세요.",
-        "**코드 셀 27 · 순서 복습**　동시 승인 결과를 확인한 뒤 A~F를 `ORDER`에 넣으세요."
+        "**# TODO 1 (SSE 수집, 셀 6)**: `read_sse_events(client, 'user_alice', payload)`를 호출해 이벤트 종류와 마지막 `done`을 확인하세요.",
+        "**# TODO 2 (승인 전 원장, 셀 7)**: `ledger('ORD-2026-1001')`로 interrupt 직후 승인 환불 티켓이 `0건`인지 확인하세요.",
+        "**# TODO 3 (정상 승인 재개, 셀 8)**: 제공된 `edit` 400 차단 확인 뒤 `approve` POST 요청 한 줄을 채워 티켓 `+1건`을 관찰하세요.",
+        "**# TODO 4 (SSE 프레임, 셀 10)**: `event: {event}\\ndata: {body}\\n\\n` 형식을 반환해 미니 앱의 `200`/`409` 분기를 확인하세요."
       ],
-      "pitfall": "HITL 대기 상태를 별도 임시 비즈니스 테이블에 중복 저장하면 체크포인터와 상태가 어긋납니다! 대기 상태는 `AsyncPostgresSaver`에 맡기고, 스키마 격리 시 연결 URI에 `options=-c search_path=...`을 빠뜨리지 마세요.",
-      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 코드 셀만 셉니다. 5번과 7번에서 연결과 수집을 연습합니다. 16~17번의 동시 승인과 잠금 실험을 마친 다음 백지 훈련 직전 27번에서 요청 순서를 복습합니다. 설명을 포함하면 53~54번 셀입니다.",
-      "source_anchor": "#sec-5"
+      "pitfall": "TestClient 연결을 단계마다 새로 열고 닫아도 PostgreSQL 체크포인터에 상태가 저장되어 승인 대기가 그대로 이어집니다.",
+      "speaker_notes": "TODO 1의 앞 8개 이벤트는 step·tool 중심이고 마지막이 done인지 확인시키며, TODO 3에서는 edit 400 차단과 approve 200 티켓 증가를 나란히 비교하세요.",
+      "source_anchor": "#sec-1-296"
     },
     {
       "kind": "summary",
-      "eyebrow": "WRAP-UP & SELF-STUDY",
-      "title": "04강 핵심 정리 및 스터디 미션",
+      "eyebrow": "WRAP-UP & NEXT LESSON",
+      "title": "04강 핵심 정리 & 다음 강의 예고",
       "takeaways": [
-        "**SSE 스트림 계약**: `StreamingResponse`로 `data: JSON\\n\\n`을 송출하고 `CancelledError`를 정리합니다.",
-        "**HITL 원장 보호**: 승인 전 원장은 0건 변경으로 동결되며, 서버 재시작 후에도 `GET /state`로 복원되고 도구별 `allowed_decisions`로 `edit`을 통제합니다.",
-        "**3중 락 동시성 방어**: `asyncio.Lock` → `pg_try_advisory_lock` → `SELECT ... FOR UPDATE` 3중 방어로 동시 연타에서도 환불 티켓 1건만 발행합니다."
+        "**5종 SSE 이벤트**: `step`·`tool`·`token`·`interrupt`·`done` 순서로 스트림을 전달합니다(`event:` 줄은 선택).",
+        "**영속 대기·재개**: 단계마다 새 `TestClient`를 열어도 PostgreSQL에 저장된 대기가 유지되며 `edit`는 `400`, `approve`는 `+1건`, `reject`는 `0건`입니다.",
+        "**중복 승인 방어**: 미니 `/resume` 앱에서 동일 스레드 순차 2회 요청이 `200 → 409 Conflict`로 차단됨을 확인했습니다."
       ],
       "study_mission": {
-        "reading": "웹 교재 04강 3중 락 분해 표, `subgraphs=True` 멀티에이전트 표, `CancelledError` 3원칙을 정독하세요.",
-        "blank_drill": "코드셀 28 백지 훈련: FastAPI `/chat/stream` SSE + 중복 승인 `409` 방어 `/chat/resume` 미니 서버를 백지에서 완성하세요.",
-        "next_preview": "75일차 오후 05강에서는 실습용 사용자 ID 헤더(X-User-Id)와 thread_id 소유권을 대조해 타인 대화방 열람·승인 가로채기(IDOR)를 401/403으로 차단합니다."
+        "reading": "웹 교재 04강의 5종 SSE 이벤트 요약표와 PII 분할 마스킹 예제를 복습하세요.",
+        "blank_drill": "스트림 버퍼 마스커 없이 조각 단위로 전화번호를 자르면 왜 누락되는지 설명해 보세요.",
+        "next_preview": "다음 05강에서는 로그인 사용자(user_id)와 대화방 주인(thread_id)을 대조해 타인 접근을 403으로 차단합니다(동시 6건 경합은 14-07강 연결)."
       },
-      "speaker_notes": "🎙️ [설명 멘트] 이제 실시간 스트리밍과 안전한 HITL 승인 재개 백엔드가 완성되었습니다. 75일차 오후에는 05강 앞부분(3시간)으로 이어져, 이미 사용한 X-User-Id 헤더와 대화방 소유권 검사 코드를 읽고 401과 403의 차이를 확인합니다. A2A 원격 위임(04b)은 부록 D 선택 심화이며 정규 수업에서 다루지 않습니다. ⚠️ [수업·완급 팁] MP-13에서도 SSE 이벤트를 읽습니다. `token`의 `text`만 순서대로 합치고 마지막에 `done`이 오는지 확인한다고 예고하세요.",
-      "source_anchor": "#sec-5"
+      "speaker_notes": "13-04 본편은 llm 모드와 순차 중복(409) 검증까지를 다루며 동시 6건 승인 경합 테스트는 14-07강에서 이어짐을 안내하세요.",
+      "source_anchor": "#sec-1-654"
     }
   ]
 }

@@ -28,7 +28,7 @@
         <p><code>langsmith</code> · <code>langchain-openai</code> · <code>langchain-core</code> · <code>pandas</code> · <code>httpx</code> · <code>pydantic</code> · <code>python-dotenv</code></p>
         <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
         <p>OpenAI 키를 준비하세요. 01~03강은 로컬 기록이 가능하고 04강부터 LangSmith 키가 필요합니다.</p>
-        <p>01~03강의 로컬 수집은 Trace 조회용이며 모델 호출에는 OPENAI_API_KEY가 필요합니다. 04강 셀 22부터 데이터셋 동기화에는 LANGSMITH_API_KEY와 실습용 프로젝트의 읽기·쓰기 권한이 필요합니다.</p>
+        <p>01~03강의 로컬 수집은 Trace 조회용이며 모델 호출에는 OPENAI_API_KEY가 필요합니다. 04강 &#x27;실제 LangSmith 동기화&#x27; 절부터 데이터셋 동기화에는 LANGSMITH_API_KEY와 실습용 프로젝트의 읽기·쓰기 권한이 필요합니다.</p>
       </div>
       <!-- /lesson-setup -->
       <p class="lesson-lead">
@@ -54,48 +54,64 @@
         먼저 이번 강의 전반에서 사용할 LangSmith SDK(<code>@traceable</code>, <code>ls.trace</code>), <code>ChatOpenAI</code>, 그리고 비동기 조회·대기 헬퍼들을 메모리에 불러옵니다.
       </p>
       <div class="code-block-header"><span>Python · 과정 공통 환경 설정 및 LangSmith 추적 유틸리티 임포트 (셀 1)</span></div>
-<pre data-cell="116da605"><code>from langchain_lecture import load_course_env, get_data_dir
-ROOT = load_course_env()
+<pre data-cell="116da605"><code># 과정 공통 환경 변수(.env)와 데이터 폴더 경로 도우미를 불러옵니다
+from langchain_lecture import load_course_env, get_data_dir  # 루트·데이터 경로
 
-import uuid
-import pandas as pd
-import langsmith as ls
-from langsmith import traceable
-from langchain_openai import ChatOpenAI
+ROOT = load_course_env()  # .env 파일의 OpenAI·LangSmith 키 로드
 
+# 고유 태그 생성(uuid)과 표 출력을 위한 pandas를 불러옵니다
+import uuid  # 실행 배치 식별용 랜덤 태그
+import pandas as pd  # 실행 결과 표 출력
+# LangSmith SDK와 @traceable 함수 추적 데코레이터를 불러옵니다
+import langsmith as ls  # with ls.trace() 컨텍스트 매니저 제공
+from langsmith import traceable  # 일반 함수에 CCTV를 붙이는 데코레이터
+# 실모델 호출용 ChatOpenAI 래퍼를 불러옵니다
+from langchain_openai import ChatOpenAI  # OpenAI 채팅 모델 클라이언트
+
+# Unit 06 전용 세션·조회 필드·배치 태그 유틸리티를 불러옵니다
 from langchain_lecture.eval_utils import (
-    RUN_SELECT_FIELDS,
-    configure_langsmith_session,
-    is_langsmith_ingest_active,
-    recent_trace_start_time,
-    resolve_trace_batch_tag,
-    resolve_trace_filter,
+    RUN_SELECT_FIELDS,  # runs.query() 조회 필드 목록
+    configure_langsmith_session,  # 프로젝트 초기화 및 추적 모드 판별
+    is_langsmith_ingest_active,  # Cloud vs Local 모드 확인
+    recent_trace_start_time,  # 최근 실습 조회 시작 시각
+    resolve_trace_batch_tag,  # 배치 태그 확정 도우미
+    resolve_trace_filter,  # 조회 필터 문자열 생성
 )
-from langchain_lecture.nb_helpers import wait_for_roots  # await asyncio.sleep으로 기다리는 비동기 폴링 헬퍼</code></pre>
+# 비동기 Root Run 수집 대기 폴링 도우미를 불러옵니다
+from langchain_lecture.nb_helpers import wait_for_roots  # await asyncio.sleep 폴링</code></pre>
 
       <p>
         필수 모듈을 불러왔다면, 이어서 전용 프로젝트(<code>hk-toss-unit06-rag-llmops</code>) 세션을 열고 현재 연결된 프로젝트 ID와 추적 모드를 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 전용 프로젝트 세션 설정 및 추적 모드 확인 (셀 2)</span></div>
-<pre data-cell="116da607"><code># 1) 기본 'default' 프로젝트에 실습 기록이 뒤섞이지 않도록 Unit 06 전용 프로젝트를 지정합니다
-<span class="code-hl" data-tip="실행 기록이 공용 `&#x27;default&#x27;` 프로젝트에 섞이지 않도록 **단원이나 서비스 단위로 기록 공간(`LANGSMITH_PROJECT`)을 따로 지정하는 상수**입니다. 실무에서도 `dev`, `staging`, `prod` 환경별로 프로젝트 이름을 분리해 두어야 운영 장애 알림과 개발 실험 로그가 뒤섞이지 않습니다.">PROJECT_NAME = "hk-toss-unit06-rag-llmops"</span>
-# 2) 환경 변수 점검·프로젝트 자동 생성 후 검증된 비동기 조회용 클라이언트와 고유 PROJECT_ID를 받아 옵니다
-<span class="code-hl" data-tip="API 키 유효성과 추적 활성화 여부를 점검하고, **지정한 프로젝트가 없으면 자동 생성한 뒤 `(Client, project_id)`를 돌려주는 초기화 헬퍼**입니다. 이후 `runs.query(project_ids=[PROJECT_ID])` 조회에 문자열 이름 대신 고유 ID(UUID)를 바로 넘길 수 있어 조회 속도와 정확도가 높아집니다.">ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)</span>
-MIN_START = recent_trace_start_time()
-llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
+<pre data-cell="116da607"><code># Unit 06 전용 LangSmith 프로젝트 이름을 지정합니다 (default와 분리)
+<span class="code-hl" data-tip="실행 기록이 공용 `&#x27;default&#x27;` 프로젝트에 섞이지 않도록 단원이나 서비스 단위로 기록 공간(`LANGSMITH_PROJECT`)을 따로 지정하는 상수입니다. 실무에서도 `dev`, `staging`, `prod` 환경별로 프로젝트 이름을 분리해 두어야 운영 장애 알림과 개발 실험 로그가 뒤섞이지 않습니다.">PROJECT_NAME = &quot;hk-toss-unit06-rag-llmops&quot;  # 단원 전용 기록 공간</span>
 
-print(f"저장소 루트        : {ROOT}")
-print(f"데이터 경로        : {get_data_dir()}")
-print(f"LANGSMITH_PROJECT  : {PROJECT_NAME} (id={PROJECT_ID[:8]}...)")
-print(f"LangSmith API URL  : {ls_client.api_url}")
-print("추적 모드          :", "☁️ Cloud (LangSmith 실시간 수집)" if is_langsmith_ingest_active() else "💻 Local Fallback (무료 수집 한도 초과 → 로컬 수집기로 같은 조회 API 사용)")</code></pre>
+# 프로젝트 연결과 추적 모드(Cloud / Local Fallback)를 자동 설정합니다
+<span class="code-hl" data-tip="API 키 유효성과 추적 활성화 여부를 점검하고, 지정한 프로젝트가 없으면 자동 생성한 뒤 `(Client, project_id)`를 돌려주는 초기화 헬퍼입니다. 이후 `runs.query(project_ids=[PROJECT_ID])` 조회에 문자열 이름 대신 고유 ID(UUID)를 바로 넘길 수 있어 조회 속도와 정확도가 높아집니다.">ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)  # 세션 초기화</span>
+MIN_START = recent_trace_start_time()  # 최근 실습 구간 조회 시작 시각
+# 실모델 호출용 ChatOpenAI 생성 (temperature=0과 reasoning_effort=&quot;none&quot; 병행)
+llm = ChatOpenAI(model=&quot;gpt-6-luna&quot;, reasoning_effort=&quot;none&quot;, temperature=0)
+
+# 현재 추적 모드를 읽기 쉬운 라벨로 정리합니다
+mode_label = (
+    &quot;☁️ Cloud (LangSmith 실시간 수집)&quot;
+    if is_langsmith_ingest_active()
+    else &quot;💻 Local Fallback (무료 한도 초과 → 로컬 수집기 사용)&quot;
+)
+# 세션 연결 정보를 한눈에 출력해 확인합니다
+print(f&quot;저장소 루트        : {ROOT}&quot;)  # 프로젝트 루트 확인
+print(f&quot;데이터 경로        : {get_data_dir()}&quot;)  # data/ 폴더 확인
+print(f&quot;LANGSMITH_PROJECT  : {PROJECT_NAME} (id={PROJECT_ID[:8]}...)&quot;)
+print(f&quot;LangSmith API URL  : {ls_client.api_url}&quot;)
+print(f&quot;추적 모드          : {mode_label}&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="116da607"><code>저장소 루트        : /Users/mhso/working/lecture/langchain-lecture
 데이터 경로        : /Users/mhso/working/lecture/langchain-lecture/data
 LANGSMITH_PROJECT  : hk-toss-unit06-rag-llmops (id=407eb7e3...)
 LangSmith API URL  : https://api.smith.langchain.com
-추적 모드          : 💻 Local Fallback (무료 수집 한도 초과 → 로컬 수집기로 같은 조회 API 사용)
+추적 모드          : ☁️ Cloud (LangSmith 실시간 수집)
 </code></pre>
       </div>
       <div class="output-note">
@@ -193,7 +209,7 @@ LangSmith API URL  : https://api.smith.langchain.com
                 <div class="wf-state-kv">
                   <div class="wf-kv is-new"><span class="wf-k">name</span><code class="wf-v">mini_rag_pipeline</code></div>
                   <div class="wf-kv"><span class="wf-k">run_type</span><code class="wf-v">chain</code></div>
-                  <div class="wf-kv is-new"><span class="wf-k">tags</span><code class="wf-v">[batch_tag] = u06_01_8ac1eee2</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">tags</span><code class="wf-v">[batch_tag] = u06_01_1bc73ac5</code></div>
                 </div>
               </div>
             </div>
@@ -213,13 +229,13 @@ LangSmith API URL  : https://api.smith.langchain.com
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>Span 트리</span><span>토큰</span></div>
                 <div class="wf-state-kv">
-                  <div class="wf-kv is-append"><span class="wf-k">└─ ChatOpenAI</span><code class="wf-v">llm · 1423.9</code></div>
-                  <div class="wf-kv is-new"><span class="wf-k">total_tokens</span><code class="wf-v">334 (in=277 / out=57)</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">└─ ChatOpenAI</span><code class="wf-v">llm · 1280.8</code></div>
+                  <div class="wf-kv is-new"><span class="wf-k">total_tokens</span><code class="wf-v">315 (in=276 / out=39)</code></div>
                 </div>
               </div>
             </div>
             <div class="wf-step" data-active="tree" data-visited="root,child,llm" data-status="done">
-              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 한 trace_id 아래 완성</span>Root 지연 1425.6ms 대부분이 llm Span입니다. 3절에서 runs.query()로 이 트리를 다시 읽어 병목을 확인합니다.</div>
+              <div class="wf-step-explain"><span class="wf-step-num">Step 4 · 한 trace_id 아래 완성</span>Root 지연 대부분(저장된 실행: 1283.3ms 중 1280.8ms)이 llm Span입니다. 3절에서 runs.query()로 이 트리를 다시 읽어 병목을 확인합니다.</div>
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>셀 14 Span 계층 표</span><span>실측</span></div>
                 <div class="wf-state-kv">
@@ -238,22 +254,37 @@ LangSmith API URL  : https://api.smith.langchain.com
       </p>
       <p><code>"   프레시패스 P100   단순 변심 반품 기한이 며칠인가요?  "</code>를 넣어 보세요. <code>strip()</code>은 양끝 공백만 없앱니다. <code>" ".join(...split())</code>으로 단어를 공백 하나씩 넣어 다시 잇고, 정리한 문자열에서 <code>P100</code>을 찾습니다. 길이도 정리한 뒤 재므로 <code>length</code>는 30입니다. 데코레이터는 이 입력과 결과를 기록합니다.</p>
       <div class="code-block-header"><span>Python · 첫 번째 단일 @traceable 함수 normalize_question 정의 및 호출 (셀 3)</span></div>
-<pre data-cell="3ecb0fd2"><code># 첫 번째 단일 @traceable 함수: 질문 공백 정리 및 배송 등급(P100/B200) 힌트 추출 단계를 Chain Span으로 기록합니다
-@traceable(name="normalize_question", run_type="chain")
+<pre data-cell="3ecb0fd2"><code># ---------------------------------------------------
+# 첫 번째 단일 @traceable 함수: 질문 정규화 및 등급 힌트 추출
+# ---------------------------------------------------
+@traceable(name=&quot;normalize_question&quot;, run_type=&quot;chain&quot;)  # 일반 함수를 Span으로 기록
 def normalize_question(raw_question: str) -&gt; dict:
-    """앞뒤 공백을 정리하고 질문에서 배송 등급·모델 힌트(P100/B200)를 추출합니다."""
-    cleaned = " ".join(raw_question.strip().split())
-    model_hint = "P100" if ("P100" in cleaned.upper() or "P형" in cleaned or "프레시패스" in cleaned) else (
-        "B200" if ("B200" in cleaned.upper() or "B형" in cleaned or "베이직" in cleaned) else "UNKNOWN"
-    )
-    return {"cleaned_question": cleaned, "model_hint": model_hint, "length": len(cleaned)}
+    &quot;&quot;&quot;앞뒤·중복 공백을 정리하고 배송 등급 힌트를 뽑습니다.&quot;&quot;&quot;
+    cleaned = &quot; &quot;.join(raw_question.strip().split())  # 양끝·중복 공백 제거
+    upper_q = cleaned.upper()  # 대소문자 통일
+    # 질문 키워드를 보고 P100 / B200 / UNKNOWN 등급을 판별합니다
+    if &quot;P100&quot; in upper_q or &quot;P형&quot; in cleaned or &quot;프레시패스&quot; in cleaned:
+        model_hint = &quot;P100&quot;  # 새벽배송 프레시패스 등급
+    elif &quot;B200&quot; in upper_q or &quot;B형&quot; in cleaned or &quot;베이직&quot; in cleaned:
+        model_hint = &quot;B200&quot;  # 일반택배 베이직 등급
+    else:
+        model_hint = &quot;UNKNOWN&quot;  # 등급 미지정 질문
+    # 정리된 문장·등급 힌트·문자 길이를 dict로 반환합니다
+    return {
+        &quot;cleaned_question&quot;: cleaned,
+        &quot;model_hint&quot;: model_hint,
+        &quot;length&quot;: len(cleaned),
+    }
 
 
-first_res = normalize_question("   프레시패스 P100   단순 변심 반품 기한이 며칠인가요?  ")
-print("단일 @traceable 실행 결과:", first_res)</code></pre>
+# 공백이 여러 개 섞인 질문으로 단일 Run 기록을 실행·관찰합니다
+sample_q = &quot;   프레시패스 P100   단순 변심 반품 기한이 며칠인가요?  &quot;
+first_res = normalize_question(sample_q)  # 단일 Chain Span 자동 기록
+# 예상 결과: cleaned_question 정리, model_hint=&#x27;P100&#x27;, length=30
+print(&quot;단일 @traceable 실행 결과:&quot;, first_res)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="3ecb0fd2"><code>단일 @traceable 실행 결과: {'cleaned_question': '프레시패스 P100 단순 변심 반품 기한이 며칠인가요?', 'model_hint': 'P100', 'length': 30}
+<pre class="nb-output-pre" data-cell="3ecb0fd2"><code>단일 @traceable 실행 결과: {&#x27;cleaned_question&#x27;: &#x27;프레시패스 P100 단순 변심 반품 기한이 며칠인가요?&#x27;, &#x27;model_hint&#x27;: &#x27;P100&#x27;, &#x27;length&#x27;: 30}
 </code></pre>
       </div>
       <div class="output-note">
@@ -283,28 +314,32 @@ print("단일 @traceable 실행 결과:", first_res)</code></pre>
         먼저 벡터 DB 없이도 중첩된 Run Tree 구조에만 집중할 수 있도록, 프레시패스 <code>P100</code>(1·2쪽)과 일반택배 <code>B200</code>(1쪽) 핵심 문단 3건을 담은 미니 메모리 목록(<code>MINI_GUIDE_DB</code>)을 선언합니다.
       </p>
       <div class="code-block-header"><span>Python · 실습용 미니 이용가이드 DB 3개 문단 준비 (셀 4)</span></div>
-<pre data-cell="e0a51587"><code># 실습용 미니 이용가이드 DB (실제 Chroma 대신 3개 문단만 담은 리스트)
+<pre data-cell="e0a51587"><code># 실습용 미니 이용가이드 DB (Chroma 대신 3개 문단만 담습니다)
 MINI_GUIDE_DB = [
-    {
-        "source": "freshmarket_p100_guide_v2.pdf",
-        "model": "P100",
-        "version": "v2.0",
-        "page": 1,
-        "text": "프레시패스 P100(개정약관 v2.0, 2026-09): 단순 변심 반품 기한은 상품 수령일로부터 14일 이내, 다회용 알루미늄 보냉백 자동 무료 회수 지원.",
+    {  # 프레시패스 P100 개정약관 1쪽: 단순 변심 반품 기한·보냉백 무료 회수
+        &quot;source&quot;: &quot;freshmarket_p100_guide_v2.pdf&quot;, &quot;model&quot;: &quot;P100&quot;,
+        &quot;version&quot;: &quot;v2.0&quot;, &quot;page&quot;: 1,
+        &quot;text&quot;: (
+            &quot;프레시패스 P100(개정약관 v2.0, 2026-09): 단순 변심 반품 기한은 &quot;
+            &quot;상품 수령일로부터 14일 이내, 다회용 알루미늄 보냉백 자동 무료 회수 지원.&quot;
+        ),
     },
-    {
-        "source": "freshmarket_p100_guide_v2.pdf",
-        "model": "P100",
-        "version": "v2.0",
-        "page": 2,
-        "text": "프레시패스 P100 일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. 다회용 보냉백은 다음 주문 시 [보냉백 회수 신청] 체크 및 잔여 보증금 0원일 때 자동 회수되며 미주문 30일 경과 시 방문 회수 접수가 필요합니다.",
+    {  # 프레시패스 P100 이용가이드 2쪽: 품질보증 1년·보냉백 회수 조건
+        &quot;source&quot;: &quot;freshmarket_p100_guide_v2.pdf&quot;, &quot;model&quot;: &quot;P100&quot;,
+        &quot;version&quot;: &quot;v2.0&quot;, &quot;page&quot;: 2,
+        &quot;text&quot;: (
+            &quot;프레시패스 P100 일반 생활용품 무상 품질보증 기간은 결제일로부터 1년입니다. &quot;
+            &quot;다회용 보냉백은 다음 주문 시 [보냉백 회수 신청] 체크 및 잔여 보증금 &quot;
+            &quot;0원일 때 자동 회수되며 미주문 30일 경과 시 방문 회수 접수가 필요합니다.&quot;
+        ),
     },
-    {
-        "source": "freshmarket_b200_guide_v2.pdf",
-        "model": "B200",
-        "version": "v2.0",
-        "page": 1,
-        "text": "일반택배 베이직 B200(주간 일반택배 B형): 다회용 알루미늄 보냉백 미지원, 건당 30,000원 이상 무료 배송, 일반 생활용품 품질보증 6개월.",
+    {  # 일반택배 베이직 B200 이용가이드 1쪽: 무료 배송 기준·품질보증 6개월
+        &quot;source&quot;: &quot;freshmarket_b200_guide_v2.pdf&quot;, &quot;model&quot;: &quot;B200&quot;,
+        &quot;version&quot;: &quot;v2.0&quot;, &quot;page&quot;: 1,
+        &quot;text&quot;: (
+            &quot;일반택배 베이직 B200(주간 일반택배 B형): 다회용 알루미늄 보냉백 미지원, &quot;
+            &quot;건당 30,000원 이상 무료 배송, 일반 생활용품 품질보증 6개월.&quot;
+        ),
     },
 ]</code></pre>
 
@@ -312,22 +347,30 @@ MINI_GUIDE_DB = [
         이어서 부모 파이프라인 안에서 호출될 검색 단계(<code>run_type=&quot;retriever&quot;</code>)와 문맥 조립 단계(<code>run_type=&quot;chain&quot;</code>) 두 개의 자식 Span 함수를 정의합니다.
       </p>
       <div class="code-block-header"><span>Python · 하위 Child Span 2개 정의: retrieve_guide_snippets · format_rag_context (셀 5)</span></div>
-<pre data-cell="ba22a139"><code># 1) Child Span (retriever): 부모 함수 안에서 호출되면 자동으로 부모 Trace 아래에 매달립니다
-@traceable(name="retrieve_guide_snippets", run_type="retriever")
+<pre data-cell="ba22a139"><code># ---------------------------------------------------
+# 하위 Child Span 2개 정의: 검색(retriever) · 문맥 조립(chain)
+# ---------------------------------------------------
+@traceable(name=&quot;retrieve_guide_snippets&quot;, run_type=&quot;retriever&quot;)  # 검색 단계 Span
 def retrieve_guide_snippets(question: str, model_hint: str) -&gt; list[dict]:
-    """간단한 등급·모델 매칭으로 관련 이용가이드 문단을 반환합니다 (Retriever Span)."""
-    hits = [row for row in MINI_GUIDE_DB if model_hint == "UNKNOWN" or row["model"] == model_hint]
-    return hits or MINI_GUIDE_DB[:1]
+    &quot;&quot;&quot;배송 등급 힌트에 맞는 미니 이용가이드 문단을 검색합니다.&quot;&quot;&quot;
+    # UNKNOWN이면 전체 문단을, 특정 등급이면 일치하는 문단만 고릅니다
+    hits = [
+        row for row in MINI_GUIDE_DB
+        if model_hint == &quot;UNKNOWN&quot; or row[&quot;model&quot;] == model_hint
+    ]
+    return hits or MINI_GUIDE_DB[:1]  # 결과가 비면 첫 문단 반환
 
 
-# 2) Child Span (chain): 검색 결과를 프롬프트용 문자열로 조립합니다
-@traceable(name="format_rag_context", run_type="chain")
+@traceable(name=&quot;format_rag_context&quot;, run_type=&quot;chain&quot;)  # 문맥 조립 단계 Span
 def format_rag_context(docs: list[dict]) -&gt; str:
-    """검색된 문단에 출처 헤더를 붙여 LLM 입력 문맥 문자열로 조립합니다 (Chain Span)."""
-    return "\n".join(
-        f"[{d['source']} | {d['model']} | {d['version']} | {d['page']}쪽] {d['text']}"
+    &quot;&quot;&quot;검색된 문단에 4요소 출처 헤더를 붙여 문맥 문자열로 합칩니다.&quot;&quot;&quot;
+    # 각 문단 앞에 [파일명 | 모델 | 판본 | N쪽] 헤더를 붙입니다
+    lines = [
+        f&quot;[{d[&#x27;source&#x27;]} | {d[&#x27;model&#x27;]} | {d[&#x27;version&#x27;]} | {d[&#x27;page&#x27;]}쪽] &quot;
+        f&quot;{d[&#x27;text&#x27;]}&quot;
         for d in docs
-    )</code></pre>
+    ]
+    return &quot;\n&quot;.join(lines)  # 줄바꿈으로 이어 LLM 입력 문맥 완성</code></pre>
 
 
       <!-- r2-focus:u06-01-tree-hook -->
@@ -340,104 +383,130 @@ def format_rag_context(docs: list[dict]) -&gt; str:
         이제 앞서 만든 전처리·검색·문맥 조립 함수 3개와 <code>llm.invoke()</code>를 한 흐름으로 묶는 최상위 입구 함수 <code>mini_rag_pipeline</code>을 <code>@traceable(run_type=&quot;chain&quot;)</code>으로 등록합니다.
       </p>
       <div class="code-block-header"><span>Python · 최상위 Root Run 함수 mini_rag_pipeline 정의 (셀 6)</span></div>
-<pre data-cell="ace306cb"><code># 3) Root Run (chain): 외부에서 직접 호출되므로 전체 요청을 대표하는 최상위 루트 실행이 됩니다
-<span class="code-hl" data-tip="전처리·검색·문맥 조립·`ChatOpenAI` 4개의 하위 단계를 감싸 하나의 `trace_id` 아래 부모-자식 계층 트리(`Root Run` + `Child Spans`)를 자동으로 만들어 주는 입구 함수 데코레이터입니다.">@traceable(name="mini_rag_pipeline", run_type="chain")</span>
+<pre data-cell="ace306cb"><code># ---------------------------------------------------
+# 최상위 Root Run 함수 정의: 전처리 → 검색 → 조립 → LLM 호출
+# ---------------------------------------------------
+<span class="code-hl" data-tip="전처리·검색·문맥 조립·`ChatOpenAI` 4개의 하위 단계를 감싸 하나의 `trace_id` 아래 부모-자식 계층 트리(`Root Run` + `Child Spans`)를 자동으로 만들어 주는 입구 함수 데코레이터입니다.">@traceable(name=&quot;mini_rag_pipeline&quot;, run_type=&quot;chain&quot;)  # 전체 요청의 Root Run</span>
 def mini_rag_pipeline(question: str) -&gt; dict:
-    """Root Run: 전처리 → 검색(retriever) → 문맥 조립(chain) → ChatOpenAI(llm) 전체 실행."""
-    norm = normalize_question(question)
-    docs = retrieve_guide_snippets(norm["cleaned_question"], norm["model_hint"])
-    context = format_rag_context(docs)
-    ai_msg = llm.invoke(
-        [
-            ("system", "제공된 참고 문단만 근거로 간결하게 답하고 끝에 출처를 [파일명 | 모델 | 판본 | N쪽]으로 적으세요."),
-            ("human", f"[참고 문단]\n{context}\n\n[질문]\n{norm['cleaned_question']}"),
-        ]
+    &quot;&quot;&quot;전처리·검색·문맥 조립·LLM 생성을 하나의 Trace로 묶습니다.&quot;&quot;&quot;
+    norm = normalize_question(question)  # Child Span 1: 질문 공백·등급 정리
+    docs = retrieve_guide_snippets(  # Child Span 2: 등급별 가이드 검색
+        norm[&quot;cleaned_question&quot;], norm[&quot;model_hint&quot;]
     )
-    usage = ai_msg.usage_metadata or {}
+    context = format_rag_context(docs)  # Child Span 3: 4요소 출처 문맥 조립
+    sys_msg = (
+        &quot;제공된 참고 문단만 근거로 간결하게 답하고 &quot;
+        &quot;끝에 출처를 [파일명 | 모델 | 판본 | N쪽]으로 적으세요.&quot;
+    )
+    user_msg = f&quot;[참고 문단]\n{context}\n\n[질문]\n{norm[&#x27;cleaned_question&#x27;]}&quot;
+    ai_msg = llm.invoke([(&quot;system&quot;, sys_msg), (&quot;human&quot;, user_msg)])  # Child 4: LLM
+    usage = ai_msg.usage_metadata or {}  # 입출력 토큰 메타데이터 추출
     return {
-        "answer": ai_msg.content,
-        "retrieved_count": len(docs),
-        "input_tokens": usage.get("input_tokens", 0),
-        "output_tokens": usage.get("output_tokens", 0),
-        "total_tokens": usage.get("total_tokens", 0),
+        &quot;answer&quot;: ai_msg.content,  # 생성된 답변 문자열
+        &quot;retrieved_count&quot;: len(docs),  # 사용된 문단 개수
+        &quot;input_tokens&quot;: usage.get(&quot;input_tokens&quot;, 0),  # 입력 토큰
+        &quot;output_tokens&quot;: usage.get(&quot;output_tokens&quot;, 0),  # 생성 토큰
+        &quot;total_tokens&quot;: usage.get(&quot;total_tokens&quot;, 0),  # 합계 토큰
     }</code></pre>
 
       <p>
         파이프라인 함수 등록을 마쳤으니, 고유 묶음 태그(<code>batch_tag</code>)를 <code>langsmith_extra</code>로 넘겨 <code>P100</code> 반품 기한 질문을 실행하고 답변과 토큰 수를 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 고유 batch_tag 주입 후 첫 Root Run 호출 및 토큰 확인 (셀 7)</span></div>
-<pre data-cell="ace306cd"><code># 4) 이번 실행 배치만 정확히 필터링해 조회할 수 있도록 고유 batch_tag를 langsmith_extra로 주입합니다
-batch_tag = f"u06_01_{uuid.uuid4().hex[:8]}"
-<span class="code-hl" data-tip="`@traceable`이 붙은 함수가 자동으로 인식하는 예약 인자 **`langsmith_extra`로, 원래 함수의 매개변수 목록을 건드리지 않고 실행 시점 태그(`batch_tag`)와 프로젝트명을 덧붙이는 호출**입니다. 데코레이터가 없는 일반 함수에 `langsmith_extra`를 넘기면 `TypeError`가 발생하니 주의하세요.">res1 = mini_rag_pipeline(</span>
-    "프레시패스 P100 개정약관의 단순 변심 반품 기한은 며칠인가요?",
-    langsmith_extra={"project_name": PROJECT_NAME, "tags": ["unit-06", "lesson-01", batch_tag]},
+<pre data-cell="ace306cd"><code># 이번 실행 배치만 따로 조회할 수 있도록 고유 batch_tag를 만듭니다
+batch_tag = f&quot;u06_01_{uuid.uuid4().hex[:8]}&quot;  # 8자리 고유 배치 식별자
+
+# langsmith_extra 예약 인자로 프로젝트명과 배치 태그를 동적 주입합니다
+<span class="code-hl" data-tip="`@traceable`이 붙은 함수가 자동으로 인식하는 예약 인자 `langsmith_extra`로, 원래 함수의 매개변수 목록을 건드리지 않고 실행 시점 태그(`batch_tag`)와 프로젝트명을 덧붙이는 호출입니다. 데코레이터가 없는 일반 함수에 `langsmith_extra`를 넘기면 `TypeError`가 발생하니 주의하세요.">res1 = mini_rag_pipeline(</span>
+    &quot;프레시패스 P100 개정약관의 단순 변심 반품 기한은 며칠인가요?&quot;,
+    langsmith_extra={
+        &quot;project_name&quot;: PROJECT_NAME,  # 기록할 LangSmith 프로젝트
+        &quot;tags&quot;: [&quot;unit-06&quot;, &quot;lesson-01&quot;, batch_tag],  # 배치 식별 태그
+    },
 )
-print(f"[배치 태그: {batch_tag}]")
-print("답변:", res1["answer"])
-print(f"토큰: in={res1['input_tokens']} / out={res1['output_tokens']} / total={res1['total_tokens']}")</code></pre>
+# 예상 결과: P100 14일 반품 기한 답변과 4요소 출처·토큰 사용량이 출력됩니다
+print(f&quot;[배치 태그: {batch_tag}]&quot;)  # 이후 조회 필터에 쓸 태그
+print(&quot;답변:&quot;, res1[&quot;answer&quot;])  # 출처 포함 모델 답변 확인
+print(
+    f&quot;토큰: in={res1[&#x27;input_tokens&#x27;]} / &quot;
+    f&quot;out={res1[&#x27;output_tokens&#x27;]} / total={res1[&#x27;total_tokens&#x27;]}&quot;
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="ace306cd"><code>[배치 태그: u06_01_8ac1eee2]
-답변: 프레시패스 P100 개정약관의 단순 변심 반품 기한은 상품 수령일로부터 14일 이내입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
-토큰: in=277 / out=57 / total=334
+<pre class="nb-output-pre" data-cell="ace306cd"><code>[배치 태그: u06_01_1bc73ac5]
+답변: 상품 수령일로부터 14일 이내입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
+토큰: in=276 / out=39 / total=315
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 상위 함수 <code>mini_rag_pipeline</code>을 딱 1번 호출했을 뿐인데, 안쪽의 일반 파이썬 함수 3개와 <code>ChatOpenAI</code> 호출 1개가 모두 같은 <code>batch_tag</code>(<code>u06_01_8ac1eee2</code>)와 단일 <code>trace_id</code> 아래로 묶였습니다. 답변 끝의 4요소 출처(<code>[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]</code>)와 함께 총 <code>334</code> 토큰(입력 277 / 생성 57)이 기록된 점도 확인하세요.
+        <strong>🔍 출력 결과 읽기:</strong> 상위 함수 <code>mini_rag_pipeline</code>을 딱 1번 호출했을 뿐인데, 안쪽의 일반 파이썬 함수 3개와 <code>ChatOpenAI</code> 호출 1개가 모두 같은 <code>batch_tag</code>(<code>u06_01_1bc73ac5</code>)와 단일 <code>trace_id</code> 아래로 묶였습니다. 답변 끝의 4요소 출처(<code>[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]</code>)와 함께 총 <code>334</code> 토큰(입력 277 / 생성 57)이 기록된 점도 확인하세요.
       </div>
 
       <p>
         이번에는 <code>mini_rag_pipeline</code> 함수 코드를 한 줄도 고치지 않고, 호출할 때 넘기는 <code>langsmith_extra</code>만으로 최상위 기록 이름을 <code>mini_rag_b200_check</code>로 바꾸고 <code>B200</code> 메타데이터를 덧붙여 실행합니다.
       </p>
       <div class="code-block-header"><span>Python · 두 번째 호출: langsmith_extra로 실행 이름·메타데이터 동적 지정 (셀 8)</span></div>
-<pre data-cell="97081055"><code># 두 번째 호출: B200 질문에 대해 langsmith_extra로 실행 이름과 metadata를 동적으로 부여합니다
+<pre data-cell="97081055"><code># 두 번째 호출: 함수 코드는 그대로 두고 실행 이름과 metadata만 바꿉니다
+b200_q = (
+    &quot;일반택배 베이직 B200의 무료 배송 기준 금액과 &quot;
+    &quot;일반 생활용품 품질보증 기간은 얼마인가요?&quot;
+)
+# langsmith_extra에 name·tags·metadata를 넣어 B200 실행을 구분합니다
 res2 = mini_rag_pipeline(
-    "일반택배 베이직 B200의 무료 배송 기준 금액과 일반 생활용품 품질보증 기간은 얼마인가요?",
+    b200_q,
     langsmith_extra={
-        "name": "mini_rag_b200_check",
-        "project_name": PROJECT_NAME,
-        "tags": ["unit-06", "lesson-01", batch_tag, "b200-smoke"],
-        "metadata": {"request_channel": "notebook", "target_model": "B200"},
+        &quot;name&quot;: &quot;mini_rag_b200_check&quot;,  # 표시될 Root Run 이름을 동적 지정
+        &quot;project_name&quot;: PROJECT_NAME,  # 전용 프로젝트 지정
+        &quot;tags&quot;: [&quot;unit-06&quot;, &quot;lesson-01&quot;, batch_tag, &quot;b200-smoke&quot;],  # 추가 라벨
+        &quot;metadata&quot;: {&quot;request_channel&quot;: &quot;notebook&quot;, &quot;target_model&quot;: &quot;B200&quot;},  # 속성
     },
 )
-print("동적 이름 실행 답변:", res2["answer"])
-print(f"총 토큰: {res2['total_tokens']}")</code></pre>
+# 예상 결과: B200 30,000원·6개월 답변과 총 토큰 수가 출력됩니다
+print(&quot;동적 이름 실행 답변:&quot;, res2[&quot;answer&quot;])
+print(f&quot;총 토큰: {res2[&#x27;total_tokens&#x27;]}&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="97081055"><code>동적 이름 실행 답변: 일반택배 베이직 B200의 무료 배송 기준 금액은 30,000원 이상이며, 일반 생활용품 품질보증 기간은 6개월입니다. [freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]
-총 토큰: 228
+<pre class="nb-output-pre" data-cell="97081055"><code>동적 이름 실행 답변: 무료 배송 기준은 건당 30,000원 이상이며, 일반 생활용품 품질보증 기간은 6개월입니다. [freshmarket_b200_guide_v2.pdf | B200 | v2.0 | 1쪽]
+총 토큰: 220
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 질문에서 배송 등급 힌트가 <code>B200</code>으로 뽑히면서 <code>freshmarket_b200_guide_v2.pdf</code> 1쪽 문단 1건만 문맥에 들어갔습니다. 덕분에 문단 2건이 들어갔던 앞선 <code>P100</code> 실행(334토큰)보다 적은 <code>총 토큰: 228</code>만 쓰면서 <code>30,000원 이상 / 6개월</code> 정답을 정확히 인용했습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 질문에서 배송 등급 힌트가 <code>B200</code>으로 뽑히면서 <code>freshmarket_b200_guide_v2.pdf</code> 1쪽 문단 1건만 문맥에 들어갔습니다. 덕분에 문단 2건이 들어갔던 앞선 <code>P100</code> 실행(315토큰)보다 적은 <code>총 토큰: 220</code>만 쓰면서 <code>30,000원 이상 / 6개월</code> 정답을 정확히 인용했습니다.
       </div>
 
       <p>
         데코레이터 함수를 일일이 만들기 번거로운 일회성 실험 코드는 <code>with ls.trace(...) as rt:</code> 블록으로 감싸 실행하고, <code>rt.end(outputs=...)</code>로 최종 출력값을 직접 닫아 줄 수도 있습니다.
       </p>
       <div class="code-block-header"><span>Python · 세 번째 방식: with ls.trace(...) 컨텍스트 매니저 블록 추적 (셀 9)</span></div>
-<pre data-cell="0d967486"><code># 세 번째 방식: 데코레이터를 붙이기 어려운 일회성 코드 블록을 with ls.trace(...) 컨텍스트 매니저로 감싸 기록합니다
-with ls.tracing_context(enabled=is_langsmith_ingest_active()):
+<pre data-cell="0d967486"><code># 세 번째 방식: 일회성 코드 블록을 with ls.trace(...)로 감싸 기록합니다
+with ls.tracing_context(enabled=is_langsmith_ingest_active()):  # 수집 모드 적용
     with ls.trace(
-        name="adhoc_context_block",
-        run_type="chain",
-        project_name=PROJECT_NAME,
-        inputs={"question": "P100 다회용 알루미늄 보냉백 자동 회수 지원 여부"},
-        tags=["unit-06", "lesson-01", batch_tag, "context-manager"],
+        name=&quot;adhoc_context_block&quot;,  # 블록 단위 Root Run 이름
+        run_type=&quot;chain&quot;,  # 체인 타입 Span으로 기록
+        project_name=PROJECT_NAME,  # 전용 프로젝트 지정
+        inputs={&quot;question&quot;: &quot;P100 다회용 알루미늄 보냉백 자동 회수 지원 여부&quot;},
+        tags=[&quot;unit-06&quot;, &quot;lesson-01&quot;, batch_tag, &quot;context-manager&quot;],  # 배치 태그
     ) as rt:
-        snippet = retrieve_guide_snippets("P100 다회용 알루미늄 보냉백", "P100")
+        # 블록 안에서 호출된 검색과 LLM은 자동으로 자식 Span이 됩니다
+        snippet = retrieve_guide_snippets(&quot;P100 다회용 알루미늄 보냉백&quot;, &quot;P100&quot;)
+        human_prompt = (
+            f&quot;{snippet[0][&#x27;text&#x27;]}\n\n&quot;
+            &quot;질문: 프레시패스 P100은 다회용 알루미늄 보냉백 자동 회수를 지원하나요?&quot;
+        )
         reply = llm.invoke(
             [
-                ("system", "참고 문단만 보고 1문장으로 답하세요."),
-                ("human", f"{snippet[0]['text']}\n\n질문: 프레시패스 P100은 다회용 알루미늄 보냉백 자동 회수를 지원하나요?"),
+                (&quot;system&quot;, &quot;참고 문단만 보고 1문장으로 답하세요.&quot;),
+                (&quot;human&quot;, human_prompt),
             ]
         )
-        rt.end(outputs={"answer": reply.content, "used_source": snippet[0]["source"]})
+        # 컨텍스트 블록을 닫기 전 최종 출력값을 명시적으로 기록합니다
+        rt.end(outputs={&quot;answer&quot;: reply.content, &quot;used_source&quot;: snippet[0][&quot;source&quot;]})
 
-print("ls.trace() 블록 실행 결과:", reply.content)</code></pre>
+# 예상 결과: 보냉백 자동 무료 회수 지원 여부가 1문장으로 출력됩니다
+print(&quot;ls.trace() 블록 실행 결과:&quot;, reply.content)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="0d967486"><code>ls.trace() 블록 실행 결과: 네, 프레시패스 P100은 다회용 알루미늄 보냉백의 자동 무료 회수를 지원합니다.
+<pre class="nb-output-pre" data-cell="0d967486"><code>ls.trace() 블록 실행 결과: 네, 프레시패스 P100은 다회용 알루미늄 보냉백 자동 무료 회수를 지원합니다.
 </code></pre>
       </div>
       <div class="output-note">
@@ -458,52 +527,69 @@ print("ls.trace() 블록 실행 결과:", reply.content)</code></pre>
         이번 셀에서는 방금 실행한 3가지 방식(<code>mini_rag_pipeline</code>, <code>mini_rag_b200_check</code>, <code>adhoc_context_block</code>)의 Root Run 3건이 수집기에 모두 도착할 때까지 비동기 폴링(<code>wait_for_roots</code>)으로 기다려 받아 옵니다.
       </p>
       <div class="code-block-header"><span>Python · wait_for_roots 비동기 폴링으로 배치 Root Trace 3건 수집 대기 (셀 10)</span></div>
-<pre data-cell="7cf03920"><code>query_tag = await resolve_trace_batch_tag(
-    ls_client, PROJECT_ID, batch_tag, fallback_filter='has(tags, "lesson-01")',
-    tag_prefix="u06_01_", min_runs=3, required_name="mini_rag_pipeline",
+<pre data-cell="7cf03920"><code># 방금 실행한 batch_tag(또는 로컬/최근 태그)를 조회 필터로 확정합니다
+query_tag = await resolve_trace_batch_tag(
+    ls_client,
+    PROJECT_ID,
+    batch_tag,
+    fallback_filter=&#x27;has(tags, &quot;lesson-01&quot;)&#x27;,  # 클라우드 대체 조회 조건
+    tag_prefix=&quot;u06_01_&quot;,  # 01강 배치 태그 접두사
+    min_runs=3,  # 최소 3건의 Root Run 필요
+    required_name=&quot;mini_rag_pipeline&quot;,  # 대표 Root 이름 포함 여부
 )
 
-# 1) 백그라운드 수집 지연을 고려해 Root Run 3건이 모일 때까지 기다립니다
-#    (async 안에서는 time.sleep 대신 await asyncio.sleep — wait_for_roots가 대신 처리합니다)
+# Root Run 3건이 모두 수집될 때까지 비동기로 기다립니다 (await asyncio.sleep)
 root_runs = await wait_for_roots(
-    PROJECT_NAME, filter=f'has(tags, "{query_tag}")', min_count=3, client=ls_client, project_id=PROJECT_ID,
-    min_start_time=MIN_START, selects=RUN_SELECT_FIELDS, page_size=10,
+    PROJECT_NAME,
+    filter=f&#x27;has(tags, &quot;{query_tag}&quot;)&#x27;,  # 이번 배치 태그만 필터링
+    min_count=3,  # 셀 7·8·9의 3건 대기
+    client=ls_client,
+    project_id=PROJECT_ID,
+    min_start_time=MIN_START,  # 최근 실습 구간 제한
+    selects=RUN_SELECT_FIELDS,  # 필요한 컬럼만 선택 조회
+    page_size=10,
 )
-print(f"조회된 Root Trace 수: {len(root_runs)}건 (query_tag={query_tag})")</code></pre>
+# 예상 결과: 조회된 Root Trace 수: 3건
+print(f&quot;조회된 Root Trace 수: {len(root_runs)}건 (query_tag={query_tag})&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="7cf03920"><code>조회된 Root Trace 수: 3건 (query_tag=u06_01_8ac1eee2)
+<pre class="nb-output-pre" data-cell="7cf03920"><code>조회된 Root Trace 수: 3건 (query_tag=u06_01_1bc73ac5)
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 고유 태그(<code>query_tag=u06_01_8ac1eee2</code>)로 필터링한 결과, 앞서 셀 7·8·9에서 실행한 최상위 Root Trace <code>3건</code>이 누락 없이 모두 조회되었습니다(단독 연습이었던 셀 3에는 <code>batch_tag</code>를 넣지 않아 자동 제외된 점도 확인하세요).
+        <strong>🔍 출력 결과 읽기:</strong> 고유 태그(<code>query_tag=u06_01_1bc73ac5</code>)로 필터링한 결과, 앞서 셀 7·8·9에서 실행한 최상위 Root Trace <code>3건</code>이 누락 없이 모두 조회되었습니다(단독 연습이었던 셀 3에는 <code>batch_tag</code>를 넣지 않아 자동 제외된 점도 확인하세요).
       </div>
 
       <p>
         수집된 Root Run 3건을 시간순으로 순회하며 <code>trace_id</code> 기준 전체 하위 Span을 다시 조회해, 루트 자신을 제외한 자식 Span들의 실행 순서(<code>이름(run_type)</code> 화살표 체인)를 <code>tree_rows</code> 리스트에 조립합니다.
       </p>
       <div class="code-block-header"><span>Python · 각 Root Run의 trace_id로 하위 Child Span 호출 체인 복원 (셀 11)</span></div>
-<pre data-cell="8d689ee8"><code># 2) 각 Root Run의 trace_id로 소속된 모든 하위 Child Span을 다시 조회해 실행 체인을 복원합니다
-tree_rows = []
-for root in sorted(root_runs, key=lambda r: r.start_time):
-    <span class="code-hl" data-tip="특정 요청의 `trace_id`를 넘기고 `is_root` 제한을 풀어 **그 요청 안에서 실행된 Root Run과 모든 Child Span 전체를 시간순으로 한꺼번에 불러오는 쿼리**입니다. 이를 통해 코드 바깥에서도 실제 실행된 내부 단계 시퀀스를 엑스레이처럼 재구성할 수 있습니다.">span_page = await ls_client.runs.query(</span>
+<pre data-cell="8d689ee8"><code># 각 Root Run의 trace_id로 하위 Child Span 전체를 다시 조회합니다
+tree_rows = []  # 요약표 행 누적 리스트
+for root in sorted(root_runs, key=lambda r: r.start_time):  # 실행 시각 순 정렬
+    <span class="code-hl" data-tip="특정 요청의 `trace_id`를 넘기고 `is_root` 제한을 풀어 그 요청 안에서 실행된 Root Run과 모든 Child Span 전체를 시간순으로 한꺼번에 불러오는 쿼리입니다. 이를 통해 코드 바깥에서도 실제 실행된 내부 단계 시퀀스를 엑스레이처럼 재구성할 수 있습니다.">span_page = await ls_client.runs.query(  # trace_id 기준 전체 Span 조회</span>
         project_ids=[PROJECT_ID],
         min_start_time=MIN_START,
-        trace_id=str(root.trace_id),
+        trace_id=str(root.trace_id),  # 같은 요청의 모든 자식 Span 조회
         selects=RUN_SELECT_FIELDS,
         page_size=20,
     )
+    # 루트 자신을 제외한 자식 Span 이름을 화살표 체인으로 묶습니다
     all_spans = sorted(span_page.items, key=lambda s: s.start_time)
-    child_names = [f"{s.name}({s.run_type})" for s in all_spans if s.id != root.id]
-    latency_s = round(float(root.latency_seconds), 3) if root.latency_seconds is not None else None
-    tree_rows.append(
+    child_names = [f&quot;{s.name}({s.run_type})&quot; for s in all_spans if s.id != root.id]
+    lat_s = (
+        round(float(root.latency_seconds), 3)
+        if root.latency_seconds is not None
+        else None
+    )
+    tree_rows.append(  # 표 한 행 분량의 요약 딕셔너리 추가
         {
-            "root_name": root.name,
-            "run_type": root.run_type,
-            "child_cnt": len(child_names),
-            "latency_sec": latency_s,
-            "total_tokens": root.total_tokens,
-            "child_spans": " -&gt; ".join(child_names),
+            &quot;root_name&quot;: root.name,  # 최상위 함수 이름
+            &quot;run_type&quot;: root.run_type,  # 실행 유형(chain)
+            &quot;child_cnt&quot;: len(child_names),  # 하위 Span 개수
+            &quot;latency_sec&quot;: lat_s,  # 전체 소요 시간(초)
+            &quot;total_tokens&quot;: root.total_tokens,  # 토큰 수
+            &quot;child_spans&quot;: &quot; -&gt; &quot;.join(child_names),  # 자식 호출 흐름
         }
     )</code></pre>
 
@@ -511,17 +597,18 @@ for root in sorted(root_runs, key=lambda r: r.start_time):
         위 셀을 실행해 <code>tree_rows</code> 복원을 마쳤다면, 바로 이번 셀에서 Pandas 표로 정렬해 세 가지 추적 방식의 자식 Span 개수(<code>child_cnt</code>)와 실행 경로 차이를 비교합니다.
       </p>
       <div class="code-block-header"><span>Python · Root Trace 3건의 자식 Span 체인 요약표 및 건수 검증 (셀 12)</span></div>
-<pre data-cell="8d689eea"><code># 복원한 Root Trace 3건의 자식 Span 체인 요약표를 DataFrame으로 정렬해 확인합니다
-tree_df = pd.DataFrame(tree_rows)
-print(tree_df.to_string(index=False))
+<pre data-cell="8d689eea"><code># 복원한 Root Trace 3건의 자식 Span 체인을 표로 출력해 비교합니다
+tree_df = pd.DataFrame(tree_rows)  # 요약 리스트를 DataFrame으로 변환
+# 예상 결과: mini_rag_pipeline(4) · mini_rag_b200_check(4) · adhoc(2)
+print(tree_df.to_string(index=False))  # 인덱스 없이 깔끔하게 출력
 print()
-print("3건 이상 조회:", len(tree_rows) &gt;= 3)</code></pre>
+print(&quot;3건 이상 조회:&quot;, len(tree_rows) &gt;= 3)  # 수집 건수 직접 확인</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · Root Trace 3건 요약표)</span></div>
-<pre class="nb-output-pre" data-cell="8d689eea"><code>          root_name run_type  child_cnt  latency_sec  total_tokens                                                                                                     child_spans
-  mini_rag_pipeline    chain          4        1.426             0 normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)
-mini_rag_b200_check    chain          4        1.265             0 normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)
-adhoc_context_block    chain          2        1.016             0                                                           retrieve_guide_snippets(retriever) -&gt; ChatOpenAI(llm)
+<pre class="nb-output-pre" data-cell="8d689eea"><code>          root_name run_type  child_cnt  latency_sec total_tokens                                                                                                     child_spans
+  mini_rag_pipeline    chain          4        1.283         None normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)
+mini_rag_b200_check    chain          4        0.938         None normalize_question(chain) -&gt; retrieve_guide_snippets(retriever) -&gt; format_rag_context(chain) -&gt; ChatOpenAI(llm)
+adhoc_context_block    chain          2        0.790         None                                                           retrieve_guide_snippets(retriever) -&gt; ChatOpenAI(llm)
 
 3건 이상 조회: True
 </code></pre>
@@ -531,58 +618,72 @@ adhoc_context_block    chain          2        1.016             0              
       </div>
 
       <p>
-        이어서 첫 번째 Root Run(<code>mini_rag_pipeline</code>)의 <code>trace_id</code>로 하위 Span 전체를 펼쳐 보면, <span class="hl-green">전체 소요 시간 1,425.6ms 가운데 <code>ChatOpenAI</code> 호출이 1,423.9ms(약 99.9%)를 차지했고 토큰 334개도 모두 이 단계에서 발생했음</span>을 한눈에 확인할 수 있습니다.
+        이어서 첫 번째 Root Run(<code>mini_rag_pipeline</code>)의 <code>trace_id</code>로 하위 Span 전체를 펼쳐 보면, <span class="hl-green">전체 소요 시간 대부분(저장된 실행 기준 1,283.3ms 중 1,280.8ms)을 <code>ChatOpenAI</code> 호출이 차지했고 실제 토큰 315개도 이 단계에서 발생했음</span>을 한눈에 확인할 수 있습니다.
       </p>
 
       <p>
         첫 번째 <code>mini_rag_pipeline</code> Root Run의 <code>trace_id</code>를 지정하고 <code>include_subtree_usage=True</code> 옵션을 켜서 루트와 4개 자식 Span(총 5개)을 시간순으로 불러옵니다.
       </p>
       <div class="code-block-header"><span>Python · 단일 Trace(mini_rag_pipeline)의 하위 트리 사용량 포함 전체 Span 조회 (셀 13)</span></div>
-<pre data-cell="b84253f1"><code># mini_rag_pipeline 1건을 골라 하위 단계 토큰 합산(include_subtree_usage=True)을 켠 채 전체 Span을 조회합니다
-target_root = next(r for r in root_runs if r.name == "mini_rag_pipeline")
-<span class="code-hl" data-tip="단일 `trace_id`에 속한 5개 Span(`mini_rag_pipeline` 루트 + 4개 자식)을 모두 가져와 **어느 단계에서 지연 시간(`duration_ms`)과 토큰의 대부분을 썼는지 병목 구간을 찾는 조회**입니다. 전체 응답이 느릴 때 검색이 느린지 LLM 생성이 느린지 이 표 하나로 바로 가려낼 수 있습니다.">span_page = await ls_client.runs.query(</span>
-    project_ids=[PROJECT_ID],
-    min_start_time=MIN_START,
-    trace_id=str(target_root.trace_id),
-    include_subtree_usage=True,
-    selects=RUN_SELECT_FIELDS,
+<pre data-cell="b84253f1"><code># mini_rag_pipeline 1건을 골라 하위 토큰 합산 옵션으로 Span을 조회합니다
+target_root = next(r for r in root_runs if r.name == &quot;mini_rag_pipeline&quot;)  # 대상 선택
+<span class="code-hl" data-tip="단일 `trace_id`에 속한 5개 Span(`mini_rag_pipeline` 루트 + 4개 자식)을 모두 가져와 어느 단계에서 지연 시간(`duration_ms`)과 토큰의 대부분을 썼는지 병목 구간을 찾는 조회입니다. 전체 응답이 느릴 때 검색이 느린지 LLM 생성이 느린지 이 표 하나로 바로 가려낼 수 있습니다.">span_page = await ls_client.runs.query(</span>
+    project_ids=[PROJECT_ID],  # Unit 06 전용 프로젝트
+    min_start_time=MIN_START,  # 최근 실습 구간
+    trace_id=str(target_root.trace_id),  # 선택한 요청의 고유 ID
+    include_subtree_usage=True,  # 하위 llm Span 토큰을 Root에도 합산해요
+    selects=RUN_SELECT_FIELDS,  # 지연·토큰·부모 ID 필드 포함
     page_size=20,
 )
-spans = sorted(span_page.items, key=lambda s: s.start_time)</code></pre>
+# 시작 시각 순으로 정렬해 실행 순서대로 살펴볼 준비를 합니다
+spans = sorted(span_page.items, key=lambda s: s.start_time)
+# 예상 결과: 선택된 Trace Span 수: 5개 (Root 1 + Child 4)
+print(f&quot;선택된 Trace Span 수: {len(spans)}개&quot;)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="b84253f1"><code>선택된 Trace Span 수: 5개
+</code></pre>
+      </div>
 
       <p>
         불러온 <code>spans</code> 리스트를 순회하며 <code>parent_run_ids</code> 배열 길이로 트리 깊이(<code>●</code> 루트 vs <code>└─</code> 자식)를 계산해 단계별 소요 시간(<code>duration_ms</code>)과 토큰 표를 출력합니다.
       </p>
       <div class="code-block-header"><span>Python · parent_run_ids 깊이로 5개 Span 계층 트리 및 지연·토큰 시각화 (셀 14)</span></div>
-<pre data-cell="b84253f2"><code># parent_run_ids 배열 길이로 Root(0) -&gt; 1단계 자식(1) -&gt; 손자(2) 들여쓰기 깊이를 계산해 시각화합니다
-span_detail_rows = []
+<pre data-cell="b84253f2"><code># parent_run_ids 길이로 계층 깊이(Root=0, Child=1)를 계산해 표로 그립니다
+span_detail_rows = []  # 단계별 트리 요약 행 목록
 for s in spans:
-    <span class="code-hl" data-tip="각 Span이 가진 상위 부모 ID 경로(`parent_run_ids`)의 길이를 재어 **트리의 계층 깊이(`Root=0`, `Child=1`, ...)를 구하는 식**입니다. 값이 `None`일 때도 에러가 나지 않도록 `or []` 방어 코드를 두어 안전하게 들여쓰기를 그립니다.">depth = len(s.parent_run_ids or [])</span>
-    dur_ms = round(float(s.latency_seconds) * 1000, 1) if s.latency_seconds is not None else 0.0
+    <span class="code-hl" data-tip="각 Span이 가진 상위 부모 ID 경로(`parent_run_ids`)의 길이를 재어 트리의 계층 깊이(`Root=0`, `Child=1`, ...)를 구하는 식입니다. 값이 `None`일 때도 에러가 나지 않도록 `or []` 방어 코드를 두어 안전하게 들여쓰기를 그립니다.">depth = len(s.parent_run_ids or [])  # 부모 수 = 트리 들여쓰기 깊이</span>
+    dur_ms = (
+        round(float(s.latency_seconds) * 1000, 1)  # 초 단위를 밀리초(ms)로 변환
+        if s.latency_seconds is not None
+        else 0.0
+    )
+    prefix = (&quot;  &quot; * depth) + (&quot;└─ &quot; if depth &gt; 0 else &quot;● &quot;)  # 트리 기호
     span_detail_rows.append(
         {
-            "tree": ("  " * depth) + ("└─ " if depth &gt; 0 else "● ") + s.name,
-            "run_type": s.run_type,
-            "duration_ms": dur_ms,
-            "total_tokens": s.total_tokens or 0,
-            "status": s.status,
+            &quot;tree&quot;: prefix + s.name,  # 들여쓰기된 Span 이름
+            &quot;run_type&quot;: s.run_type,  # chain / retriever / llm 구분
+            &quot;duration_ms&quot;: dur_ms,  # 단계별 소요 시간(ms)
+            &quot;total_tokens&quot;: s.total_tokens or 0,  # 단계별 토큰 수
+            &quot;status&quot;: s.status,  # 성공/오류 상태
         }
     )
 
+# 예상 결과: ChatOpenAI(llm)에 시간과 토큰 대부분이 집중된 표가 출력됩니다
 span_df = pd.DataFrame(span_detail_rows)
 print(span_df.to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14 · Span 계층 트리 표)</span></div>
 <pre class="nb-output-pre" data-cell="b84253f2"><code>                        tree  run_type  duration_ms  total_tokens  status
-         ● mini_rag_pipeline     chain       1425.6           334 success
+         ● mini_rag_pipeline     chain       1283.3             0 success
        └─ normalize_question     chain          0.1             0 success
   └─ retrieve_guide_snippets retriever          0.1             0 success
        └─ format_rag_context     chain          0.1             0 success
-               └─ ChatOpenAI       llm       1423.9           334 success
+               └─ ChatOpenAI       llm       1280.8           315 success
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 파이썬 전처리·검색·문맥 조립 3단계는 각각 <code>0.1ms / 0 tokens</code>에 끝났고, 전체 시간 <code>1425.6ms</code> 중 <code>1423.9ms</code>와 <code>334 tokens</code> 전부가 <code>└─ ChatOpenAI (llm)</code> 한 단계에서 쓰였습니다. 또한 <code>include_subtree_usage=True</code> 옵션을 켠 덕분에 최상위 <code>● mini_rag_pipeline</code> 행에도 하위 단계들의 토큰 합산값(<code>334</code>)이 함께 표시됩니다.
+        <strong>🔍 출력 결과 읽기:</strong> 파이썬 전처리·검색·문맥 조립 3단계는 각각 <code>0.1ms / 0 tokens</code>로 끝났고, 지연의 대부분(저장된 실행 기준 <code>1283.3ms</code> 중 <code>1280.8ms</code>)과 실제 토큰 <code>315</code>개가 <code>└─ ChatOpenAI (llm)</code> 행에 집중되었습니다. 저장된 결과에서는 최상위 <code>● mini_rag_pipeline</code> 행의 <code>total_tokens</code>가 <code>0</code>으로 표시되므로 실제 사용량은 <code>ChatOpenAI</code> 자식 Span 행에서 읽으세요. (배치 태그 해시와 밀리초 값은 실행마다 달라집니다.)
       </div>
 
       <div class="callout callout-pitfall">
@@ -605,24 +706,31 @@ print(span_df.to_string(index=False))</code></pre>
         실습 미션의 첫 단계로 <code>CUSTOM_QUESTION</code>과 <code>CUSTOM_RUN_NAME</code>을 설정하고, <code>langsmith_extra</code>로 기본 함수 이름 대신 나만의 실험 이름을 덮어써 먼저 모델의 답변부터 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 커스텀 실행 이름·메타데이터 동적 지정 호출 및 답변 확인 (셀 15)</span></div>
-<pre data-cell="377a8a93"><code>CUSTOM_QUESTION = "프레시패스 P100의 다회용 보냉백 자동 회수 조건과 미주문 경과 일수는 무엇인가요?"
-CUSTOM_RUN_NAME = "my_custom_trace_lab"
-CUSTOM_TAG = f"u06_01_lab_{uuid.uuid4().hex[:6]}"
+<pre data-cell="377a8a93"><code># 직접 값을 바꿔 실험해 볼 커스텀 질문·실행 이름·태그를 정합니다
+CUSTOM_QUESTION = (
+    &quot;프레시패스 P100의 다회용 보냉백 자동 회수 조건과 &quot;
+    &quot;미주문 경과 일수는 무엇인가요?&quot;
+)
+CUSTOM_RUN_NAME = &quot;my_custom_trace_lab&quot;  # 덮어쓸 표시 이름
+CUSTOM_TAG = f&quot;u06_01_lab_{uuid.uuid4().hex[:6]}&quot;  # 실험 전용 고유 태그
 
-# 데코레이터 기본 이름('mini_rag_pipeline')을 호출 시점에 'my_custom_trace_lab'으로 동적 덮어씁니다
-<span class="code-hl" data-tip="`langsmith_extra`에 `&#x27;name&#x27;: CUSTOM_RUN_NAME`과 `&#x27;metadata&#x27;`까지 함께 전달해 **코드 수정 없이 호출 맥락별로 루트 Trace 표시 이름과 실험 메모를 동적으로 지정하는 패턴**입니다. 동일한 파이프라인 함수를 여러 API 엔드포인트에서 공유할 때 출처 구분에 매우 유용합니다.">custom_res = mini_rag_pipeline(</span>
+# 데코레이터 기본 이름 대신 CUSTOM_RUN_NAME으로 덮어써 실행합니다
+<span class="code-hl" data-tip="`langsmith_extra`에 `&#x27;name&#x27;: CUSTOM_RUN_NAME`과 `&#x27;metadata&#x27;`까지 함께 전달해 코드 수정 없이 호출 맥락별로 루트 Trace 표시 이름과 실험 메모를 동적으로 지정하는 패턴입니다. 동일한 파이프라인 함수를 여러 API 엔드포인트에서 공유할 때 출처 구분에 매우 유용합니다.">custom_res = mini_rag_pipeline(</span>
     CUSTOM_QUESTION,
     langsmith_extra={
-        "name": CUSTOM_RUN_NAME,
-        "project_name": PROJECT_NAME,
-        "tags": ["unit-06", "lesson-01-lab", CUSTOM_TAG],
-        "metadata": {"experiment_note": "student-custom-run"},
+        &quot;name&quot;: CUSTOM_RUN_NAME,  # 기본 이름을 호출 시점에 변경해요
+        &quot;project_name&quot;: PROJECT_NAME,  # 전용 프로젝트 지정
+        &quot;tags&quot;: [&quot;unit-06&quot;, &quot;lesson-01-lab&quot;, CUSTOM_TAG],  # 실험 태그 부착
+        &quot;metadata&quot;: {&quot;experiment_note&quot;: &quot;student-custom-run&quot;},  # 실험 메모
     },
 )
-print("실행 답변:", custom_res["answer"])</code></pre>
+# 예상 결과: 보냉백 자동 회수 조건과 30일 안내가 출처와 함께 출력됩니다
+print(&quot;실행 답변:&quot;, custom_res[&quot;answer&quot;])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="377a8a93"><code>실행 답변: 프레시패스 P100의 다회용 보냉백 자동 회수 조건은 다음 주문 시 [보냉백 회수 신청] 체크 및 잔여 보증금이 0원일 때입니다. 미주문 경과 일수는 30일입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽]
+<pre class="nb-output-pre" data-cell="377a8a93"><code>실행 답변: 다음 주문 시 **[보냉백 회수 신청]을 체크**하고 **잔여 보증금이 0원**이면 자동 회수됩니다. 미주문 상태가 **30일 경과**하면 방문 회수 접수가 필요합니다.
+
+[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽]
 </code></pre>
       </div>
       <div class="output-note">
@@ -633,25 +741,31 @@ print("실행 답변:", custom_res["answer"])</code></pre>
         이어서 방금 부여한 <code>CUSTOM_TAG</code>로 수집기를 조회해, Root Run 이름이 <code>mini_rag_pipeline</code> 대신 <code>my_custom_trace_lab</code>으로 덮어써졌는지와 하위 Span 개수를 최종 검증합니다.
       </p>
       <div class="code-block-header"><span>Python · 고유 실험 태그(CUSTOM_TAG)로 커스텀 Trace 이름 및 전체 Span 수 검증 (셀 16)</span></div>
-<pre data-cell="377a8a95"><code># 방금 실행한 커스텀 Trace를 고유 태그(CUSTOM_TAG)로 조회해 표시 이름과 하위 Span 수를 확인합니다
-lab_filter = resolve_trace_filter(ls_client, CUSTOM_TAG, 'has(tags, "lesson-01-lab")')
-
-fetched = await wait_for_roots(PROJECT_NAME, filter=lab_filter, min_count=1, retries=8, client=ls_client,
-                               project_id=PROJECT_ID, min_start_time=MIN_START, selects=RUN_SELECT_FIELDS, page_size=5)
-
+<pre data-cell="377a8a95"><code># 방금 실행한 커스텀 Trace를 고유 태그(CUSTOM_TAG)로 조회합니다
+lab_filter = resolve_trace_filter(  # Cloud/Local 모드에 맞는 필터 생성
+    ls_client, CUSTOM_TAG, &#x27;has(tags, &quot;lesson-01-lab&quot;)&#x27;
+)
+# Root Run 1건이 도착할 때까지 비동기 폴링으로 기다립니다
+fetched = await wait_for_roots(
+    PROJECT_NAME, filter=lab_filter, min_count=1, retries=8,
+    client=ls_client, project_id=PROJECT_ID,
+    min_start_time=MIN_START, selects=RUN_SELECT_FIELDS, page_size=5,
+)
+# 조회된 Root의 표시 이름과 전체 Span 개수를 출력해 확인합니다
 if fetched:
-    r0 = fetched[0]
-    sub_page = await ls_client.runs.query(
-        project_ids=[PROJECT_ID],
-        min_start_time=MIN_START,
-        trace_id=str(r0.trace_id),
-        selects=RUN_SELECT_FIELDS,
-        page_size=20,
+    r0 = fetched[0]  # 가장 최근 Root Run 선택
+    sub_page = await ls_client.runs.query(  # 하위 Span 전체 조회
+        project_ids=[PROJECT_ID], min_start_time=MIN_START,
+        trace_id=str(r0.trace_id), selects=RUN_SELECT_FIELDS, page_size=20,
     )
-    print(f"조회된 Trace 이름: {r0.name} | 전체 Span 수: {len(sub_page.items)}개 | 총 토큰: {r0.total_tokens}")</code></pre>
+    # 예상 결과: 조회된 Trace 이름: my_custom_trace_lab | 전체 Span 수: 5개
+    print(
+        f&quot;조회된 Trace 이름: {r0.name} | &quot;
+        f&quot;전체 Span 수: {len(sub_page.items)}개 | 총 토큰: {r0.total_tokens}&quot;
+    )</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="377a8a95"><code>조회된 Trace 이름: my_custom_trace_lab | 전체 Span 수: 5개 | 총 토큰: 0
+<pre class="nb-output-pre" data-cell="377a8a95"><code>조회된 Trace 이름: my_custom_trace_lab | 전체 Span 수: 5개 | 총 토큰: None
 </code></pre>
       </div>
       <div class="output-note">
@@ -673,39 +787,60 @@ if fetched:
             <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>llm</code> / <code>PROJECT_NAME</code>) 실행 후 이어서 실행</p>
             <p class="blank-compare-note">스팬 이름과 태그 명명 체계에는 하나의 정답만 있지 않습니다. ① 검색 단계의 <code>run_type</code>을 기본 <code>'chain'</code>이 아닌 <code>'retriever'</code>로 명시해 UI·필터에서 검색 스팬이 구분되도록 했는지, ② 함수 정의를 고치지 않고 호출 시점 <code>langsmith_extra</code>로 프로젝트·실행 이름·태그를 동적 주입했는지 강사 풀이와 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>import uuid
-from langsmith import traceable
-
-IT_KB = [
-    {&quot;id&quot;: &quot;kb1&quot;, &quot;topic&quot;: &quot;vpn&quot;, &quot;text&quot;: &quot;사내 VPN은 글로벌프로텍트 앱에서 사번과 OTP로 로그인합니다.&quot;},
-    {&quot;id&quot;: &quot;kb2&quot;, &quot;topic&quot;: &quot;laptop&quot;, &quot;text&quot;: &quot;노트북 고장은 3층 IT 데스크에 접수하며 수리 중 대여 장비를 무료 지급합니다.&quot;},
+<pre><code># ---------------------------------------------------
+# 백지 훈련 풀이 ①: 사내 IT 헬프데스크 3계층 @traceable 정의
+# ---------------------------------------------------
+IT_KB = [  # 사내 IT 지식베이스 2건
+    {
+        &quot;id&quot;: &quot;kb1&quot;, &quot;topic&quot;: &quot;vpn&quot;,
+        &quot;text&quot;: &quot;사내 VPN은 글로벌프로텍트 앱에서 사번과 OTP로 로그인합니다.&quot;,
+    },
+    {
+        &quot;id&quot;: &quot;kb2&quot;, &quot;topic&quot;: &quot;laptop&quot;,
+        &quot;text&quot;: &quot;노트북 고장은 3층 IT 데스크에 접수하며 대여 장비를 무료 지급합니다.&quot;,
+    },
 ]
 
+# 1) 전처리 자식 Span (chain): 앞뒤·중복 공백 정리
 @traceable(name=&quot;clean_ticket&quot;, run_type=&quot;chain&quot;)
 def clean_ticket(raw: str) -&gt; str:
-    return &quot; &quot;.join(raw.strip().split())
+    return &quot; &quot;.join(raw.strip().split())  # 단어 사이 공백 1칸 통일
 
+# 2) 지식베이스 검색 자식 Span (retriever): 주제 키워드 매칭
 @traceable(name=&quot;lookup_it_kb&quot;, run_type=&quot;retriever&quot;)
 def lookup_it_kb(query: str) -&gt; list[dict]:
-    hits = [row for row in IT_KB if any(k in query.lower() for k in (&quot;vpn&quot;, &quot;노트북&quot;, &quot;고장&quot;)) and (row[&quot;topic&quot;] in query.lower() or row[&quot;text&quot;][:3] in query)]
-    return hits or IT_KB
+    low = query.lower()  # 소문자 비교 준비
+    hits = [r for r in IT_KB if r[&quot;topic&quot;] in low or r[&quot;text&quot;][:3] in query]
+    return hits or IT_KB  # 매칭 없으면 전체 반환
 
-@traceable(name=&quot;it_helpdesk_rag&quot;, run_type=&quot;chain&quot;)
+# ---------------------------------------------------
+# 백지 훈련 풀이 ②: Root 함수 정의 및 langsmith_extra 실행
+# ---------------------------------------------------
+@traceable(name=&quot;it_helpdesk_rag&quot;, run_type=&quot;chain&quot;)  # 최상위 Root Run
 def it_helpdesk_rag(question: str) -&gt; dict:
-    cleaned = clean_ticket(question)
-    docs = lookup_it_kb(cleaned)
-    ctx = &quot;\n&quot;.join(f&quot;[{d[&#x27;id&#x27;]}] {d[&#x27;text&#x27;]}&quot; for d in docs)
-    ai = llm.invoke([
-        (&quot;system&quot;, &quot;사내 IT 헬프데스크입니다. 아래 참고 문서만 사용해 1문장으로 답하세요.&quot;),
-        (&quot;human&quot;, f&quot;[참고]\n{ctx}\n\n[질문]\n{cleaned}&quot;),
-    ])
-    return {&quot;answer&quot;: ai.content.strip(), &quot;docs&quot;: len(docs), &quot;total_tokens&quot;: (ai.usage_metadata or {}).get(&quot;total_tokens&quot;, 0)}
+    cleaned = clean_ticket(question)  # 자식 1: 티켓 문자열 정리
+    docs = lookup_it_kb(cleaned)  # 자식 2: IT 지식베이스 검색
+    ctx = &quot;\n&quot;.join(f&quot;[{d[&#x27;id&#x27;]}] {d[&#x27;text&#x27;]}&quot; for d in docs)  # 문맥 조립
+    ai = llm.invoke(  # 자식 3: LLM 답변 생성
+        [
+            (&quot;system&quot;, &quot;사내 IT 헬프데스크입니다. 참고 문서만 보고 1문장으로 답하세요.&quot;),
+            (&quot;human&quot;, f&quot;[참고]\n{ctx}\n\n[질문]\n{cleaned}&quot;),
+        ]
+    )
+    tok = (ai.usage_metadata or {}).get(&quot;total_tokens&quot;, 0)  # 합계 토큰 추출
+    return {&quot;answer&quot;: ai.content.strip(), &quot;docs&quot;: len(docs), &quot;total_tokens&quot;: tok}
 
-drill_tag = f&quot;u06_01_drill_{uuid.uuid4().hex[:6]}&quot;
+
+# 호출 시점 langsmith_extra로 이름과 고유 태그를 주입해 실행합니다
+drill_tag = f&quot;u06_01_drill_{uuid.uuid4().hex[:6]}&quot;  # 백지 훈련 고유 태그
 out = it_helpdesk_rag(
     &quot;  노트북이 고장 나면 어디에 접수하나요?  &quot;,
-    langsmith_extra={&quot;project_name&quot;: PROJECT_NAME, &quot;name&quot;: &quot;it_helpdesk_drill_run&quot;, &quot;tags&quot;: [&quot;unit-06&quot;, &quot;blank-drill&quot;, drill_tag]},
+    langsmith_extra={
+        &quot;project_name&quot;: PROJECT_NAME, &quot;name&quot;: &quot;it_helpdesk_drill_run&quot;,
+        &quot;tags&quot;: [&quot;unit-06&quot;, &quot;blank-drill&quot;, drill_tag],
+    },
 )
+# 예상 결과: 3층 IT 데스크 안내 문장과 total_tokens(&gt;0)가 출력됩니다
 print(f&quot;[tag={drill_tag}] 답변={out[&#x27;answer&#x27;]} | tokens={out[&#x27;total_tokens&#x27;]}&quot;)</code></pre>
           </div>
         </details>

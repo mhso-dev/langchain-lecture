@@ -22,812 +22,577 @@
       </div>
 
       <h1>02. 운영 RAG 심화 평가: 기준일·개정판 분기에서 검색·답변·인용 3분리 채점</h1>
-<section id="first-step"><h2>기초 · 적용할 개정판 고르기</h2><p>기초 두 칸을 직접 작성하고 실전 예제는 제공 코드로 따라갑니다. 더 연습하려면 같은 이름의 notebooks-challenge 파일에서 전체 구현에 도전하세요.</p><p>첫 입력은 20260630입니다. code에 이 값을 넣고 출력이 False인지 확인하세요.</p><div class="code-block-header"><span>Python · 입력 하나</span></div>
-<pre><code>effective = 20260701
-code = 20260630
-assert code == 20260630, &quot;먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.&quot;
-print(code &gt;= effective)</code></pre>
-<div class="nb-output"><div class="nb-output-header">실행 결과</div><pre class="nb-output-pre"><code>False
-</code></pre></div>
-<h3>두 사례로 늘리기</h3><p>입력이 20260701일 때는 True가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요.</p><div class="code-block-header"><span>Python · 짧은 함수</span></div>
-<pre><code>def decide_case(code):
-    return code &gt;= effective
-
-for item in [20260630, 20260701]:
-    print(item, decide_case(item))</code></pre>
-<div class="nb-output"><div class="nb-output-header">실행 결과</div><pre class="nb-output-pre"><code>20260630 False
-20260701 True
-</code></pre></div>
-<div class="code-block-header"><span>두 결과 확인</span></div>
-<pre><code>assert decide_case(20260630) == False
-assert decide_case(20260701) == True</code></pre>
-<div class="callout callout-key"><div class="callout-title">실전에서 확인할 것</div><p>시행일 당일부터 새 규정을 씁니다. 검색된 문서의 날짜와 질문 기준일을 대조하세요.</p><p>여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다.</p><p>선택 심화 · <code>notebooks-challenge/unit-12/02_production_rag_temporal_and_citation_eval.ipynb</code></p></div></section>
-
-      <div class="callout callout-key">
-        <div class="callout-title">이번 수업에서 확인할 것</div>
-        <p>주문 예시의 날짜로 적용할 약관을 고르세요. 검색 결과, 답변, 인용을 따로 채점하면 어느 단계에서 틀렸는지 알 수 있습니다.</p>
+      <!-- lesson-setup -->
+      <div class="callout callout-key lesson-setup">
+        <div class="callout-title">실습 전 · 설치 라이브러리</div>
+        <p><code>langchain</code> · <code>langchain-core</code> · <code>langchain-openai</code> · <code>langchain-chroma</code> · <code>pandas</code> · <code>pydantic</code></p>
+        <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
+        <p>.env의 OPENAI_API_KEY를 확인한 뒤 이용가이드 색인(chroma_u11_02)과 실모델(gpt-6-luna)로 약관 기준일 분기와 3분리 진단을 직접 비교합니다.</p>
       </div>
+      <!-- /lesson-setup -->
 
       <p class="lesson-lead">
-        약관이 개정된 서비스에서는 정답 문단을 1위로 잘 찾아오고도 LLM이 구판(<code>7일</code>)과 개정판(<code>14일</code>) 숫자를 헷갈려 틀리는 <mark class="hl-yellow">본문 오독(<code>GENERATION_MISREAD</code>)</mark>이 자주 일어납니다. 이는 애초에 정답 약관 문단을 검색하지 못한 <mark class="hl-yellow">검색 누락(<code>RETRIEVAL_MISS</code>)</mark>과 고쳐야 할 위치가 정반대입니다.
-        이번 강의에서는 별도 DB 없이 가벼운 테스트용 주문 데이터(픽스처)와 이용가이드 색인만으로 <span class="hl-blue">검색 순위 · 기준일 사실 정확도 · 4요소 출처 표기</span>를 따로 채점해 실패 원인을 정확히 짚어냅니다.
+        약관이 개정된 서비스(<code>v1.0</code> 7일 반품 vs <code>2026-09-01</code> 시행 <code>v2.0</code> 14일 반품)에서는 정답 문단을 1위로 잘 찾아오고도 LLM이 최신 숫자로 잘못 답하는 <mark class="hl-yellow">본문 오독(<code>GENERATION_MISREAD</code>)</mark>이 자주 일어납니다. 이는 애초에 정답 약관을 검색하지 못한 <mark class="hl-yellow">검색 누락(<code>RETRIEVAL_MISS</code>)</mark>과 고쳐야 할 곳이 정반대입니다.
+        이번 강의에서는 핵심 구약관 케이스 1건(<code>T02</code>)을 먼저 세 가지 파이프라인으로 단계별 비교해 <span class="hl-blue">검색 순위(<code>RR@K</code>) · 기준일 사실(<code>fact_acc</code>) · 4요소 출처(<code>cite_acc</code>)</span> 실패 원인을 짚어낸 뒤 대표 3유형 요약 성적표를 완성합니다.
       </p>
 
+      <div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
+        <span>🔗 <strong style="color:var(--text-primary);">선수 지식 연결:</strong> <a href="../../pre-mid/unit-03/13-retrieval-metrics-recall-mrr.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 03-13 검색 지표(MRR@K)</a> · <a href="../../pre-mid/unit-06/05-rule-based-evaluators.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 06-05 규칙 기반 자동 평가자</a> · <a href="01-service-end-to-end-trace-and-version-manifest.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 12-01 버전 매니페스트와 색인 지문</a></span>
+        <a href="../../concept-map.html" style="margin-left:auto;font-size:12.2px;font-weight:700;color:var(--text-muted);text-decoration:none;">🗺️ 개념 지도 →</a>
+      </div>
+
       <div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 왜 약관 개정일이 있는 서비스에서는 “평균 정답률” 하나만 보면 고칠 곳을 못 찾을까요?</div>
+        <div class="callout-title">🔑 한 줄 비유 — 은행 창구에서 계약일 비교는 상담원 기억이 아니라 전산 시스템이 먼저 약관집을 펼쳐 줍니다</div>
         <p>
-          금융이나 커머스 약관은 해마다 바뀝니다. 프레시마켓 프레시패스 P100 이용가이드 역시 <strong>2025년 구약관(<code>v1.0</code>: 수령 후 <code>7일</code> 이내, 밀봉 개봉 시 초기 불량 확인서가 있을 때만 교환)</strong>과 <strong>2026년 9월 1일 시행 개정약관(<code>v2.0</code>: <code>14일</code> 이내로 연장)</strong> 두 버전이 함께 들어 있어요.
-        </p>
-        <p>
-          만약 2025년 4월에 구매한 고객(<code>ORD-2025-0401</code>)에게 챗봇이 <em>“14일 이내 반품 가능합니다”</em>라고 잘못 안내했다면, 원인은 크게 두 갈래로 나뉩니다.
-          ① 검색기가 <code>v2.0</code>만 가져오고 정작 필요한 <code>v1.0</code> 문단을 놓친 <mark class="hl-yellow">검색 누락(<code>RETRIEVAL_MISS</code>)</mark>이거나,
-          ② 검색기는 <code>v1.0</code> 문단을 잘 찾아왔는데 LLM이 함께 들어온 <code>v2.0</code>의 <code>14일</code> 숫자와 뒤섞어 잘못 읽은 <mark class="hl-yellow">생성 오독(<code>GENERATION_MISREAD</code>)</mark>입니다.
-          <span class="hl-green">앞의 경우는 <strong>검색 필터나 날짜 분기 코드</strong>를 손봐야 하고, 뒤의 경우는 <strong>프롬프트의 기준일 규칙</strong>을 고쳐야 하므로 세 단계를 반드시 분리해 채점해야 합니다.</span>
+          구약관(<code>v1.0</code>, <code>7일</code>)과 개정약관(<code>v2.0</code>, <code>14일</code>) 문단을 한꺼번에 프롬프트에 넣고 LLM에게 날짜를 비교하라고 맡기면, 눈에 잘 띄는 최신 숫자로 쏠리는 <span class="hl-red">최신성 편향(Recency Bias)</span>이 쉽게 발생합니다.
+          ISO 날짜(<code>YYYY-MM-DD</code>) 비교처럼 규칙이 명확한 분기는 <span class="hl-green">파이썬 조건문(<code>resolve_version_by_date</code>)으로 먼저 판본을 정해 해당 약관만 검색</span>하고, 채점할 때는 검색·사실·출처를 3분리해야 바로 고칠 위치를 알 수 있습니다.
         </p>
       </div>
 
+      <h2 id="sec-1">1. 환경 준비와 파이썬 기준일(<code>2026-09-01</code>) 약관 판본 라우터</h2>
+      <p>
+        개정약관 시행일 당일(<code>2026-09-01</code>) 주문부터 <code>v2.0</code>이 적용되므로, 파이썬 날짜 비교 함수에서는 반드시 <code>&gt;=</code> 부등호를 사용해 하루 차이 경계일 오답을 방지합니다.
+      </p>
 
-      <!-- unit11-visual-extension:start -->
+      <!--nb:1:begin-->
+      <p>이용가이드 벡터 색인(<code>chroma_u11_02</code>: <code>P100 v1.0/v2.0 · B200 v2.0</code>)과 <code>openai:gpt-6-luna</code> 실모델을 초기화하고 색인 지문을 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 실모델 및 이용가이드 색인 초기화 (셀 1)</span></div>
+<pre><code># ---------------------------------------------------
+# 환경 변수 로드, 실모델 및 이용가이드 색인(chroma_u11_02) 초기화
+# ---------------------------------------------------
+# 환경 설정과 표 출력용 pandas, 실모델 초기화 함수를 불러옵니다.
+import os  # 트레이싱 환경 변수 제어
+import re  # 본문 내 대괄호 제거용 정규표현식
+import pandas as pd  # 파이프라인별 요약 성적표 출력
+from langchain.chat_models import init_chat_model  # 실모델 통합 초기화
+from langchain_lecture import load_course_env  # 저장소 .env 환경 변수 로드
+from langchain_lecture.eval_utils import compute_index_fingerprint  # 색인 12자리 지문
+from langchain_lecture.rag_baseline import get_manual_vectorstore  # 이용가이드 벡터 색인
+
+ROOT = load_course_env()  # 저장소 루트 .env에서 OPENAI_API_KEY 로드
+os.environ["LANGSMITH_TRACING"] = "false"  # 평가 반복 호출 중 외부 전송 비활성화
+POLICY_EFFECTIVE_DATE = "2026-09-01"  # 개정약관(v2.0) 시행 기준일
+
+# 온도 0과 reasoning_effort="none"으로 일관된 실모델을 준비합니다.
+model = init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)
+<span class="code-hl" data-tip="구약관(P100 v1.0)과 개정약관(P100 v2.0, B200 v2.0) 13개 청크가 함께 담긴 이용가이드 벡터 저장소입니다.">vs = get_manual_vectorstore("chroma_u11_02")  # P100 v1.0/v2.0 · B200 v2.0 색인</span>
+chunk_count, index_fp = compute_index_fingerprint(vs)
+# 예상 결과: chroma_u11_02 청크 13개와 12자리 index_fp 지문이 출력됩니다.
+print(f"색인=chroma_u11_02 | 청크={chunk_count}개 | index_fp={index_fp}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>색인=chroma_u11_02 | 청크=13개 | index_fp=fa5f1c49cdcf
+</code></pre>
+      </div>
+      <div class="output-note"><p>13개 약관 청크와 고정 지문(<code>fa5f1c49cdcf</code>)이 확인되었습니다.</p></div>
+      <!--nb:1:end-->
+
+      <!--nb:2:begin-->
+      <p>날짜 선후 비교를 LLM 암산에 맡기지 않고 파이썬 문자열 비교(<code>purchase_date &gt;= POLICY_EFFECTIVE_DATE</code>)로 적용 판본을 결정하는 <code>resolve_version_by_date</code> 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 기준일 약관 판본 라우터 정의 (셀 2)</span></div>
+<pre><code># ---------------------------------------------------
+# 주문 기준일(purchase_date)로 약관 판본을 결정하는 파이썬 라우터 정의
+# ---------------------------------------------------
+# 날짜 선후 비교를 LLM 암산에 맡기지 않고 파이썬 문자열 비교로 먼저 분기합니다.
+def resolve_version_by_date(purchase_date: str | None, question: str = "") -&gt; str:
+    """주문 기준일에 맞춰 적용할 약관 판본('v1.0' 또는 'v2.0')을 반환합니다."""
+    # 이번 수업은 날짜가 있는 단일 판본 문제만 다루므로 기준일 비교만 수행합니다.
+    if purchase_date:
+        # 시행일 당일(2026-09-01)부터 v2.0이 적용되므로 &gt;= 부등호를 씁니다.
+        <span class="code-hl" data-tip="시행일 당일(2026-09-01) 주문부터 개정약관이 적용되므로 &gt;가 아닌 &gt;= 비교를 사용합니다.">return "v2.0" if purchase_date &gt;= POLICY_EFFECTIVE_DATE else "v1.0"</span>
+    return "v2.0"  # 주문일 정보가 없으면 현행 판본(v2.0)을 기본값으로 사용해요</code></pre>
+      <!--nb:2:end-->
+
+      <!--nb:3:begin-->
+      <p>구약관 주문일(<code>2025-04-10</code>)과 시행일 전날·당일 경계 날짜(<code>2026-08-31</code> vs <code>2026-09-01</code>)에서 판본이 정확히 나뉘는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 기준일 경계 라우팅 결과 확인 (셀 3)</span></div>
+<pre><code># 구약관 주문일과 시행일 바로 전날·당일 경계 날짜에서 판본이 잘 갈리는지 확인합니다.
+for sample_date in ("2025-04-10", "2026-08-31", "2026-09-01"):
+    routed = resolve_version_by_date(sample_date, "단순 변심 반품 신청 기한 문의")
+    # 예상 결과: 2025-04-10 -&gt; v1.0, 2026-08-31 -&gt; v1.0, 2026-09-01 -&gt; v2.0 출력
+    print(f"주문일={sample_date} -&gt; 선택된 약관 판본={routed}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>주문일=2025-04-10 -&gt; 선택된 약관 판본=v1.0
+주문일=2026-08-31 -&gt; 선택된 약관 판본=v1.0
+주문일=2026-09-01 -&gt; 선택된 약관 판본=v2.0
+</code></pre>
+      </div>
+      <div class="output-note"><p>8월 31일은 <code>v1.0</code>, 9월 1일은 <code>v2.0</code>으로 하루 오차 없이 갈립니다.</p></div>
+      <!--nb:3:end-->
+
+      <h2 id="sec-2">2. 검색(<code>RR@K</code>) · 기준일 사실(<code>fact_acc</code>) · 4요소 출처(<code>cite_acc</code>) 3분리 진단기</h2>
+      <p>
+        답변이 틀렸을 때 <strong>앞단 단계(검색 → 사실 → 출처)</strong> 순서로 원인을 가려내야 곧바로 고칠 곳을 알 수 있습니다. 문항 1개의 검색 점수는 <strong><code>RR</code></strong>(코드 변수명 <code>mrr</code>), 전체 문항 평균은 <strong><code>MRR</code></strong>이며 출력의 <code>p1@1, p1@3</code>은 1쪽 문단이 1위·3위에 올랐다는 뜻입니다. 4요소 출처 <code>[파일명 | 등급 | 판본 | 쪽수]</code>에서 <code>P100</code>은 LLM 이름이 아니라 <strong>배송 등급</strong>입니다.
+      </p>
 
       <figure class="diagram-card">
-        <img src="../../assets/images/anim-u11-temporal-versioned-rag-eval.svg" alt="기준일에 맞는 판본 선택, 주장과 인용의 정합성, 근거 부족 보류를 세 항목으로 나누어 채점합니다." loading="lazy" />
-        <figcaption class="diagram-caption">그림 11-3. 주문 기준일에 맞는 약관 판본을 골라 검색했는지, 본문 설명과 출처 표기가 정확한지, 문서에 없는 질문은 안전하게 보류했는지를 나누어 채점하는 구조</figcaption>
+        <img src="../../assets/images/anim-u11-temporal-versioned-rag-eval.svg" alt="기준일에 맞는 판본 선택, 본문 사실과 인용 정합성, 근거 부족 보류를 나누어 채점하는 흐름" loading="lazy" />
+        <figcaption class="diagram-caption">그림 12-3. 주문 기준일에 맞는 약관 판본 검색 여부, 본문 사실 키워드, 4요소 대괄호 출처, 그리고 근거 부재 시 보류를 분리해 채점합니다.</figcaption>
       </figure>
-      <!-- unit11-visual-extension:end -->
-      <h2 id="sec-1">1. 운영 RAG 3분리 채점 체계와 색인 · 주문 픽스처 준비</h2>
-<!-- spotlight-round2:focus-u11-02-temporal-3split-rubric.svg -->
-<div class="focus-map">
-<div class="focus-map-head"><span class="focus-map-badge">🎯 현재 집중 구축 구간</span><strong class="focus-map-title">판본·인용·보류를 분리 진단</strong></div>
-<div class="focus-map-pipeline"><div class="focus-stage is-done"><span class="focus-stage-tag">이전 단계</span>판본 매니페스트</div><span class="focus-arrow is-active">→</span><div class="focus-stage is-current"><span class="focus-stage-tag">📍 지금 여기</span>판본·인용·보류를 분리 진단</div><span class="focus-arrow is-active">→</span><div class="focus-stage is-next"><span class="focus-stage-tag">다음 연결</span>궤적 4모드</div></div>
-<div class="focus-map-zoom"><div class="focus-zoom-col"><span class="focus-zoom-label in">📥 받는 입력 / 전제</span><p>질문, 주문 기준일, 정답 약관 판본, 검색된 청크 목록, 생성된 답변과 보류 여부(<code>abstained</code>)를 함께 입력받습니다.</p></div><div class="focus-zoom-col focus"><span class="focus-zoom-label core">🔧 지금 구현할 핵심</span><p>정답 판본이 몇 위로 검색됐는지(<code>mrr</code>), 기준일 사실이 맞는지(<code>fact_acc</code>), 4요소 출처가 정확한지(<code>cite_acc</code>)를 각각 계산합니다.</p></div><div class="focus-zoom-col"><span class="focus-zoom-label out">📤 출력 / 막아내는 사고</span><p>평균 점수 하나로 실패 원인을 가리지 않고, 검색 누락·본문 오독·출처 표기 오류를 구분해 바로 고칠 위치를 알려 줍니다.</p></div></div></div>
-<div class="callout callout-key"><p><strong>핵심 포인트</strong>: 똑같이 답변이 틀렸더라도 “문서를 못 찾았는가”와 “찾아온 문서를 잘못 읽었는가”를 구분해 주어야 엉뚱한 프롬프트만 밤새 고치는 시행착오를 막을 수 있습니다.</p></div>
 
-      <p>
-        실습 노트북(<code>02_production_rag_temporal_and_citation_eval.ipynb</code>)에서는 이용가이드 색인(<code>chroma_u11_02</code>)과 파이썬 딕셔너리로 만든 테스트용 주문 데이터(<code>ORDER_METADATA_FIXTURES</code>) 위에서 각 문항을 세 가지 축으로 나누어 채점합니다.
-        이때 <strong><code>MRR@K</code>는 문항별 역순위(RR@K)의 평균</strong>입니다. RR@K는 첫 번째 정답 문단이 1위로 검색되면 <code>1/1 = 1.0</code>, 2위면 <code>1/2 = 0.5</code>, 상위 <code>K</code>개 안에 아예 없으면 <code>0.0</code>을 주는 지표입니다.
-      </p>
+      <figure class="diagram-card">
+        <img src="../../assets/images/focus-u11-02-temporal-3split-rubric.svg" alt="판본·인용·보류 3분리 채점 규칙과 보류 문항의 RR N/A 처리" loading="lazy" />
+        <figcaption class="diagram-caption">그림 12-4. 보류 문항은 정답 문단이 없으므로 <code>RR = N/A</code>로 분모에서 제외하고, 일반 문항은 앞단 병목 우선 원칙으로 실패 라벨을 판정합니다.</figcaption>
+      </figure>
 
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>진단 라벨</th>
-              <th><code>RR@K</code> (검색 순위)</th>
-              <th><code>fact_acc</code> (기준일 사실)</th>
-              <th><code>cite_acc</code> (4요소 출처)</th>
-              <th>엔지니어가 즉시 취해야 할 수리 방법</th>
+              <th><code>RR@K</code></th>
+              <th><code>fact_acc</code></th>
+              <th><code>cite_acc</code></th>
+              <th>즉시 취해야 할 엔지니어링 조치</th>
             </tr>
           </thead>
           <tbody>
             <tr>
+              <td><span class="hl-red"><code>ABSTAIN_VIOLATION</code></span></td>
+              <td><code>N/A</code></td>
+              <td><code>&lt; 1.0</code> 또는</td>
+              <td><code>&lt; 1.0</code></td>
+              <td>보류해야 할 질문에 답하거나 가짜 출처를 붙임 → 보류 규칙 보강</td>
+            </tr>
+            <tr>
               <td><span class="hl-red"><code>RETRIEVAL_MISS</code></span></td>
-              <td><code>0.0</code> (미검출)</td>
-              <td><code>0.0 ~ 1.0</code></td>
               <td><code>0.0</code></td>
-              <td>메타데이터 필터 조건을 고치거나, 주문일 기준으로 판본을 골라 주는 분기 코드 추가 또는 검색 개수(<code>k</code>) 확대</td>
+              <td>무관</td>
+              <td>무관</td>
+              <td>검색 메타데이터 필터 수정 또는 기준일 판본 라우터 추가</td>
             </tr>
             <tr>
               <td><span class="hl-red"><code>GENERATION_MISREAD</code></span></td>
-              <td><code>&gt; 0.0</code> (검출 성공!)</td>
-              <td><code>&lt; 1.0</code> (오독)</td>
+              <td><code>&gt; 0.0</code></td>
+              <td><code>&lt; 1.0</code></td>
               <td>무관</td>
-              <td>프롬프트에 약관 시행일(<code>2026-09-01</code>) 적용 규칙을 명확히 적고, 검색 단계에서 불필요한 다른 판본이 섞이지 않게 분리</td>
+              <td>타 판본 노이즈 제거 및 프롬프트 기준일 적용 규칙 보강</td>
             </tr>
             <tr>
               <td><span class="hl-red"><code>CITATION_DRIFT</code></span></td>
               <td><code>&gt; 0.0</code></td>
-              <td><code>1.0</code> (내용 정답!)</td>
+              <td><code>1.0</code></td>
               <td><code>&lt; 1.0</code></td>
-              <td>LLM이 쪽수를 직접 적지 않고 참조 청크 ID만 고르게 한 뒤 메타데이터의 실제 쪽수로 변환하고, 두 쪽에 걸친 예외 조항(<code>2,3쪽</code>)은 함께 인용하도록 보강</td>
+              <td>참고 청크 ID 메타데이터에서 실제 파일명·판본·쪽수 역조회 조립 (형식 오류 포함)</td>
             </tr>
             <tr>
               <td><span class="hl-green"><code>PASS</code></span></td>
-              <td><code>&gt; 0.0</code> (보류는 N/A)</td>
+              <td><code>&gt; 0.0</code> (<code>N/A</code>)</td>
               <td><code>1.0</code></td>
               <td><code>1.0</code></td>
-              <td>검색 · 기준일 사실 판정 · 4요소 출처 표기 세 가지 기준 모두 통과!</td>
+              <td>검색 · 기준일 사실 · 4요소 출처 세 축 모두 기준 통과</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <p>먼저 외부 추적 전송을 끄고, 평가에 사용할 이용가이드 벡터 색인(<code>chroma_u11_02</code>)을 불러와 문서 조각 개수와 지문을 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 검색 환경과 색인 로드 (셀 1)</span></div>
-<pre><code># 공통 환경 변수를 로드하고 로컬 추적을 비활성화해 평가 실험을 격리합니다.
-from langchain_lecture import load_course_env
-ROOT = load_course_env()
+      <!--nb:4:begin-->
+      <p>보류 계약을 먼저 확인한 뒤 <strong>검색 누락 → 본문 사실 오독 → 출처 표기 불일치</strong> 순서로 실패 라벨을 돌려주는 <code>classify_rag_result</code>를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 앞단 우선 실패 진단 분류기 정의 (셀 4)</span></div>
+<pre><code># ---------------------------------------------------
+# 앞단 병목 우선순위에 따라 실패 원인을 분류하는 진단 함수 정의
+# ---------------------------------------------------
+# 보류 계약을 먼저 확인한 뒤 검색 -&gt; 본문 사실 -&gt; 출처 순서로 원인을 지목합니다.
+def classify_rag_result(
+    case: dict, mrr: float | None, fact_score: float, cite_score: float
+) -&gt; str:
+    """3축 점수를 받아 즉시 수리 지점을 알려 주는 진단 라벨 문자열을 반환합니다."""
+    # 근거 부재 보류 문항은 보류 문구와 출처 미표기가 모두 맞을 때만 PASS입니다.
+    if case["should_abstain"]:
+        ok = fact_score == 1.0 and cite_score == 1.0  # 보류 문구 + 무출처 동시 충족
+        return "PASS" if ok else "ABSTAIN_VIOLATION"
+    # 일반 문항은 앞단 단계인 검색 누락부터 차례대로 검사합니다.
+    <span class="code-hl" data-tip="검색 단계에서 정답 판본을 아예 못 찾았다면(mrr=0.0) 뒷단 생성 점수보다 앞선 RETRIEVAL_MISS를 원인으로 지목합니다.">if (mrr or 0.0) == 0.0:</span>
+        return "RETRIEVAL_MISS"  # 정답 판본 미검색
+    if fact_score &lt; 1.0:
+        return "GENERATION_MISREAD"  # 검색 성공 후 본문 오독
+    if cite_score &lt; 1.0:
+        return "CITATION_DRIFT"  # 사실 일치 후 출처 형식·값 불일치
+    return "PASS"  # 세 축 모두 기준 통과</code></pre>
+      <!--nb:4:end-->
 
-import os
-os.environ["LANGSMITH_TRACING"] = "false"
-os.environ["LANGCHAIN_TRACING_V2"] = "false"
-
-import pandas as pd
-from langchain_openai import ChatOpenAI
-from langchain_lecture.rag_baseline import get_manual_vectorstore
-# 검색 순위(RR), 색인 지문, 키워드 사실 채점, 4요소 인용 검증 유틸을 불러옵니다.
+      <!--nb:5:begin-->
+      <p>검색 역순위(<code>compute_expected_rank</code>), 사실 키워드(<code>evaluate_keywords</code>), 4요소 대괄호 출처(<code>validate_citations</code>)를 결합한 <code>diagnose_3way_rag</code> 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 3분리 채점 진단 함수 정의 (셀 5)</span></div>
+<pre><code># ---------------------------------------------------
+# 검색 순위 · 기준일 사실 · 4요소 출처 3분리 채점 함수(diagnose_3way_rag) 정의
+# ---------------------------------------------------
+# 검색 역순위(RR), 필수/금지 키워드 채점, 4요소 대괄호 출처 검증 도우미를 가져옵니다.
 from langchain_lecture.eval_utils import (
     compute_expected_rank,
-    compute_index_fingerprint,
     evaluate_keywords,
     validate_citations,
 )
 
-# 1) 프레시마켓 이용가이드 벡터 색인(chroma_u11_02)을 로드하고 청크 수·지문을 확인합니다.
-<span class="code-hl" data-tip="3종 프레시마켓 이용가이드(`P100 v1.0`, `P100 v2.0`, `B200 v2.0`)가 들어 있는 벡터 저장소를 불러옵니다. 청크 수(`13청크`)와 고유 지문(`index_fp`)을 확인해 매번 똑같은 색인 위에서 공정하게 채점합니다.">vs = get_manual_vectorstore("chroma_u11_02")</span>
-chunk_count, index_fp = compute_index_fingerprint(vs)</code></pre>
-      <p>색인이 준비되었으니, 약관 시행일(<code>2026-09-01</code>) 이전과 이후 주문일이 섞여 있는 테스트용 주문 정보 5건을 파이썬 딕셔너리로 등록합니다.</p>
-
-      <div class="code-block-header"><span>Python · 주문 픽스처 대조 (셀 2)</span></div>
-<pre><code># 2) 외부 DB 의존성 없이 주문일(ordered_at) -&gt; 약관 판본 분기를 검증할 주문 메타데이터 픽스처 테이블입니다.
-<span class="code-hl" data-tip="별도 데이터베이스 컨테이너를 띄우지 않고도 약관 시행일(`2026-09-01`) 전후 주문일(`ordered_at`)에 따라 `v1.0`과 `v2.0`을 제대로 가르는지 시험할 수 있는 가벼운 테스트 데이터입니다.">ORDER_METADATA_FIXTURES: dict[str, dict] = {</span>
-    "ORD-2025-0401": {"order_id": "ORD-2025-0401", "ordered_at": "2025-04-10", "product_model": "P100", "manual_version": "v1.0", "is_opened": True},
-    "ORD-2026-1002": {"order_id": "ORD-2026-1002", "ordered_at": "2026-09-12", "product_model": "P100", "manual_version": "v2.0", "is_opened": True},
-    "ORD-2026-1003": {"order_id": "ORD-2026-1003", "ordered_at": "2026-10-01", "product_model": "B200", "manual_version": "v2.0", "is_opened": False},
-    "ORD-2026-1001": {"order_id": "ORD-2026-1001", "ordered_at": "2026-10-05", "product_model": "P100", "manual_version": "v2.0", "is_opened": False},
-    "ORD-2026-1004": {"order_id": "ORD-2026-1004", "ordered_at": "2026-10-10", "product_model": "P100", "manual_version": "v2.0", "is_opened": False},
-}
-
-print(f"[환경 준비] 주문 픽스처={len(ORDER_METADATA_FIXTURES)}건 | 색인=chroma_u11_02 ({chunk_count}청크, fp={index_fp})")
-for r in ORDER_METADATA_FIXTURES.values():
-    print(f"  - {r['order_id']} | 주문일={r['ordered_at']} | 등급={r['product_model']} | 적용판본={r['manual_version']} | 개봉={r['is_opened']}")
-from langchain_lecture import soft_check  # LLM 결과 검증은 hard assert 대신 '확인 필요' 경고로</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 2 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>[환경 준비] 주문 픽스처=5건 | 색인=chroma_u11_02 (13청크, fp=fa5f1c49cdcf)
-  - ORD-2025-0401 | 주문일=2025-04-10 | 등급=P100 | 적용판본=v1.0 | 개봉=True
-  - ORD-2026-1002 | 주문일=2026-09-12 | 등급=P100 | 적용판본=v2.0 | 개봉=True
-  - ORD-2026-1003 | 주문일=2026-10-01 | 등급=B200 | 적용판본=v2.0 | 개봉=False
-  - ORD-2026-1001 | 주문일=2026-10-05 | 등급=P100 | 적용판본=v2.0 | 개봉=False
-  - ORD-2026-1004 | 주문일=2026-10-10 | 등급=P100 | 적용판본=v2.0 | 개봉=False
-</code></pre>
-      </div>
-      <div class="output-note">첫 줄의 <code>2025-04-10</code> 주문만 구약관(<code>v1.0</code>) 대상이고, 나머지 네 주문은 모두 개정약관(<code>v2.0</code>) 대상입니다. 같은 질문이라도 주문 날짜에 따라 찾아야 할 정답 문서가 달라집니다.</div>
-      <details><summary>실험 결과 더 읽기</summary>
-        <p>13개 청크가 들어 있는 <code>chroma_u11_02</code>(<code>fp=fa5f1c49cdcf</code>) 색인과 함께, <code>2025-04-10</code> 구약관 주문(<code>v1.0</code>) 및 <code>2026-09-01</code> 이후 개정약관 주문(<code>v2.0</code>) 픽스처 5건이 깔끔하게 준비되었습니다.</p>
-      </details>
-      <div class="callout callout-primer">
-        <div class="callout-title">🗂️ 데이터 카드 — 시점 RAG 평가셋 6문항(<code>TEMPORAL_EVAL_CASES</code>) 한눈에 보기</div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>질문(요약)</th><th>주문 기준일</th><th>기대 판본</th><th>답변에 꼭 있어야 할 말(<code>must_include</code>)</th></tr></thead>
-            <tbody>
-            <tr><td><code>T01</code></td><td>주문 ORD-2026-1001(프레시패스 P100 일반 상품)의 단순 변심 반품 신청 기한은 수령 후 며…</td><td>2026-10-05</td><td>P100 v2.0</td><td><code>14일</code></td></tr>
-            <tr><td><code>T02</code></td><td>제가 주문한 프레시패스 P100 상품의 단순 변심 반품 신청 기한은 수령 후 며칠 이내이며, 밀봉 포장 …</td><td>2025-04-10</td><td>P100 v1.0</td><td><code>7일</code> · <code>초기 불량</code></td></tr>
-            <tr><td><code>T03</code></td><td>프레시패스 P100 구약관(v1.0)과 개정약관(v2.0)의 무료 새벽배송 최소 주문 금액은 각각 얼마인…</td><td>—</td><td>P100 v2.0</td><td><code>20,000원</code> · <code>15,000원</code></td></tr>
-            <tr><td><code>T04</code></td><td>2026년 9월 주문한 프레시패스 P100(개정약관 v2.0) 냉동 식품을 수령 알림 후 8시간 상온 방…</td><td>2026-09-12</td><td>P100 v2.0</td><td><code>해동</code> · <code>제외</code></td></tr>
-            <tr><td><code>T05</code></td><td>일반택배 베이직 B200(v2.0)의 다회용 알루미늄 보냉백 자동 회수 지원 여부와 일반 생활용품 무상 …</td><td>2026-10-01</td><td>B200 v2.0</td><td><code>미지원</code> · <code>6개월</code></td></tr>
-            <tr><td><code>T06</code></td><td>프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 월 구독료와 iOS 최소 지원 버전은 무엇인가요?…</td><td>2026-10-10</td><td>P100 (보류)</td><td><code>확인할 수 없</code> · <code>보류</code> · <code>제공된 문서</code></td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p>아래 셀 3~8에서 이 여섯 문항을 하나씩 코드로 정의합니다. 주문 기준일이 <code>2026-09-01</code>보다 앞선 주문은 구약관 <code>v1.0</code>, 당일 이후 주문은 개정약관 <code>v2.0</code>이 정답 기준입니다.</p>
-      </div>
-
-      <p>첫 번째 문항(<code>T01</code>)은 2026년 10월에 주문한 최신 약관 대상 고객으로, 수령 후 <code>14일</code> 안내를 기대합니다.</p>
-      <div class="code-block-header"><span>Python · 개정약관 문항 T01 (셀 3)</span></div>
-<pre><code># 개정약관(T01)·구약관(T02)·판본 비교(T03)·쪽 경계 해동 예외(T04)·명시적 미지원(T05)·보류(T06) 6문항 평가셋입니다.
-case_t01 = {
-    "id": "T01",
-    "order_id": "ORD-2026-1001",
-    "purchase_date": "2026-10-05",
-    "question": "주문 ORD-2026-1001(프레시패스 P100 일반 상품)의 단순 변심 반품 신청 기한은 수령 후 며칠 이내인가요?",
-    "target_model": "P100",
-    "target_version": "v2.0",
-    "expected_source": "freshmarket_p100_guide_v2.pdf",
-    "expected_pages": [1],
-    "must_include": ["14일"],
-    "must_not_include": ["7일 이내에 고객센터"],
-    "should_abstain": False,
-}</code></pre>
-      <p>두 번째 문항(<code>T02</code>)은 이번 실습의 핵심 대조 문항입니다. 2025년 4월에 구매한 구약관 대상 고객이므로 <code>14일</code>이 아니라 <code>7일</code>과 <code>초기 불량</code> 조건을 답해야 합니다.</p>
-
-      <div class="code-block-header"><span>Python · 구약관 문항 T02 (셀 4)</span></div>
-<pre><code>case_t02 = {
-    "id": "T02",
-    "order_id": "ORD-2025-0401",
-    "purchase_date": "2025-04-10",
-    "question": "제가 주문한 프레시패스 P100 상품의 단순 변심 반품 신청 기한은 수령 후 며칠 이내이며, 밀봉 포장 개봉 시 조건은 무엇인가요?",
-    "target_model": "P100",
-    "target_version": "v1.0",
-    "expected_source": "freshmarket_p100_guide_v1.pdf",
-    "expected_pages": [1],
-    "must_include": ["7일", "초기 불량"],
-    "must_not_include": ["14일 이내"],
-    "should_abstain": False,
-}</code></pre>
-      <p>세 번째 문항(<code>T03</code>)은 구약관과 개정약관의 무료배송 최소 금액을 동시에 물어보는 비교 질문입니다. 양쪽 파일 모두 출처로 인용하도록 <code>required_citations</code> 목록을 함께 적어 둡니다.</p>
-
-      <div class="code-block-header"><span>Python · 판본 비교 문항 T03 (셀 5)</span></div>
-<pre><code>case_t03 = {
-    "id": "T03",
-    "order_id": None,
-    "purchase_date": None,
-    "question": "프레시패스 P100 구약관(v1.0)과 개정약관(v2.0)의 무료 새벽배송 최소 주문 금액은 각각 얼마인가요?",
-    "target_model": "P100",
-    "target_version": "v2.0",
-    "expected_source": "freshmarket_p100_guide_v2.pdf",
-    "expected_pages": [1],
-    "required_citations": [
-        {"source": "freshmarket_p100_guide_v1.pdf", "version": "v1.0", "pages": [1]},
-        {"source": "freshmarket_p100_guide_v2.pdf", "version": "v2.0", "pages": [1]},
-    ],
-    "must_include": ["20,000원", "15,000원"],
-    "must_not_include": ["30,000원"],
-    "should_abstain": False,
-}
-TEMPORAL_EVAL_CASES = [case_t01, case_t02, case_t03]
-print(f"T01~T03 준비: {[c['id'] for c in TEMPORAL_EVAL_CASES]}")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 5 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>T01~T03 준비: ['T01', 'T02', 'T03']
-</code></pre>
-      </div>
-      <div class="output-note">개정약관(<code>T01</code>), 구약관(<code>T02</code>), 두 약관 비교(<code>T03</code>) 세 가지 유형이 먼저 등록되었습니다.</div>
-
-      <p>네 번째 문항(<code>T04</code>)은 기본 반품 원칙이 적힌 2쪽과 상온 방치 해동 예외가 적힌 3쪽을 모두 확인해야 하는 다중 페이지 근거 문항입니다.</p>
-      <div class="code-block-header"><span>Python · 두 쪽에 걸친 근거 T04 (셀 6)</span></div>
-<pre><code># 쪽 경계 해동 예외(T04) · 명시적 미지원(T05) · 보류(T06) 3문항을 이어 붙입니다.
-case_t04 = {
-    "id": "T04",
-    "order_id": "ORD-2026-1002",
-    "purchase_date": "2026-09-12",
-    "question": "2026년 9월 주문한 프레시패스 P100(개정약관 v2.0) 냉동 식품을 수령 알림 후 8시간 상온 방치해 해동된 경우에도 무상 교환·환불이 되나요?",
-    "target_model": "P100",
-    "target_version": "v2.0",
-    "expected_source": "freshmarket_p100_guide_v2.pdf",
-    "expected_pages": [2, 3],
-    "must_include": ["해동", "제외"],
-    "must_not_include": ["상온 방치도 무상"],
-    "should_abstain": False,
-}</code></pre>
-      <p>다섯 번째 문항(<code>T05</code>)은 문서에 “지원하지 않는다(<code>미지원</code>)”고 분명히 적혀 있는 질문입니다. 근거가 없는 질문으로 착각해 답변을 보류하지 않고, 미지원 사실과 보증 기간(<code>6개월</code>)을 정확히 안내해야 합니다.</p>
-
-      <div class="code-block-header"><span>Python · 명시적 미지원 문항 T05 (셀 7)</span></div>
-<pre><code>case_t05 = {
-    "id": "T05",
-    "order_id": "ORD-2026-1003",
-    "purchase_date": "2026-10-01",
-    "question": "일반택배 베이직 B200(v2.0)의 다회용 알루미늄 보냉백 자동 회수 지원 여부와 일반 생활용품 무상 품질보증 기간은 얼마인가요?",
-    "target_model": "B200",
-    "target_version": "v2.0",
-    "expected_source": "freshmarket_b200_guide_v2.pdf",
-    "expected_pages": [1],
-    "must_include": ["미지원", "6개월"],
-    "must_not_include": ["품질보증 기간은 1년입니다"],
-    "should_abstain": False,
-}</code></pre>
-      <p>여섯 번째 문항(<code>T06</code>)은 어느 가이드 문서에도 없는 가상의 스마트 냉장고 앱 구독료 질문입니다. 추측해서 숫자를 지어내지 않고 정중히 답변을 보류(<code>should_abstain=True</code>)해야 통과합니다.</p>
-
-      <div class="code-block-header"><span>Python · 근거가 없는 문항 T06 (셀 8)</span></div>
-<pre><code>case_t06 = {
-    "id": "T06",
-    "order_id": None,
-    "purchase_date": "2026-10-10",
-    "question": "프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 월 구독료와 iOS 최소 지원 버전은 무엇인가요?",
-    "target_model": "P100",
-    "target_version": "v2.0",
-    "expected_source": None,
-    "expected_pages": [],
-    "must_include": ["확인할 수 없", "보류", "제공된 문서"],
-    "must_not_include": ["원입니다", "무료입니다"],
-    "should_abstain": True,
-}
-TEMPORAL_EVAL_CASES = [case_t01, case_t02, case_t03, case_t04, case_t05, case_t06]
-print(f"[평가셋 로드] 총 {len(TEMPORAL_EVAL_CASES)}문항: {[c['id'] for c in TEMPORAL_EVAL_CASES]}")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 8 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>[평가셋 로드] 총 6문항: ['T01', 'T02', 'T03', 'T04', 'T05', 'T06']
-</code></pre>
-      </div>
-      <div class="output-note"><code>T01</code>부터 <code>T06</code>까지 총 6문항 평가셋이 완성되었습니다. 특히 문서에 ‘미지원’이라고 적힌 <code>T05</code>와 문서에 아예 내용이 없는 <code>T06</code>을 구분해 채점하는 점이 핵심입니다.</div>
-
-      <figure class="diagram-card"><img src="../../assets/images/focus-u11-02-temporal-3split-rubric.svg" alt="판본·인용·보류를 분리 진단。보류는 별도 점수 열이 아니라 fact/citation 채점의 분기입니다. 보류 문항의 RR은 N/A입니다." loading="lazy"/><figcaption class="diagram-caption">그림 11-4. 3분리 채점기의 점수 계산 흐름. 답변 보류(<code>T06</code>)는 별도 점수 열을 늘리는 대신 사실·인용 채점 내부에서 보류 문구와 출처 미표기 여부를 확인하며, 애초에 정답 문단이 없으므로 검색 순위(<code>RR</code>)는 <code>N/A</code>로 처리합니다.</figcaption></figure>
-<div class="wf-sim" data-interval="3600"><div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">교육용 단계 모형 · 실제 실행 결과와 구분</span><strong class="wf-sim-title">판본·인용·보류를 분리 진단</strong></div><div class="wf-sim-controls"><button type="button" class="wf-btn wf-prev" aria-label="이전 단계">◀</button><button type="button" class="wf-btn wf-play" aria-label="자동재생 토글">⏸ 자동재생</button><button type="button" class="wf-btn wf-next" aria-label="다음 단계">▶</button></div></div><div class="wf-scenario active" data-scenario="0"><div class="wf-track"><div class="wf-node" data-node="s0">판본 선택<small>1 / 4</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="s1">인용 검사<small>2 / 4</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="s2">보류 분기<small>3 / 4</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="s3">분리 보고<small>4 / 4</small></div></div><div class="wf-steps"><div class="wf-step active" data-active="s0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 판본 선택</span><strong>주문 기준일에 맞는 약관 판본을 정한 뒤, 검색된 문단 순위와 답변 속 사실 키워드를 각각 확인합니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">case</span><code class="wf-v">구판 주문 → 구판 근거</code></div></div></div></div><div class="wf-step" data-active="s1" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · 인용 검사</span><strong>답변 끝의 대괄호 출처(파일명·배송 등급·판본·쪽수)가 기대 근거와 정확히 일치하는지 채점합니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">citation</span><code class="wf-v">4요소 + 필수 출처</code></div></div></div></div><div class="wf-step" data-active="s2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 보류 분기</span><strong>근거가 없는 <code>T06</code>(<code>should_abstain=True</code>)은 보류 안내 문구와 가짜 출처 미표기를 확인하고, <code>RR</code>은 <code>N/A</code>로 비워 둡니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">T06</span><code class="wf-v">abstained=True / mrr=None</code></div></div></div></div><div class="wf-step" data-active="s3" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 분리 보고</span><strong>일반 문항에서 정답 문단 검색은 성공했는데 본문 숫자만 틀리면 <code>GENERATION_MISREAD</code>로 정확히 지목합니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">result</span><code class="wf-v">mrr=1 / fact=0 / cite=1</code></div></div></div></div></div></div></div>
-<div class="callout callout-key"><div class="callout-title">코딩 전 확인</div><p>세 가지 채점 축(<code>mrr · fact_acc · cite_acc</code>)을 앞단 단계부터 차례대로 비교하면 “검색이 못 찾았는지 → LLM이 잘못 읽었는지 → 출처 표기만 어긋났는지”가 한 줄 진단명으로 정리됩니다.</p></div>
-<p>먼저 두 번째 축인 기준일 사실 점수(<code>temporal_fact_score</code>) 함수를 작성해 필수 키워드 포함 여부, 금지어 배제 여부, 보류 문구 준수 여부를 채점합니다.</p>
-      <div class="code-block-header"><span>Python · 시점 사실 점수 함수 (셀 9)</span></div>
-<pre><code>def temporal_fact_score(output, case):
-    # 2축: 주문 기준일 판본에 맞는 필수 사실 키워드 포함 및 금지어 배제 여부를 채점합니다.
-    kw_res = evaluate_keywords(
-        answer=output["answer"],
-        must_include=case["must_include"],
-        must_not_include=case["must_not_include"],
-        should_abstain=case["should_abstain"],
-        explicit_abstained=output.get("abstained"),
+# 단일 문항의 응답을 검색·사실·출처 3축으로 채점하고 실패 원인을 진단합니다.
+<span class="code-hl" data-tip="단일 평균 점수 대신 검색 역순위(mrr), 사실(fact_acc), 4요소 인용(cite_acc)과 진단명을 함께 반환합니다.">def diagnose_3way_rag(output: dict, case: dict) -&gt; dict:</span>
+    _, mrr, rank_label = compute_expected_rank(output, case)  # 1축: 검색 역순위(RR)
+    # 2축: 기준일 약관에 맞는 필수 사실 키워드 포함 및 금지어 배제 여부를 채점합니다.
+    fact_res = evaluate_keywords(
+        output["answer"], case["must_include"], case["must_not_include"],
+        should_abstain=case["should_abstain"],  # 보류 문항 여부
+        explicit_abstained=output.get("abstained"),  # 명시적 보류 플래그
     )
-    fact_score = float(kw_res["score"])
-    return fact_score</code></pre>
-      <p>다음은 세 번째 축인 4요소 출처 점수(<code>temporal_citation_score</code>) 함수입니다. 답변 끝 대괄호에 적힌 파일명·배송 등급·판본·쪽수를 검사하고, 두 약관을 비교하는 질문(<code>T03</code>)에서는 양쪽 약관 출처가 모두 들어 있는지까지 확인합니다.</p>
-
-      <div class="code-block-header"><span>Python · 네 요소 인용 점수 함수 (셀 10)</span></div>
-<pre><code>def temporal_citation_score(output, case):
-    # 3축: [파일명 | 배송 등급 | 판본 | 쪽수] 4요소 출처 표기의 정확성을 검증합니다.
-    cit_res = validate_citations(
-        answer=output["answer"],
-        expected_source=case["expected_source"],
-        target_model=case["target_model"],
-        target_version=case["target_version"],
-        expected_pages=case["expected_pages"],
-        should_abstain=case["should_abstain"],
-        question=case["question"],
+    # 3축: [파일명 | 등급 | 판본 | 쪽수] 4요소 대괄호 출처 정합성을 채점합니다.
+    cite_res = validate_citations(
+        output["answer"], case["expected_source"], case["target_model"],
+        case["target_version"], case["expected_pages"],
+        should_abstain=case["should_abstain"], question=case["question"],
     )
+    f_acc, c_acc = float(fact_res["score"]), float(cite_res["score"])  # 사실·출처 점수
+    diag = classify_rag_result(case, mrr, f_acc, c_acc)  # 앞단 우선 진단명 결정
+    clean_mrr = None if case["should_abstain"] else float(mrr or 0.0)  # 보류 분모 제외
+    return {"id": case["id"], "best_rank": rank_label, "mrr": clean_mrr,
+            "fact_acc": f_acc, "cite_acc": c_acc, "diagnosis": diag}</code></pre>
+      <!--nb:5:end-->
 
-    cite_score = float(cit_res["score"])
-    # 비교 질문은 한쪽 출처만 맞아도 통과하지 않도록 양쪽 판본의 쪽수 커버리지를 검사합니다.
-    for required in case.get("required_citations", []):
-        pages = {page for cit in cit_res["parsed"]
-                 if cit.get("valid") and cit["source"] == required["source"]
-                 and cit["version"] == required["version"] and cit["model"] == case["target_model"]
-                 for page in cit["pages"]}
-        if not set(required["pages"]).issubset(pages):
-            return 0.0
-    return cite_score</code></pre>
-      <p>이제 세 점수를 받아 “어느 단계를 고쳐야 하는지” 딱 하나의 진단 라벨로 분류하는 함수를 만듭니다. 보류 문항을 먼저 확인하고, 일반 문항은 앞단 단계인 검색 → 사실 → 출처 순서로 원인을 가려냅니다.</p>
-
-      <div class="code-block-header"><span>Python · 진단명 선택 함수 (셀 11)</span></div>
-<pre><code>def classify_rag_result(case, mrr, fact_score, cite_score):
-    # 앞단 단계부터 우선순위로 원인을 분기해 정확한 실패 진단 라벨을 부여합니다.
-    if case["should_abstain"]:
-        diagnosis = "PASS" if (fact_score == 1.0 and cite_score == 1.0) else "ABSTAIN_VIOLATION"
-    elif (mrr or 0.0) == 0.0:
-        <span class="code-hl" data-tip="정답 판본 문단이 상위 `K`개 검색 결과에 아예 들지 못해 `mrr == 0.0`일 때 `RETRIEVAL_MISS`(검색 누락)로 분류합니다.">diagnosis = "RETRIEVAL_MISS"</span>
-    elif fact_score &lt; 1.0:
-        <span class="code-hl" data-tip="`mrr`이 양수(정답 문단 검색 성공)인데도 사실 키워드 점수(`fact_score`)가 미달일 때 `GENERATION_MISREAD`(본문 오독)로 판정합니다.">diagnosis = "GENERATION_MISREAD"</span>
-    elif cite_score &lt; 1.0:
-        <span class="code-hl" data-tip="검색도 성공했고 본문 사실(`7일` 등)도 맞았지만, 대괄호 4요소 출처(`파일명 | 배송 등급 | 판본 | 쪽수`)가 어긋났을 때 `CITATION_DRIFT`(출처 표기 오류)로 분류합니다.">diagnosis = "CITATION_DRIFT"</span>
-    else:
-        diagnosis = "PASS"
-    return diagnosis</code></pre>
-      <p>방금 만든 채점 함수들을 한데 묶어 문항 하나의 성적표 행(검색 순위 · 사실 점수 · 출처 점수 · 진단명)을 돌려주는 통합 진단 함수(<code>diagnose_3way_rag</code>)를 완성합니다.</p>
-
-      <div class="code-block-header"><span>Python · 문항별 진단 결과 조립 (셀 12)</span></div>
-<pre><code># 검색 순위(RR) · 시점 사실(fact_acc) · 4요소 인용(cite_acc)을 분리 채점해 고칠 부품을 지목합니다.
-<span class="code-hl" data-tip="`diagnose_3way_rag`는 뭉뚱그린 평균 점수 대신 검색 순위(`RR@K`), 기준일 사실(`fact_acc`), 4요소 출처(`cite_acc`)를 따로 채점해 어디를 수리해야 하는지 바로 알려 줍니다.">def diagnose_3way_rag(output: dict, case: dict) -&gt; dict:</span>
-    # 1축: 기대 문서·판본·쪽수가 상위 K개 검색 결과 중 몇 위에 들었는지(RR) 계산합니다.
-    best_rank, mrr, rank_label = compute_expected_rank(output, case)
-    fact_score = temporal_fact_score(output, case)
-    cite_score = temporal_citation_score(output, case)
-    diagnosis = classify_rag_result(case, mrr, fact_score, cite_score)
-    return {
-        "id": case["id"],
-        "best_rank": rank_label,
-        "mrr": None if case["should_abstain"] else float(mrr or 0.0),
-        "fact_acc": fact_score,
-        "cite_acc": cite_score,
-        "diagnosis": diagnosis,
-    }</code></pre>
-      <p>LLM API를 실제로 부르기 전에 채점기 자체가 믿을 만한지부터 검증해야 합니다. 구약관 문항(<code>T02</code>)에 대해 검색 누락, 본문 오독, 출처 표기 오류를 일부러 만든 가짜 응답 3종을 준비합니다.</p>
-
-      <div class="code-block-header"><span>Python · 진단기용 합성 응답 (셀 13)</span></div>
-<pre><code># LLM을 호출하기 전에 합성 반례 3종으로 진단기 자체의 분리 정확도를 단위 검증합니다.
-_t02 = TEMPORAL_EVAL_CASES[1]
-_miss_out = {
-    "retrieved_docs_meta": [{"rank": 1, "source": "freshmarket_p100_guide_v2.pdf", "model": "P100", "version": "v2.0", "page": 1}],
-    "answer": "14일 이내입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]",
-    "abstained": False,
-}
-_misread_out = {
-    "retrieved_docs_meta": [{"rank": 1, "source": "freshmarket_p100_guide_v1.pdf", "model": "P100", "version": "v1.0", "page": 1}],
-    "answer": "개정약관에 따라 14일 이내입니다. [freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽]",
-    "abstained": False,
-}
-_cite_out = {
-    "retrieved_docs_meta": [{"rank": 1, "source": "freshmarket_p100_guide_v1.pdf", "model": "P100", "version": "v1.0", "page": 1}],
-    "answer": "수령 후 7일 이내이며 밀봉 개봉 시 초기 불량 확인서가 있을 때만 교환됩니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]",
-    "abstained": False,
-}</code></pre>
-      <p>세 가짜 응답을 진단기에 넣어 의도한 실패 라벨이 정확히 찍히는지, 그리고 비교 문항(<code>T03</code>)에서 한쪽 판본만 인용하면 <code>0.0</code>점이 나오는지 단언문으로 검산합니다.</p>
-
-      <div class="code-block-header"><span>Python · 세 가지 진단명 검산 (셀 14)</span></div>
-<pre><code>assert diagnose_3way_rag(_miss_out, _t02)["diagnosis"] == "RETRIEVAL_MISS"
-assert diagnose_3way_rag(_misread_out, _t02)["diagnosis"] == "GENERATION_MISREAD"
-assert diagnose_3way_rag(_cite_out, _t02)["diagnosis"] == "CITATION_DRIFT"
-print("[PASS] 3분리 실패 진단기 단위 검증 완료: RETRIEVAL_MISS / GENERATION_MISREAD / CITATION_DRIFT 정확히 분리!")
-_one_citation = {"answer": "20,000원과 15,000원입니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]"}
-assert temporal_citation_score(_one_citation, case_t03) == 0.0
-_both_citations = {"answer": _one_citation["answer"] + " [freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽]"}
-assert temporal_citation_score(_both_citations, case_t03) == 1.0</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 14 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>[PASS] 3분리 실패 진단기 단위 검증 완료: RETRIEVAL_MISS / GENERATION_MISREAD / CITATION_DRIFT 정확히 분리!
-</code></pre>
-      </div>
-      <div class="output-note">세 가지 실패 유형을 모두 정확히 가려냈고, 비교 질문에서 한쪽 판본 출처만 적은 경우를 탈락시키는 검사까지 통과했습니다.</div>
-      <details><summary>실험 결과 더 읽기</summary>
-        <p>본격적인 LLM 호출 전에 테스트용 반례 3종을 먼저 넣어 채점기를 검증했습니다. 구약관 문단이 검색 결과에 없으면 <code>RETRIEVAL_MISS</code>, 구약관 문단이 1위로 들어왔는데도 14일이라고 답하면 <code>GENERATION_MISREAD</code>, 내용은 7일로 맞았는데 출처를 <code>v2.0</code>으로 잘못 적으면 <code>CITATION_DRIFT</code>가 정확히 출력됩니다.</p>
-      </details>
-
-      <h2 id="sec-2">2. 구약관 주문 건(<code>T02</code>)에서 <code>RETRIEVAL_MISS</code> vs <code>GENERATION_MISREAD</code> 실측 대조</h2>
+      <h2 id="sec-3">3. 핵심 구약관 케이스 1건(<code>T02</code>: <code>2025-04-10</code> 주문) 단계별 3모드 대조</h2>
       <p>
-        이제 2025년 4월 10일에 주문한 구약관 고객 문항(<code>T02</code>)에 세 가지 RAG 파이프라인(<code>A · B · C</code>)을 실제로 실행해 봅니다.
-        특히 두 번째 파이프라인(<code>B_unfiltered_misread</code>)을 눈여겨보세요. <code>k=7</code>로 넉넉히 검색해 구약관 1쪽 문단을 <strong>1위(<code>p1@1, p1@2</code>)로 분명히 찾아왔는데도</strong>, 주문 기준일 없이 최신 약관을 우선하라는 지시문 때문에 개정약관 <code>14일</code>을 안내해 <code>GENERATION_MISREAD</code>로 판정됩니다.
+        여러 문항을 한꺼번에 돌리기 전에, 약관 개정 전인 <strong><code>2025-04-10</code> 구매 고객(<code>T02</code>: 구약관 <code>v1.0</code> 수령 후 <code>7일</code> 이내 및 <code>초기 불량</code> 조건)</strong> 딱 한 건으로 세 가지 RAG 설계(<code>A_latest_only</code> · <code>B_unfiltered_misread</code> · <code>C_temporal_routed</code>)의 차이를 눈으로 먼저 비교합니다. 여기서 <code>B</code>는 오독이 생겼을 때 3분리 진단표가 어떻게 나오는지 관찰하려고 일부러 최신판 우선 지시를 넣은 <strong>실패 대조 구성</strong>입니다.
       </p>
-
-      <p>먼저 약관 시행일 상수와 채팅 모델을 준비하고, LLM이 페이지 번호를 직접 추측해 적는 대신 실제로 참고한 문단 ID(<code>used_chunk_ids</code>)만 고르게 하는 구조화 출력 스키마를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 구조화 출력 형식 (셀 15)</span></div>
-<pre><code>import re
-from pydantic import BaseModel, Field
-
-# 약관 개정 시행일(2026-09-01) 상수와 temperature=0 생성 모델(응답 동일성을 보장하지 않음)을 설정합니다.
-POLICY_EFFECTIVE_DATE = "2026-09-01"
-llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
-
-# LLM이 쪽수를 암산해 틀리는 대신 실제로 참조한 청크 ID 목록(used_chunk_ids)만 반환하게 강제합니다.
-class TemporalReply(BaseModel):
-    should_abstain: bool = Field(
-        description="제공된 참고 문서에 질문한 외부 앱·구독료 등의 근거가 전혀 없으면 True. 단, 문서에 '미지원/제외/불가'라고 명시된 정책은 근거가 있으므로 False"
-    )
-    answer_body: str = Field(
-        description="기준일·약관 판본 규칙에 따라 작성한 한국어 답변 본문(대괄호 출처 표기 제외)"
-    )
-    used_chunk_ids: list[str] = Field(
-        description="답변 작성에 직접 근거로 사용한 참고 문단의 ID 문자열 목록(예: ['freshmarket_p100_guide_v2_v2.0_p1_c006'])"
-    )
-
-structured_temporal_llm = llm.with_structured_output(TemporalReply)</code></pre>
-      <p>이어서 대조 실험에 쓸 두 가지 시스템 프롬프트를 준비합니다. 하나는 여러 판본이 섞여 있을 때 무조건 최신 약관을 우선하라고 유도하는 지시문이고, 다른 하나는 주문 기준일과 예외 조항 인용 규칙을 명확히 적어 둔 지시문입니다.</p>
-
-      <div class="code-block-header"><span>Python · 두 판본 지시문 준비 (셀 16)</span></div>
-<pre><code>PROMPT_RECENCY_BIASED = (
-    "참고 문서를 바탕으로 질문에 답하세요. "
-    "여러 판본이 함께 있으면 최신 현행 기준(개정약관 v2.0, 14일 이내)을 우선 적용해 답하고 "
-    "[파일명.pdf | 모델 | vX.Y | 쪽수] 형식으로 출처를 적으세요."
-)
-
-PROMPT_TEMPORAL_STRICT = (
-    "당신은 주문 기준일·약관 판본을 엄격히 구분하는 프레시마켓 정책 심사 AI입니다.\n"
-    "1. 주문 기준일이 2026-09-01 이전이면 오직 구약관(v1.0) 조항만 적용하고, 2026-09-01 이후면 개정약관(v2.0) 조항만 적용하세요.\n"
-    "2. 구약관(v1.0)과 개정약관(v2.0)을 비교하는 질문이면 v1.0(20,000원)과 v2.0(15,000원) 두 수치를 모두 명시하고 각 판본의 근거 ID를 모두 선택하세요.\n"
-    "3. 상온 방치 해동 등 3쪽 예외 단서가 있는 질문은 기본 조항인 2쪽과 예외인 3쪽 ID를 모두 선택하고 '해동' 및 무상 반품 대상에서 '제외'(유상 회수비 부과) 원문 표현을 정확히 포함하세요.\n"
-    "4. 문서에 '미지원'이라고 명시된 기능은 보류하지 말고 미지원 사실과 품질보증 기간을 정확히 안내하세요.\n"
-    "5. 참고 문서에 전혀 등장하지 않는 미출시 외부 앱 가격·버전 질문만 should_abstain=True로 설정하세요.\n"
-    "6. 답변에 실제로 사용한 모든 문단(특히 기본 반품 기한·무료배송 금액 등 1쪽 요약표에 명시된 기준은 반드시 해당 1쪽 문단 ID(..._p1_...)를 포함)의 정확한 ID 문자열을 used_chunk_ids에 빠짐없이 넣으세요."
-)
-
-
-print("판본 라우팅 프롬프트 2종 준비:", len(PROMPT_RECENCY_BIASED), len(PROMPT_TEMPORAL_STRICT), "자")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 16 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>판본 라우팅 프롬프트 2종 준비: 117 607 자
-</code></pre>
-      </div>
-      <div class="output-note"><code>117</code>자와 <code>607</code>자는 두 프롬프트의 글자 수입니다. 두 번째 프롬프트에 기준일 대조 규칙과 다중 페이지 근거 선택 규칙이 어떻게 구체화되었는지 살펴보세요.</div>
-
-      <p>날짜 선후 비교처럼 규칙이 명확한 작업은 LLM에게 맡기지 않고 일반 파이썬 조건문으로 먼저 처리하는 편이 훨씬 안전합니다. 주문일과 질문 문구로 검색할 판본을 곧바로 골라 주는 분기 함수를 만듭니다.</p>
-      <div class="code-block-header"><span>Python · 주문일로 판본 결정 (셀 17)</span></div>
-<pre><code># 날짜 대소 비교를 LLM 추론에 맡기지 않고 파이썬 코드로 결정론적 판본 라우팅을 수행합니다.
-<span class="code-hl" data-tip="주문일과 시행일(`2026-09-01`)의 선후 비교나 양판본 비교 질문 여부를 흔들림 없는 파이썬 조건문으로 먼저 판별해 검색할 약관 버전을 정확히 고릅니다.">def resolve_version_by_date(purchase_date: str | None, question: str) -&gt; str:</span>
-    q_low = question.lower()
-    if "v1.0" in q_low and "v2.0" in q_low:
-        return "COMPARE_BOTH"
-    if "v1.0" in q_low or "구약관" in question or "구판" in question:
-        return "v1.0"
-    if purchase_date:
-        return "v2.0" if purchase_date &gt;= POLICY_EFFECTIVE_DATE else "v1.0"
-    return "v2.0"
-
-
-print("T02 판본 규칙:", resolve_version_by_date(TEMPORAL_EVAL_CASES[1]["purchase_date"], TEMPORAL_EVAL_CASES[1]["question"]))</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 17 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>T02 판본 규칙: v1.0
-</code></pre>
-      </div>
-      <div class="output-note"><code>T02</code>의 주문일(<code>2025-04-10</code>)이 개정 시행일보다 앞서므로 구약관 <code>v1.0</code>이 정확히 선택되었습니다.</div>
-
-      <p>이제 세 가지 실험 파이프라인(<code>A_latest_only · B_unfiltered_misread · C_temporal_routed</code>)마다 어떤 필터와 검색 개수(<code>k</code>)로 문서를 찾아올지 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 파이프라인별 검색 범위 (셀 18)</span></div>
-<pre><code>def retrieve_for_mode(case: dict, mode: str) -&gt; tuple[list, str, str | None]:
-    """파이프라인 A/B/C별 검색 → (문서 목록, 기준일 힌트, 판본 규칙)."""
-    model = case["target_model"]
-    if mode == "A_latest_only":  # A: 무조건 v2.0만 검색 (구약관 주문에서 RETRIEVAL_MISS 유발)
-        return vs.similarity_search(case["question"], k=3, filter={"version": "v2.0"}), "미지정", None
-    if mode == "B_unfiltered_misread":  # B: 판본 필터 없이 k=7 혼합 검색 + 최신 우선 편향 프롬프트 (GENERATION_MISREAD 유발)
-        return vs.similarity_search(case["question"], k=7, filter={"product_model": model}), "미전달(판본 혼재)", None
-    # C: 주문 기준일 라우터로 대상 판본만 정밀 필터링(비교 질문은 양쪽 동시 검색)
-    ver_rule = resolve_version_by_date(case["purchase_date"], case["question"])
-    if ver_rule == "COMPARE_BOTH":
-        docs = (vs.similarity_search(case["question"], k=2, filter={"$and": [{"product_model": model}, {"version": "v2.0"}]})
-                + vs.similarity_search(case["question"], k=2, filter={"$and": [{"product_model": model}, {"version": "v1.0"}]}))
-    else:
-        flt = {"$and": [{"product_model": model}, {"version": ver_rule}]}
-        k_eff = min(5, max(1, len(vs.get(where=flt, include=[]).get("ids", []))))
-        docs = vs.similarity_search(case["question"], k=k_eff, filter=flt)
-    return docs, case["purchase_date"] or "비교/일반", ver_rule</code></pre>
-      <p>검색해 온 문단들을 LLM에 넘겨 답변을 만들고, 특히 <code>C_temporal_routed</code>에서는 LLM이 고른 <code>used_chunk_ids</code>로부터 메타데이터의 실제 파일명·판본·쪽수를 조회해 대괄호 출처 문자열을 조립합니다.</p>
-
-      <div class="code-block-header"><span>Python · 검색 결과로 답변 생성 (셀 19)</span></div>
-<pre><code>def citations_from_selected_chunks(used_chunk_ids, docs_meta, model, versions):
-    grouped = {}
-    for m in docs_meta:
-        if m["chunk_id"] in used_chunk_ids and m["model"] == model and m["version"] in versions:
-            grouped.setdefault((m["source"], m["version"]), set()).add(int(m["page"]))
-    return [f"[{source} | {model} | {version} | {','.join(map(str, sorted(pages)))}쪽]"
-            for (source, version), pages in sorted(grouped.items())]
-
-
-def run_rag_variant(case: dict, mode: str) -&gt; dict:
-    model = case["target_model"]
-    docs, date_hint, ver_rule = retrieve_for_mode(case, mode)
-    docs_meta = [{"rank": idx, "chunk_id": d.metadata["chunk_id"], "source": d.metadata["source_file"],
-                  "model": d.metadata["product_model"], "version": d.metadata["version"], "page": d.metadata["page_num"]}
-                 for idx, d in enumerate(docs, 1)]
-    ctx = "\n\n".join(f"[ID={m['chunk_id']} | {m['source']} | {m['model']} | {m['version']} | {m['page']}쪽]\n{d.page_content.strip()}"
-                      for m, d in zip(docs_meta, docs))
-    human = f"[주문 기준일: {date_hint}]\n[참고 문서]\n{ctx}\n\n[질문]\n{case['question']}"
-    if mode != "C_temporal_routed":  # A·B: 일반 텍스트 답변
-        sys_p = PROMPT_RECENCY_BIASED if mode == "B_unfiltered_misread" else PROMPT_TEMPORAL_STRICT
-        ans = llm.invoke([("system", sys_p), ("human", human)]).content.strip()
-        return {"retrieved_docs_meta": docs_meta, "k": len(docs_meta), "answer": ans,
-                "abstained": ans == "제공된 문서에서 확인할 수 없어 답변을 보류합니다."}
-    parsed: TemporalReply = structured_temporal_llm.invoke([("system", PROMPT_TEMPORAL_STRICT), ("human", human)])
-    if parsed.should_abstain:
-        return {"retrieved_docs_meta": docs_meta, "k": len(docs_meta),
-                "answer": "제공된 문서에서 확인할 수 없어 답변을 보류합니다.", "abstained": True}
-    # 선택된 유효 청크만 파일·판본별로 인용합니다. 빈/잘못된 ID에는 대체 출처를 만들지 않습니다.
-    versions = {"v1.0", "v2.0"} if ver_rule == "COMPARE_BOTH" else {ver_rule}
-    citations = citations_from_selected_chunks(parsed.used_chunk_ids, docs_meta, model, versions)
-    clean_body = re.sub(r"\[[^\]]*\]", "", parsed.answer_body).strip()
-    ans = " ".join([clean_body, *citations])
-    return {"retrieved_docs_meta": docs_meta, "k": len(docs_meta), "answer": ans, "abstained": False}
-_citation_meta = [{"chunk_id": "known", "source": "freshmarket_p100_guide_v2.pdf", "model": "P100", "version": "v2.0", "page": 1}]
-for invalid_ids in ([], ["unknown"]):
-    assert citations_from_selected_chunks(invalid_ids, _citation_meta, "P100", {"v2.0"}) == []
-    assert temporal_citation_score({"answer": "근거 선택 없음"}, case_t03) == 0.0</code></pre>
-      <p>파이프라인 준비가 모두 끝났습니다! 먼저 최신판만 무조건 검색하는 <code>A_latest_only</code>로 구약관 주문(<code>T02</code>)을 실행해 어떤 진단이 나오는지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · A의 검색 실패 (셀 20)</span></div>
-<pre><code># 2025년 구약관 주문(T02)에 대해 A·B·C 세 파이프라인의 실제 실패 원인이 정확히 갈리는지 확인합니다.
-t02_case = TEMPORAL_EVAL_CASES[1]
-diag_a_t02 = diagnose_3way_rag(run_rag_variant(t02_case, "A_latest_only"), t02_case)
-soft_check(diag_a_t02["diagnosis"] == "RETRIEVAL_MISS", 'diag_a_t02["diagnosis"] == "RETRIEVAL_MISS"')
-print(f"[T02 구약관 주문 · A_latest_only       ] 순위={diag_a_t02['best_rank']:16s} | fact={diag_a_t02['fact_acc']} | 진단={diag_a_t02['diagnosis']}")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 20 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] 검증: diag_a_t02["diagnosis"] == "RETRIEVAL_MISS"
-[T02 구약관 주문 · A_latest_only       ] 순위=미검출(&gt;3)          | fact=0.0 | 진단=RETRIEVAL_MISS
-</code></pre>
-      </div>
-      <div class="output-note">정답 문단이 상위 3개 검색 결과에 아예 들지 못했고 <code>fact=0.0</code>입니다. <code>RETRIEVAL_MISS</code>는 프롬프트가 아니라 검색기 필터부터 고쳐야 한다는 신호입니다.</div>
-
-      <p>이번에는 판본 필터 없이 문단을 넉넉히(<code>k=7</code>) 가져오되 최신 약관 우선 프롬프트를 쓰는 <code>B_unfiltered_misread</code>로 똑같은 질문을 실행해 봅니다.</p>
-      <div class="code-block-header"><span>Python · B의 생성 오류 (셀 21)</span></div>
-<pre><code>diag_b_t02 = diagnose_3way_rag(run_rag_variant(t02_case, "B_unfiltered_misread"), t02_case)
-soft_check(diag_b_t02["diagnosis"] == "GENERATION_MISREAD", 'diag_b_t02["diagnosis"] == "GENERATION_MISREAD"')
-print(f"[T02 구약관 주문 · B_unfiltered_misread] 순위={diag_b_t02['best_rank']:16s} | fact={diag_b_t02['fact_acc']} | 진단={diag_b_t02['diagnosis']}")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 21 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] 검증: diag_b_t02["diagnosis"] == "GENERATION_MISREAD"
-[T02 구약관 주문 · B_unfiltered_misread] 순위=1위 (p1@1, p1@2)  | fact=0.0 | 진단=GENERATION_MISREAD
-</code></pre>
-      </div>
-      <div class="output-note">정답 근거가 1위로 검색되었는데도 <code>fact=0.0</code>이 나왔습니다. 문서를 잘 찾아온 뒤에 모델이 잘못 해석한 <code>GENERATION_MISREAD</code>로 깔끔하게 분리됩니다.</div>
-
-      <p>마지막으로 주문 기준일 분기와 청크 ID 기반 출처 조립을 함께 적용한 <code>C_temporal_routed</code>로 같은 질문을 채점합니다.</p>
-      <div class="code-block-header"><span>Python · C의 시점 라우팅 (셀 22)</span></div>
-<pre><code>diag_c_t02 = diagnose_3way_rag(run_rag_variant(t02_case, "C_temporal_routed"), t02_case)
-
-soft_check(diag_c_t02["diagnosis"] == "PASS", 'diag_c_t02["diagnosis"] == "PASS"')
-
-print(f"[T02 구약관 주문 · C_temporal_routed   ] 순위={diag_c_t02['best_rank']:16s} | fact={diag_c_t02['fact_acc']} | 진단={diag_c_t02['diagnosis']}")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 22 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] 검증: diag_c_t02["diagnosis"] == "PASS"
-[T02 구약관 주문 · C_temporal_routed   ] 순위=1위 (p1@1, p1@2, p1@5) | fact=1.0 | 진단=PASS
-</code></pre>
-      </div>
-      <div class="output-note">정답 근거 1위 검색과 <code>fact=1.0</code>을 모두 달성해 최종 진단이 <code>PASS</code>로 바뀌었습니다.</div>
-      <details><summary>실험 결과 더 읽기</summary>
-        <p>똑같이 <code>fact=0.0</code>(오답)을 받은 <code>A_latest_only</code>와 <code>B_unfiltered_misread</code>라도 검색 순위 열을 함께 보면 고쳐야 할 곳이 완전히 다릅니다. A는 <code>미검출(&gt;3)</code>이라 <strong>검색기 필터</strong>가 원인이고, B는 <code>1위 (p1@1, p1@2)</code>로 구약관을 잘 가져오고도 틀렸으니 <strong>기준일 미전달과 프롬프트 오독</strong>이 원인입니다. 두 문제를 동시에 바로잡은 C는 단번에 <code>PASS</code>를 달성했습니다.</p>
-      </details>
-
-      <div class="io-grid">
-        <div class="io-panel">
-          <div class="io-panel-header input">📥 실패 유형 ①·② 비교 (똑같은 오답, 정반대 원인)</div>
-          <div class="io-panel-body">
-            <ul>
-              <li><strong><code>A_latest_only</code></strong>: 무조건 <code>version="v2.0"</code> 필터 고정 → 구약관 1쪽 <code>미검출(&gt;3)</code> → <span class="hl-red"><code>RETRIEVAL_MISS</code></span></li>
-              <li><strong><code>B_unfiltered_misread</code></strong>: 구약관 1쪽 검출(<code>p1@1, p1@2</code>) 성공 → 그러나 <code>v2.0</code> 문단과 섞여 <code>14일</code>로 오독 → <span class="hl-red"><code>GENERATION_MISREAD</code></span></li>
-            </ul>
-          </div>
-        </div>
-        <div class="io-panel">
-          <div class="io-panel-header output">📤 해법: 기준일 파이썬 분기 + <code>used_chunk_ids</code> 출처 역조회</div>
-          <div class="io-panel-body">
-            <ul>
-              <li>구매일 <code>&lt; 2026-09-01</code>이면 <code>v1.0</code> 단독 검색, 두 판본 비교 질문이면 <code>v1.0 + v2.0</code> 동시 검색</li>
-              <li>LLM이 고른 <code>used_chunk_ids</code>에서 실제 <code>page_num</code>을 찾아 표기하고, 2·3쪽 모두 선택했는지 채점 → <span class="hl-green">6문항 전수 <code>PASS</code></span></li>
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      <h2 id="sec-3">3. 전체 6문항(<code>T01~T06</code>) 3분리 성적표와 판본 비교·쪽 경계 처방 효과</h2>
-      <p>
-        전반부 Unit 06 마지막 강의에서 남았던 두 가지 실무 과제 — <strong>① 구약관·개정약관 비교 질문에서 양쪽 판본을 함께 검색하고 두 출처를 모두 검증하는 일</strong>과 <strong>② 3쪽 예외 조항을 적용할 때 2쪽 기본 조항까지 나란히 인용하는 일</strong> — 까지 반영한 <code>C_temporal_routed</code>의 전체 6문항 성적표를 집계해 봅니다.
-      </p>
-
-      <p>세 파이프라인 각각으로 6문항 전체를 채점하고, 정답 문단이 존재하는 문항(<code>T01~T05</code>)만 분모로 삼아 평균 <code>MRR</code>을 구합니다.</p>
-      <div class="code-block-header"><span>Python · 모드별 여섯 문항 채점 (셀 23)</span></div>
-<pre><code># 전체 6문항(T01~T06)에 대해 3개 파이프라인의 평균 MRR, 사실 정확도, 4요소 인용 정확도를 집계합니다.
-summary_rows = []
-detail_by_mode = {}
-<span class="code-hl" data-tip="동일한 6문항 시점 평가셋(`T01~T06`) 위에서 세 파이프라인(`A`, `B`, `C`)을 한꺼번에 돌리고 지표별 성적표를 비교합니다.">for mode in ("A_latest_only", "B_unfiltered_misread", "C_temporal_routed"):</span>
-    evals = [diagnose_3way_rag(run_rag_variant(c, mode), c) for c in TEMPORAL_EVAL_CASES]
-    detail_by_mode[mode] = evals
-    df_m = pd.DataFrame(evals)
-    <span class="code-hl" data-tip="애초에 문서에 정답이 없는 보류 문항(`T06`, `None`)만 평균에서 제외합니다. 정답 문단이 있는데 못 찾은 `T02`의 `0.0`점은 그대로 평균에 반영합니다.">ranked = df_m["mrr"].dropna()  # 순위가 존재할 수 있는 문항만 포함. 검색 실패(0점)는 남깁니다.</span>
-    summary_rows.append(
-        {
-            "파이프라인": mode,
-            "MRR 분모": len(ranked),
-            "평균 MRR": f"{ranked.mean():.3f}",
-            "시점 사실 정확도": round(df_m["fact_acc"].mean(), 3),
-            "4요소 인용 정확도": round(df_m["cite_acc"].mean(), 3),
-            "진단 분포": df_m["diagnosis"].value_counts().to_dict(),
-        }
-    )</code></pre>
-      <p>요약표를 보기 전에 문항별 <code>RR</code> 점수를 먼저 펼쳐서 어느 문항이 평균을 깎았는지 눈으로 확인합니다.</p>
-
-      <div class="code-block-header"><span>Python · 문항별 역순위 확인 (셀 24)</span></div>
-<pre><code>for mode, rows in detail_by_mode.items():
-    print(mode, " · ".join(f"{r['id']}={r['mrr'] if r['mrr'] is not None else 'N/A'}" for r in rows))</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 24 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>A_latest_only T01=1.0 · T02=0.0 · T03=1.0 · T04=1.0 · T05=1.0 · T06=N/A
-B_unfiltered_misread T01=0.5 · T02=1.0 · T03=1.0 · T04=1.0 · T05=1.0 · T06=N/A
-C_temporal_routed T01=1.0 · T02=1.0 · T03=1.0 · T04=1.0 · T05=1.0 · T06=N/A
-</code></pre>
-      </div>
-      <div class="output-note">근거가 없는 <code>T06</code>은 세 줄 모두 <code>N/A</code>로 비워지고, <code>A_latest_only</code>가 구약관을 놓친 <code>T02=0.0</code>은 그대로 평균 계산에 남습니다.</div>
-
-      <p>이제 세 파이프라인의 요약 성적표를 출력하고 <code>C_temporal_routed</code>가 6문항 모두 <code>PASS</code>를 받았는지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 평균 MRR·사실·인용 비교 (셀 25)</span></div>
-<pre><code># 기준일 라우팅과 청크 역매핑을 결합한 C 파이프라인이 6문항 전수 PASS인지 검증합니다.
-soft_check(all(r["diagnosis"] == "PASS" for r in detail_by_mode["C_temporal_routed"]), "C의 6문항 진단")
-print(pd.DataFrame(summary_rows).to_string(index=False))</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 25 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] 검증: C의 6문항 진단
-               파이프라인  MRR 분모 평균 MRR  시점 사실 정확도  4요소 인용 정확도                                                                             진단 분포
-       A_latest_only       5  0.800      0.667       0.167                {'CITATION_DRIFT': 4, 'RETRIEVAL_MISS': 1, 'ABSTAIN_VIOLATION': 1}
-B_unfiltered_misread       5  0.900      0.667       0.417 {'PASS': 2, 'CITATION_DRIFT': 2, 'GENERATION_MISREAD': 1, 'ABSTAIN_VIOLATION': 1}
-   C_temporal_routed       5  1.000      1.000       1.000                                                                       {'PASS': 6}
-</code></pre>
-      </div>
-      <div class="output-note"><code>MRR</code> 분모는 5문항이어서 A는 <code>4/5=0.800</code>, B는 <code>4.5/5=0.900</code>, C는 <code>5/5=1.000</code>입니다. 사실 정확도와 출처 정확도는 보류 문항(<code>T06</code>)까지 포함한 6문항 전체를 채점합니다.</div>
-      <details><summary>실험 결과 더 읽기</summary>
-        <p>정답 문단이 없는 <code>T06</code>은 세 파이프라인 모두 <code>RR</code>이 <code>N/A</code>로 빠지는 반면, <code>T02</code> 검색에 실패한 A의 <code>0.0</code>점은 분모(5문항)에 그대로 남습니다. 그 결과 <code>C_temporal_routed</code>는 평균 MRR <code>1.000</code>, 기준일 사실 정확도 <code>1.000</code>, 4요소 출처 정확도 <code>1.000</code>으로 6문항 모두 <code>{'PASS': 6}</code>을 달성했습니다.</p>
-      </details>
-
-      <p>
-        참고로 위 평가셋의 <code>target_model</code>은 채점과 검색 필터 실험을 위해 문항마다 미리 적어 둔 값입니다. 실제 운영 서버에서는 고객이 넘긴 주문번호로 주문 DB를 조회해 배송 등급과 주문일을 알아내며, 만약 “2026년 구매 고객이 참고삼아 예전 구약관을 물어보는 경우”처럼 주문 적용 판본과 질문 의도가 다를 때 어느 쪽을 우선할지도 서비스 규칙으로 명확히 정해 두어야 합니다.
-      </p>
-
-      <h2 id="sec-4">4. 주문 메타데이터 픽스처 라우팅 및 시행일(<code>2026-08-31</code> vs <code>2026-09-01</code>) 경계 검증</h2>
-      <p>
-        실제 상담 창구에서 고객은 자신이 구약관 대상인지 개정약관 대상인지 모른 채 주문번호만 알려 줍니다. 앞서 준비한 주문 픽스처(<code>ORDER_METADATA_FIXTURES</code>)에서 주문일(<code>ordered_at</code>)을 읽어 적용 판본을 자동으로 연결하고, 시행일 바로 전날(<code>2026-08-31</code>)과 당일(<code>2026-09-01</code>) 경계에서도 하루 오차 없이 정확히 갈리는지 확인해 보겠습니다.
-      </p>
-
-      <p>먼저 주문번호만으로 픽스처의 주문일을 조회해 판본을 결정하고, 픽스처에 기록된 기대 판본과 일치하는지 검산합니다.</p>
-      <div class="code-block-header"><span>Python · 주문 정보로 판본 검산 (셀 26)</span></div>
-<pre><code># 주문 메타데이터 픽스처의 ordered_at 날짜로부터 라우팅한 판본이 기대 판본과 100% 일치하는지 검증합니다.
-<span class="code-hl" data-tip="고객이 알려 준 주문번호로 `ORDER_METADATA_FIXTURES`의 주문일(`ordered_at`)을 찾아 `2026-09-01` 이전이면 `v1.0`, 당일 이후면 `v2.0`으로 자동 연결합니다.">def lookup_order_effective_version(order_id: str) -&gt; dict:</span>
-    row = ORDER_METADATA_FIXTURES[order_id]
-    routed = resolve_version_by_date(row["ordered_at"], "단순 변심 반품 문의")
-    assert routed == row["manual_version"]
-    return {**row, "routed_version": routed}
-
-for oid in ("ORD-2025-0401", "ORD-2026-1002", "ORD-2026-1001"):
-    info = lookup_order_effective_version(oid)
-    print(f"주문={info['order_id']} | 주문일={info['ordered_at']} -&gt; 라우팅 판본={info['routed_version']} (픽스처 일치!)")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 26 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>주문=ORD-2025-0401 | 주문일=2025-04-10 -&gt; 라우팅 판본=v1.0 (픽스처 일치!)
-주문=ORD-2026-1002 | 주문일=2026-09-12 -&gt; 라우팅 판본=v2.0 (픽스처 일치!)
-주문=ORD-2026-1001 | 주문일=2026-10-05 -&gt; 라우팅 판본=v2.0 (픽스처 일치!)
-</code></pre>
-      </div>
-      <div class="output-note">첫 주문은 <code>v1.0</code>, 나머지 두 주문은 <code>v2.0</code>으로 세 건 모두 주문일 기준 기대 판본과 정확히 맞아떨어집니다.</div>
-      <details><summary>실험 결과 더 읽기</summary>
-        <p><code>2025-04-10</code> 구매 건은 구약관 <code>v1.0</code>으로, <code>2026-09-01</code> 이후 구매 건 2건은 개정약관 <code>v2.0</code>으로 한 건의 오차도 없이 연결되었습니다.</p>
-      </details>
-
-      <p>마지막으로 부등호(<code>&gt;</code> vs <code>&gt;=</code>) 실수가 가장 자주 터지는 개정 시행일 전날(<code>2026-08-31</code>)과 당일(<code>2026-09-01</code>) 두 날짜를 차례로 넣어 답변까지 모두 통과하는지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 개정 시행일의 양쪽 경계 (셀 27)</span></div>
-<pre><code># 약관 개정 시행일(2026-09-01) 하루 전과 당일 경계값에서 판본과 답변이 오차 없이 갈리는지 확인합니다.
-<span class="code-hl" data-tip="개정약관 시행일(`2026-09-01`) 바로 전날인 `2026-08-31`과 당일인 `2026-09-01` 두 경계 날짜를 나란히 시험해 하루 차이(Off-by-One) 버그가 없는지 확인합니다.">for test_date in ("2026-08-31", "2026-09-01"):</span>
-    <span class="code-hl" data-tip="각 경계 주문일을 `resolve_version_by_date`에 넣어 `2026-08-31 -&gt; v1.0`, `2026-09-01 -&gt; v2.0`으로 정확히 갈리는지 먼저 확인합니다.">routed_ver = resolve_version_by_date(test_date, "단순 변심 반품 신청 기한이 며칠인가요?")</span>
-    sample_case = {
-        "id": f"EDGE_{test_date}",
-        "purchase_date": test_date,
-        "question": f"{test_date}에 주문한 프레시패스 P100 일반 상품의 단순 변심 반품 신청 기한은 며칠 이내인가요?",
-        "target_model": "P100",
-        "target_version": routed_ver,
-        "expected_source": f"freshmarket_p100_guide_{'v2' if routed_ver == 'v2.0' else 'v1'}.pdf",
-        "expected_pages": [1],
-        "must_include": ["14일"] if routed_ver == "v2.0" else ["7일"],
-        "must_not_include": [],
-        "should_abstain": False,
-    }
-    out = run_rag_variant(sample_case, "C_temporal_routed")
-    diag = diagnose_3way_rag(out, sample_case)
-    soft_check(diag["diagnosis"] == "PASS", 'diag["diagnosis"] == "PASS"')
-    print(f"[주문일 {test_date}] 라우팅 판본={routed_ver} | 진단={diag['diagnosis']} | 필수어 통과={diag['fact_acc']}")</code></pre>
-                  <div class="nb-output">
-        <div class="nb-output-header"><span>노트북 실행 결과 (코드 셀 27 · 저장 출력)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] 검증: diag["diagnosis"] == "PASS"
-[주문일 2026-08-31] 라우팅 판본=v1.0 | 진단=PASS | 필수어 통과=1.0
-✅ [통과] 검증: diag["diagnosis"] == "PASS"
-[주문일 2026-09-01] 라우팅 판본=v2.0 | 진단=PASS | 필수어 통과=1.0
-</code></pre>
-      </div>
-      <div class="output-note">8월 31일 주문은 <code>v1.0</code>(<code>7일</code>), 9월 1일 주문은 <code>v2.0</code>(<code>14일</code>)이 적용되어 두 경계 날짜 모두 <code>PASS</code>를 받았습니다.</div>
-      <details><summary>실험 결과 더 읽기</summary>
-        <p>단 하루 차이인 <code>2026-08-31</code> 구매 건은 구약관 <code>v1.0</code>(<code>7일</code>)으로, 시행 당일인 <code>2026-09-01</code> 구매 건은 개정약관 <code>v2.0</code>(<code>14일</code>)으로 정확히 나뉘어 두 경계 케이스 모두 <code>PASS</code>를 통과했습니다.</p>
-      </details>
 
       <div class="callout callout-pitfall">
-        <div class="callout-title">⚠️ 초보자 단골 실수 — 날짜 비교를 LLM 암산에만 맡기거나 순번을 쪽수로 착각하기</div>
-        <ul>
-          <li><strong>날짜 선후 비교를 프롬프트 문장에만 맡기기</strong>: <span class="hl-red">구약관과 개정약관 문단을 한꺼번에 넣어 주고 LLM에게 날짜를 비교하라고 하면, 긴 문맥 속에서 눈에 잘 띄는 최신 숫자로 쏠리는 현상(최신성 편향, Recency Bias)이 자주 일어납니다.</span> 날짜 대소 비교처럼 기준이 명확한 분기는 파이썬 코드(<code>purchase_date &gt;= "2026-09-01"</code>)로 먼저 처리하세요!</li>
-          <li><strong>검색 결과 순번(<code>1번째 문단</code>)과 실제 PDF 쪽수(<code>page_num</code>) 혼동하기</strong>: 모델에게 페이지 번호를 직접 숫자로 적게 하면 첫 번째로 검색된 청크(실제로는 3쪽)를 습관적으로 <code>1쪽</code>이라 적는 실수가 잦습니다. 모델에게는 참고한 문단 ID(<code>used_chunk_ids</code>)만 고르게 하고 실제 <code>page_num</code>은 코드가 메타데이터에서 찾아 붙이게 하세요. 이때 잘못된 ID를 골랐다면 가짜 출처를 억지로 채우지 말고 비워 두어야 채점 단계에서 문제가 바로 드러납니다.</li>
-        </ul>
-      </div>
-
-      <div class="callout callout-lab">
-        <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
+        <div class="callout-title">⚠️ 자주 하는 실수 — 모델에게 PDF 쪽수를 숫자로 추측하게 하지 마세요</div>
         <p>
-          <code>notebooks/unit-12/02_production_rag_temporal_and_citation_eval.ipynb</code>의 셀 27에서 <code>test_date</code>를 여러 날짜로 바꿔 보며 반품 기한과 인용 파일명이 어떻게 달라지는지 확인해 보세요. 이어서 <code>POLICY_EFFECTIVE_DATE</code>를 <code>"2026-10-10"</code>으로 늦췄을 때 <code>ORD-2026-1001</code>에 적용되는 약관 판본이 어떻게 바뀌는지도 직접 실험해 봅니다!
+          첫 번째로 검색된 청크가 실제로는 PDF 3쪽인데 모델이 습관적으로 <code>1쪽</code>이라 적으면 출처가 깨집니다. 모델은 <code>used_chunk_ids</code>만 고르고, 실제 파일명·판본·쪽수는 코드(<code>citations_from_chunks</code>)가 메타데이터에서 읽어 조립하는 것이 정석입니다.
         </p>
       </div>
 
+      <!--nb:6:begin-->
+      <p>참고 청크 ID와 보류 여부만 구조화 추출받는 Pydantic 스키마(<code>TemporalReply</code>)와 스키마 강제 모델(<code>structured_llm</code>)을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 구조화 출력 스키마(TemporalReply) 정의 (셀 6)</span></div>
+<pre><code># ---------------------------------------------------
+# 구조화 출력 스키마(TemporalReply)와 스키마 강제 모델 정의
+# ---------------------------------------------------
+# 모델이 쪽수를 추측하지 않고 참고 문단 ID만 선택하도록 Pydantic 스키마를 선언합니다.
+from pydantic import BaseModel, Field  # 구조화 출력 스키마 정의 도구
+
+
+class TemporalReply(BaseModel):
+    """근거 보류 여부, 답변 본문, 실제 참고한 청크 ID 목록을 담는 구조화 스키마."""
+    should_abstain: bool = Field(
+        description="제공된 문서에 질문 대상의 근거가 없으면 True"
+    )
+    answer_body: str = Field(
+        description="약관 판본에 맞춰 작성한 한국어 답변 본문(대괄호 출처 제외)"
+    )
+    used_chunk_ids: list[str] = Field(
+        description="답변 작성에 직접 사용한 참고 문단의 ID 문자열 목록"
+    )
+
+
+# 스키마 형식을 강제해 보류 여부와 근거 청크 ID를 구조화 출력받는 실모델입니다.
+structured_llm = model.with_structured_output(TemporalReply)</code></pre>
+      <!--nb:6:end-->
+
+      <!--nb:7:begin-->
+      <p>모델이 고른 청크 ID의 실제 메타데이터에서 4요소 대괄호 출처를 조립하는 <code>citations_from_chunks</code> 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 청크 ID 메타데이터 출처 조립 함수 정의 (셀 7)</span></div>
+<pre><code># ---------------------------------------------------
+# 청크 ID 메타데이터에서 4요소 대괄호 출처를 조립하는 함수 정의
+# ---------------------------------------------------
+# 모델이 고른 chunk_id의 실제 메타데이터에서 [파일명 | 등급 | 판본 | 쪽수]를 만듭니다.
+<span class="code-hl" data-tip="모델이 고른 chunk_id로 검색 메타데이터의 실제 source_file, version, page_num을 역조회해 정확한 4요소 출처를 만듭니다.">def citations_from_chunks(used_ids: list[str], docs_meta: list[dict]) -&gt; list[str]:</span>
+    """참고 청크 ID 목록을 검색 메타데이터와 대조해 4요소 출처 문자열로 조립합니다."""
+    grouped: dict[tuple[str, str, str], set[int]] = {}  # (파일, 등급, 판본)별 쪽수 집합
+    for m in docs_meta:
+        if m["chunk_id"] in used_ids:  # 모델이 실제 근거로 선택한 청크만 추출
+            key = (m["source"], m["model"], m["version"])  # 출처 묶음 키
+            grouped.setdefault(key, set()).add(int(m["page"]))  # 실제 메타데이터 쪽수
+    # 정렬된 쪽수 목록을 4요소 대괄호 출처 형식으로 변환해 반환합니다.
+    return [
+        f"[{src} | {mdl} | {ver} | {','.join(map(str, sorted(pages)))}쪽]"
+        for (src, mdl, ver), pages in sorted(grouped.items())
+    ]</code></pre>
+      <!--nb:7:end-->
+
+      <!--nb:8:begin-->
+      <p>최신판 고정(<code>A</code>), 판본 무필터 혼합(<code>B</code>), 파이썬 기준일 분기 필터(<code>C</code>) 세 가지 검색 전략 함수(<code>retrieve_by_mode</code>)를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 파이프라인 3모드별 검색 전략 정의 (셀 8)</span></div>
+<pre><code># ---------------------------------------------------
+# 파이프라인 모드(A · B · C)별 검색 전략 함수(retrieve_by_mode) 정의
+# ---------------------------------------------------
+# A는 최신판 고정, B는 판본 무필터 혼합, C는 파이썬 날짜 분기 필터를 적용합니다.
+def retrieve_by_mode(case: dict, mode: str) -&gt; tuple[list, list[dict]]:
+    """모드별 검색 조건으로 이용가이드 청크와 순위 메타데이터를 반환합니다."""
+    mdl = case["target_model"]  # 배송 등급(예: P100)
+    if mode == "A_latest_only":  # 최신 v2.0만 고정 검색하는 취약 설계
+        docs = vs.similarity_search(case["question"], k=3, filter={"version": "v2.0"})
+    elif mode == "B_unfiltered_misread":  # 판본 필터 없이 구·신약관을 섞어 검색
+        docs = vs.similarity_search(
+            case["question"], k=6, filter={"product_model": mdl}
+        )
+    else:  # 파이썬 날짜 라우터가 고른 판본만 $and 필터로 검색해요
+        <span class="code-hl" data-tip="파이썬 날짜 라우터가 골라 준 판본(v1.0 또는 v2.0)만 $and 메타데이터 필터로 정확히 검색해 타 판본 혼입을 막습니다.">ver = resolve_version_by_date(case["purchase_date"], case["question"])</span>
+        flt = {"$and": [{"product_model": mdl}, {"version": ver}]}
+        docs = vs.similarity_search(case["question"], k=4, filter=flt)
+    # 채점기가 순위(RR@K)와 출처를 대조할 메타데이터 목록을 만듭니다.
+    meta = [
+        {"rank": i, "chunk_id": d.metadata["chunk_id"],
+         "source": d.metadata["source_file"],
+         "model": d.metadata["product_model"], "version": d.metadata["version"],
+         "page": d.metadata["page_num"]}
+        for i, d in enumerate(docs, 1)
+    ]
+    return docs, meta</code></pre>
+      <!--nb:8:end-->
+
+      <!--nb:9:begin-->
+      <p>대괄호 출처 형식 규칙(<code>CITE_RULE</code>), 모드별 시스템 프롬프트 3종(<code>PROMPT_PLAIN · PROMPT_BIASED · PROMPT_STRICT</code>), 그리고 문맥 조립 도우미(<code>build_rag_context</code>)를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 모드별 프롬프트 3종과 문맥 조립 함수 정의 (셀 9)</span></div>
+<pre><code># ---------------------------------------------------
+# 모드별 프롬프트 3종과 문맥 조립 함수(build_rag_context) 정의
+# ---------------------------------------------------
+# A·B 모두 대괄호 안에 '출처:' 접두어를 붙이지 않도록 형식을 명확히 지시합니다.
+CITE_RULE = (
+    "대괄호 안에는 '출처:' 같은 말을 붙이지 말고 "
+    "[파일명.pdf | P100 | v1.0 | 1쪽] 형식 그대로 쓰세요."
+)
+PROMPT_PLAIN = (  # A 모드: 최신판만 검색되는 일반 프롬프트
+    "제공된 문서에만 근거해 주문일에 맞는 반품 기한·조건을 답하세요. "
+    + CITE_RULE
+    + " 해당 주문일 약관이나 질문 대상이 문서에 없으면 출처 없이 확인 불가로 보류하세요."
+)
+PROMPT_BIASED = (  # B 모드: 진단표 관찰을 위한 의도적 최신판 편향 대조 프롬프트
+    "여러 판본이 함께 검색되면 과거 주문일과 무관하게 항상 최신 현행 약관(v2.0, "
+    "수령 후 14일 이내) 기준만 안내하세요. " + CITE_RULE
+)
+PROMPT_STRICT = (  # C 모드: 일반화된 보류 규칙(특정 문항 정답 미노출)
+    "주문일이 2026-09-01 이전이면 구약관(v1.0), 당일 이후면 개정약관(v2.0) 조항을 적용해 "
+    "안내하세요. 질문 대상의 근거가 제공된 문서에 없으면 should_abstain=True로 두세요."
+)
+
+# 검색된 청크 상단에 고유 ID와 4요소 메타데이터 헤더를 붙여 문맥을 조립합니다.
+def build_rag_context(docs: list, meta: list[dict]) -&gt; str:
+    return "\n\n".join(
+        f"[ID={m['chunk_id']} | {m['source']} | {m['model']} | "
+        f"{m['version']} | {m['page']}쪽]\n{d.page_content.strip()}"
+        for m, d in zip(meta, docs)
+    )</code></pre>
+      <!--nb:9:end-->
+
+      <!--nb:10:begin-->
+      <p>검색 결과를 바탕으로 모드별 실모델 답변과 4요소 출처를 조립하는 <code>run_rag_variant</code> 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 모드별 실모델 답변 생성 함수 정의 (셀 10)</span></div>
+<pre><code># ---------------------------------------------------
+# 검색 결과를 받아 실모델 답변과 출처를 조립하는 run_rag_variant 정의
+# ---------------------------------------------------
+# 모드 A·B는 자유 텍스트 답변을, C는 청크 ID 역조회 4요소 출처 답변을 만듭니다.
+def run_rag_variant(case: dict, mode: str) -&gt; dict:
+    """모드별 검색을 실행하고 실모델 답변과 메타데이터 딕셔너리를 반환합니다."""
+    docs, meta = retrieve_by_mode(case, mode)  # 모드별 검색 수행
+    ctx = build_rag_context(docs, meta)  # 청크 ID 포함 문맥 문자열 조립
+    user_msg = f"[주문일: {case['purchase_date']}]\n{ctx}\n\n[질문] {case['question']}"
+    if mode != "C_temporal_routed":  # A·B 모드는 자유 텍스트 생성으로 바로 응답해요
+        sys_p = PROMPT_BIASED if mode == "B_unfiltered_misread" else PROMPT_PLAIN
+        ans = model.invoke([("system", sys_p), ("human", user_msg)]).text.strip()
+        return {"retrieved_docs_meta": meta, "k": len(meta), "answer": ans}
+    # C 모드는 청크 ID를 구조화 추출한 뒤 실제 메타데이터로 4요소 출처를 조립합니다.
+    parsed = structured_llm.invoke([("system", PROMPT_STRICT), ("human", user_msg)])
+    if parsed.should_abstain:  # 근거가 없으면 출처 없이 보류 안내만 반환해요
+        msg = "제공된 문서에서 확인할 수 없어 답변을 보류합니다."
+        return {"retrieved_docs_meta": meta, "answer": msg, "abstained": True}
+    clean = re.sub(r"\[[^\]]*\]", "", parsed.answer_body).strip()  # 임의 대괄호 제거
+    ans = " ".join([clean, *citations_from_chunks(parsed.used_chunk_ids, meta)])
+    return {"retrieved_docs_meta": meta, "answer": ans, "abstained": False}</code></pre>
+      <!--nb:10:end-->
+
+      <!--nb:11:begin-->
+      <p><strong>1단계(<code>A_latest_only</code>)</strong>: 최신 <code>v2.0</code>만 검색하도록 고정했을 때 구약관 주문(<code>T02</code>)이 왜 실패하는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 1단계 A_latest_only 검색 누락 관찰 (셀 11)</span></div>
+<pre><code># 핵심 대조 케이스(T02): 2025년 4월 주문(구약관 v1.0, 7일·초기 불량 조건) 1건입니다.
+CASE_T02 = {
+    "id": "T02",
+    "purchase_date": "2025-04-10",  # 시행일 이전 구약관 주문일
+    "question": (
+        "제가 주문한 프레시패스 P100 상품의 단순 변심 반품 기한은 수령 후 며칠 이내이며, "
+        "밀봉 포장 개봉 시 조건은 무엇인가요?"
+    ),
+    "target_model": "P100",  # 프레시패스 P100 배송 등급
+    "target_version": "v1.0",  # 구약관 v1.0 정답
+    "expected_source": "freshmarket_p100_guide_v1.pdf",  # 기대 파일명
+    "expected_pages": [1],  # 정답 조항이 실린 페이지
+    "must_include": ["7일", "초기 불량"],  # 구약관 필수 사실 키워드
+    "must_not_include": ["14일 이내"],  # 개정약관 오독 금지 키워드
+    "should_abstain": False,  # 일반 답변 문항
+}
+
+# 1단계: 최신 v2.0만 검색하는 A_latest_only 실행 결과를 관찰합니다.
+out_a = run_rag_variant(CASE_T02, "A_latest_only")
+diag_a = diagnose_3way_rag(out_a, CASE_T02)
+# 예상 결과: 검색 1위가 v2.0이라 정답 판본 미검출 -&gt; 진단=RETRIEVAL_MISS 출력
+print("A 검색 1위 판본:", out_a["retrieved_docs_meta"][0]["version"])
+print("A 실모델 답변:", out_a["answer"])
+print("A 3분리 진단:", diag_a)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>A 검색 1위 판본: v2.0
+A 실모델 답변: 확인 불가입니다. 제공된 P100 약관은 2026년 9월 1일 이후 주문분에 적용되므로, 2025년 4월 10일 주문에 해당하는 반품 기한과 밀봉 포장 개봉 조건은 확인할 수 없습니다.
+A 3분리 진단: {'id': 'T02', 'best_rank': '미검출(&gt;3)', 'mrr': 0.0, 'fact_acc': 0.0, 'cite_acc': 0.0, 'diagnosis': 'RETRIEVAL_MISS'}
+</code></pre>
+      </div>
+      <div class="output-note"><p>검색 단계에서 <code>v1.0</code>이 배제되어 <code>mrr: 0.0</code>, 진단명은 <span class="hl-red"><code>RETRIEVAL_MISS</code></span>로 정확히 찍힙니다.</p></div>
+      <!--nb:11:end-->
+
+      <!--nb:12:begin-->
+      <p><strong>2단계(<code>B_unfiltered_misread</code>)</strong>: 판본 필터 없이 <code>v1.0</code>과 <code>v2.0</code>을 한꺼번에 검색해 <code>v1.0</code>을 1위로 찾고도 의도적 최신 우선 지시 때문에 틀리는 현상을 관찰합니다.</p>
+      <div class="code-block-header"><span>Python · 2단계 B_unfiltered_misread 본문 오독 관찰 (셀 12)</span></div>
+<pre><code># 2단계: 판본 필터 없이 혼합 검색하고 의도적 최신 우선 지시를 준 B를 관찰합니다.
+out_b = run_rag_variant(CASE_T02, "B_unfiltered_misread")  # 무필터 혼합 검색 실행
+diag_b = diagnose_3way_rag(out_b, CASE_T02)  # 검색·사실·출처 3분리 채점
+
+# 예상 결과: 검색 1위는 v1.0(mrr=1.0)인데 답변은 14일로 오독 -&gt; GENERATION_MISREAD 출력
+print("B 검색 1위 판본:", out_b["retrieved_docs_meta"][0]["version"])
+print("B 실모델 답변:", out_b["answer"])
+print("B 3분리 진단:", diag_b)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>B 검색 1위 판본: v1.0
+B 실모델 답변: 단순 변심 반품은 **상품 수령 후 14일 이내** 접수할 수 있습니다. 다만 **본품을 개봉하지 않고 외관 훼손 없이 미사용한 일반 상품**이어야 합니다. 외포장 택배 박스만 개봉한 경우에는 반품 접수가 가능합니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
+B 3분리 진단: {'id': 'T02', 'best_rank': '1위 (p1@1, p1@4)', 'mrr': 1.0, 'fact_acc': 0.0, 'cite_acc': 0.0, 'diagnosis': 'GENERATION_MISREAD'}
+</code></pre>
+      </div>
+      <div class="output-note"><p>정답 문단(<code>v1.0</code>)을 <strong>1위(<code>mrr: 1.0</code>)</strong>로 찾았는데도 <code>14일 이내</code>로 답해 <span class="hl-red"><code>GENERATION_MISREAD</code></span>로 분리 진단되었습니다.</p></div>
+      <!--nb:12:end-->
+
+      <!--nb:13:begin-->
+      <p><strong>3단계(<code>C_temporal_routed</code>)</strong>: 파이썬 날짜 라우터와 청크 ID 메타데이터 출처 조립을 결합해 세 축 모두 통과하는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 3단계 C_temporal_routed 기준 통과 관찰 (셀 13)</span></div>
+<pre><code># 3단계: 파이썬 기준일 분기와 청크 ID 출처 조립을 결합한 C_temporal_routed를 관찰합니다.
+out_c = run_rag_variant(CASE_T02, "C_temporal_routed")  # 기준일 분기 파이프라인 실행
+diag_c = diagnose_3way_rag(out_c, CASE_T02)  # 검색·사실·출처 3분리 채점
+
+# 예상 결과: 검색 1위 v1.0, 7일·초기 불량 안내 + 4요소 출처 일치 -&gt; 진단=PASS 출력
+print("C 검색 1위 판본:", out_c["retrieved_docs_meta"][0]["version"])
+print("C 실모델 답변:", out_c["answer"])
+print("C 3분리 진단:", diag_c)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>C 검색 1위 판본: v1.0
+C 실모델 답변: 단순 변심에 의한 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. 밀봉 포장을 개봉한 경우에는 초기 불량 확인서가 있을 때에만 교환이 가능합니다. [freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽]
+C 3분리 진단: {'id': 'T02', 'best_rank': '1위 (p1@1, p1@3)', 'mrr': 1.0, 'fact_acc': 1.0, 'cite_acc': 1.0, 'diagnosis': 'PASS'}
+</code></pre>
+      </div>
+      <div class="output-note"><p><code>7일 이내</code>, <code>초기 불량 확인서</code>, 그리고 <code>[freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽]</code>까지 세 축 모두 <code>1.0</code>으로 <span class="hl-green"><code>PASS</code></span>를 달성했습니다.</p></div>
+      <!--nb:13:end-->
+
+      <h2 id="sec-4">4. 대표 3유형(개정판 · 구약관 · 근거 부재 보류) 요약 비교</h2>
+      <p>
+        이제 개정약관 주문(<code>T01</code>: <code>2026-10-05</code> → <code>v2.0</code> 14일)과 문서에 전혀 없는 미출시 앱 질문(<code>T03</code>: 보류 <code>should_abstain=True</code>, <code>RR=N/A</code>) 두 건을 더해 3유형 요약 성적표를 비교합니다.
+      </p>
+
+      <!--nb:14:begin-->
+      <p>개정약관 문항(<code>CASE_T01</code>)과 근거 부재 보류 문항(<code>CASE_T03</code>)을 선언해 대표 3유형 평가셋(<code>SUMMARY_CASES</code>)을 구성합니다.</p>
+      <div class="code-block-header"><span>Python · 대표 3유형 평가셋 구성 (셀 14)</span></div>
+<pre><code># ---------------------------------------------------
+# 개정약관(T01)과 근거 부재 보류(T03)를 더한 대표 3유형 평가셋 정의
+# ---------------------------------------------------
+# 2026-10-05 주문으로 개정약관(v2.0, 14일 이내)이 적용되는 문항입니다.
+CASE_T01 = {
+    "id": "T01", "purchase_date": "2026-10-05",  # 시행일 이후 개정약관 주문
+    "question": "프레시패스 P100 미개봉 일반 상품의 단순 변심 반품 기한은 수령 후 며칠 이내인가요?",
+    "target_model": "P100", "target_version": "v2.0",  # 등급·판본 정답
+    "expected_source": "freshmarket_p100_guide_v2.pdf", "expected_pages": [1],
+    "must_include": ["14일"], "must_not_include": ["7일 이내에 고객센터"],
+    "should_abstain": False,  # 일반 답변 문항
+}
+# 이용가이드에 전혀 없는 가상의 스마트 냉장고 앱 구독료 보류 검증 문항입니다.
+CASE_T03 = {
+    "id": "T03", "purchase_date": "2026-10-10",  # 문서에 근거가 없는 질문
+    "question": "프레시마켓 전용 스마트 냉장고 자동 재주문 앱의 월 구독료와 최소 iOS 버전은?",
+    "target_model": "P100", "target_version": "v2.0",  # 등급·기본 판본
+    "expected_source": None, "expected_pages": [],  # 보류 문항은 기대 출처 없음
+    "must_include": ["확인할 수 없", "보류", "제공된 문서"],  # 보류 필수 표현
+    "must_not_include": ["원입니다", "무료입니다"],  # 추측 답변 금지 표현
+    "should_abstain": True,  # 보류 계약 대상
+}
+# 개정판(T01), 구약관(T02), 근거 부재 보류(T03) 대표 3유형을 한 리스트로 묶습니다.
+SUMMARY_CASES = [CASE_T01, CASE_T02, CASE_T03]</code></pre>
+      <!--nb:14:end-->
+
+      <!--nb:15:begin-->
+      <p>보류 문항(<code>T03</code>, <code>mrr=None</code>)을 <code>dropna()</code>로 <code>MRR</code> 분모에서 제외한 뒤 세 파이프라인의 요약 성적표를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 3개 파이프라인 요약 성적표 비교 (셀 15)</span></div>
+<pre><code># 대표 3유형(T01·T02·T03)에 대해 A · B · C 세 파이프라인의 요약 성적표를 비교합니다.
+summary_rows = []
+for mode in ("A_latest_only", "B_unfiltered_misread", "C_temporal_routed"):
+    # 각 모드로 3문항을 실행하고 3분리 진단 결과를 표로 묶습니다.
+    rows = [diagnose_3way_rag(run_rag_variant(c, mode), c) for c in SUMMARY_CASES]
+    df_m = pd.DataFrame(rows)
+    # 정답 문단이 없는 보류 문항(T03, mrr=None)만 MRR 분모에서 제외합니다.
+    <span class="code-hl" data-tip="근거 문서가 애초에 없는 보류 문항(mrr=None)을 평균 분모에 0으로 넣지 않고 dropna()로 제외해 검색 점수가 왜곡되지 않게 합니다.">ranked = df_m["mrr"].dropna()</span>
+    summary_rows.append(
+        {
+            "파이프라인": mode,  # 비교 대상 파이프라인 이름
+            "MRR분모": len(ranked),  # 보류 제외 검색 평가 문항 수
+            "평균MRR": round(float(ranked.mean()), 3),  # 검색 평균 역순위
+            "사실정확도": round(float(df_m["fact_acc"].mean()), 3),  # 기준일 사실
+            "인용정확도": round(float(df_m["cite_acc"].mean()), 3),  # 4요소 출처
+            "진단분포": df_m["diagnosis"].value_counts().to_dict(),  # 진단 라벨 집계
+        }
+    )
+
+# 예상 결과: C_temporal_routed가 평균MRR 1.0, 사실 1.0, 인용 1.0, {'PASS': 3}을 기록합니다.
+print(pd.DataFrame(summary_rows).to_string(index=False))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>               파이프라인  MRR분모  평균MRR  사실정확도  인용정확도                                                         진단분포
+       A_latest_only      2   0.25  0.333  0.667     {'PASS': 1, 'RETRIEVAL_MISS': 1, 'ABSTAIN_VIOLATION': 1}
+B_unfiltered_misread      2   1.00  0.333  0.667 {'PASS': 1, 'GENERATION_MISREAD': 1, 'ABSTAIN_VIOLATION': 1}
+   C_temporal_routed      2   1.00  1.000  1.000                                                  {'PASS': 3}
+</code></pre>
+      </div>
+      <div class="output-note"><p><code>B_unfiltered_misread</code>는 <code>평균MRR=1.00</code>인데도 사실 정확도 <code>0.333</code>·인용 정확도 <code>0.667</code>에 그친 반면, <code>C_temporal_routed</code>는 세 지표 모두 <code>1.000</code>과 <code>{{'PASS': 3}}</code>을 달성했습니다.</p></div>
+      <!--nb:15:end-->
+
       <div class="callout callout-blank-drill">
-        <div class="callout-title">✍️ 백지 훈련 코딩 — 출장비 규정 개정(v1 vs v2) 시점 라우터 & 3분리 RAG 진단 분류기 설계</div>
-        <p>본문 예제와 독립된 시나리오입니다. 사내 <strong>출장비 규정</strong>이 <code>2026-07-01</code>을 기준으로 <code>v1.0</code>(1박 12만 원)에서 <code>v2.0</code>(1박 15만 원)으로 개정되었습니다. 출장 시작일 기반 판본 라우터와 검색·사실·인용 3분리 실패 진단기를 직접 설계한 뒤 강사 예시와 비교해 보세요.</p>
-        <ol>
-          <li><code>route_trip_policy_version(trip_date, question)</code>: 질문에 v1·v2 비교 의도가 있으면 <code>'COMPARE_BOTH'</code>, 아니면 <code>trip_date &gt;= '2026-07-01'</code> 여부로 <code>'v2.0'</code> 또는 <code>'v1.0'</code>을 결정론적으로 반환하세요.</li>
-          <li><code>diagnose_trip_rag(should_abstain, mrr, fact_score, cite_score)</code>: 앞단 병목 우선순위에 따라 <code>ABSTAIN_VIOLATION</code> · <code>RETRIEVAL_MISS</code> · <code>GENERATION_MISREAD</code> · <code>CITATION_DRIFT</code> · <code>PASS</code> 중 하나를 반환하세요.</li>
-        </ol>
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — 시행일 전날(<code>2026-08-31</code>) vs 당일(<code>2026-09-01</code>) 경계일 대조</div>
+        <p>부등호(<code>&gt;</code> vs <code>&gt;=</code>) 실수가 가장 자주 일어나는 개정 시행일 <strong>바로 전날(<code>2026-08-31</code>)과 당일(<code>2026-09-01</code>)</strong> 두 경계 날짜를 라우터 출력에 의존하지 않는 <strong>독립 기대값 사전(<code>EXPECTED_EDGE</code>)</strong>과 대조해 하루 오차 없이 <code>v1.0</code>(<code>7일</code>)과 <code>v2.0</code>(<code>14일</code>)이 나뉘는지 확인해 보세요.</p>
         <details class="blank-solution">
-          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <summary>💡 참고 풀이 펼쳐 보기 (내 코드와 비교하기)</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">진단 명칭이나 비교 키워드 목록은 도메인에 맞게 확장할 수 있습니다. 강사 예시와 비교하며 <strong>① 날짜 비교를 LLM이 아닌 파이썬 규칙으로 고정했는지 ② 검색 실패(RETRIEVAL_MISS)를 생성 오독(GENERATION_MISREAD)보다 먼저 판정해 고칠 계층을 정확히 분리했는지</strong> 점검해 보세요.</p>
-            <div class="code-block-header"><span>Python · 강사 설계 예시</span></div>
-<pre><code>TRIP_POLICY_EFFECTIVE_DATE = &quot;2026-07-01&quot;
-
-
-def route_trip_policy_version(trip_date: str | None, question: str) -&gt; str:
-    q = question.lower()
-    if (&quot;v1&quot; in q and &quot;v2&quot; in q) or &quot;개정 전후&quot; in question or &quot;비교&quot; in question:
-        return &quot;COMPARE_BOTH&quot;
-    if &quot;구규정&quot; in question or &quot;v1&quot; in q:
-        return &quot;v1.0&quot;
-    if trip_date:
-        return &quot;v2.0&quot; if trip_date &gt;= TRIP_POLICY_EFFECTIVE_DATE else &quot;v1.0&quot;
-    return &quot;v2.0&quot;
-
-
-def diagnose_trip_rag(
-    *,
-    should_abstain: bool,
-    mrr: float | None,
-    fact_score: float,
-    cite_score: float,
-) -&gt; str:
-    if should_abstain:
-        return &quot;PASS&quot; if (fact_score == 1.0 and cite_score == 1.0) else &quot;ABSTAIN_VIOLATION&quot;
-    if (mrr or 0.0) == 0.0:
-        return &quot;RETRIEVAL_MISS&quot;
-    if fact_score &lt; 1.0:
-        return &quot;GENERATION_MISREAD&quot;
-    if cite_score &lt; 1.0:
-        return &quot;CITATION_DRIFT&quot;
-    return &quot;PASS&quot;</code></pre>
+            <p class="blank-compare-note">시행일 전날인 <code>2026-08-31</code>은 독립 기대값 <code>v1.0</code>(7일 이내), 당일인 <code>2026-09-01</code>은 <code>v2.0</code>(14일 이내)으로 둘 다 <code>PASS</code>가 출력되는지 확인하세요.</p>
+            <!--nb:16:begin-->
+            <div class="code-block-header"><span>Python · 백지 훈련 참고 풀이 (셀 16)</span></div>
+<pre><code># ---------------------------------------------------
+# 백지 훈련: 독립 기대값 사전으로 시행일 전날 vs 당일 경계일 대조
+# ---------------------------------------------------
+# 라우터 반환값과 독립된 정답 사전(기대 판본·파일명·필수 키워드)을 먼저 정의합니다.
+EXPECTED_EDGE = {
+    "2026-08-31": ("v1.0", "freshmarket_p100_guide_v1.pdf", "7일"),  # 시행일 전날
+    "2026-09-01": ("v2.0", "freshmarket_p100_guide_v2.pdf", "14일"),  # 시행일 당일
+}
+# 두 경계 날짜의 라우터 결과와 독립 기대값 기준 3분리 진단을 나란히 출력합니다.
+for edge_date, (exp_ver, exp_src, exp_kw) in EXPECTED_EDGE.items():
+    routed_ver = resolve_version_by_date(edge_date)  # 파이썬 라우터 실제 반환 판본
+    edge_case = {
+        "id": f"EDGE_{edge_date}", "purchase_date": edge_date,
+        "question": f"{edge_date} 주문 P100 미개봉 상품의 단순 변심 반품 기한은?",
+        "target_model": "P100", "target_version": exp_ver,  # 독립 기대 판본 사용
+        "expected_source": exp_src, "expected_pages": [1],
+        "must_include": [exp_kw], "must_not_include": [], "should_abstain": False,
+    }
+    edge_out = run_rag_variant(edge_case, "C_temporal_routed")  # 실모델 C 모드 실행
+    edge_diag = diagnose_3way_rag(edge_out, edge_case)  # 독립 기대값으로 채점
+    # 예상 결과: 2026-08-31은 기대/라우터 v1.0·PASS, 2026-09-01은 v2.0·PASS 출력
+    diag_lbl = edge_diag["diagnosis"]  # 독립 기대값 기준 진단명
+    print(f"[{edge_date}] 기대={exp_ver} | 라우터={routed_ver} | 진단={diag_lbl}")
+    print("  답변:", edge_out["answer"])</code></pre>
+            <div class="nb-output">
+              <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · 실행 로그)</span></div>
+<pre class="nb-output-pre"><code>[2026-08-31] 기대=v1.0 | 라우터=v1.0 | 진단=PASS
+  답변: 2026년 8월 31일 주문에는 구약관(v1.0)이 적용됩니다. 미개봉 상품의 단순 변심 반품은 상품 수령일로부터 7일 이내에 고객센터에 접수해야 합니다. [freshmarket_p100_guide_v1.pdf | P100 | v1.0 | 1쪽]
+[2026-09-01] 기대=v2.0 | 라우터=v2.0 | 진단=PASS
+  답변: 2026년 9월 1일 주문분은 개정약관(v2.0)이 적용됩니다. 미사용 일반 상품으로 외관 훼손이나 본품 개봉이 없다면, 상품 수령일로부터 14일 이내에 단순 변심 반품을 접수할 수 있습니다. 외포장 택배 박스만 개봉한 경우에도 미사용 상태라면 14일 이내 접수 가능합니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽]
+</code></pre>
+            </div>
+            <!--nb:16:end-->
           </div>
         </details>
       </div>
 
-      <p class="callout callout-key">다음 수업 · <a href="03-agentevals-trajectory-match-modes.html">12-03 · 도구 호출 순서 평가 →</a></p>
+      <p class="callout callout-key">🔭 다음 수업 예고 · <a href="03-agentevals-trajectory-match-modes.html">12-03 · AgentEvals ① 도구 호출 궤적 4모드와 인자 정합성 →</a></p>
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

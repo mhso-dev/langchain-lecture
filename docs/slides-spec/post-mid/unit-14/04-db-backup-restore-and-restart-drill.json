@@ -1,13 +1,13 @@
 {
   "rel_path": "post-mid/unit-14/04-db-backup-restore-and-restart-drill.html",
   "title": "04. 컨테이너 재시작·장애 대비 훈련: PostgreSQL 4대 원장 + PostgresSaver HITL 백업·복원",
-  "subtitle": "8테이블 동시 스냅샷(REPEATABLE READ) · 격리 복구 스키마 · setval 시퀀스 동기화 · Command(resume) 완주",
+  "subtitle": "gpt-6-luna HITL 승인 대기 · REPEATABLE READ 8테이블 스냅샷 · care_u14_04_restored 복원 · Command(resume)",
   "unit_badge": "Unit 14 · 81일차",
   "time_badge": "4시간",
   "goals": [
     "비즈니스 4대 원장과 `PostgresSaver` 체크포인트 4개 테이블을 반드시 동일 시점에 함께 백업해야 하는 이유를 설명한다.",
     "`REPEATABLE READ` 이진 스냅샷 백업, FK 역순 초기화·정순 적재, `setval()` 시퀀스 동기화 절차를 구현한다.",
-    "삭제 장애 재현 후 별도 복구 스키마(`care_u10_recovery`)에서 체크섬·`interrupt_id`를 대조하고 `Command(resume)`으로 환불 승인을 완주한다."
+    "삭제 장애 재현 후 별도 복구 스키마(`care_u14_04_restored`)에서 체크섬·`interrupt_id`를 대조하고 `Command(resume)`으로 환불 승인을 완주한다."
   ],
   "notebook_complete": "notebooks/unit-14/04_db_backup_restore_and_restart_drill.ipynb",
   "notebook_student": "notebooks-student/unit-14/04_db_backup_restore_and_restart_drill.ipynb",
@@ -20,37 +20,13 @@
       "pydantic"
     ],
     "note": "실습 DB에 승인 대기 상태를 저장하고 복원 후 중단 ID를 비교하세요.",
-    "extra": "Docker가 있으면 코드 셀 13 전에 PG_CONTAINER를 접속한 DB에 맞추세요. 공유 DB는 hk-toss-pgvector, Unit 14 Compose는 care-pgvector-db입니다."
+    "extra": "127.0.0.1:15432에 PostgreSQL이 실행 중이어야 하며 모든 실습은 격리 스키마(care_u14_04, care_u14_04_restored)에서 진행됩니다."
   },
   "slides": [
     {
       "kind": "cover",
       "speaker_notes": "Unit 14 · 81일차 · 4시간. 이번 4시간은 Care 예제의 백업·복원과 승인 재개에 씁니다. 단독 모델 API의 배포에는 이 DB가 필요 없습니다. 복원은 실습용 스키마에서만 진행하세요. 에이전트 서비스의 백업은 일반 웹 앱과 다릅니다. 주문 원장만 살리고 PostgresSaver 체크포인트를 빼먹으면 담당자 승인 대기 중인 환불 카드가 사라집니다. 8개 테이블 한 묶음 복구 리허설을 완주합니다.",
       "source_anchor": "#sec-1"
-    },
-    {
-      "kind": "code",
-      "title": "복원한 주문 수 비교하기",
-      "eyebrow": "기초 · 입력 하나",
-      "source_anchor": "#first-step",
-      "code": "saved = 12\ncode = 12\nassert code == 12, \"먼저 안내된 첫 입력으로 실행하세요. 두 번째 값은 다음 셀에서 확인합니다.\"\nprint(code == saved)",
-      "output": "True\n",
-      "bullets": [
-        "첫 입력은 12입니다. code에 이 값을 넣고 출력이 True인지 확인하세요.",
-        "입력이 11일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
-      ],
-      "speaker_notes": "첫 입력은 12입니다. code에 이 값을 넣고 출력이 True인지 확인하세요. 한 건이 빠지면 복원 결과를 다시 살펴봐야 합니다. 건수 외에 대표 행의 내용도 대조하세요. 입력이 11일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요."
-    },
-    {
-      "kind": "code",
-      "title": "한 번 만든 판단을 두 입력에 적용하기",
-      "source_anchor": "#first-step",
-      "code": "def decide_case(code):\n    return code == saved\n\nfor item in [12, 11]:\n    print(item, decide_case(item))",
-      "output": "12 True\n11 False\n",
-      "bullets": [
-        "한 건이 빠지면 복원 결과를 다시 살펴봐야 합니다. 건수 외에 대표 행의 내용도 대조하세요."
-      ],
-      "speaker_notes": "입력이 11일 때는 False가 나와야 합니다. 앞에서 print 안에 넣은 식을 함수의 return 뒤에 쓰세요. 한 건이 빠지면 복원 결과를 다시 살펴봐야 합니다. 건수 외에 대표 행의 내용도 대조하세요. 여기까지는 외부 연결 없이 실행합니다. 아래 본 실습에서는 제공 코드를 위에서부터 읽고, 준비 조건을 확인한 뒤 실행하세요. 본문 셀 번호는 이 연습을 제외한 기존 번호입니다."
     },
     {
       "kind": "concept",
@@ -74,12 +50,12 @@
           "tone": "solution",
           "bullets": [
             "**`REPEATABLE READ` 8테이블 스냅샷**: 4대 원장 + 4대 체크포인트를 한 시점에 묶어 SHA-256 지문과 함께 저장합니다.",
-            "**격리 복구 스키마 선검증**: 운영 스키마에 바로 덮지 않고 `care_u10_recovery`에 먼저 복원해 안전성을 확인합니다.",
+            "**격리 복구 스키마 선검증**: 운영 스키마에 바로 덮지 않고 `care_u14_04_restored`에 먼저 복원해 안전성을 확인합니다.",
             "**`setval` + `Command(resume)`**: 시퀀스를 `MAX(ticket_id)`로 맞춘 뒤 사고 전 `interrupt_id`를 승인 완주(`ticket_id=4`)합니다."
           ]
         }
       ],
-      "speaker_notes": "오늘 워밍업에서 처음 등장하는 6줄 대본 모델(TinyScriptedModel → 공용 ScriptedChatModel)은 비용 $0으로 HITL 흐름을 결정론적으로 재현하기 위한 도구이며, Unit 09-03과 Unit 12-04에서도 그대로 이어집니다.",
+      "speaker_notes": "업무 원장 4개와 PostgresSaver 체크포인트 4개(총 8개)를 한 세트로 백업해야 복구 후 승인 대기(interrupt_id)까지 이어 갈 수 있습니다.",
       "source_anchor": "#sec-4"
     },
     {
@@ -94,7 +70,7 @@
           "text": "`customers`·`orders`·`thread_sessions`·`service_tickets`와 체크포인트 4테이블을 한 트랜잭션으로 백업합니다."
         },
         {
-          "title": "T2 → T3: 삭제 사고 후 `care_u10_recovery` 격리 복원",
+          "title": "T2 → T3: 삭제 사고 후 `care_u14_04_restored` 격리 복원",
           "text": "주문 금액 285,000원 → 138,000원 급감·체크포인트 0건 사고 후 별도 복구 스키마에서 먼저 복원합니다."
         },
         {
@@ -108,7 +84,7 @@
     {
       "kind": "visual",
       "eyebrow": "LIVE SVG 2 · CONSISTENT SNAPSHOT & CHECKSUM",
-      "title": "동일 시점 트랜잭션 백업과 체크섬·행 수·재개 3중 무결성 검증",
+      "title": "동일 시점(REPEATABLE READ) 백업과 행 수·ID·재개 검증",
       "svg": "assets/images/focus-u10-04-consistent-backup-restore.svg",
       "mode": "split",
       "callouts": [
@@ -125,7 +101,7 @@
           "text": "복원 직후 재측정한 지문이 매니페스트 기준선과 100% 일치할 때만 최종 커밋해 반쪽 복원을 막습니다."
         }
       ],
-      "speaker_notes": "pg_dump -Fc는 시퀀스 값까지 덤프에 포함하지만 COPY BINARY 스냅샷은 직접 setval()을 호출해야 한다는 실무 차이점을 이 그림과 함께 짚어 주면 다음 테이블과 매끄럽게 연결됩니다.",
+      "speaker_notes": "이번 실습은 전용 격리 스키마(care_u14_04)에서 REPEATABLE READ READ ONLY 트랜잭션과 COPY BINARY 스냅샷으로 8개 테이블을 백업한 뒤, 복구 스키마에서 행 수와 interrupt_id를 대조합니다.",
       "source_anchor": "#sec-3"
     },
     {
@@ -137,7 +113,7 @@
         "격리 복구 스키마 적재 → `setval` 시퀀스 동기화 → 체크섬·행 수·재개 3중 무결성 검증 절차를 정리했습니다."
       ],
       "next_items": [
-        "`ScriptedChatModel`로 승인 대기 체크포인트를 만들고 8테이블 스냅샷 백업·시퀀스 동기화 코드를 해부합니다.",
+        "`실모델(gpt-6-luna)`로 승인 대기 체크포인트를 만들고 8테이블 스냅샷 백업·시퀀스 동기화 코드를 해부합니다.",
         "복구 스키마에서 동일 `interrupt_id`를 대조하고 `Command(resume)` 환불 완주까지 실습으로 리허설합니다."
       ],
       "key_question": "업무 테이블만 백업하고 `PostgresSaver` 체크포인트 4테이블을 빠뜨리면 장애 복구 후 어떤 문제가 생기나요?",
@@ -170,85 +146,58 @@
           "행 수만 맞고 실제 `/resume` 승인이 깨지는 반쪽 복구 미발견"
         ]
       ],
-      "speaker_notes": "2단계 setval()을 일부러 끈 상태(sync_sequence=False)로 복원해 service_tickets_pkey UniqueViolation을 직접 재현하고, 한 줄 추가로 ticket_id=4가 깔끔히 발행되는 대조 실험이 이 강의의 하이라이트입니다.",
+      "speaker_notes": "TRUNCATE ... RESTART IDENTITY 후 COPY로 데이터를 채우면 PostgreSQL 시퀀스가 1로 돌아가므로, 반드시 setval()로 MAX(ticket_id)에 맞춰 주어야 다음 INSERT 충돌을 막을 수 있습니다.",
       "source_anchor": "#sec-4"
     },
     {
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 1 · HITL SNAPSHOT IN DB",
-      "title": "대본 모델(ScriptedChatModel)로 PostgresSaver 승인 대기 체크포인트 생성",
-      "code_label": "Python · ACT1 실행 후 checkpoints / checkpoint_writes 실측",
-      "code": "ACT1 = [\n    make_tool_call_msg(\"get_order_detail\", {\"order_id\": \"ORD-2026-1001\"},\n        call_id=\"call_u10_read\"),\n    make_tool_call_msg(\"execute_refund_ticket\", {\"order_id\": \"ORD-2026-1001\",\n        \"requested_krw\": 68000,\n                  \"reason\": \"P100 v2.0 미개봉 반품 규정 충족\"}, call_id=\"call_u10_refund\"),\n]\nTHREAD_CONFIG = {\"configurable\": {\"thread_id\": \"th_alice_001\"}}\nwith PostgresSaver.from_conn_string(get_scoped_pg_uri(SOURCE_SCHEMA)) as saver:\n    saver.setup()\n    paused = build_drill_agent(SOURCE_SCHEMA, saver, ACT1).invoke(\n        {\"messages\": [HumanMessage(\"ORD-2026-1001 미개봉 반품 환불 진행해 주세요.\")]},\n        config=THREAD_CONFIG,)\nORIGINAL_INTERRUPT_ID = str(paused[\"__interrupt__\"][0].id)\nprint(f\"영속화된 HITL interrupt_id: {ORIGINAL_INTERRUPT_ID}\")",
-      "highlights": [
-        {
-          "match": "get_scoped_pg_uri(SOURCE_SCHEMA)",
-          "tip": "search_path 옵션을 붙여 PostgresSaver 체크포인트 4테이블이 care_u10_backup 스키마 안에만 생기게 격리합니다."
-        },
-        {
-          "match": "paused[\"__interrupt__\"][0].id",
-          "tip": "execute_refund_ticket 직전에 멈춘 승인 대기 식별자이며 복원 후 글자 하나 안 틀리고 되살아나야 합니다."
-        }
-      ],
+      "title": "실모델(gpt-6-luna)로 PostgresSaver 승인 대기 상태 저장",
+      "code_label": "Python · 실습 환경 로드 및 필수 모듈 불러오기 (셀 1)",
+      "code": "# 실모델 에이전트를 실행해 환불 도구 직전 HITL 승인 대기 상태를 DB에 저장합니다.\nTHREAD_CFG = {\"configurable\": {\"thread_id\": \"th_u14_04_001\"}}  # 복원 뒤 재사용 ID\nUSER_MSG = (\n    \"ORD-2026-1001 주문을 확인하고 68000원 미개봉 반품 환불 티켓을 \"\n    \"발급해 주세요. 사유는 단순 변심입니다.\"\n)\n\n# PostgresSaver.setup()이 care_u14_04 스키마에 체크포인트 테이블 4개를 생성해요.\nwith PostgresSaver.from_conn_string(get_scoped_uri(SOURCE_SCHEMA)) as saver:\n    saver.setup()  # 체크포인트 스키마 초기화\n    agent = build_hitl_agent(SOURCE_SCHEMA, saver)\n    # invoke가 issue_refund_ticket 직전에 멈추며 __interrupt__ 정보를 돌려줍니다.\n    paused = agent.invoke({\"messages\": [HumanMessage(USER_MSG)]}, config=THREAD_CFG)\n\n# 멈춘 승인 요청의 ID와 대기 중인 도구 이름을 기준선으로 기록합니다.\npending_intr = paused[\"__interrupt__\"][0]\nPAUSED_INTERRUPT_ID = str(pending_intr.id)  # 복원 후 대조할 고유 ID\nwaiting_action = pending_intr.value[\"action_requests\"][0]\nprint(\"저장된 interrupt_id :\", PAUSED_INTERRUPT_ID)\nprint(\"승인 대기 도구/인자 :\", waiting_action[\"name\"], waiting_action[\"args\"])\n# 예상 결과: 대기 도구는 issue_refund_ticket, 고유 interrupt_id 출력",
+      "highlights": [],
       "bullets": [
         "**체크포인트 실체 확인**: `checkpoints` 6행(step `-1..4`)과 `checkpoint_writes`의 `'__interrupt__': 1`이 DB에 저장됩니다.",
         "**초기 원장 기준선**: `customers=3`, `orders=5`(285,000원), `service_tickets=3`(기처리 1건 포함)입니다."
       ],
-      "output_label": "▶ HITL 영속화 & 체크포인트 테이블 조회 (stdout)",
-      "output": "초기 4대 비즈니스 시드: {'customers': 3, 'orders': 5, 'service_tickets': 2, 'thread_sessions': 2} + 기처리 환불 1건(ticket_id=3)\n영속화된 HITL interrupt_id : 73411815bb98fefcbf215178262e1a2d | 대기 도구=execute_refund_ticket\ncheckpoints 6행 (step=-1..4) | checkpoint_writes: {'__interrupt__': 1, 'messages': 4, ...}",
-      "output_note": "승인 대기 상태의 실체가 바로 checkpoint_writes의 __interrupt__ 1행임을 SQL로 직접 확인합니다.",
-      "speaker_notes": "학생들이 체크포인트를 추상적 메모리로 생각하기 쉬운데, SELECT로 checkpoints 6행과 __interrupt__: 1 행을 직접 보여 주면 왜 DB 백업에 포함해야 하는지 100% 납득합니다.",
-      "source_anchor": "#sec-2"
+      "output_label": "▶ 실행 결과 (stdout)",
+      "output": "저장된 interrupt_id : b33a7df3c290edf3c2d75c1d92f9ffd1\n승인 대기 도구/인자 : issue_refund_ticket {'order_id': 'ORD-2026-1001', 'amount_krw': 68000, 'reason': '미개봉 반품, 단순 변심'}",
+      "output_note": "실제 노트북 실행 결과를 그대로 반영했습니다.",
+      "speaker_notes": "실제 gpt-6-luna 에이전트가 issue_refund_ticket 직전에 멈추며 고유 interrupt_id를 DB(checkpoints, checkpoint_writes)에 기록하는 모습을 확인합니다.",
+      "source_anchor": "#sec-1"
     },
     {
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 2 · ATOMIC BACKUP & RESTORE",
-      "title": "REPEATABLE READ 8테이블 백업과 시퀀스 동기화 + 지문 대조 복원",
-      "code_label": "Python · export_full_schema_snapshot() & restore_snapshot_to_schema()",
-      "code": "# 백업: 동일 시점 트랜잭션으로 8개 테이블 이진 스냅샷 추출\nconn.execute(\"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\")\nfingerprint = measure_full_backup_fingerprint(schema_name, conn=conn)\nfor tbl in ALL_BACKUP_TABLES:\n    sql = f\"COPY {schema_name}.{tbl} TO STDOUT (FORMAT BINARY)\"\n    with conn.cursor().copy(sql) as cp:\n        (out_dir / f\"{tbl}.pgcopy\").write_bytes(b\"\".join(cp))\n# 복원: 역순 TRUNCATE → FK 정순 COPY → setval 동기화 → 지문 일치 시 COMMIT\nfor tbl in reversed(manifest[\"tables_in_fk_order\"]):\n    conn.execute(f\"TRUNCATE {target_schema}.{tbl} RESTART IDENTITY CASCADE;\")\nfor tbl in manifest[\"tables_in_fk_order\"]:\n    sql = f\"COPY {target_schema}.{tbl} FROM STDIN (FORMAT BINARY)\"\n    with conn.cursor().copy(sql) as cp:\n        cp.write((backup_dir / f\"{tbl}.pgcopy\").read_bytes())\nif sync_sequence:\n    conn.execute(\n        \"SELECT setval(pg_get_serial_sequence('service_tickets','ticket_id'), \"\n        \"COALESCE((SELECT MAX(ticket_id) FROM service_tickets), 1));\")",
-      "highlights": [
-        {
-          "match": "REPEATABLE READ READ ONLY",
-          "tip": "8개 테이블을 읽는 동안 다른 트랜잭션의 변경이 섞이지 않는 일관된 시점 스냅샷을 보장합니다."
-        },
-        {
-          "match": "setval(pg_get_serial_sequence",
-          "tip": "COPY 적재는 시퀀스 카운터를 올리지 않으므로 MAX(ticket_id)=3으로 동기화해야 다음 번호가 4가 됩니다."
-        }
-      ],
+      "title": "REPEATABLE READ 8개 테이블 COPY 이진 스냅샷 백업",
+      "code_label": "Python · 사고 재현: VIP 고객(user_alice)의 주문·티켓 삭제 및 승인 대기 체크포인트 유실 (셀 5)",
+      "code": "# 백업 직전 행 수 기준선을 찍고 8개 테이블 이진 스냅샷을 저장합니다.\n# (다른 쓰기가 없는 전용 격리 스키마 기준 시점 스냅샷입니다.)\nbefore_backup_counts = count_rows(SOURCE_SCHEMA)\ndump_sizes = export_snapshot(SOURCE_SCHEMA, BACKUP_DIR)\n\n# 8개 파일 생성 여부와 전체 백업 바이트 합계를 출력해요.\nprint(\"백업 직전 행 수:\", before_backup_counts)\nprint(f\"스냅샷 저장 완료: {len(dump_sizes)}개 테이블 | {sum(dump_sizes.values()):,} bytes\")\n# 예상 결과: 8개 테이블의 .pgcopy 파일이 생성되고 체크포인트 4개도 포함됩니다.",
+      "highlights": [],
       "bullets": [
         "**삭제 사고 재현**: 주문 2건·체크포인트 전체 삭제 시 주문 합계가 `285,000원 → 138,000원`(-147,000원), 체크포인트 `0건`으로 급감합니다.",
-        "**시퀀스 함정 대조**: `sync_sequence=False`면 `UniqueViolation(service_tickets_pkey)`, `True`면 `ticket_id=4`가 정상 발급됩니다."
+        "**시퀀스 동기화**: 복원 후 `setval()`로 `MAX(ticket_id)`를 맞추지 않으면 신규 `INSERT`에서 `UniqueViolation`이 발생합니다."
       ],
-      "output_label": "▶ 시퀀스 함정 대조 & 기준선 지문 복원 (stdout)",
-      "output": "[sync_sequence=False] UniqueViolation: duplicate key value violates unique constraint 'service_tickets_pkey'\n[sync_sequence=True ] 신규 티켓 번호 = 4 (충돌 해소!)\n[care_u10_recovery 복원] 기준선 지문 100% 일치: True | orders=5 (285,000원) | checkpoints=6",
-      "output_note": "지문 100% 일치와 시퀀스 동기화 덕분에 삭제 사고 이전 상태가 완전히 되살아났습니다.",
-      "speaker_notes": "pg_dump 실행 시에도 종료 코드가 0이 아니면 RuntimeError를 내는 fail_if_nonzero() 대조군을 함께 짚어, 백업 실패를 조용히 지나치지 않는 운영 습관을 강조하세요.",
-      "source_anchor": "#sec-3"
+      "output_label": "▶ 실행 결과 (stdout)",
+      "output": "장애 직후 orders      : 3 (원본 대비 유실)\n장애 직후 checkpoints : 0 (승인 대기 유실)",
+      "output_note": "실제 노트북 실행 결과를 그대로 반영했습니다.",
+      "speaker_notes": "다른 쓰기가 없는 전용 격리 스키마에서 REPEATABLE READ READ ONLY로 시점을 고정해 업무 4개 + 체크포인트 4개 테이블을 .pgcopy 이진 파일로 저장합니다.",
+      "source_anchor": "#sec-2"
     },
     {
       "kind": "code",
       "eyebrow": "CODE WALKTHROUGH 3 · RESUME VERIFICATION",
-      "title": "복구 스키마에서 동일 interrupt_id 대조 및 Command(resume) 환불 완주",
-      "code_label": "Python · care_u10_recovery 복원 후 승인 재개 검증",
-      "code": "# 셀 38의 ACT2 정의 다음에 실행\nuri = get_scoped_pg_uri(RECOVERY_SCHEMA)\nwith PostgresSaver.from_conn_string(uri) as recovered_saver:\n    recovered_agent = build_drill_agent(RECOVERY_SCHEMA, recovered_saver, ACT2)\n    state = recovered_agent.get_state(THREAD_CONFIG)\n    restored_intr = state.tasks[0].interrupts[0]\n    assert str(restored_intr.id) == ORIGINAL_INTERRUPT_ID\n    assert restored_intr.value == ORIGINAL_HITL_REQUEST\n    resumed_out = recovered_agent.invoke(\n        Command(resume={\"decisions\": [{\"type\": \"approve\"}]}),\n        config=THREAD_CONFIG,\n    )\n    after_resume_state = recovered_agent.get_state(THREAD_CONFIG)\n    assert not after_resume_state.next\nprint(resumed_out[\"messages\"][-1].content)",
-      "highlights": [
-        {
-          "match": "str(restored_intr.id) == ORIGINAL_INTERRUPT_ID",
-          "tip": "삭제 사고 전에 DB에 저장했던 32자리 interrupt_id가 격리 복구 스키마에서 100% 동일하게 복원됐는지 검증합니다."
-        },
-        {
-          "match": "Command(resume={\"decisions\": [{\"type\": \"approve\"}]})",
-          "tip": "복원된 체크포인트에서 멈췄던 환불 도구를 실제로 이어서 실행해 ticket_id=4와 REFUNDED 갱신을 완주합니다."
-        }
-      ],
+      "title": "복구 스키마 ID 일치 확인 후 Command(resume) 승인 완주",
+      "code_label": "Python · 백지 훈련 — 복구 스키마의 시퀀스(last_value)와 MAX(ticket_id) 대조 (셀 9)",
+      "code": "# 1단계: 복원된 체크포인트의 interrupt_id가 사고 전과 같은지 먼저 확인합니다.\n# ID 일치를 확인한 뒤에만 다음 셀(승인 재개)을 실행하세요.\nwith PostgresSaver.from_conn_string(get_scoped_uri(RESTORED_SCHEMA)) as rec_saver:\n    rec_agent = build_hitl_agent(RESTORED_SCHEMA, rec_saver)\n    # get_state()로 DB에 저장된 대기 interrupt 객체만 읽어 옵니다.\n    restored_intr = rec_agent.get_state(THREAD_CFG).tasks[0].interrupts[0]\n\n# 사고 전 기준선 ID와 복원 후 ID를 나란히 비교해요.\nprint(\"사고 전 interrupt_id:\", PAUSED_INTERRUPT_ID)\nprint(\"복원 후 interrupt_id:\", restored_intr.id)\nprint(\"ID 일치 여부        :\", str(restored_intr.id) == PAUSED_INTERRUPT_ID)\n# 예상 결과: ID 일치 여부 True (True일 때만 다음 승인 재개 셀을 실행하세요.)",
+      "highlights": [],
       "bullets": [
         "**셀 38**: 중단 ID와 요청 본문이 모두 일치할 때만 승인하세요. `after_resume_state.next`가 비어야 완료입니다.",
         "**셀 40**: 주문 `ORD-2026-1001`이 `REFUNDED`이고 티켓 4번이 68,000원 `APPROVED`인지 확인하세요."
       ],
-      "output_label": "▶ 복구 스키마의 대기 상태와 승인 결과 예시",
-      "output": "[1] 복원된 대기 interrupt_id=73411815bb98fefcbf215178262e1a2d (원본 일치=True) | 대기 도구=execute_refund_ticket\n[2] 승인 후 응답: 복원된 체크포인트에서 승인이 완료되어 ORD-2026-1001 환불 티켓 발행 및 REFUNDED 갱신을 마쳤습니다.\n[3] 최종 원장: order_status=REFUNDED | 신규 ticket_id=4 | requested_krw=68000 | ticket_status=APPROVED",
-      "output_note": "사고 전 요청 금액 68,000원과 interrupt_id가 완벽히 이어져 신규 ticket_id=4까지 발급됐습니다.",
-      "speaker_notes": "중단 ID나 요청이 다르면 승인하지 말고 셀 35의 격리 복원과 THREAD_CONFIG를 확인하세요. 셀 38에서 한 번 승인한 뒤에는 38을 반복하지 말고 40에서 원장과 다음 작업 유무를 확인합니다.",
+      "output_label": "▶ 실행 결과 (stdout)",
+      "output": "사고 전 interrupt_id: b33a7df3c290edf3c2d75c1d92f9ffd1\n복원 후 interrupt_id: b33a7df3c290edf3c2d75c1d92f9ffd1\nID 일치 여부        : True",
+      "output_note": "실제 노트북 실행 결과를 그대로 반영했습니다.",
+      "speaker_notes": "앞 셀에서 사고 전후 interrupt_id가 일치(True)하는지 확인한 뒤에만 승인(approve)을 전달합니다. 복원 후 ticket_id=3이 새로 발급되어 티켓 수가 2→3건(+1)으로 늘어납니다.",
       "source_anchor": "#sec-4"
     },
     {
@@ -271,17 +220,18 @@
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON LAB · BACKUP & RESTORE DRILL",
-      "title": "선택 심화 · 전체 구현",
-      "student_file": "notebooks-challenge/unit-14/04_db_backup_restore_and_restart_drill.ipynb",
+      "title": "학생용 실습 · 안내형 # TODO",
+      "student_file": "notebooks-student/unit-14/04_db_backup_restore_and_restart_drill.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**셀 6~19**: 실습 전용 DB를 확인하고 12에서 승인 대기 에이전트를 만드세요. 18·19에서 원본 지문을 기록하세요.",
-        "**셀 22·24 → 26**: COPY 8개와 지문을 확인하세요. Docker가 없으면 COPY로 진행합니다. 있으면 덤프 종료 0·크기 양수·목차 8개로 `DUMP_VERIFIED=True`를 확인하세요.",
-        "**셀 28 → 30~35 → 38·40**: 사고 재현 후 격리 복원·`setval`·지문 일치를 확인하세요. 승인 후 빈 `next`와 티켓 4번을 대조하세요."
+        "TODO 1: interrupt_on에 등록된 쓰기 도구의 allowed_decisions에 'reject' 추가",
+        "TODO 2: export_snapshot()의 REPEATABLE READ READ ONLY 격리 수준 설정",
+        "TODO 3: 복원 직후 service_tickets 행 수 기록(setval 동기화는 기본 제공)",
+        "TODO 4~5: ID 일치 확인 후 Command(resume) 실행 및 MAX(ticket_id) 대조"
       ],
-      "pitfall": "셀 26 맨 위에서 `os.environ[\"PG_CONTAINER\"]`를 15432 사용 컨테이너로 지정하세요. 기존 DB는 `hk-toss-pgvector`, Compose는 `care-pgvector-db`입니다. 덤프 실패 시 28로 넘어가지 말고 26부터 고치세요.",
-      "speaker_notes": "기초 두 칸과 실전 확인을 마친 학생을 위한 별도 심화 노트북입니다. 셀 26은 코드 셀 13입니다. docker ps에서 실습 DB의 포트와 이름을 먼저 맞추세요. Docker가 없는 경우에만 검증한 COPY 스냅샷으로 진행합니다. 대조군의 의도한 실패와 실제 덤프 오류를 구분하세요. 실서비스 백업은 별도 저장소에도 보관합니다.",
-      "source_anchor": "#sec-4"
+      "pitfall": "127.0.0.1:15432 PostgreSQL 연결을 확인한 뒤 격리 스키마에서만 실습하세요. 복원 후 `ID 일치 여부=True`를 확인한 다음 셀에서만 승인을 재개합니다. 고치세요.",
+      "speaker_notes": "127.0.0.1:15432 PostgreSQL이 실행 중이어야 합니다. 학생본에서도 쓰기 도구 등록과 setval 동기화는 기본 제공되어 미완성 상태로 무승인 기록이 일어나지 않습니다.",
+      "source_anchor": "#sec-blank-drill"
     },
     {
       "kind": "summary",
@@ -298,7 +248,7 @@
         "next_preview": "14-05 · AWS 권한과 비용 관리"
       },
       "speaker_notes": "로컬 컨테이너와 DB 장애 복구 훈련을 마쳤습니다. 이제 Part 2로 넘어가 실제 AWS 클라우드에 서버를 띄우기 전 반드시 세워야 할 3중 선행 가드레일(IAM·보안 그룹·과금 알림)을 구축합니다.",
-      "source_anchor": "#sec-4"
+      "source_anchor": "#sec-summary"
     }
   ]
 }

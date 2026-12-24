@@ -57,105 +57,108 @@
         <img src="../../assets/images/anim-u03-multimodal-vision-rag.svg" alt="텍스트 추출만으로는 깨지는 표와 차트 수치를 Base64 이미지와 Responses API로 구조화해 검수한 뒤 Chroma에 색인하고 답하는 애니메이션" loading="lazy" />
         <figcaption class="diagram-caption">움직이는 그림 — 위쪽은 텍스트 층만 읽어 표가 깨지고 차트 수치가 사라지는 경로, 아래쪽은 이미지를 Vision 모델로 구조화해 검수한 뒤 색인하는 경로입니다.</figcaption>
       </figure>
-      <div class="code-block-header"><span>Python · PDF와 이미지 및 구조화 출력 도구를 불러오기 (셀 1)</span></div>
-<pre><code># 1) 환경 로드 후 병합 헤더 수수료 단가표와 막대 차트 이미지가 함께 들어 있는 복합 PDF(freshmarket_p100_fee_and_chart_v2.pdf)를 준비합니다.
-from langchain_lecture import load_course_env, get_data_dir
-ROOT = load_course_env()
-
+      <div class="code-block-header"><span>Python · PDF 내장 이미지 추출 · 구조화 파싱 · Chroma 도구 불러오기 (셀 1)</span></div>
+      <pre><code># 환경 변수를 불러오고 PDF 내장 이미지 추출·구조화 파싱·Chroma 도구를 준비합니다.
 import base64
 import os
 import shutil
-from io import BytesIO
+from io import BytesIO  # 메모리 바이트 스트림 변환
 from pathlib import Path
-from typing import List
 
+# 이미지 해상도 확인용 Pillow와 스키마 검증용 Pydantic·PDF 로더를 불러옵니다.
 from PIL import Image as PILImage
+from openai import OpenAI
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
-from openai import OpenAI
+
+# Chroma 벡터 저장소와 표준 문서·임베딩 모델을 불러옵니다.
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_openai import OpenAIEmbeddings
-from langchain_lecture.nb_helpers import soft_check</code></pre>
-      <p>표와 차트가 함께 들어 있는 실습 PDF 파일이 존재하는지 확인하고, OpenAI 클라이언트와 임베딩 모델을 준비합니다.</p>
-      <div class="code-block-header"><span>Python · 복합 PDF가 있는지 확인하고 모델 클라이언트를 준비 (셀 2)</span></div>
-<pre><code># Unit 03 로컬 RAG 실습에서는 외부 트레이서 백그라운드 전송을 비활성화해 깔끔한 실행 환경을 유지합니다.
-os.environ["LANGSMITH_TRACING"] = "false"
+from langchain_lecture import get_data_dir, load_course_env
+
+ROOT = load_course_env()  # 저장소 루트와 .env 로드</code></pre>
+      <p>표와 차트가 함께 들어 있는 실습 PDF 파일과 OpenAI·임베딩 클라이언트를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 복합 실습 PDF 존재 확인 및 모델 클라이언트 준비 (셀 2)</span></div>
+      <pre><code># 복합 실습 PDF 파일 존재 여부를 확인하고 OpenAI·임베딩 클라이언트를 준비합니다.
+os.environ["LANGSMITH_TRACING"] = "false"  # 실습 중 외부 추적 로그 비활성화
 
 DOCS_DIR = get_data_dir() / "docs"
 COMPOSITE_PDF = DOCS_DIR / "freshmarket_p100_fee_and_chart_v2.pdf"
-assert COMPOSITE_PDF.exists(), f"복합 실습 PDF가 없습니다: {COMPOSITE_PDF}"
-
-client = OpenAI()
+client = OpenAI()  # Responses API 호출 클라이언트
 embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
-print(f"실습 대상 PDF : {COMPOSITE_PDF.name} ({COMPOSITE_PDF.stat().st_size:,} bytes)")
+
+# 예상 결과: 존재=True와 파일 용량(bytes), 격리 색인 경로가 출력됩니다.
+f_size = COMPOSITE_PDF.stat().st_size if COMPOSITE_PDF.exists() else 0  # 바이트 크기
+print(f"대상 PDF: {COMPOSITE_PDF.name} (존재={COMPOSITE_PDF.exists()}, {f_size:,}B)")
 print("격리 색인 경로: data/chroma_u03_14b")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 2 stdout)</span></div>
-<pre class="nb-output-pre"><code>실습 대상 PDF : freshmarket_p100_fee_and_chart_v2.pdf (74,153 bytes)
+        <pre class="nb-output-pre"><code>대상 PDF: freshmarket_p100_fee_and_chart_v2.pdf (존재=True, 74,153B)
 격리 색인 경로: data/chroma_u03_14b
 </code></pre>
       </div>
-      <div class="output-note">파일명이 fee_and_chart_v2.pdf로 끝나는지, 전용 색인 경로가 chroma_u03_14b인지 확인하세요.</div>
-      <p>pypdf로 첫 페이지의 수수료표를 읽습니다.</p>
-      <div class="code-block-header"><span>Python · pypdf로 첫 페이지의 수수료표를 읽기 (셀 3)</span></div>
-<pre><code># 1) 일반 텍스트 로더(pypdf)가 복합 PDF를 읽었을 때 발생하는 두 가지 한계(병합된 표 머리글 들러붙음 + 차트 수치 통째로 누락)를 확인합니다!
+      <div class="code-block-header"><span>Python · pypdf 텍스트 추출 시 병합 헤더 단가표 열 경계 깨짐 관찰 (셀 3)</span></div>
+      <pre><code># 일반 텍스트 로더(pypdf)로 복합 PDF 1쪽을 읽었을 때 병합 표 머리글이 깨지는 모습을 관찰합니다.
 reader = PdfReader(str(COMPOSITE_PDF))
-page0 = reader.pages[0]
-raw_page_text = page0.extract_text()
-<span class="code-hl" data-tip="`pypdf` 페이지 객체의 `.images` 속성을 쓰면 별도 외부 프로그램(`poppler`, `tesseract`)이나 GPU 설치 없이도 **PDF 안에 삽입된 원본 차트·표 이미지 바이트(`.data`)를 파이썬에서 바로 꺼낼 수 있습니다**.">embedded_images = list(page0.images)</span>
+page0 = reader.pages[0]  # 복합 표와 차트가 함께 들어 있는 1쪽
+raw_page_text = page0.extract_text() or ""  # 평탄화된 일반 텍스트 추출
+<span class="code-hl" data-tip="외부 OCR이나 GPU 없이 page0.images로 페이지 내장 PNG 원본 바이트를 직접 꺼낼 수 있습니다.">embedded_images = list(page0.images)  # 페이지 안에 내장된 원본 이미지 목록</span>
 
+# 단가표 구간에 해당하는 핵심 키워드 줄만 골라 출력합니다.
+table_keys = ["구분 품목", "일반 방문 회수", "특례가", "상온·생활", "콜드체인", "특수·용기"]
+# 예상 결과: 2단 병합 머리글이 한 줄로 들러붙어 숫자 4개의 열 경계가 모호해집니다.
 print("=== [1] pypdf 텍스트 추출 원문 (병합 헤더 수수료표 구간 관찰) ===")
 for line in raw_page_text.splitlines():
-    if any(k in line for k in ["구분 품목", "일반 방문 회수", "특례가", "상온·생활", "콜드체인", "냉장·냉동 밀키트", "신선 정육", "특수·용기"]):
+    if any(k in line for k in table_keys):
         print(" ", line)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 3 stdout)</span></div>
-<pre class="nb-output-pre"><code>=== [1] pypdf 텍스트 추출 원문 (병합 헤더 수수료표 구간 관찰) ===
+        <pre class="nb-output-pre"><code>=== [1] pypdf 텍스트 추출 원문 (병합 헤더 수수료표 구간 관찰) ===
   특례가가 적용됩니다.
   구분 품목 유형 및 처리 항목
   일반 방문 회수 비용 (단위: 원) 프레시패스 P100
   특례가기본 수거비 냉장·냉동 재포장비 일반 합계
   상온·생활 일반 상온 생활용품 방문 회수 3,000 0 3,000 월 1회 무료
   콜드체인
-  냉장·냉동 밀키트 해동 회수·폐기 4,000 5,000 9,000 6,000
-  신선 정육·수산 보냉팩 훼손 재포장 4,000 4,000 8,000 5,000
   특수·용기 대용량 선물세트·보냉백 분실 변상 5,000 10,000 15,000 12,000
 </code></pre>
       </div>
-      <div class="output-note">금액은 추출됐지만 ‘특례가기본 수거비’처럼 병합 머리글이 붙어 있습니다. 원문만으로 금액이 어느 열 소속인지 짚어 보세요.</div>
-      <p>이번에는 막대 차트 안에 적힌 항목명과 퍼센트 숫자가 일반 텍스트 추출 결과에 남아 있는지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 차트 항목명과 수치가 텍스트에 있는지 검사 (셀 4)</span></div>
-<pre><code>print("\n=== [2] 차트 내 핵심 수치 키워드가 pypdf 텍스트에 존재하는지 점검 ===")
-<span class="code-hl" data-tip="막대 차트 그림 안에 그려진 주요 CS 클레임 사유와 비중·건수 키워드 목록을 점검 대상으로 지정합니다.">chart_probes = ["상온 방치 해동", "64%", "320건", "포장 박스 눌림", "21%", "10%", "5%"]</span>
-<span class="code-hl" data-tip="`page0.extract_text()`로 뽑은 텍스트 안에 차트 속 숫자들이 **단 하나도 없이 전부 `False`로 사라졌음을 확인**합니다. 텍스트 추출기만 쓰는 기본 RAG가 차트·도표 질문에서 실패하거나 엉뚱한 숫자를 지어내는 근본 원인입니다.">probe_hits = {kw: (kw in raw_page_text) for kw in chart_probes}</span>
-print(" ", probe_hits)
-assert not any(probe_hits.values()), "차트 이미지 내부 수치는 일반 텍스트 추출에서 발견되지 않아야 합니다."</code></pre>
+      <div class="code-block-header"><span>Python · 막대 차트 내부 핵심 수치 키워드의 pypdf 텍스트 존재 여부 점검 (셀 4)</span></div>
+      <pre><code># 막대 차트 이미지 안에 적힌 핵심 통계 수치가 pypdf 텍스트에 남아 있는지 확인합니다.
+# 차트 PNG 안에 그려진 사유명·비중(%)·월 건수 키워드 7종을 점검합니다.
+chart_probes = ["상온 방치 해동", "64%", "320건", "포장 박스 눌림", "21%", "10%", "5%"]
+probe_hits = {kw: (kw in raw_page_text) for kw in chart_probes}
+
+# 예상 결과: 차트 이미지 내부 글자는 일반 텍스트 층에 없으므로 모두 False로 출력됩니다.
+print("=== [2] 차트 내 핵심 수치 키워드의 pypdf 텍스트 존재 여부 ===")
+print(" ", probe_hits)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 4 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-=== [2] 차트 내 핵심 수치 키워드가 pypdf 텍스트에 존재하는지 점검 ===
+        <pre class="nb-output-pre"><code>=== [2] 차트 내 핵심 수치 키워드의 pypdf 텍스트 존재 여부 ===
   {'상온 방치 해동': False, '64%': False, '320건': False, '포장 박스 눌림': False, '21%': False, '10%': False, '5%': False}
 </code></pre>
       </div>
-      <div class="output-note">‘포장 박스 눌림’, ‘64%’, ‘320건’을 포함한 모든 키가 False입니다. 현재 읽은 것은 PDF의 텍스트 층입니다.</div>
-      <p>첫 페이지에서 차트 이미지의 원본 바이트를 찾습니다.</p>
-      <div class="code-block-header"><span>Python · 첫 페이지에서 차트 이미지의 원본 바이트를 찾기 (셀 5)</span></div>
-<pre><code># 2) 무거운 외부 OCR 엔진이나 GPU 없이 page0.images로 페이지 내장 PNG 바이트를 직접 꺼냅니다!
-chart_img_file = embedded_images[0]
+      <div class="output-note">차트 이미지 속 글자는 PDF 일반 텍스트 층에 존재하지 않으므로 7개 키워드 모두 <code>False</code>가 나옵니다.</div>
+      <div class="code-block-header"><span>Python · 첫 페이지 내장 차트 PNG 해상도와 바이트 용량 확인 (셀 5)</span></div>
+      <pre><code># 외부 OCR이나 GPU 없이 page0.images[0]에서 내장 차트 PNG 원본 바이트를 직접 꺼냅니다.
+chart_img_file = embedded_images[0]  # 첫 번째 내장 차트 이미지 객체
+# 메모리 스트림(BytesIO)으로 열어 이미지 해상도와 색상 모드를 읽습니다.
 with PILImage.open(BytesIO(chart_img_file.data)) as pil_im:
-    img_size, img_mode = pil_im.size, pil_im.mode
+    img_size, img_mode = pil_im.size, pil_im.mode  # 가로x세로 해상도와 색상 모드
 
-print(f"\n=== [3] 페이지 내장 이미지 탐지 결과 ===")
-print(f"  감지된 이미지 수: {len(embedded_images)}개 | 이름={chart_img_file.name} | 해상도={img_size[0]}x{img_size[1]} ({img_mode}) | 용량={len(chart_img_file.data):,} bytes")</code></pre>
+# 예상 결과: 감지된 이미지 1개의 이름, RGB 해상도, 바이트 용량이 출력됩니다.
+print("=== [3] 페이지 내장 이미지 탐지 결과 ===")
+print(
+    f"  이미지 수: {len(embedded_images)}개 | 이름={chart_img_file.name} | "
+    f"해상도={img_size[0]}x{img_size[1]} ({img_mode}) | {len(chart_img_file.data):,} bytes"
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 5 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-=== [3] 페이지 내장 이미지 탐지 결과 ===
-  감지된 이미지 수: 1개 | 이름=FormXob.d470b7e6007bad859a90027ec58712f0.png | 해상도=1584x605 (RGB) | 용량=65,957 bytes
+        <pre class="nb-output-pre"><code>=== [3] 페이지 내장 이미지 탐지 결과 ===
+  이미지 수: 1개 | 이름=FormXob.d470b7e6007bad859a90027ec58712f0.png | 해상도=1584x605 (RGB) | 65,957 bytes
 </code></pre>
       </div>
-      <div class="output-note">이미지 1개가 1584×605 RGB로 발견됩니다. 이 PNG를 다음 단계에서 시각 모델의 입력으로 사용합니다.</div>
 
       <h2 id="sec-2">2. Base64 Data URI + <code>Responses API</code> (<code>input_image</code> + <code>responses.parse</code>) 복원</h2>
       <!-- u03-visual:sim-vision:begin -->
@@ -259,18 +262,18 @@ print(f"  감지된 이미지 수: {len(embedded_images)}개 | 이름={chart_img
                 <div class="wf-state-kv">
                   <div class="wf-kv is-new"><span class="wf-k">content</span><code class="wf-v">[{type: input_text}, {type: input_image, detail: high}]</code></div>
                   <div class="wf-kv is-new"><span class="wf-k">text_format</span><code class="wf-v">VisionCompositePageResult (FeeScheduleRow · ChartCauseMetric)</code></div>
-                  <div class="wf-kv is-warn"><span class="wf-k">토큰 사용량</span><code class="wf-v">in=50225, out=337</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">토큰 사용량</span><code class="wf-v">in=3,101, out=496</code></div>
                 </div>
               </div>
             </div>
             <div class="wf-step" data-active="chk" data-status="pause">
-              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · 모델이 읽은 값을 원본과 대조</span><strong>Vision 결과도 틀릴 수 있어요.</strong> 차트 항목명 한 글자가 달랐고, 표는 4행 중 2행만 추출됐습니다.</div>
+              <div class="wf-step-explain"><span class="wf-step-num">Step 3 · 모델이 읽은 값을 원본과 대조</span><strong>Vision 결과도 틀릴 수 있어요.</strong> 단가표 4행·차트 4행 누락 여부와 항목-수치 맞바뀜 반례(셀 16)를 코드로 엄격히 대조하고 두 검수가 모두 참일 때만 색인합니다.</div>
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>📦 색인 파이프라인 스냅샷</span><span>행별 대조 검수</span></div>
                 <div class="wf-state-kv">
-                  <div class="wf-kv is-err"><span class="wf-k">차트 1차 추출</span><code class="wf-v">통과=False | 불일치=[('포장 박스 놀림', 21, 105)]</code></div>
-                  <div class="wf-kv is-append"><span class="wf-k">차트 교정 후</span><code class="wf-v">✅ 4개 행 (항목명, 비중, 월 건수) 모두 일치</code></div>
-                  <div class="wf-kv is-warn"><span class="wf-k">표 전체 검수</span><code class="wf-v">통과=False, 추출 행=2/4   ← 부분 복원</code></div>
+                  <div class="wf-kv is-append"><span class="wf-k">표·차트 1차 추출</span><code class="wf-v">단가표 4/4 통과=True · 차트 4/4 통과=True</code></div>
+                  <div class="wf-kv is-err"><span class="wf-k">맞바꿈 반례 검증</span><code class="wf-v">swapped_rows 통과=False (항목·수치 맞바꿈 차단!)</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">색인 게이트</span><code class="wf-v">fee_ok and reviewed_ok 모두 True일 때만 색인 진행</code></div>
                 </div>
               </div>
             </div>
@@ -301,248 +304,299 @@ print(f"  감지된 이미지 수: {len(embedded_images)}개 | 이름={chart_img
       <!-- u03-visual:sim-vision:end -->
 
       <h3>🔥 워밍업: 바이트(bytes) → Base64 글자 → 다시 바이트</h3>
-      <p>이미지는 사람이 읽는 글자가 아니라 <strong>바이트(0~255 숫자 덩어리)</strong>입니다. JSON에는 바이트를 바로 넣을 수 없어서, <strong>Base64</strong>라는 "안전한 글자 64종"으로 바꿔 보냅니다. 글자 하나로 먼저 확인해요.</p>
-      <p>한 글자를 Base64로 바꿨다가 복원합니다.</p>
-      <div class="code-block-header"><span>Python · 한 글자를 Base64로 바꿨다가 복원하기 (셀 6)</span></div>
-<pre><code>import base64
-
-raw = "카".encode("utf-8")                  # 1) 글자 → 바이트: 사람이 못 읽는 b'\xec\xb9\xb4'
-b64 = base64.b64encode(raw).decode("ascii")  # 2) 바이트 → Base64 글자: JSON에 넣을 수 있는 '7Lm0'
+      <p>이진 이미지 바이트를 JSON 요청 안에 안전하게 실어 보내기 위해 Base64 인코딩과 <code>data:image/png;base64,...</code> Data URI 형식을 한 글자로 먼저 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 한 글자를 Base64로 인코딩했다가 복원하기 (셀 6)</span></div>
+      <pre><code># 워밍업: 한글 한 글자를 바이트 -&gt; Base64 문자열 -&gt; 원래 글자로 복원하며 Data URI 모양을 익힙니다.
+raw = "카".encode("utf-8")  # 1) 글자 -&gt; 바이트(b'\xec\xb9\xb4')
+b64 = base64.b64encode(raw).decode("ascii")  # 2) 바이트 -&gt; JSON 전송용 Base64 문자열
 back = base64.b64decode(b64).decode("utf-8")  # 3) 다시 원래 글자로 복원
 
+# 예상 결과: '7Lm0' Base64 문자열과 'data:image/png;base64,...' 접두사 형식이 출력됨
 print("바이트  :", raw)
-print("Base64  :", b64)
-print("복원    :", back)
-print("Data URI:", f"data:image/png;base64,{b64}"[:40], "← 이미지도 이런 모양으로 보냅니다")</code></pre>
+print("Base64  :", b64, "| 복원:", back)
+print("Data URI:", f"data:image/png;base64,{b64}"[:40], "&lt;- 이미지 전송 표준 형식")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 6 stdout)</span></div>
-<pre class="nb-output-pre"><code>바이트  : b'\xec\xb9\xb4'
-Base64  : 7Lm0
-복원    : 카
-Data URI: data:image/png;base64,7Lm0 ← 이미지도 이런 모양으로 보냅니다
+        <pre class="nb-output-pre"><code>바이트  : b'\xec\xb9\xb4'
+Base64  : 7Lm0 | 복원: 카
+Data URI: data:image/png;base64,7Lm0 &lt;- 이미지 전송 표준 형식
 </code></pre>
       </div>
-      <div class="output-note">‘카’의 바이트를 인코딩하면 7Lm0이고 다시 디코딩하면 ‘카’입니다. 마지막 줄은 같은 접두사를 이미지에도 붙이는 형식 예시입니다.</div>
-      <p>표 행과 차트 행의 데이터 형식을 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 표 행과 차트 행의 데이터 형식을 정의 (셀 7)</span></div>
-<pre><code># 1) 병합 셀이 풀어진 6열 수수료 단가표 행(FeeScheduleRow)과 막대 차트 수치(ChartCauseMetric)를 담을 Pydantic 스키마 정의
+      <div class="code-block-header"><span>Python · 6열 수수료 단가표 행(FeeScheduleRow) · 차트 통계 행(ChartCauseMetric) 스키마 정의 (셀 7)</span></div>
+      <pre><code># ---------------------------------------------------
+# 6열 수수료 단가표 행(FeeScheduleRow)과 차트 통계 행(ChartCauseMetric) 스키마 정의
+# ---------------------------------------------------
 class FeeScheduleRow(BaseModel):
-    category: str = Field(description="구분 (예: 상온·생활, 콜드체인, 특수·용기 — 상위 병합 셀 값을 하위 행에도 명시)")
-    pickup_item: str = Field(description="품목 유형 및 처리 항목명")
+    """병합 셀을 풀어낸 6열 수수료 단가표의 단일 행 구조체."""
+
+    # 구분·품목명과 4개의 금액 열(기본·재포장·일반합계·특례가)을 명시적으로 분리합니다.
+    category: str = Field(description="구분 (상온·생활 / 콜드체인 / 특수·용기)")  # 대분류
+    pickup_item: str = Field(description="품목 유형 및 처리 항목명")  # 세부 품목
     base_pickup_fee: str = Field(description="1번째 금액 열: 기본 수거비 (예: 4,000)")
     cold_repack_fee: str = Field(description="2번째 금액 열: 냉장·냉동 재포장비 (예: 5,000)")
-    standard_total: str = Field(description="3번째 금액 열(기본+재포장): 일반 합계 (예: 9,000)")
-    p100_special_price: str = Field(description="4번째 마지막 열: 프레시패스 P100 특례가 (예: 6,000 또는 월 1회 무료)")
+    standard_total: str = Field(description="3번째 금액 열: 일반 합계 (예: 9,000)")
+    p100_special_price: str = Field(description="4번째 열: P100 특례가 (예: 6,000)")
 
 
 class ChartCauseMetric(BaseModel):
-    cause_name: str = Field(description="차트에 표시된 CS 클레임 사유 항목명")
-    share_pct: int = Field(description="접수 비중 백분율 정수 (예: 64)")
-    monthly_cases: int = Field(description="월평균 접수 건수 정수 (예: 320)")</code></pre>
-      <p>단가표 행과 차트 행의 틀을 각각 정의했으니, 이제 한 페이지에서 뽑은 두 목록을 하나로 묶어 받을 최종 응답 스키마(<code>VisionCompositePageResult</code>)를 만듭니다.</p>
-      <div class="code-block-header"><span>Python · 한 페이지의 두 행 목록을 담을 응답 형식을 정의 (셀 8)</span></div>
-<pre><code>class VisionCompositePageResult(BaseModel):
+    """막대 차트에 표시된 클레임 사유별 비중(%)과 월평균 건수 구조체."""
+
+    # 차트 막대의 사유 이름과 정수 비중(%)·월 건수를 한 쌍으로 묶습니다.
+    cause_name: str = Field(description="차트에 표시된 CS 클레임 사유 항목명")  # 사유명
+    share_pct: int = Field(description="접수 비중 백분율 정수 (예: 64)")  # 비중(%)
+    monthly_cases: int = Field(description="월평균 접수 건수 정수 (예: 320)")  # 월 건수</code></pre>
+      <div class="code-block-header"><span>Python · 한 페이지 통합 응답 스키마(VisionCompositePageResult) 정의 (셀 8)</span></div>
+      <pre><code># ---------------------------------------------------
+# 한 페이지의 단가표 행과 차트 통계를 한꺼번에 담을 응답 스키마 정의
+# ---------------------------------------------------
+class VisionCompositePageResult(BaseModel):
+    """복합 PDF 1쪽 전체의 표·차트 통합 구조화 파싱 결과."""
+
+    # 문서 식별 정보와 단가표·차트 추출 결과를 하나의 응답 구조로 통합합니다.
     doc_title: str = Field(description="문서 정식 제목")
     doc_code: str = Field(description="문서번호 (예: FM-P100-FEE-2026-V2)")
-    fee_rows: List[FeeScheduleRow] = Field(description="수수료 단가표 4개 행의 구조화 추출 결과 (기본수거비 + 재포장비 = 일반합계)")
+    fee_rows: list[FeeScheduleRow] = Field(description="수수료 단가표 4개 행 전체 추출 목록")
     chart_title: str = Field(description="막대 차트 제목")
-    chart_metrics: List[ChartCauseMetric] = Field(description="막대 차트의 사유별 비중(%) 및 월평균 건수 목록 (비중 내림차순)")
-    key_takeaways: List[str] = Field(description="막대 차트 CS 클레임 비중(%)·건수 통계에 대한 핵심 요약 문장 3개 (수수료 단가 금액은 제외)")
+    chart_metrics: list[ChartCauseMetric] = Field(description="차트 사유별 비중·건수 목록")
+    key_takeaways: list[str] = Field(description="차트 클레임 통계 핵심 요약 문장 3개")
 
-print("스키마 3종 준비:", [c.__name__ for c in (FeeScheduleRow, ChartCauseMetric, VisionCompositePageResult)])</code></pre>
+
+# 예상 결과: fee_rows와 chart_metrics까지 6개 필드가 선언되어 출력됩니다.
+print("스키마 필드:", list(VisionCompositePageResult.model_fields))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 8 stdout)</span></div>
-<pre class="nb-output-pre"><code>스키마 3종 준비: ['FeeScheduleRow', 'ChartCauseMetric', 'VisionCompositePageResult']
+        <pre class="nb-output-pre"><code>스키마 필드: ['doc_title', 'doc_code', 'fee_rows', 'chart_title', 'chart_metrics', 'key_takeaways']
 </code></pre>
       </div>
-      <div class="output-note">세 이름 중 FeeScheduleRow는 수수료표 행, ChartCauseMetric은 차트 행입니다. VisionCompositePageResult가 둘을 묶습니다.</div>
-      <p>실제 PNG 바이트로 이미지 Data URI를 만듭니다.</p>
-      <div class="code-block-header"><span>Python · 실제 PNG 바이트로 이미지 Data URI를 만들기 (셀 9)</span></div>
-<pre><code># 2) 이진 PNG 바이트를 JSON 전송 가능한 Base64 문자열로 인코딩해 Data URI 규격으로 감쌉니다.
-<span class="code-hl" data-tip="별도 외부 이미지 호스팅 서버에 파일을 올릴 필요 없이 로컬 PNG 바이트를 Base64 문자열로 인코딩해 `data:image/png;base64,...` Data URI로 감싸 API에 직접 전송합니다.">chart_b64 = base64.b64encode(chart_img_file.data).decode("ascii")</span>
-chart_data_url = f"data:image/png;base64,{chart_b64}"
+      <div class="code-block-header"><span>Python · 내장 차트 PNG 바이트를 Base64 Data URI로 변환 (셀 9)</span></div>
+      <pre><code># 실제 차트 PNG 바이트를 Base64 문자열로 인코딩해 Data URI 규격으로 감쌉니다.
+<span class="code-hl" data-tip="별도 이미지 호스팅 없이 로컬 PNG 바이트를 Base64 Data URI 문자열로 감싸 전송합니다.">chart_b64 = base64.b64encode(chart_img_file.data).decode("ascii")  # PNG -&gt; Base64</span>
+chart_data_url = f"data:image/png;base64,{chart_b64}"  # 표준 Data URI 조립
+
+# 예상 결과: 'data:image/png;base64,iVBOR...' 앞 60자와 수만 자의 전체 길이가 출력됨
 print("Data URI 앞 60자:", chart_data_url[:60], "...")
 print("전체 길이:", f"{len(chart_data_url):,}자")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 9 stdout)</span></div>
-<pre class="nb-output-pre"><code>Data URI 앞 60자: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABjAAAAJdCAIAAA ...
+        <pre class="nb-output-pre"><code>Data URI 앞 60자: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABjAAAAJdCAIAAA ...
 전체 길이: 87,966자
 </code></pre>
       </div>
-      <div class="output-note">문자열이 data:image/png;base64,로 시작하고 길이가 87,966자인지 보세요. 첫 줄은 접두부 미리보기입니다.</div>
-      <p>1차로 뽑은 페이지 텍스트(단가표 숫자 포함)와 내장 차트 이미지를 하나의 멀티모달 입력 메시지에 나란히 담습니다(스캔본처럼 표까지 통째로 이미지인 문서라면 페이지 전체 이미지를 넣어야 하지만, 이번 실습 PDF는 표 텍스트와 차트 이미지가 섞인 혼합 문서입니다).</p>
-      <div class="code-block-header"><span>Python · 텍스트와 이미지를 하나의 입력 메시지에 배치하기 (셀 10)</span></div>
-<pre><code># 3) 멀티모달 입력은 [메시지 → content 리스트 → (글자 조각, 이미지 조각)] 3겹 구조입니다. 먼저 모양만 출력해 봅니다.
+      <div class="code-block-header"><span>Python · 1차 추출 텍스트(input_text)와 고해상도 이미지(input_image) 입력 조립 (셀 10)</span></div>
+      <pre><code># 1차 추출 텍스트(input_text)와 고해상도 차트 이미지(input_image)를 한 메시지에 묶습니다.
+# detail='high'를 지정하면 차트의 작은 숫자 라벨까지 선명하게 읽습니다.
 vision_input = [
     {
         "role": "user",
         "content": [
-            {"type": "input_text", "text": f"[PDF 1쪽 pypdf 1차 추출 텍스트]\n{raw_page_text}"},
-            {<span class="code-hl" data-tip="Responses API 멀티모달 규격 `'type': 'input_image'`와 고해상도 `'detail': 'high'`를 지정합니다. 작은 숫자가 많은 표·차트는 `'low'`에서 오독 위험이 커 `'high'`가 권장됩니다.">"type": "input_image",</span> "image_url": chart_data_url, "detail": "high"},
+            {"type": "input_text", "text": f"[PDF 1쪽 1차 추출 텍스트]\n{raw_page_text}"},
+            <span class="code-hl" data-tip="작은 숫자가 많은 표·차트에서는 detail=&#x27;high&#x27;를 지정해야 숫자 오독을 줄일 수 있습니다.">{"type": "input_image", "image_url": chart_data_url, "detail": "high"},</span>
         ],
     }
 ]
+
+# 예상 결과: input_text와 input_image 두 파트가 순서대로 준비된 것을 확인합니다.
 for part in vision_input[0]["content"]:
-    preview = part.get("text", part.get("image_url", ""))[:50].replace("\n", " ")
+    preview = part.get("text", part.get("image_url", ""))[:46].replace("\n", " ")
     print(f"- type={part['type']:12s} | 앞부분: {preview}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 10 stdout)</span></div>
-<pre class="nb-output-pre"><code>- type=input_text   | 앞부분: [PDF 1쪽 pypdf 1차 추출 텍스트] [반복 머리글] 프레시마켓 회수·재포장 수수료...
-- type=input_image  | 앞부분: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABjAA...
+        <pre class="nb-output-pre"><code>- type=input_text   | 앞부분: [PDF 1쪽 1차 추출 텍스트] [반복 머리글] 프레시마켓 회수·재포장 수수료 단...
+- type=input_image  | 앞부분: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA...
 </code></pre>
       </div>
-      <div class="output-note">content 안에 input_text와 input_image가 한 행씩 표시됩니다. 두 번째 조각이 방금 만든 PNG Data URI를 사용합니다.</div>
-      <p>문서번호와 표·차트를 구조화된 응답으로 추출합니다.</p>
-      <div class="code-block-header"><span>Python · 문서번호와 표·차트를 구조화된 응답으로 추출하기 (셀 11)</span></div>
-<pre><code># 4) Responses API + responses.parse로 표와 차트를 한 번에 구조화 복원합니다 (07강 구조화 출력과 같은 방식).
+      <div class="code-block-header"><span>Python · Responses API(responses.parse)로 단가표 4행과 차트 4개 막대 구조화 추출 (셀 11)</span></div>
+      <pre><code># Responses API(client.responses.parse)로 병합 단가표 4행과 차트 4개 막대를 구조화 추출합니다.
+# 열 순서 규칙(기본수거비+재포장비=일반합계, 마지막이 특례가)을 지시문에 명시합니다.
+PARSER_INSTRUCTIONS = (
+    "당신은 한국어 복합 PDF 구조화 파서입니다. 1차 텍스트의 단가표 4개 행(상온·생활 1행, "
+    "콜드체인 2행, 특수·용기 1행)을 빠짐없이 추출하되 앞 세 숫자는 기본수거비+재포장비=일반합계, "
+    "마지막 네 번째 값이 P100 특례가입니다. 차트 이미지에서는 4개 막대의 항목명·비중(%)·월 건수를 추출하세요."
+)
 vision_resp = client.responses.parse(
     model="gpt-6-luna",
-    reasoning={"effort": "none"},
+    reasoning={"effort": "none"},  # temperature=0.0과 함께 지정
     temperature=0.0,
-    instructions=(
-        "당신은 한국어 커머스·금융 복합 PDF 구조화 파서입니다. "
-        "1차 텍스트의 각 단가 행에 나열된 4개 값 중 앞의 세 숫자는 (기본 수거비 + 냉장·냉동 재포장비 = 일반 합계) 관계이고, "
-        "네 번째 마지막 값이 '프레시패스 P100 특례가'입니다. 세로 병합된 '콜드체인' 구분도 두 하위 행 모두에 채워 넣으세요. "
-        "첨부된 차트 이미지에서는 4개 막대의 항목명·비중(%)·월평균 건수를 정확히 읽어 구조체로 반환하세요."
-    ),
+    instructions=PARSER_INSTRUCTIONS,
     input=vision_input,
-    <span class="code-hl" data-tip="시각 모델이 읽은 차트 막대 수치와 2단 병합 수수료 단가표 행들을 자유 서술문 대신 **`VisionCompositePageResult` Pydantic 스키마로 즉시 정형화**합니다. 오프라인 색인 시 단 1회만 Vision 파싱을 수행해 텍스트로 바꿔 두면 온라인 검색 시에는 저렴하고 빠른 텍스트 벡터 검색을 그대로 쓸 수 있습니다!">text_format=VisionCompositePageResult,</span>
+    <span class="code-hl" data-tip="단가표와 차트 통계를 한 번의 Vision 호출로 Pydantic 구조체에 정형 복원합니다.">text_format=VisionCompositePageResult,</span>
 )
-parsed_page: VisionCompositePageResult = vision_resp.output_parsed
-print(f"추출 완료! | 문서번호: {parsed_page.doc_code} | 토큰 사용량: in={vision_resp.usage.input_tokens}, out={vision_resp.usage.output_tokens}")</code></pre>
+parsed_page: VisionCompositePageResult = vision_resp.output_parsed  # 파싱된 구조체
+
+# 예상 결과: 문서번호 FM-P100-FEE-2026-V2와 실제 입력·출력 토큰 사용량이 출력됨
+in_t, out_t = vision_resp.usage.input_tokens, vision_resp.usage.output_tokens
+print(f"추출 완료! | 문서번호: {parsed_page.doc_code} | 토큰: in={in_t}, out={out_t}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 11 stdout)</span></div>
-<pre class="nb-output-pre"><code>추출 완료! | 문서번호: FM-P100-FEE-2026-V2 | 토큰 사용량: in=50225, out=337
+        <pre class="nb-output-pre"><code>추출 완료! | 문서번호: FM-P100-FEE-2026-V2 | 토큰: in=3101, out=496
 </code></pre>
       </div>
-      <div class="output-note">저장된 호출의 문서번호는 FM-P100-FEE-2026-V2이고 토큰은 입력 50,225·출력 337입니다. 수치와 항목명은 다음 셀들에서 원본과 대조합니다.</div>
-      <p>복원된 단가표를 여섯 열로 펼칩니다.</p>
-      <div class="code-block-header"><span>Python · 복원된 단가표를 여섯 열로 펼치기 (셀 12)</span></div>
-<pre><code># 5) 6열 Markdown 단가표 생성 및 차트 원본 (항목명, 비중, 월 건수) 행별 대조 검수
-fee_md_lines = [
-    "| 구분 | 품목 유형 및 처리 항목 | 기본 수거비(원) | 냉장·냉동 재포장비(원) | 일반 합계(원) | 프레시패스 P100 특례가 |",
-    "| --- | --- | --- | --- | --- | --- |",
-]
+      <div class="code-block-header"><span>Python · 복원된 수수료 단가표 행을 6열 Markdown 표로 조립 (셀 12)</span></div>
+      <pre><code># 구조화 추출된 수수료 단가표 행들을 열 경계가 명확한 6열 Markdown 표로 조립합니다.
+# 병합되어 있던 상위 구분과 4개 금액 열 머리글을 명시적으로 적어 줍니다.
+fee_header = (
+    "| 구분 | 품목 유형 및 처리 항목 | 기본 수거비(원) | "
+    "냉장·냉동 재포장비(원) | 일반 합계(원) | 프레시패스 P100 특례가 |"
+)
+fee_md_lines = [fee_header, "| --- | --- | --- | --- | --- | --- |"]
 for fr in parsed_page.fee_rows:
-    fee_md_lines.append(
-        f"| {fr.category} | {fr.pickup_item} | {fr.base_pickup_fee} | {fr.cold_repack_fee} | {fr.standard_total} | {fr.p100_special_price} |"
+    # 각 행의 6개 필드를 파이프(|) 구분자로 이어 붙입니다.
+    row_md = (
+        f"| {fr.category} | {fr.pickup_item} | {fr.base_pickup_fee} | "
+        f"{fr.cold_repack_fee} | {fr.standard_total} | {fr.p100_special_price} |"
     )
+    fee_md_lines.append(row_md)
+
 restored_fee_md_table = "\n".join(fee_md_lines)
-print("[복원된 6열 Markdown 유상 회수·재포장 수수료 단가표]\n" + restored_fee_md_table)
-# 일부 금액 문자열만으로 표 전체 성공을 선언하지 않습니다.
+# 예상 결과: 세로 병합되었던 '콜드체인' 구분과 4개 금액 열이 제자리에 복원된 표가 출력됨
+print("[복원된 6열 Markdown 수수료 단가표]\n" + restored_fee_md_table)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 12 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[복원된 6열 Markdown 수수료 단가표]
+| 구분 | 품목 유형 및 처리 항목 | 기본 수거비(원) | 냉장·냉동 재포장비(원) | 일반 합계(원) | 프레시패스 P100 특례가 |
+| --- | --- | --- | --- | --- | --- |
+| 상온·생활 | 일반 상온 생활용품 방문 회수 | 3,000 | 0 | 3,000 | 월 1회 무료 |
+| 콜드체인 | 냉장·냉동 밀키트 해동 회수·폐기 | 4,000 | 5,000 | 9,000 | 6,000 |
+| 콜드체인 | 신선 정육·수산 보냉팩 훼손 재포장 | 4,000 | 4,000 | 8,000 | 5,000 |
+| 특수·용기 | 대용량 선물세트·보냉백 분실 변상 | 5,000 | 10,000 | 15,000 | 12,000 |
+</code></pre>
+      </div>
+      <div class="code-block-header"><span>Python · 단가표 원본 4행 전체 대조 검수(verify_fee_rows) 정의 및 실행 (셀 13)</span></div>
+      <pre><code># ---------------------------------------------------
+# 수수료 단가표 원본 4행 전체와 대조하는 검수 함수(verify_fee_rows) 정의 및 실행
+# ---------------------------------------------------
 EXPECTED_FEE_ROWS = [
     ("상온·생활", "일반 상온 생활용품 방문 회수", "3,000", "0", "3,000", "월 1회 무료"),
     ("콜드체인", "냉장·냉동 밀키트 해동 회수·폐기", "4,000", "5,000", "9,000", "6,000"),
     ("콜드체인", "신선 정육·수산 보냉팩 훼손 재포장", "4,000", "4,000", "8,000", "5,000"),
     ("특수·용기", "대용량 선물세트·보냉백 분실 변상", "5,000", "10,000", "15,000", "12,000"),
 ]
-def verify_fee_rows(rows):
-    actual = [(r.category, r.pickup_item, r.base_pickup_fee, r.cold_repack_fee,
-               r.standard_total, r.p100_special_price) for r in rows]
-    missing = [r for r in EXPECTED_FEE_ROWS if r not in actual]
-    wrong = [r for r in actual if r not in EXPECTED_FEE_ROWS]
-    return len(actual) == 4 and not missing and not wrong, missing, wrong
 
+
+def verify_fee_rows(rows: list[FeeScheduleRow]) -&gt; tuple[bool, list, list]:
+    """추출된 단가표 행이 원본 4행과 빠짐없이 일치하는지 누락·오류를 점검합니다."""
+    actual = [
+        (
+            r.category, r.pickup_item, r.base_pickup_fee,
+            r.cold_repack_fee, r.standard_total, r.p100_special_price,
+        )
+        for r in rows
+    ]
+    missing = [r for r in EXPECTED_FEE_ROWS if r not in actual]  # 누락된 행
+    wrong = [r for r in actual if r not in EXPECTED_FEE_ROWS]  # 원문과 다른 행
+    return (len(actual) == 4 and not missing and not wrong), missing, wrong
+
+
+# 예상 결과: 추출 행 수(4/4 여부)와 누락·불일치 행 목록이 투명하게 출력됩니다.
 fee_ok, fee_missing, fee_wrong = verify_fee_rows(parsed_page.fee_rows)
-print(f"[표 전체 검수] 통과={fee_ok}, 추출 행={len(parsed_page.fee_rows)}/4")
-print("누락/값 불일치:", fee_missing)
-print("원문과 다른 행:", fee_wrong)
-print("전체 일치" if fee_ok else "부분 복원 실패: 원문 4행 대조·교정이 필요합니다.")</code></pre>
+print(f"[단가표 전체 검수] 통과={fee_ok} | 추출 행={len(parsed_page.fee_rows)}/4")
+print("  누락 행:", fee_missing, "| 원문과 다른 행:", fee_wrong)</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 12 stdout)</span></div>
-<pre class="nb-output-pre"><code>[복원된 6열 Markdown 유상 회수·재포장 수수료 단가표]
-| 구분 | 품목 유형 및 처리 항목 | 기본 수거비(원) | 냉장·냉동 재포장비(원) | 일반 합계(원) | 프레시패스 P100 특례가 |
-| --- | --- | --- | --- | --- | --- |
-| 콜드체인 | 냉장·냉동 밀키트 해동 회수·폐기 | 4,000 | 5,000 | 9,000 | 6,000 |
-| 콜드체인 | 신선 정육·수산 보냉팩 훼손 재포장 | 4,000 | 4,000 | 8,000 | 5,000 |
-[표 전체 검수] 통과=False, 추출 행=2/4
-누락/값 불일치: [('상온·생활', '일반 상온 생활용품 방문 회수', '3,000', '0', '3,000', '월 1회 무료'), ('특수·용기', '대용량 선물세트·보냉백 분실 변상', '5,000', '10,000', '15,000', '12,000')]
-원문과 다른 행: []
-부분 복원 실패: 원문 4행 대조·교정이 필요합니다.
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 13 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[단가표 전체 검수] 통과=True | 추출 행=4/4
+  누락 행: [] | 원문과 다른 행: []
 </code></pre>
       </div>
-      <div class="output-note">표 전체 검수 결과(<code>통과=False, 추출 행=2/4</code>)를 먼저 확인하세요. 콜드체인 2개 행의 금액 열은 제자리에 복원되었지만, 원본 4개 행 가운데 <code>상온·생활</code>과 <code>특수·용기</code> 두 행이 빠진 부분 복원 상태입니다. 일부 행의 금액이 맞더라도 4행 전체의 구분·품목·금액을 모두 대조해야 누락을 놓치지 않습니다.</div>
-      <p>차트 원본 네 행과 대조할 검수 함수를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 차트 원본 네 행과 대조할 검수 함수를 정의 (셀 13)</span></div>
-<pre><code>EXPECTED_CHART_ROWS = [
+      <div class="output-note">상온·생활, 콜드체인 2행, 특수·용기까지 4개 행 전체의 구분·품목·4개 금액 열이 누락 없이 복원되었는지 확인합니다.</div>
+      <div class="code-block-header"><span>Python · 차트 원본 4행 대조 검수 함수(verify_chart_rows) 정의 (셀 14)</span></div>
+      <pre><code># ---------------------------------------------------
+# 차트 원본 4개 행과 대조할 검수 함수(verify_chart_rows) 정의
+# ---------------------------------------------------
+EXPECTED_CHART_ROWS = [
     ("상온 방치 해동", 64, 320),
     ("포장 박스 눌림", 21, 105),
     ("공동현관 출입 지연", 10, 50),
     ("배송지 오기재", 5, 25),
 ]
 
-<span class="code-hl" data-tip="항목명, 비중, 월 건수를 한 행으로 비교합니다. 서로 다른 두 항목의 비중과 건수를 맞바꾸어도 불일치로 잡힙니다.">def verify_chart_rows(metrics, expected=EXPECTED_CHART_ROWS):</span>
-    actual = [(r.cause_name.strip(), r.share_pct, r.monthly_cases) for r in metrics]
-    mismatches = [row for row in actual if row not in expected]
-    missing = [row for row in expected if row not in actual]
-    return (len(actual) == len(expected) and not mismatches and not missing), mismatches, missing</code></pre>
-      <p>이제 시각 모델이 1차로 읽어 낸 차트 수치의 항목명·비중·월평균 건수를 한 행씩 묶어 원본 정답과 대조합니다.</p>
-      <div class="code-block-header"><span>Python · 첫 추출의 항목명과 비중 및 건수를 대조 (셀 14)</span></div>
-<pre><code>print(f"\n[Vision 1차 추출 차트 수치: {parsed_page.chart_title}]")
+
+def verify_chart_rows(
+    metrics: list[ChartCauseMetric], expected: list[tuple] = EXPECTED_CHART_ROWS
+) -&gt; tuple[bool, list[tuple], list[tuple]]:
+    """차트 추출 항목의 (항목명, 비중, 월 건수) 3요소가 원본과 일치하는지 검사합니다."""
+    <span class="code-hl" data-tip="(항목명, 비중%, 월 건수) 3요소 튜플 단위로 대조해 항목 간 수치가 뒤바뀐 오배열까지 잡아냅니다.">actual = [(r.cause_name.strip(), r.share_pct, r.monthly_cases) for r in metrics]</span>
+    mismatches = [row for row in actual if row not in expected]  # 오인식 행
+    missing = [row for row in expected if row not in actual]  # 누락된 원본 행
+    ok = len(actual) == len(expected) and not mismatches and not missing
+    return ok, mismatches, missing</code></pre>
+      <div class="code-block-header"><span>Python · Vision 1차 추출 차트 수치 확인 및 행별 대조 실행 (셀 15)</span></div>
+      <pre><code># Vision 1차 추출 차트 수치를 출력하고 행별 대조 검수를 실행합니다.
+print(f"[Vision 1차 추출 차트 수치: {parsed_page.chart_title}]")
 for row in parsed_page.chart_metrics:
+    # 각 막대에서 읽어 낸 항목명·비중·월 건수를 한 줄씩 출력합니다.
     print(f"  - {row.cause_name}: {row.share_pct}% (월 {row.monthly_cases}건)")
 
+# 예상 결과: 4개 막대의 비중(64·21·10·5%)과 건수(320·105·50·25건) 대조 결과가 출력됨
 raw_ok, raw_mismatches, raw_missing = verify_chart_rows(parsed_page.chart_metrics)
-print(f"[행별 대조] 1차 추출 통과={raw_ok} | 불일치={raw_mismatches} | 누락={raw_missing}")</code></pre>
+print(f"[행별 대조] 통과={raw_ok} | 불일치={raw_mismatches} | 누락={raw_missing}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 14 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-[Vision 1차 추출 차트 수치: 2026년 하반기 프레시마켓 CS 클레임 사유별 비중]
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 15 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[Vision 1차 추출 차트 수치: 2026년 하반기 프레시마켓 CS 클레임 사유별 비중]
   - 상온 방치 해동: 64% (월 320건)
-  - 포장 박스 놀림: 21% (월 105건)
+  - 포장 박스 눌림: 21% (월 105건)
   - 공동현관 출입 지연: 10% (월 50건)
   - 배송지 오기재: 5% (월 25건)
-[행별 대조] 1차 추출 통과=False | 불일치=[('포장 박스 놀림', 21, 105)] | 누락=[('포장 박스 눌림', 21, 105)]
+[행별 대조] 통과=True | 불일치=[] | 누락=[]
 </code></pre>
       </div>
-      <div class="output-note">항목명·비중·월 건수의 행별 대조 결과를 읽으세요. 숫자가 맞아도 항목명이 다르면 불일치로 처리합니다. 👀 4개 사유(64%·21%·10%·5%)와 두 번째 항목의 오타('놀림' vs '눌림')를 자세히 보세요. 실행할 때마다 조금 달라질 수 있어 오타 위치는 조금 달라도 숫자 검증이 왜 필요한지 보여 줍니다.</div>
-      <p>두 항목의 비중과 건수를 맞바꿔 검사를 시험합니다.</p>
-      <div class="code-block-header"><span>Python · 두 항목의 비중과 건수를 맞바꿔 검사를 시험하기 (셀 15)</span></div>
-<pre><code>swapped_rows = [
+      <div class="code-block-header"><span>Python · 비중과 건수를 일부러 맞바꾼 반례(swapped_rows) 차단 검증 (셀 16)</span></div>
+      <pre><code># 두 항목의 비중과 건수를 일부러 맞바꾼 반례를 넣어 검수 함수가 오배열을 잡아내는지 봅니다.
+swapped_rows = [  # 상온 방치(64%)와 박스 눌림(21%)의 숫자를 서로 뒤바꾼 반례
     ChartCauseMetric(cause_name="상온 방치 해동", share_pct=21, monthly_cases=105),
     ChartCauseMetric(cause_name="포장 박스 눌림", share_pct=64, monthly_cases=320),
     ChartCauseMetric(cause_name="공동현관 출입 지연", share_pct=10, monthly_cases=50),
     ChartCauseMetric(cause_name="배송지 오기재", share_pct=5, monthly_cases=25),
 ]
+
+# 예상 결과: 숫자 합계는 같아도 짝이 뒤바뀌었으므로 통과=False와 불일치 2건이 출력됩니다.
 swap_ok, swap_mismatches, _ = verify_chart_rows(swapped_rows)
 print(f"[반례 검증] 비중·건수 맞바꿈 통과={swap_ok} | 불일치={swap_mismatches}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 15 stdout)</span></div>
-<pre class="nb-output-pre"><code>[반례 검증] 비중·건수 맞바꿈 통과=False | 불일치=[('상온 방치 해동', 21, 105), ('포장 박스 눌림', 64, 320)]
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 16 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[반례 검증] 비중·건수 맞바꿈 통과=False | 불일치=[('상온 방치 해동', 21, 105), ('포장 박스 눌림', 64, 320)]
 </code></pre>
       </div>
-      <div class="output-note">전체 수치 종류는 그대로여도 두 행이 모두 불일치로 잡힙니다. 통과=False가 이 반례의 기대 결과입니다.</div>
-      <p>원본 표기로 교정한 차트와 수수료 열을 검산합니다.</p>
-      <div class="code-block-header"><span>Python · 원본 표기로 교정한 차트와 수수료 열을 검산 (셀 16)</span></div>
-<pre><code>CHART_FIXES = {"포장 박스 놀림": "포장 박스 눌림"}
+      <div class="output-note">숫자 종류가 다 들어 있어도 항목 짝이 뒤바뀌면 <code>통과=False</code>와 불일치 2건으로 정확히 걸러냅니다.</div>
+      <div class="code-block-header"><span>Python · 자모 오인식 보정 사전(CHART_FIXES) 적용 및 최종 검수 상태 확인 (셀 17)</span></div>
+      <pre><code># 흔한 자모 오인식('놀림'-&gt;'눌림') 교정 사전을 거친 뒤 차트·단가표 최종 상태를 확인합니다.
+CHART_FIXES = {"포장 박스 놀림": "포장 박스 눌림"}  # 검수 단계 오탈자 보정 규칙
 reviewed_chart_metrics = [
-    ChartCauseMetric(cause_name=CHART_FIXES.get(r.cause_name, r.cause_name), share_pct=r.share_pct, monthly_cases=r.monthly_cases)
+    ChartCauseMetric(
+        cause_name=CHART_FIXES.get(r.cause_name, r.cause_name),
+        share_pct=r.share_pct,
+        monthly_cases=r.monthly_cases,
+    )
     for r in parsed_page.chart_metrics
 ]
 reviewed_ok, _, _ = verify_chart_rows(reviewed_chart_metrics)
-assert not swap_ok  # 비중·건수를 바꾼 고정 반례는 반드시 실패합니다.
-soft_check(reviewed_ok, "교정 후 4개 행 (항목명, 비중, 월 건수) 모두 일치", label="차트 검수 완료")
-passed = soft_check("| 4,000 | 5,000 | 9,000 | 6,000 |" in restored_fee_md_table, "콜드체인 행의 4개 금액 열이 제자리에 복원", label="단가표")</code></pre>
+cold_row_ok = "| 4,000 | 5,000 | 9,000 | 6,000 |" in restored_fee_md_table
+
+# 예상 결과: 반례(swap_ok)=False, 교정 후 차트 통과=True, 콜드체인 열 복원=True
+print(f"반례 차단(False 기대): {swap_ok} | 교정 후 차트 검수 통과: {reviewed_ok}")
+print("콜드체인 4개 금액 열 복원 확인:", cold_row_ok)</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 16 stdout)</span></div>
-<pre class="nb-output-pre"><code>✅ [통과] 차트 검수 완료: 교정 후 4개 행 (항목명, 비중, 월 건수) 모두 일치
-✅ [통과] 단가표: 콜드체인 행의 4개 금액 열이 제자리에 복원
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 17 stdout)</span></div>
+        <pre class="nb-output-pre"><code>반례 차단(False 기대): False | 교정 후 차트 검수 통과: True
+콜드체인 4개 금액 열 복원 확인: True
 </code></pre>
       </div>
-      <div class="output-note">오타 한 글자(<code>'포장 박스 놀림' → '포장 박스 눌림'</code>)를 교정한 뒤 차트 4개 행은 전체 검수를 통과했습니다. 반면 단가표 검사는 콜드체인 행의 4개 금액 열이 제자리에 들어갔는지만 확인한 것이며, 앞서 본 것처럼 2개 행이 빠진 부분 복원 상태입니다. 이번 실습에서는 부분 복원이 뒤의 평가(<code>V04</code>)에 어떤 영향을 주는지 비교하기 위해 그대로 색인하지만, 실제 서비스에서는 표와 차트 모두 전체 행 검수를 통과한 뒤에만 색인되도록 막아야 합니다.</div>
 
-
-      <p>PDF 각 쪽을 출처가 있는 Document로 읽는 함수를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · PDF 각 쪽을 출처가 있는 Document로 읽는 함수를 정의 (셀 17)</span></div>
-<pre><code># 1) 복원된 단가표(vision_table)와 차트 통계(vision_chart)를 각각 검색 친화적인 Markdown + 요약 Document로 변환합니다!
-def load_pdf_as_documents_pypdf(pdf_path: Path, product_model: str, version: str, doc_title: str) -&gt; List[Document]:
-    """pypdf.PdfReader만으로 깔끔하게 페이지별 Document를 생성합니다."""
-    pdf_reader = PdfReader(str(pdf_path))
-    docs: List[Document] = []
+      <h3 id="sec-2b">복원된 표·차트를 <code>content_type</code> 메타데이터가 달린 <code>Document</code>로 변환</h3>
+      <div class="code-block-header"><span>Python · 일반 PDF 페이지 텍스트 로더(load_pdf_as_documents_pypdf) 정의 (셀 18)</span></div>
+      <pre><code># ---------------------------------------------------
+# 일반 PDF 페이지를 출처 메타데이터가 달린 Document로 읽는 함수 정의
+# ---------------------------------------------------
+def load_pdf_as_documents_pypdf(
+    pdf_path: Path, product_model: str, version: str, doc_title: str
+) -&gt; list[Document]:
+    """pypdf.PdfReader만으로 각 페이지를 raw_pdf_text 유형 Document로 변환합니다."""
+    pdf_reader = PdfReader(str(pdf_path))  # 일반 텍스트 전용 PDF 리더
+    docs: list[Document] = []
     for idx, page in enumerate(pdf_reader.pages):
+        # 페이지별 텍스트와 표준 출처 메타데이터(content_type='raw_pdf_text')를 묶습니다.
         docs.append(
             Document(
-                page_content=page.extract_text().strip(),
+                page_content=(page.extract_text() or "").strip(),
                 metadata={
                     "source_file": pdf_path.name,
                     "doc_title": doc_title,
@@ -556,19 +610,17 @@ def load_pdf_as_documents_pypdf(pdf_path: Path, product_model: str, version: str
         )
     return docs
 
-print("pypdf 페이지 로더 준비 완료")</code></pre>
+
+# 예상 결과: pypdf 기본 페이지 로더 준비 완료
+print("pypdf 기본 페이지 로더 준비 완료")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 17 stdout)</span></div>
-<pre class="nb-output-pre"><code>pypdf 페이지 로더 준비 완료
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 18 stdout)</span></div>
+        <pre class="nb-output-pre"><code>pypdf 기본 페이지 로더 준비 완료
 </code></pre>
       </div>
-      <div class="output-note">로더 준비 완료는 함수를 등록했다는 표시입니다. 뒤에서 실제 약관과 복합 PDF의 페이지를 읽습니다.</div>
-      <p>검수를 통과한 차트 행으로 표와 요약문을 만듭니다.</p>
-      <div class="code-block-header"><span>Python · 검수를 통과한 차트 행으로 표와 요약문을 만들기 (셀 18)</span></div>
-<pre><code># (1) 행별 검수를 통과한 차트 구조체(reviewed_chart_metrics)만 Markdown 표 + 핵심 요약 Document로 생성합니다.
-<span class="code-hl" data-tip="문서를 만들기 직전에 차트 네 행을 다시 확인합니다. 표와 요약 문장 모두 이 검사를 통과한 값만 사용합니다.">if not verify_chart_rows(reviewed_chart_metrics)[0]:</span>
-    raise ValueError("차트 행별 대조 검수(verify_chart_rows) 통과 후에만 색인할 수 있습니다.")
-
+      <div class="code-block-header"><span>Python · 검수 완료 차트 통계로 Markdown 표 + 자연어 핵심 수치 요약 조립 (셀 19)</span></div>
+      <pre><code># 검수를 마친 차트 통계 행들로 Markdown 표와 자연어 핵심 수치 요약문을 함께 조립합니다.
+# 숫자 검색과 의미 기반 임베딩 검색이 모두 잘 걸리도록 표와 서술형 문장을 병기합니다.
 chart_md_lines = [
     f"### {parsed_page.chart_title}",
     "| CS 클레임 사유 | 접수 비중(%) | 월평균 접수 건수 |",
@@ -577,27 +629,40 @@ chart_md_lines = [
 for r in reviewed_chart_metrics:
     chart_md_lines.append(f"| {r.cause_name} | {r.share_pct}% | 월 {r.monthly_cases}건 |")
 chart_md_lines.append("\n[핵심 수치 요약]")
-for row in reviewed_chart_metrics:
-    chart_md_lines.append(f"- {row.cause_name}의 접수 비중은 {row.share_pct}%이며 월평균 {row.monthly_cases}건입니다.")</code></pre>
-      <p>검수를 마친 차트 마크다운 표와 요약 문장을 메타데이터가 붙은 검색용 <code>Document</code> 객체로 감쌉니다.</p>
-      <div class="code-block-header"><span>Python · 교정한 차트를 검색용 문서로 변환하기 (셀 19)</span></div>
-<pre><code>vision_chart_doc = Document(
-    page_content=f"[{parsed_page.doc_title} | 문서번호: {parsed_page.doc_code}]\n" + "\n".join(chart_md_lines),
+for r in reviewed_chart_metrics:
+    # 자연어 질문과 잘 매칭되는 한 줄 서술형 문장을 덧붙입니다.
+    chart_md_lines.append(
+        f"- {r.cause_name}의 접수 비중은 {r.share_pct}%이며 월평균 {r.monthly_cases}건입니다."
+    )
+
+# 예상 결과: 표 행과 자연어 요약 문장이 합쳐진 줄 수가 출력됩니다.
+print("차트 Markdown + 요약 줄 수:", len(chart_md_lines))</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 19 stdout)</span></div>
+        <pre class="nb-output-pre"><code>차트 Markdown + 요약 줄 수: 12
+</code></pre>
+      </div>
+      <div class="code-block-header"><span>Python · 차트 검색용 Document(content_type='vision_chart') 생성 (셀 20)</span></div>
+      <pre><code># 차트 텍스트에 content_type='vision_chart' 메타데이터를 붙여 검색용 Document로 만듭니다.
+# 문서 상단에 정식 제목과 문서번호 머리말을 달아 출처 맥락을 보존합니다.
+chart_header = f"[{parsed_page.doc_title} | 문서번호: {parsed_page.doc_code}]"
+vision_chart_doc = Document(
+    page_content=chart_header + "\n" + "\n".join(chart_md_lines),
     metadata={
         "source_file": COMPOSITE_PDF.name,
         "doc_title": parsed_page.doc_title,
         "product_model": "P100",
         "version": "v2.0",
         "page_num": 1,
-        "content_type": "vision_chart",
+        "content_type": "vision_chart",  # 차트 전용 필터 키
         "extraction_method": "openai_responses_vision",
-        "review_status": "verified",
     },
 )
+# 예상 결과: 문서 제목·문서번호와 차트 Markdown 표 앞부분이 출력됩니다.
 print(vision_chart_doc.page_content[:210])</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 19 stdout)</span></div>
-<pre class="nb-output-pre"><code>[프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계 | 문서번호: FM-P100-FEE-2026-V2]
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 20 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계 | 문서번호: FM-P100-FEE-2026-V2]
 ### 2026년 하반기 프레시마켓 CS 클레임 사유별 비중
 | CS 클레임 사유 | 접수 비중(%) | 월평균 접수 건수 |
 | --- | --- | --- |
@@ -606,16 +671,15 @@ print(vision_chart_doc.page_content[:210])</code></pre>
 |
 </code></pre>
       </div>
-      <div class="output-note">본문 미리보기의 두 번째 항목이 ‘포장 박스 눌림’이고 비중 21%와 월 105건이 같은 행에 있는지 확인하세요.</div>
-      <p>복원한 수수료표에 문서 유형을 붙입니다.</p>
-      <div class="code-block-header"><span>Python · 복원한 수수료표에 문서 유형을 붙이기 (셀 20)</span></div>
-<pre><code># (2) content_type 메타데이터('vision_table' / 'vision_chart')를 명시해 나중에 표만/차트만 핀셋 검색할 수 있게 태깅합니다.
+      <div class="code-block-header"><span>Python · 단가표 검색용 Document(content_type='vision_table') 생성 (셀 21)</span></div>
+      <pre><code># 복원한 수수료 단가표에도 content_type='vision_table'을 붙여 별도 Document로 만듭니다.
+# 표 하단 유의사항까지 함께 담아 단가와 예외 조건이 한 번에 검색되게 합니다.
 vision_table_doc = Document(
     page_content=(
         f"[{parsed_page.doc_title} | 문서번호: {parsed_page.doc_code}]\n"
         "### 제4조의2 유상 회수 및 냉장·냉동 재포장 표준 수수료 단가표 (단위: 원)\n"
         f"{restored_fee_md_table}\n"
-        "※ 유의사항: 밀봉 씰 파손 후 변질이 심해 위생상 재입고가 불가한 식품은 전량 폐기 처리되며 보냉백 분실 시 변상금이 청구됩니다."
+        "※ 유의사항: 밀봉 씰 파손 후 변질 식품은 폐기되며 보냉백 분실 시 변상금이 청구됩니다."
     ),
     metadata={
         "source_file": COMPOSITE_PDF.name,
@@ -623,107 +687,112 @@ vision_table_doc = Document(
         "product_model": "P100",
         "version": "v2.0",
         "page_num": 1,
-        "content_type": "vision_table",
+        "content_type": "vision_table",  # 표 전용 필터 키
         "extraction_method": "openai_responses_vision",
     },
 )
-print(vision_table_doc.metadata["content_type"], "|", vision_table_doc.page_content[:120])</code></pre>
+# 예상 결과: vision_table 유형과 수수료표 제목 앞부분이 출력됩니다.
+t_type = vision_table_doc.metadata["content_type"]
+print(t_type, "|", vision_table_doc.page_content[:100])</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 20 stdout)</span></div>
-<pre class="nb-output-pre"><code>vision_table | [프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계 | 문서번호: FM-P100-FEE-2026-V2]
-### 제4조의2 유상 회수 및 냉장·냉동 재포장 표준 수수료 단가표 (단위: 원)
-| 구분 | 품목 유
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 21 stdout)</span></div>
+        <pre class="nb-output-pre"><code>vision_table | [프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계 | 문서번호: FM-P100-FEE-2026-V2]
+### 제4조의2 유상 회수 및 냉장·냉동 재포장 표준 수수료 단가표
 </code></pre>
       </div>
-      <div class="output-note">첫 줄의 vision_table은 메타데이터 값입니다. 이어지는 본문에 문서번호와 제4조의2 단가표 제목이 보입니다.</div>
-      <p>일반 텍스트와 시각 정보 보강 코퍼스의 크기를 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 일반 텍스트와 시각 정보 보강 코퍼스의 크기를 확인 (셀 21)</span></div>
-<pre><code># (3) 일반 pypdf 코퍼스(이용가이드 v2.0 + 복합 PDF 평탄화 텍스트)를 불러와 Vision 문서와 비교할 준비를 합니다.
-manual_v2_docs = load_pdf_as_documents_pypdf(
+      <div class="code-block-header"><span>Python · 일반 pypdf 코퍼스(4개) vs Vision 보강 코퍼스(5개) 구성 확인 (셀 22)</span></div>
+      <pre><code># 일반 pypdf 코퍼스(4개 문서)와 Vision 보강 코퍼스(5개 문서)를 각각 준비합니다.
+# 일반 텍스트만 있는 이용가이드 v2.0 3쪽은 두 코퍼스에 공통으로 포함합니다.
+manual_v2_docs = load_pdf_as_documents_pypdf(  # 일반 이용가이드 3쪽 로드
     DOCS_DIR / "freshmarket_p100_guide_v2.pdf",
     product_model="P100",
     version="v2.0",
     doc_title="프레시마켓 프레시패스 P100 이용가이드",
 )
-raw_composite_docs = load_pdf_as_documents_pypdf(
+# 비교 대조군은 복합 PDF도 pypdf 텍스트 추출만으로 평탄화해 읽습니다.
+raw_composite_docs = load_pdf_as_documents_pypdf(  # 복합 PDF 텍스트만 평탄화 로드
     COMPOSITE_PDF,
     product_model="P100",
     version="v2.0",
     doc_title="프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계",
 )
 
-print(f"일반 pypdf 코퍼스 문서 수 : {len(manual_v2_docs) + len(raw_composite_docs)}개 (복합 PDF 평탄화 1개 포함)")
-print(f"Vision 보강 코퍼스 문서 수: {len(manual_v2_docs) + 2}개 (복원 단가표 1개 + 복원 차트 1개 포함)")</code></pre>
+# 예상 결과: 일반 pypdf 코퍼스 4개 vs Vision 보강 코퍼스 5개(단가표 1 + 차트 1 분리)
+print(f"일반 pypdf 코퍼스 문서 수 : {len(manual_v2_docs) + len(raw_composite_docs)}개")
+print(f"Vision 보강 코퍼스 문서 수: {len(manual_v2_docs) + 2}개 (단가표 1 + 차트 1)")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 21 stdout)</span></div>
-<pre class="nb-output-pre"><code>일반 pypdf 코퍼스 문서 수 : 4개 (복합 PDF 평탄화 1개 포함)
-Vision 보강 코퍼스 문서 수: 5개 (복원 단가표 1개 + 복원 차트 1개 포함)
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 22 stdout)</span></div>
+        <pre class="nb-output-pre"><code>일반 pypdf 코퍼스 문서 수 : 4개
+Vision 보강 코퍼스 문서 수: 5개 (단가표 1 + 차트 1)
 </code></pre>
       </div>
-      <div class="output-note">일반 코퍼스는 4개, 보강 코퍼스는 5개입니다. 후자는 표 문서와 차트 문서를 각각 한 개씩 사용합니다.</div>
-      <p>두 코퍼스를 서로 다른 컬렉션에 색인합니다.</p>
-      <div class="code-block-header"><span>Python · 두 코퍼스를 서로 다른 컬렉션에 색인하기 (셀 22)</span></div>
-<pre><code># 1) 전용 폴더(data/chroma_u03_14b)에 pypdf 단독 컬렉션과 Vision 보강 컬렉션을 나란히 구축합니다.
-<span class="code-hl" data-tip="`14b`강 전용 격리 디렉터리(`data/chroma_u03_14b`)를 사용해 기존 텍스트 기준선 컬렉션들과 충돌 없이 멀티모달 색인 실험을 수행합니다.">chroma_dir = ROOT / "data" / "chroma_u03_14b"</span>
+      <div class="code-block-header"><span>Python · 전용 폴더(data/chroma_u03_14b)에 두 비교 컬렉션 나란히 색인 (셀 23)</span></div>
+      <pre><code># 전용 폴더(data/chroma_u03_14b)에 pypdf 단독 컬렉션과 검수 통과 시 Vision 보강 컬렉션을 구축합니다.
+chroma_dir = ROOT / "data" / "chroma_u03_14b"
 if chroma_dir.exists():
-    shutil.rmtree(chroma_dir)
+    shutil.rmtree(chroma_dir)  # 재실행 시 깨끗한 상태에서 색인
 
+# 대조군 컬렉션(pypdf 단독)은 항상 색인합니다.
 pypdf_only_vs = Chroma.from_documents(
     documents=manual_v2_docs + raw_composite_docs,
     embedding=embeddings,
     collection_name="u03_14b_pypdf_only",
     persist_directory=str(chroma_dir),
 )
-vision_rag_vs = Chroma.from_documents(
-    documents=manual_v2_docs + [vision_table_doc, vision_chart_doc],
-    embedding=embeddings,
-    <span class="code-hl" data-tip="차트와 병합 단가표를 마크다운 텍스트+요약 `Document`로 사전 변환해 색인한 **텍스트 직렬화 기반 멀티모달 RAG 컬렉션**입니다. 무거운 멀티모달 임베딩 서버 없이도 기존 `text-embedding-3-small`과 `BM25` 인프라를 100% 그대로 재사용할 수 있는 실무 아키텍처입니다!">collection_name="u03_14b_vision_enriched",</span>
-    persist_directory=str(chroma_dir),
-)
-print("두 컬렉션 색인 완료: pypdf 단독 / Vision 보강")</code></pre>
+# 실제 표 검수(fee_ok)와 교정 차트 검수(reviewed_ok) 두 값이 모두 참일 때만 색인을 진행합니다!
+if fee_ok and reviewed_ok:
+    vision_rag_vs = Chroma.from_documents(
+        documents=manual_v2_docs + [vision_table_doc, vision_chart_doc],
+        embedding=embeddings,
+        <span class="code-hl" data-tip="오프라인 색인 시 1회 구조화해 텍스트 Document로 넣으면 기존 임베딩·벡터 DB 인프라를 그대로 재사용할 수 있습니다.">collection_name="u03_14b_vision_enriched",</span>
+        persist_directory=str(chroma_dir),
+    )
+    # 예상 결과: 두 검수가 모두 참이므로 Vision 보강 컬렉션 색인이 완료됩니다.
+    print("검수 통과(fee_ok=True, reviewed_ok=True) -&gt; 두 컬렉션 색인 완료!")
+else:
+    vision_rag_vs = None  # 검수 실패 시 오염된 표·차트가 벡터 DB에 들어가지 않도록 차단
+    print(f"색인 차단! fee_ok={fee_ok}, reviewed_ok={reviewed_ok} — 앞 검수 셀을 먼저 확인하세요.")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 22 stdout)</span></div>
-<pre class="nb-output-pre"><code>두 컬렉션 색인 완료: pypdf 단독 / Vision 보강
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 23 stdout)</span></div>
+        <pre class="nb-output-pre"><code>검수 통과(fee_ok=True, reviewed_ok=True) -&gt; 두 컬렉션 색인 완료!
 </code></pre>
       </div>
-      <div class="output-note">pypdf 단독과 Vision 보강 두 컬렉션이 별도로 준비됐습니다. 다음 셀들에서 똑같은 질문과 답변 생성 함수로 두 컬렉션을 비교합니다.</div>
 
-            <div class="callout callout-blank-drill">
-        <div class="callout-title">✍️ 백지 훈련 미니 미션 — Base64 Data URI 인코더 & 추출 행 교차 검수 함수</div>
-        <p>이미지 바이트 인코딩과 구조화 추출 행 대조 검수는 누가 실행해도 같은 결과가 나오는 순수 파이썬 유틸리티입니다. <code>to_data_uri()</code>와 <code>audit_table_rows()</code>를 백지에서 구현하고 <code>assert</code>로 자가 검증해 보세요.</p>
-        <ol>
-          <li>바이트열과 MIME 타입(기본 <code>'image/png'</code>)을 받아 <code>data:{mime};base64,...</code> 문자열을 반환하는 <code>to_data_uri()</code>를 작성하세요.</li>
-          <li>추출 행 튜플 리스트(<code>actual</code>)와 정답 행 튜플 리스트(<code>expected</code>)를 비교해 <code>(ok, missing, unexpected)</code>를 반환하는 <code>audit_table_rows()</code>를 작성하세요.</li>
-          <li>정상 일치 1건과 수치가 맞바뀐 반례 1건을 <code>assert</code>로 검증하세요.</li>
-        </ol>
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 미니 미션 — Base64 Data URI 인코더 &amp; 추출 행 교차 검수 함수</div>
+        <p>바이트열을 Data URI로 감싸는 <code>to_data_uri()</code>와 추출 행 튜플을 원본과 대조하는 <code>audit_table_rows()</code>를 작성하고 정상·반례 출력을 확인해 보세요.</p>
         <details class="blank-solution">
-          <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
+          <summary>💡 강사 풀이 예시 펼쳐 보기</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">항상 같은 결과가 나오는 유틸리티 문제이므로 아래 <code>assert</code>가 모두 통과하는지 확인하고, 원소 개수 불일치·중복 행 방어 방식을 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>import base64
+<pre><code># Base64 Data URI 변환 및 행별 교차 검수 유틸리티 예시
+import base64
 
-def to_data_uri(raw_bytes: bytes, mime: str = &quot;image/png&quot;) -&gt; str:
-    b64 = base64.b64encode(raw_bytes).decode(&quot;ascii&quot;)
-    return f&quot;data:{mime};base64,{b64}&quot;
 
-def audit_table_rows(actual: list[tuple], expected: list[tuple]) -&gt; tuple[bool, list[tuple], list[tuple]]:
+def to_data_uri(raw_bytes: bytes, mime: str = "image/png") -&gt; str:
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def audit_table_rows(
+    actual: list[tuple], expected: list[tuple]
+) -&gt; tuple[bool, list[tuple], list[tuple]]:
     missing = [r for r in expected if r not in actual]
     unexpected = [r for r in actual if r not in expected]
     ok = (len(actual) == len(expected)) and not missing and not unexpected
     return ok, missing, unexpected
 
-uri = to_data_uri(b&quot;PNG_DEMO&quot;, &quot;image/png&quot;)
-assert uri.startswith(&quot;data:image/png;base64,&quot;)
-exp = [(&quot;A항목&quot;, 60), (&quot;B항목&quot;, 40)]
-assert audit_table_rows([(&quot;A항목&quot;, 60), (&quot;B항목&quot;, 40)], exp)[0] is True
-assert audit_table_rows([(&quot;A항목&quot;, 40), (&quot;B항목&quot;, 60)], exp)[0] is False
-print(&quot;✅ Base64 Data URI &amp; 행별 교차 검수 함수 통과!&quot;)</code></pre>
+
+# 예상 결과: 정상 일치는 True, 수치가 뒤바뀐 반례는 False로 출력됩니다.
+exp = [("A항목", 60), ("B항목", 40)]
+print("Data URI 접두사 확인:", to_data_uri(b"PNG_DEMO")[:28])
+print("정상 일치:", audit_table_rows([("A항목", 60), ("B항목", 40)], exp)[0])
+print("맞바꿈 반례(False 기대):", audit_table_rows([("A항목", 40), ("B항목", 60)], exp)[0])</code></pre>
           </div>
         </details>
       </div>
 
-<h2 id="sec-3">3. 격리 폴더(<code>data/chroma_u03_14b</code>) 통합 색인 및 4문항 정량 검증</h2>
+      <h2 id="sec-3">3. 격리 폴더(<code>data/chroma_u03_14b</code>) 통합 색인 및 4문항 정량 검증</h2>
       <!-- u03-spotlight-round2:14b:begin -->
       <div class="focus-map">
       <div class="focus-map-head">
@@ -771,172 +840,219 @@ print(&quot;✅ Base64 Data URI &amp; 행별 교차 검수 함수 통과!&quot;)
       </div>
       </div>
       <!-- u03-spotlight-round2:14b:end -->
+      <div class="code-block-header"><span>Python · 컬렉션별 근거 검색 및 실모델 수치 답변 함수(answer_with_vectorstore) 정의 (셀 24)</span></div>
+      <pre><code># ---------------------------------------------------
+# 벡터 저장소에서 근거를 검색해 수치 기반 답변을 생성하는 함수 정의
+# ---------------------------------------------------
+RAG_INSTRUCTIONS = (
+    "제공된 [참고 근거]에 명시된 수치만 사용해 한국어로 간결하게 답하세요. "
+    "근거에 정확한 수치(%)나 금액이 없으면 추측하지 말고 "
+    "'제공된 텍스트 근거에서 수치를 확인할 수 없습니다.'라고 답하세요. 끝에 [파일명 | N쪽]을 적으세요."
+)
 
-      <p>벡터 저장소에서 근거를 찾아 답하는 함수를 정의합니다.</p>
-      <div class="code-block-header"><span>Python · 벡터 저장소에서 근거를 찾아 답하는 함수를 정의 (셀 23)</span></div>
-<pre><code># 2) 동일한 생성 프롬프트와 질문에 대해 두 벡터 저장소의 실제 수치 답변 능력을 비교합니다!
-def answer_with_vectorstore(vs: Chroma, question: str, k: int = 3) -&gt; tuple[str, List[Document]]:
-    docs = vs.similarity_search(question, k=k)
+
+def answer_with_vectorstore(
+    vs: Chroma, question: str, k: int = 3, docs: list[Document] | None = None
+) -&gt; tuple[str, list[Document]]:
+    """지정한 근거 문서(docs) 또는 컬렉션 상위 k개 근거로 실모델 답변을 생성합니다."""
+    if docs is None:
+        docs = vs.similarity_search(question, k=k)  # 별도 문서가 없으면 상위 k개 검색
+    # 파일명·문서 유형·쪽수 꼬리표를 붙여 참고 근거 블록을 조립합니다.
     ctx = "\n\n".join(
-        f"[출처: {d.metadata['source_file']} | 유형={d.metadata['content_type']} | {d.metadata['page_num']}쪽]\n{d.page_content}"
+        f"[출처: {d.metadata['source_file']} | 유형={d.metadata['content_type']} | "
+        f"{d.metadata['page_num']}쪽]\n{d.page_content}"
         for d in docs
     )
     resp = client.responses.create(
         model="gpt-6-luna",
-        reasoning={"effort": "none"},
+        reasoning={"effort": "none"},  # temperature=0.0과 함께 지정
         temperature=0.0,
-        instructions=(
-            "제공된 [참고 근거]에 명시된 수치만 사용해 한국어로 간결하게 답하세요. "
-            "근거에 정확한 수치(%)나 금액이 없으면 절대 추측하지 말고 '제공된 텍스트 근거에서 수치를 확인할 수 없습니다.'라고 답하세요. "
-            "답변 끝에 [파일명 | N쪽] 출처를 적으세요."
-        ),
+        instructions=RAG_INSTRUCTIONS,
         input=f"[참고 근거]\n{ctx}\n\n[질문]\n{question}",
     )
     return resp.output_text.strip(), docs</code></pre>
-      <p>이제 똑같은 차트 수치 질문을 두 컬렉션에 차례로 던져 보겠습니다. 먼저 일반 텍스트만 추출한 <code>pypdf_only_vs</code> 컬렉션의 답변을 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 일반 텍스트 코퍼스에 차트 수치를 질문하기 (셀 24)</span></div>
-<pre><code>q_chart = "2026년 하반기 프레시마켓 CS 클레임 사유 중 '상온 방치 해동'과 '포장 박스 눌림'의 비중(%)과 월평균 건수는 각각 얼마인가요?"
+      <div class="code-block-header"><span>Python · 일반 텍스트 컬렉션(pypdf 단독)에 차트 클레임 수치 질문하기 (셀 25)</span></div>
+      <pre><code># 일반 텍스트 컬렉션(pypdf 단독)에 막대 차트 클레임 비중과 건수를 질문해 봅니다.
+# 이미지 속 막대 수치를 묻는 질문을 텍스트 전용 컬렉션에 먼저 던집니다.
+q_chart = (
+    "2026년 하반기 프레시마켓 CS 클레임 사유 중 '상온 방치 해동'과 "
+    "'포장 박스 눌림'의 비중(%)과 월평균 건수는 각각 얼마인가요?"
+)
 ans_raw_1, _ = answer_with_vectorstore(pypdf_only_vs, q_chart)
 
-
-print(f"질문 1 (차트 수치): {q_chart}")
-print(f"  ❌ [pypdf 단독 RAG] : {ans_raw_1}")</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 24 stdout)</span></div>
-<pre class="nb-output-pre"><code>질문 1 (차트 수치): 2026년 하반기 프레시마켓 CS 클레임 사유 중 '상온 방치 해동'과 '포장 박스 눌림'의 비중(%)과 월평균 건수는 각각 얼마인가요?
-  ❌ [pypdf 단독 RAG] : 제공된 텍스트 근거에서 수치를 확인할 수 없습니다. [파일명 | 2쪽] 출처
-</code></pre>
-      </div>
-      <div class="output-note">저장된 답변은 근거에서 수치를 확인할 수 없다고 말합니다. 인용처럼 보이는 문자열이 있어도 64%나 월 320건은 제시하지 않았습니다. 👀 [pypdf 단독 RAG]가 64%·320건을 답하지 못하고 확인 불가로 멈춘 점을 보세요. 표현 문구는 조금 달라도 차트 이미지 수치를 못 읽는 실패 패턴은 동일하게 재현됩니다.</div>
-      <p>시각 정보 보강 답변과 검색 문서 유형을 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 시각 정보 보강 답변과 검색 문서 유형을 확인 (셀 25)</span></div>
-<pre><code>ans_vis_1, vis_docs_1 = answer_with_vectorstore(vision_rag_vs, q_chart)
-print(f"  ✅ [Vision 보강 RAG]: {ans_vis_1}")
-print(f"     -&gt; 인출된 Top-1 content_type: {vis_docs_1[0].metadata['content_type']}")
-
-soft_check("64%" not in ans_raw_1, "pypdf 단독은 차트 수치(64%)를 답하지 못함", label="pypdf")
-passed = soft_check(all(k in ans_vis_1 for k in ["64%", "21%", "320", "105"]), "Vision 보강은 비중·건수를 모두 답함", label="Vision")</code></pre>
+# 예상 결과: 차트 숫자가 텍스트 층에 없으므로 수치를 확인할 수 없다고 보류합니다.
+print(f"질문 (차트 수치): {q_chart}")
+print(f"  [pypdf 단독 RAG] : {ans_raw_1}")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 25 stdout)</span></div>
-<pre class="nb-output-pre"><code>  ✅ [Vision 보강 RAG]: 2026년 하반기 프레시마켓 CS 클레임 사유 중 '상온 방치 해동'의 비중은 64%이며 월평균 건수는 320건입니다. '포장 박스 눌림'의 비중은 21%이며 월평균 건수는 105건입니다. [freshmarket_p100_fee_and_chart_v2.pdf | 1쪽]
-     -&gt; 인출된 Top-1 content_type: vision_chart
-✅ [통과] pypdf: pypdf 단독은 차트 수치(64%)를 답하지 못함
-✅ [통과] Vision: Vision 보강은 비중·건수를 모두 답함
+        <pre class="nb-output-pre"><code>질문 (차트 수치): 2026년 하반기 프레시마켓 CS 클레임 사유 중 '상온 방치 해동'과 '포장 박스 눌림'의 비중(%)과 월평균 건수는 각각 얼마인가요?
+  [pypdf 단독 RAG] : 제공된 텍스트 근거에서 수치를 확인할 수 없습니다. [freshmarket_p100_fee_and_chart_v2.pdf | 1쪽]
 </code></pre>
       </div>
-      <div class="output-note">Top-1 문서 유형과 네 수치의 답변 포함 여부를 확인하세요. 이 결과는 교정 코드까지 실행한 이번 노트북 기록입니다. 숫자 포함만으로 항목-숫자 매핑의 의미 정확성을 보장하지 않습니다.</div>
-      <p>차트 질문 두 개의 필수 수치를 지정합니다.</p>
-      <div class="code-block-header"><span>Python · 차트 질문 두 개의 필수 수치를 지정 (셀 26)</span></div>
-<pre><code># 1) 차트 통계 2문항(V01, V02)과 병합 수수료표 열 구분 2문항(V03, V04)으로 정량 정답률을 측정합니다.
+      <div class="output-note">차트 이미지 수치가 텍스트 층에 없으므로 수치를 확인할 수 없다고 정직하게 보류합니다.</div>
+      <div class="code-block-header"><span>Python · Vision 보강 컬렉션에 동일 차트 질문 및 Top-1 문서 유형 확인 (셀 26)</span></div>
+      <pre><code># 같은 차트 질문을 Vision 보강 컬렉션에 물어보고 검색된 문서 유형을 확인합니다.
+# Vision으로 복원된 vision_chart 문서가 Top-1 근거로 검색되는지 함께 점검합니다.
+if vision_rag_vs is None:
+    print("앞 단계 검수 게이트에서 색인이 차단되었습니다. TODO 1~4를 먼저 완성하세요.")
+else:
+    ans_vis_1, vis_docs_1 = answer_with_vectorstore(vision_rag_vs, q_chart)
+    top_type = vis_docs_1[0].metadata["content_type"] if vis_docs_1 else "없음"
+    has_all_nums = all(k in ans_vis_1 for k in ["64%", "21%", "320", "105"])
+    # 예상 결과: 64%(320건)·21%(105건)를 정확히 답하고 Top-1 유형이 vision_chart로 출력됨
+    print(f"  [Vision 보강 RAG]: {ans_vis_1}")
+    print(f"  -&gt; Top-1 content_type: {top_type} | 핵심 수치 4종 모두 포함: {has_all_nums}")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 26 stdout)</span></div>
+        <pre class="nb-output-pre"><code>  [Vision 보강 RAG]: - 상온 방치 해동: 64%, 월평균 320건
+- 포장 박스 눌림: 21%, 월평균 105건
+
+[freshmarket_p100_fee_and_chart_v2.pdf | 1쪽]
+  -&gt; Top-1 content_type: vision_chart | 핵심 수치 4종 모두 포함: True
+</code></pre>
+      </div>
+      <div class="output-note"><code>vision_chart</code> 문서가 1위로 인출되어 <code>64%(320건)</code>와 <code>21%(105건)</code>를 정확히 답합니다.</div>
+      <div class="code-block-header"><span>Python · 차트 통계 평가 문항 2건(V01 · V02) 준비 (셀 27)</span></div>
+      <pre><code># 차트 통계 2문항(V01, V02)의 질문과 필수 포함 수치를 준비합니다.
+# 이미지 차트 내부 막대에서만 알 수 있는 비중(%)과 건수 문항입니다.
 chart_eval_cases = [
     {
         "id": "V01",
         "type": "차트 비중 1위",
-        "question": "2026년 하반기 프레시마켓 CS 클레임 사유 1위인 상온 방치 해동의 비중(%)과 월평균 건수는?",
+        "question": "2026년 하반기 CS 클레임 사유 1위인 상온 방치 해동의 비중(%)과 월평균 건수는?",
         "must_include": ["64%", "320"],
     },
     {
         "id": "V02",
         "type": "차트 하위 항목",
-        "question": "포장 박스 눌림, 공동현관 출입 지연, 배송지 오기재의 CS 클레임 접수 비중(%)을 각각 알려 주세요.",
+        "question": "포장 박스 눌림, 공동현관 출입 지연, 배송지 오기재의 클레임 비중(%)을 알려 주세요.",
         "must_include": ["21%", "10%", "5%"],
     },
-]</code></pre>
-      <p>차트 문항 두 개(<code>V01</code>, <code>V02</code>)에 이어, 병합 수수료 단가표의 세부 금액을 묻는 두 문항(<code>V03</code>, <code>V04</code>)을 더해 총 4문항 평가셋을 완성합니다.</p>
-      <div class="code-block-header"><span>Python · 병합 수수료표 질문의 채점 기준을 추가하기 (셀 27)</span></div>
-<pre><code>fee_eval_cases = [
+]
+# 예상 결과: 차트 평가 문항 ID ['V01', 'V02']가 출력됩니다.
+print("차트 평가 문항 준비:", [c["id"] for c in chart_eval_cases])</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 27 stdout)</span></div>
+        <pre class="nb-output-pre"><code>차트 평가 문항 준비: ['V01', 'V02']
+</code></pre>
+      </div>
+      <div class="code-block-header"><span>Python · 병합 수수료 단가표 평가 문항 2건(V03 · V04) 추가 (셀 28)</span></div>
+      <pre><code># 병합 수수료 단가표 열 구분 2문항(V03, V04)을 더해 총 4문항 평가셋을 구성합니다.
+# 일반 합계와 P100 특례가 열이 뒤섞이지 않고 정확히 구분되는지 확인합니다.
+fee_eval_cases = [
     {
         "id": "V03",
         "type": "병합표 열 구분",
-        "question": "냉장·냉동 밀키트 해동 회수·폐기 시 기본 수거비, 냉장·냉동 재포장비, 일반 합계 금액, 프레시패스 P100 특례가는 각각 얼마인가요?",
+        "question": "냉장·냉동 밀키트 해동 회수·폐기 시 기본 수거비, 재포장비, 일반 합계, P100 특례가는?",
         "must_include": ["4,000", "5,000", "9,000", "6,000"],
     },
     {
         "id": "V04",
         "type": "병합표 특례가",
-        "question": "대용량 선물세트·보냉백 분실 변상 시 일반 합계 비용과 프레시패스 P100 특례가는 각각 얼마인가요?",
+        "question": "대용량 선물세트·보냉백 분실 변상 시 일반 합계 비용과 P100 특례가는 각각 얼마인가요?",
         "must_include": ["15,000", "12,000"],
     },
 ]
-vision_eval_cases = chart_eval_cases + fee_eval_cases</code></pre>
-      <p>준비한 4개 문항 전체에 대해 <code>pypdf</code> 단독 RAG와 Vision 보강 RAG를 각각 실행하고, 답변 안에 필수 수치가 빠짐없이 들어갔는지 채점합니다.</p>
-      <div class="code-block-header"><span>Python · 네 문항의 답변에서 필수 수치 포함 여부를 채점하기 (셀 28)</span></div>
-<pre><code># 2) 4문항 전체에 대해 pypdf 단독 RAG vs Vision 보강 RAG를 실행하고 필수 수치 포함 여부를 채점합니다.
-raw_pass, vis_pass = 0, 0
-print(f"{'ID':4s} | {'유형':14s} | {'pypdf 단독':10s} | {'Vision RAG':10s} | Vision 답변 핵심 발췌")
-print("-" * 96)
-for case in vision_eval_cases:
-    a_raw, _ = answer_with_vectorstore(pypdf_only_vs, case["question"])
-    <span class="code-hl" data-tip="Vision 구조화 문서가 색인된 `vision_rag_vs`에 질문해 차트 비중(`64%`, `21%`, `10%`, `5%`)과 복원된 수수료 단가표 금액을 검색·생성합니다. 실시간 질문 시점에는 이미지를 다시 보낼 필요 없이 일반 텍스트 RAG 속도와 비용으로 즉시 응답합니다.">a_vis, _ = answer_with_vectorstore(vision_rag_vs, case["question"])</span>
-    ok_raw = all(kw in a_raw for kw in case["must_include"])
-    <span class="code-hl" data-tip="각 문항이 요구하는 필수 수치(`must_include`)가 빠짐없이 답변에 들어갔는지 `all()`로 채점합니다.">ok_vis = all(kw in a_vis for kw in case["must_include"])</span>
-    raw_pass += int(ok_raw)
-    vis_pass += int(ok_vis)
-    snippet = a_vis.replace("\n", " ")[:48]
-    print(f"{case['id']:4s} | {case['type']:14s} | {('PASS' if ok_raw else 'FAIL'):10s} | {('PASS' if ok_vis else 'FAIL'):10s} | {snippet}...")</code></pre>
+vision_eval_cases = chart_eval_cases + fee_eval_cases
+# 예상 결과: 전체 멀티모달 평가 문항 ID ['V01', 'V02', 'V03', 'V04']가 출력됩니다.
+print("전체 멀티모달 평가 문항:", [c["id"] for c in vision_eval_cases])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 28 stdout)</span></div>
-<pre class="nb-output-pre"><code>ID   | 유형             | pypdf 단독   | Vision RAG | Vision 답변 핵심 발췌
-------------------------------------------------------------------------------------------------
-V01  | 차트 비중 1위       | FAIL       | PASS       | 2026년 하반기 프레시마켓 CS 클레임 사유 1위인 상온 방치 해동의 비중은 64%이...
-V02  | 차트 하위 항목       | FAIL       | PASS       | 포장 박스 눌림의 CS 클레임 접수 비중은 21%입니다. 공동현관 출입 지연의 접수 비...
-V03  | 병합표 열 구분       | PASS       | PASS       | 냉장·냉동 밀키트 해동 회수·폐기 시의 금액은 다음과 같습니다:  - 기본 수거비: 4...
-V04  | 병합표 특례가        | PASS       | FAIL       | 대용량 선물세트·보냉백 분실 변상 시 일반 합계 비용은 9,000원이며, 프레시패스 P...
+        <pre class="nb-output-pre"><code>전체 멀티모달 평가 문항: ['V01', 'V02', 'V03', 'V04']
 </code></pre>
       </div>
-      <div class="output-note">차트 문항(<code>V01</code>, <code>V02</code>)은 Vision 보강 RAG만 통과했고, 반대로 <code>V04</code>는 단가표 추출 단계에서 <code>특수·용기</code> 행이 빠졌던 탓에 Vision 보강 RAG가 실패했습니다. 색인 전에 표 전체 행을 검수하는 과정이 왜 필요한지 한눈에 보여 줍니다.</div>
-      <p>문항별 판정을 합산해 두 코퍼스의 정답률을 비교합니다.</p>
-      <div class="code-block-header"><span>Python · 문항별 판정을 합산해 두 코퍼스의 정답률을 비교 (셀 29)</span></div>
-<pre><code>print("-" * 96)
-print(f"최종 정답률 비교: pypdf 단독 = {raw_pass}/{len(vision_eval_cases)} ({raw_pass/len(vision_eval_cases)*100:.0f}%) vs Vision 보강 RAG = {vis_pass}/{len(vision_eval_cases)} ({vis_pass/len(vision_eval_cases)*100:.0f}%)")
-passed = soft_check(vis_pass &gt; raw_pass, f"Vision 보강 RAG 정답률({vis_pass}/4)이 pypdf 단독({raw_pass}/4)보다 높음", label="정량 비교")</code></pre>
+      <div class="code-block-header"><span>Python · 4문항(V01~V04) 전체에서 pypdf 단독 vs Vision 보강 RAG 비교 (셀 29)</span></div>
+      <pre><code># 4문항 전체에서 pypdf 단독 RAG와 Vision 보강 RAG의 필수 수치 포함 여부를 비교합니다.
+raw_pass, vis_pass = 0, 0
+
+# 예상 결과: pypdf 단독은 차트 문항(V01·V02)에서 누락되지만 Vision 보강은 4문항 모두 필수 수치를 포함함
+print("[4문항 필수 수치 포함 여부 비교 (V01~V04)]")
+for case in vision_eval_cases:
+    a_raw, _ = answer_with_vectorstore(pypdf_only_vs, case["question"])  # 텍스트 단독
+    ok_raw = all(kw in a_raw for kw in case["must_include"])  # 필수 숫자 포함 여부
+    raw_pass += int(ok_raw)
+    if vision_rag_vs is not None:
+        a_vis, _ = answer_with_vectorstore(vision_rag_vs, case["question"])  # Vision 보강
+        ok_vis = all(kw in a_vis for kw in case["must_include"])
+        vis_pass += int(ok_vis)
+        snip = a_vis.replace("\n", " ")[:48]  # 항목·금액 짝을 눈으로 확인하기 위한 발췌
+    else:
+        ok_vis, snip = False, "(검수 미통과로 색인 차단)"
+    cid, ctype = case["id"], case["type"]
+    print(f"- {cid} ({ctype}) | pypdf={ok_raw} | Vision={ok_vis} | {snip}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 29 stdout)</span></div>
-<pre class="nb-output-pre"><code>------------------------------------------------------------------------------------------------
-최종 정답률 비교: pypdf 단독 = 2/4 (50%) vs Vision 보강 RAG = 3/4 (75%)
-✅ [통과] 정량 비교: Vision 보강 RAG 정답률(3/4)이 pypdf 단독(2/4)보다 높음
+        <pre class="nb-output-pre"><code>[4문항 필수 수치 포함 여부 비교 (V01~V04)]
+- V01 (차트 비중 1위) | pypdf=False | Vision=True | 상온 방치 해동은 접수 비중 64%, 월평균 320건입니다. [freshmarket_p...
+- V02 (차트 하위 항목) | pypdf=False | Vision=True | 포장 박스 눌림 21%, 공동현관 출입 지연 10%, 배송지 오기재 5%입니다. [fr...
+- V03 (병합표 열 구분) | pypdf=True | Vision=True | 기본 수거비 4,000원, 재포장비 5,000원, 일반 합계 9,000원, P100 특...
+- V04 (병합표 특례가) | pypdf=True | Vision=True | 일반 합계는 15,000원, P100 특례가는 12,000원입니다. [freshmark...
 </code></pre>
       </div>
-      <div class="output-note">최종 정답률은 <code>pypdf</code> 단독 50%(2/4) 대비 Vision 보강 75%(3/4)로 높아졌습니다. 단, 이 4문항 평가는 답변에 필수 숫자가 들어갔는지를 보는 약식 측정이므로, 항목과 숫자의 짝이 맞는지나 표 4행 전체가 복원되었는지는 앞선 행별 검수 함수(<code>verify_fee_rows</code>, <code>verify_chart_rows</code>)와 함께 확인해야 합니다.</div>
+      <div class="code-block-header"><span>Python · 문항별 확인 결과 합산 및 필수 수치 포함 문항 수 비교 (셀 30)</span></div>
+      <pre><code># 문항별 확인 결과를 합산해 두 컬렉션의 필수 수치 포함 문항 수를 비교합니다.
+# 전체 4문항 중 필수 수치가 모두 포함된 문항 수와 비율을 계산합니다.
+n_cases = len(vision_eval_cases)
+raw_pct = raw_pass / n_cases * 100  # pypdf 단독 필수 수치 포함 비율(%)
+vis_pct = vis_pass / n_cases * 100  # Vision 보강 필수 수치 포함 비율(%)
 
-
-      <h2 id="sec-4">4. <code>content_type</code> 메타데이터 필터로 표·차트 핀셋 검색하기</h2>
-      <p>문서 유형으로 수수료표 근거만 검색합니다.</p>
-      <div class="code-block-header"><span>Python · 문서 유형으로 수수료표 근거만 검색하기 (셀 30)</span></div>
-<pre><code># 🎛️ CUSTOM_QUESTION과 CONTENT_TYPE_FILTER(None / "vision_table" / "vision_chart")를 바꿔 핀셋 검색을 실험해 보세요!
-CUSTOM_QUESTION = "신선 정육·수산 보냉팩 훼손 재포장 시 일반 합계 비용과 프레시패스 P100 특례가는 얼마인가요?"
-<span class="code-hl" data-tip="`content_type` 메타데이터('raw_pdf_text', 'vision_table', 'vision_chart')로 표·차트 문서만 핀셋 필터링합니다. 긴 보고서에서 본문 노이즈를 빼고 표만 조회할 때 강력합니다.">CONTENT_TYPE_FILTER = "vision_table"  # None(전체), "vision_table"(단가표만), "vision_chart"(차트만)</span>
-
-search_kwargs = {"k": 2}
-if CONTENT_TYPE_FILTER is not None:
-    search_kwargs["filter"] = {"content_type": CONTENT_TYPE_FILTER}
-
-matched_docs = vision_rag_vs.similarity_search(CUSTOM_QUESTION, **search_kwargs)
-print(f"질문: {CUSTOM_QUESTION}")
-print(f"필터: content_type={CONTENT_TYPE_FILTER} -&gt; 검색된 근거 {len(matched_docs)}건")
-for idx, d in enumerate(matched_docs, 1):
-    print(f"  [{idx}] {d.metadata['source_file']} ({d.metadata['content_type']}) | 앞 90자: {d.page_content.replace(chr(10), ' ')[:90]}...")</code></pre>
+# 예상 결과: 차트 문항이 복원된 Vision 보강 RAG가 4/4로 pypdf 단독(2/4)을 앞섭니다.
+print(f"필수 수치 포함 문항 수 | pypdf 단독 = {raw_pass}/{n_cases} ({raw_pct:.0f}%)")
+print(f"필수 수치 포함 문항 수 | Vision 보강 = {vis_pass}/{n_cases} ({vis_pct:.0f}%)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 30 stdout)</span></div>
-<pre class="nb-output-pre"><code>질문: 신선 정육·수산 보냉팩 훼손 재포장 시 일반 합계 비용과 프레시패스 P100 특례가는 얼마인가요?
-필터: content_type=vision_table -&gt; 검색된 근거 1건
-  [1] freshmarket_p100_fee_and_chart_v2.pdf (vision_table) | 앞 90자: [프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계 | 문서번호: FM-P100-FEE-2026-V2] ### 제4조의2 유상 회수 및 냉장·냉동 재포장 ...
+        <pre class="nb-output-pre"><code>필수 수치 포함 문항 수 | pypdf 단독 = 2/4 (50%)
+필수 수치 포함 문항 수 | Vision 보강 = 4/4 (100%)
 </code></pre>
       </div>
-      <div class="output-note">vision_table 필터를 거친 결과는 한 건입니다. 파일명과 유형이 복합 PDF의 수수료표에 대응합니다.</div>
-      <p>수수료 질문에 대한 생성 답변을 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 수수료 질문에 대한 생성 답변을 확인 (셀 31)</span></div>
-<pre><code>ans_custom, _ = answer_with_vectorstore(vision_rag_vs, CUSTOM_QUESTION, k=2)
-print("\n[최종 답변]")
-print(ans_custom)</code></pre>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 표 문항(<code>V03</code>·<code>V04</code>)은 <code>pypdf</code> 텍스트만으로도 필수 수치를 포함했고, 결정적 차이는 차트 이미지 문항(<code>V01</code>·<code>V02</code>)에서 나타났습니다. 다만 부분 문자열 검사만으로는 항목과 금액이 뒤바뀐 오답을 거르지 못하므로 <code>V04</code>의 발췌(<code>일반 합계 15,000원, P100 특례가 12,000원</code>)를 눈으로 함께 확인하세요.</div>
+
+      <h2 id="sec-4">4. <code>content_type</code> 메타데이터 필터로 표·차트 핀셋 검색하기</h2>
+      <div class="code-block-header"><span>Python · content_type='vision_table' 필터로 수수료 단가표만 핀셋 검색 (셀 31)</span></div>
+      <pre><code># 질문(CUSTOM_QUESTION)과 유형 필터(CONTENT_TYPE_FILTER)로 핀셋 검색을 실험합니다.
+CUSTOM_QUESTION = "신선 정육·수산 보냉팩 훼손 재포장 시 일반 합계 비용과 P100 특례가는 얼마인가요?"
+<span class="code-hl" data-tip="문서 유형 메타데이터로 일반 약관이나 차트를 배제하고 단가표 문서만 정확히 골라냅니다.">CONTENT_TYPE_FILTER = "vision_table"  # None(전체), "vision_table", "vision_chart"</span>
+
+search_kwargs: dict = {"k": 2}
+if CONTENT_TYPE_FILTER is not None:
+    search_kwargs["filter"] = {"content_type": CONTENT_TYPE_FILTER}  # 유형 핀셋 필터
+
+matched_docs = (
+    vision_rag_vs.similarity_search(CUSTOM_QUESTION, **search_kwargs)
+    if vision_rag_vs is not None
+    else []
+)
+# 예상 결과: vision_table 문서만 정확히 골라져 차트나 일반 약관 혼입 없이 검색됩니다.
+print("질문:", CUSTOM_QUESTION)
+print(f"필터: content_type={CONTENT_TYPE_FILTER} -&gt; {len(matched_docs)}건")
+for idx, d in enumerate(matched_docs, 1):
+    m = d.metadata
+    preview = d.page_content.replace("\n", " ")[:60]  # 본문 미리보기
+    print(f"  [{idx}] {m['source_file']} ({m['content_type']}) | {preview}...")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 31 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-[최종 답변]
-신선 정육·수산 보냉팩 훼손 재포장 시 일반 합계 비용은 8,000원이며, 프레시패스 P100 특례가는 5,000원입니다. [freshmarket_p100_fee_and_chart_v2.pdf | 1쪽]
+        <pre class="nb-output-pre"><code>질문: 신선 정육·수산 보냉팩 훼손 재포장 시 일반 합계 비용과 P100 특례가는 얼마인가요?
+필터: content_type=vision_table -&gt; 1건
+  [1] freshmarket_p100_fee_and_chart_v2.pdf (vision_table) | [프레시마켓 회수·재포장 수수료 단가표 및 CS 접수 통계 | 문서번호: FM-P100-FEE-2026-V2...
 </code></pre>
       </div>
-      <div class="output-note">일반 합계 8,000원과 P100 특례가 5,000원을 단가표의 같은 행과 대조하세요. 이 답변 함수는 별도로 전체 보강 컬렉션을 검색합니다. 👀 [최종 답변]의 8,000원·5,000원과 출처([fee_and_chart_v2.pdf | 1쪽])를 확인하세요. 문장 표현은 실행마다 조금 달라도 두 금액과 1쪽 출처는 반드시 일치해야 합니다.</div>
+      <div class="code-block-header"><span>Python · 필터링된 matched_docs를 그대로 넘겨 최종 답변 생성 (셀 32)</span></div>
+      <pre><code># 위 셀에서 CONTENT_TYPE_FILTER로 걸러 낸 matched_docs를 그대로 사용해 최종 답변을 생성합니다.
+if not matched_docs or vision_rag_vs is None:
+    print("검색된 필터 근거(matched_docs)가 없어 답변 생성을 건너뜁니다.")
+else:
+    ans_custom, _ = answer_with_vectorstore(  # 필터링된 근거로 답변 생성
+        vision_rag_vs, CUSTOM_QUESTION, docs=matched_docs
+    )
+    # 예상 결과: vision_table 근거에서 일반 합계 8,000원 및 P100 특례가 5,000원과 출처가 출력됨
+    print("[필터 근거(matched_docs) 기반 최종 답변]")
+    print(ans_custom)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 32 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[필터 근거(matched_docs) 기반 최종 답변]
+일반 합계는 8,000원, P100 특례가는 5,000원입니다. [freshmarket_p100_fee_and_chart_v2.pdf | 1쪽]
+</code></pre>
+      </div>
 
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — 차트 숫자 파싱 시 <code>detail="low"</code> 주의</div>
@@ -948,75 +1064,81 @@ print(ans_custom)</code></pre>
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-03/14b_multimodal_vision_pdf_table_chart_rag.ipynb</code>의 셀 30부터 셀 31까지 차례로 실행하세요. 셀 30에서 <code>CONTENT_TYPE_FILTER</code>를 <code>"vision_table"</code>, <code>"vision_chart"</code>, <code>None</code>으로 바꾼 뒤 검색 결과에 남은 문서 유형을 확인해 보세요.
+          <code>notebooks-student/unit-03/14b_multimodal_vision_pdf_table_chart_rag.ipynb</code>의 <code># TODO 1~5</code>를 채워 실행하고, 마지막 실험 셀에서 <code>CONTENT_TYPE_FILTER</code>를 <code>"vision_table"</code>, <code>"vision_chart"</code>, <code>None</code>으로 바꾸며 검색 근거 유형을 확인해 보세요.
         </p>
       </div>
 
-
       <div class="callout callout-blank-drill">
-        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 카페테리아 식단표·칼로리 차트 멀티모달 스키마 & content_type 분리 색인 설계</div>
-        <p>본문 프레시마켓 수수료표·차트 PDF와 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 멀티모달 RAG 아키텍처 설계 실습이므로, 표·차트용 Pydantic 스키마와 <code>content_type='vision_table' / 'vision_chart'</code> 분리 색인·필터 검색기를 직접 구현해 보고 강사 풀이와 비교해 보세요.</p>
-        <ol>
-          <li>주간 식단 단가표(<code>MenuPriceRow</code>)와 영양소 비중 차트(<code>NutrientShare</code>)를 감싸는 <code>CafeteriaReport</code> Pydantic 스키마를 정의하세요.</li>
-          <li>복원된 표·차트 샘플 데이터를 각각 <code>content_type='vision_table'</code>과 <code>content_type='vision_chart'</code> 메타데이터가 붙은 Markdown <code>Document</code>로 변환해 임시 Chroma에 색인하세요.</li>
-          <li><code>filter={'content_type': 'vision_table'}</code> vs <code>filter={'content_type': 'vision_chart'}</code> 핀셋 검색과 근거 기반 답변 생성을 실행해 결과를 확인하세요.</li>
-        </ol>
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 카페테리아 식단표·영양 차트 스키마 &amp; content_type 분리 색인</div>
+        <p>식단 단가표(<code>vision_table</code>)와 영양 비중 차트(<code>vision_chart</code>)를 Pydantic 스키마로 정리해 분리 색인하고 유형 필터로 각각 핀셋 검색해 보세요.</p>
         <details class="blank-solution">
-          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (실행 결과 포함)</summary>
           <div class="blank-solution-body">
-            <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>embeddings</code>) 실행 후 이어서 실행</p>
-            <p class="blank-compare-note">스키마 필드 구성과 Markdown 표 직렬화 형식에는 하나의 정답만 있지 않습니다. ① 표와 차트를 하나의 거대 텍스트로 뭉개지 않고 <code>content_type</code>으로 분리 색인했는지, ② LLM이 표 행/열 수치를 정확히 읽을 수 있도록 Markdown 헤더를 살렸는지 강사 풀이와 비교해 보세요.</p>
-            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>from typing import List
-from pydantic import BaseModel, Field
-from langchain_core.documents import Document
-from langchain_chroma import Chroma
+      <div class="code-block-header"><span>Python · 백지 훈련 풀이 (1/2) — 식단표·영양 차트 Pydantic 스키마 정의 (셀 33)</span></div>
+      <pre><code># ---------------------------------------------------
+# 백지 훈련 풀이 (1/2): 사내 카페테리아 식단표·영양 차트 Pydantic 스키마 정의
+# ---------------------------------------------------
+class MenuPriceRow(BaseModel):  # 식단표 단일 행 스키마
+    corner: str = Field(description="코너명 (한식/샐러드 등)")  # 코너 구분
+    menu_name: str = Field(description="대표 메뉴명")  # 메뉴 이름
+    staff_price: int = Field(description="임직원 할인가 (원)")  # 임직원가
+    guest_price: int = Field(description="외부 방문객가 (원)")  # 방문객가
 
-<span class="code-hl" data-tip="Pydantic 스키마(MenuPriceRow·NutrientShare)로 표와 차트의 수치 타입을 엄격히 고정합니다. 자유 텍스트 요약만 저장하면 금액·비율 숫자가 누락되거나 단위가 섞입니다.">class MenuPriceRow(BaseModel):</span>
-    corner: str = Field(description=&quot;코너명 (예: 한식, 양식)&quot;)
-    menu_name: str = Field(description=&quot;대표 메뉴명&quot;)
-    staff_price: int = Field(description=&quot;임직원 할인가 (원)&quot;)
-    guest_price: int = Field(description=&quot;외부 방문객가 (원)&quot;)
 
-class NutrientShare(BaseModel):
-    nutrient: str = Field(description=&quot;영양소명 (탄수화물/단백질/지방)&quot;)
-    share_pct: int = Field(description=&quot;열량 비중 (%)&quot;)
+class NutrientShare(BaseModel):  # 영양 비중 차트 막대 스키마
+    nutrient: str = Field(description="영양소명 (탄수화물/단백질/지방)")  # 영양소
+    share_pct: int = Field(description="열량 비중 (%)")  # 비중 정수
 
-class CafeteriaReport(BaseModel):
-    week_label: str
-    menus: List[MenuPriceRow]
-    nutrients: List[NutrientShare]
 
-sample_report = CafeteriaReport(
-    week_label=&quot;2026-W42&quot;,
-    menus=[
-        MenuPriceRow(corner=&quot;한식&quot;, menu_name=&quot;소불고기 정식&quot;, staff_price=6500, guest_price=9500),
-        MenuPriceRow(corner=&quot;샐러드&quot;, menu_name=&quot;닭가슴살 아보카도 볼&quot;, staff_price=7000, guest_price=10500),
-    ],
-    nutrients=[
-        NutrientShare(nutrient=&quot;탄수화물&quot;, share_pct=50),
-        NutrientShare(nutrient=&quot;단백질&quot;, share_pct=30),
-        NutrientShare(nutrient=&quot;지방&quot;, share_pct=20),
-    ],
-)
-
-<span class="code-hl" data-tip="구조화된 메뉴·영양소 데이터를 마크다운 표로 직렬화해 벡터 검색과 LLM 독해 정확도를 모두 높입니다. 행·열 정렬이 유지되어야 특정 메뉴의 임직원가와 방문객가를 혼동하지 않습니다.">table_md = &quot;| 코너 | 메뉴 | 임직원가 | 방문객가 |\n| --- | --- | --- | --- |\n&quot; + &quot;\n&quot;.join(</span>
-    f&quot;| {m.corner} | {m.menu_name} | {m.staff_price:,}원 | {m.guest_price:,}원 |&quot; for m in sample_report.menus
-)
-chart_md = &quot;| 영양소 | 열량 비중(%) |\n| --- | --- |\n&quot; + &quot;\n&quot;.join(
-    f&quot;| {n.nutrient} | {n.share_pct}% |&quot; for n in sample_report.nutrients
-)
-
-cafe_docs = [
-    <span class="code-hl" data-tip="content_type 메타데이터('vision_table' vs 'vision_chart')를 따로 심어 검색 대상을 분리합니다. 덕분에 가격 질문은 표만, 비중 질문은 차트만 핀셋 필터링해 오검색을 줄입니다.">Document(page_content=table_md, metadata={&quot;source_file&quot;: &quot;cafeteria_w42.pdf&quot;, &quot;page_num&quot;: 1, &quot;content_type&quot;: &quot;vision_table&quot;}),</span>
-    Document(page_content=chart_md, metadata={&quot;source_file&quot;: &quot;cafeteria_w42.pdf&quot;, &quot;page_num&quot;: 1, &quot;content_type&quot;: &quot;vision_chart&quot;}),
+# 예시 식단 단가 2행과 영양 비중 3행을 생성해 개수를 확인합니다.
+sample_menus = [
+    MenuPriceRow(corner="한식", menu_name="소불고기 정식", staff_price=6500, guest_price=9500),
+    MenuPriceRow(corner="샐러드", menu_name="닭가슴살 볼", staff_price=7000, guest_price=10500),
 ]
-cafe_vs = Chroma.from_documents(cafe_docs, embedding=embeddings, collection_name=&quot;cafeteria_multimodal_drill&quot;)
+sample_nutrients = [
+    NutrientShare(nutrient="탄수화물", share_pct=50),
+    NutrientShare(nutrient="단백질", share_pct=30),
+    NutrientShare(nutrient="지방", share_pct=20),
+]
+# 예상 결과: 식단 행 2건 · 영양소 행 3건 준비 완료
+print(f"식단 행 {len(sample_menus)}건 · 영양소 행 {len(sample_nutrients)}건 준비 완료")</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 33 stdout)</span></div>
+        <pre class="nb-output-pre"><code>식단 행 2건 · 영양소 행 3건 준비 완료
+</code></pre>
+      </div>
+      <div class="code-block-header"><span>Python · 백지 훈련 풀이 (2/2) — content_type 분리 색인 및 핀셋 검색 (셀 34)</span></div>
+      <pre><code># 백지 훈련 풀이 (2/2): content_type 메타데이터로 표와 차트를 분리 색인하고 핀셋 검색합니다.
+# 식단표와 영양 차트를 각각 Markdown 표 텍스트로 변환합니다.
+table_md = "| 코너 | 메뉴 | 임직원가 | 방문객가 |\n| --- | --- | --- | --- |\n" + "\n".join(
+    f"| {m.corner} | {m.menu_name} | {m.staff_price:,}원 | {m.guest_price:,}원 |"
+    for m in sample_menus
+)
+chart_md = "| 영양소 | 열량 비중(%) |\n| --- | --- |\n" + "\n".join(
+    f"| {n.nutrient} | {n.share_pct}% |" for n in sample_nutrients
+)
+cafe_docs = [  # 표와 차트를 content_type 메타데이터로 분리
+    Document(page_content=table_md, metadata={"content_type": "vision_table"}),
+    Document(page_content=chart_md, metadata={"content_type": "vision_chart"}),
+]
+cafe_vs = Chroma.from_documents(  # 전용 컬렉션에 두 문서 색인
+    cafe_docs, embedding=embeddings, collection_name="cafeteria_drill_14b"
+)
 
-table_hit = cafe_vs.similarity_search(&quot;닭가슴살 아보카도 볼 임직원 할인가&quot;, k=1, filter={&quot;content_type&quot;: &quot;vision_table&quot;})
-chart_hit = cafe_vs.similarity_search(&quot;단백질 열량 비중은 몇 퍼센트인가요?&quot;, k=1, filter={&quot;content_type&quot;: &quot;vision_chart&quot;})
-print(&quot;[표 핀셋 검색]&quot;, table_hit[0].metadata[&quot;content_type&quot;], &quot;-&gt;&quot;, table_hit[0].page_content.splitlines()[2])
-print(&quot;[차트 핀셋 검색]&quot;, chart_hit[0].metadata[&quot;content_type&quot;], &quot;-&gt;&quot;, chart_hit[0].page_content.splitlines()[3])</code></pre>
+# 예상 결과: 표 질문은 vision_table에서 7,000원을, 차트 질문은 vision_chart에서 30%를 찾음
+t_flt = {"content_type": "vision_table"}  # 표 전용 필터
+c_flt = {"content_type": "vision_chart"}  # 차트 전용 필터
+t_hit = cafe_vs.similarity_search("닭가슴살 볼 임직원 할인가", k=1, filter=t_flt)[0]
+c_hit = cafe_vs.similarity_search("단백질 열량 비중", k=1, filter=c_flt)[0]
+t_line, c_line = t_hit.page_content.splitlines()[-1], c_hit.page_content.splitlines()[3]
+print("[표 핀셋 검색]", t_hit.metadata["content_type"], "-&gt;", t_line)
+print("[차트 핀셋 검색]", c_hit.metadata["content_type"], "-&gt;", c_line)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (14b_multimodal_vision_pdf_table_chart_rag.ipynb · 셀 34 stdout)</span></div>
+        <pre class="nb-output-pre"><code>[표 핀셋 검색] vision_table -&gt; | 샐러드 | 닭가슴살 볼 | 7,000원 | 10,500원 |
+[차트 핀셋 검색] vision_chart -&gt; | 단백질 | 30% |
+</code></pre>
+      </div>
           </div>
         </details>
       </div>

@@ -139,7 +139,7 @@
                 <div class="wf-state-kv">
                   <div class="wf-kv is-new"><span class="wf-k">고유 문장 수</span><code class="wf-v">1 / 5</code></div>
                   <div class="wf-kv"><span class="wf-k">어울리는 작업</span><code class="wf-v">추출 · 분류 · 요약 · 구조화 출력</code></div>
-                  <div class="wf-kv"><span class="wf-k">토큰 정산</span><code class="wf-v">온도와 무관하게 usage로 확인 (셀 10: 31 + 29 = 60)</code></div>
+                  <div class="wf-kv"><span class="wf-k">토큰 정산</span><code class="wf-v">온도와 무관하게 usage로 확인 (셀 10: 31 + 30 = 61)</code></div>
                 </div>
               </div>
             </div>
@@ -220,18 +220,23 @@
 
       <p>확률 계산과 표 작성을 위한 모듈을 불러오고 기본 모델을 정합니다.</p>
       <div class="code-block-header"><span>Python · 실험 환경과 모델 준비 (셀 1)</span></div>
-<pre><code># 1) 환경 로드 후 표 집계용 pandas와 OpenAI 클라이언트를 준비합니다.
-from langchain_lecture import load_course_env, get_data_dir
+<pre><code># 1) 환경 변수를 불러온 뒤 표 집계용 pandas와 OpenAI 클라이언트를 준비합니다.
+# 과정 공통 환경(.env의 OPENAI_API_KEY) 로드 도구를 불러옵니다.
+from langchain_lecture import load_course_env
+
 ROOT = load_course_env()
 
+# 수학 지수 계산(Softmax)과 결과 표 출력을 위한 표준·외부 모듈입니다.
 import math
 import pandas as pd
-from openai import OpenAI
-from langchain_lecture.nb_helpers import soft_check  # LLM 출력은 매번 조금씩 달라서 assert 대신 사용
 
-client = OpenAI()
-MODEL = "gpt-6-luna"
-print("환경 로드 완료! 모델:", MODEL)</code></pre>
+# OpenAI Responses API 호출용 클라이언트를 불러옵니다.
+from openai import OpenAI
+
+client = OpenAI()         # .env의 OPENAI_API_KEY를 자동으로 읽어요
+MODEL = "gpt-6-luna"      # 과정 기본 저비용 추론 모델이에요
+print("환경 로드 완료! 모델:", MODEL)
+# 예상 결과: 환경 로드 완료! 모델: gpt-6-luna</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 1 stdout)</span></div>
 <pre class="nb-output-pre"><code>환경 로드 완료! 모델: gpt-6-luna
@@ -245,13 +250,16 @@ print("환경 로드 완료! 모델:", MODEL)</code></pre>
       </div>
       <p>메뉴와 가격을 딕셔너리 리스트로 적고 <code>DataFrame</code> 표의 행과 열로 바꾸어 출력합니다.</p>
       <div class="code-block-header"><span>Python · 두 행의 표 만들기 (셀 2)</span></div>
-<pre><code># 1) 딕셔너리 리스트 → 표: 키는 열 이름, 딕셔너리 하나가 한 줄이 됩니다.
+<pre><code># 1) 딕셔너리 리스트를 DataFrame 표로 바꿔 출력합니다.
+# 키(key)가 열 이름이 되고, 딕셔너리 한 개가 표의 한 줄(행)이 돼요.
 rows_demo = [
-    {"메뉴": "국밥", "가격": 9000},
-    {"메뉴": "라멘", "가격": 11000},
+    {"메뉴": "국밥", "가격": 9000},   # 첫 번째 행 데이터예요
+    {"메뉴": "라멘", "가격": 11000},  # 두 번째 행 데이터예요
 ]
 demo_df = pd.DataFrame(rows_demo)
-print(demo_df.to_string(index=False))  # index=False: 왼쪽 0, 1 번호 숨기기</code></pre>
+# index=False로 왼쪽 0, 1 행 번호를 숨기고 깔끔하게 출력해요.
+print(demo_df.to_string(index=False))
+# 예상 결과: 메뉴/가격 2행 표 출력</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 2 stdout)</span></div>
 <pre class="nb-output-pre"><code>메뉴    가격
@@ -263,39 +271,41 @@ print(demo_df.to_string(index=False))  # index=False: 왼쪽 0, 1 번호 숨기�
 
       <p>가상 후보 점수(로짓)에 온도를 적용해 확률(%)로 바꾸는 함수를 만들고 점심 메뉴 후보 네 개를 준비합니다.</p>
       <div class="code-block-header"><span>Python · 온도별 확률 함수와 후보 (셀 3)</span></div>
-<pre><code># 1) 후보 토큰의 원시 로짓(logit) 점수를 temperature로 나눈 뒤 Softmax 확률(%)로 변환하는 수식 시뮬레이터입니다.
-def softmax_with_temp(logits: dict[str, float], temperature: float) -&gt; dict[str, float]:
-    """로짓 딕셔너리에 temperature를 적용한 확률 분포를 계산합니다."""
-    # 이 수식은 temperature로 나누므로 T &gt; 0에서만 정의됩니다. API의 temperature=0은 0으로 나누는 것이 아니라
-    # '가장 확률이 높은 토큰을 고르는 쪽(무작위성 최소)'으로 따로 처리되는 설정값입니다.
+<pre><code># ---------------------------------------------------
+# 로짓 점수에 temperature를 적용해 Softmax 확률(%) 계산
+# ---------------------------------------------------
+def softmax_with_temp(
+    logits: dict[str, float], temperature: float
+) -&gt; dict[str, float]:
+    """로짓 딕셔너리에 temperature를 적용한 확률 분포(%)를 계산합니다."""
+    # 이 수식은 temperature로 나누므로 T &gt; 0에서만 정의됩니다.
+    # API의 temperature=0은 0으로 나누지 않고 최고 확률 위주로 뽑는 설정이에요.
     if temperature &lt;= 0:
-        raise ValueError("이 시뮬레이터의 temperature는 0보다 커야 합니다(0에 가까운 값은 0.01처럼 작은 양수로 실험하세요).")
-    scaled = {tok: score / temperature for tok, score in logits.items()}  # 낮을수록 격차 확대, 높을수록 평탄화!
-    max_val = max(scaled.values())  # 오버플로 방지용 안정화
+        raise ValueError("temperature는 0보다 큰 양수여야 합니다(예: 0.01).")
+    # 온도가 낮을수록 점수 격차가 커지고, 높을수록 평탄해져요.
+    scaled = {tok: score / temperature for tok, score in logits.items()}
+    max_val = max(scaled.values())  # 지수 폭발(오버플로) 방지용 보정값이에요
     exps = {tok: math.exp(val - max_val) for tok, val in scaled.items()}
     total = sum(exps.values())
     return {tok: round(val / total * 100, 1) for tok, val in exps.items()}
 
-# 2) 문맥: "오늘 점심 메뉴로는 따뜻한 ___" 다음 후보 토큰 점수(가상 예시)에 대해 온도별 선택 확률을 비교합니다.
-candidate_logits = {
-    "국밥": 3.2,
-    "라멘": 2.6,
-    "우동": 2.1,
-    "파스타": 1.2,
-}</code></pre>
+# 문맥: "오늘 점심 메뉴로는 따뜻한 ___" 다음 후보 토큰 점수(가상 예시)예요.
+candidate_logits = {"국밥": 3.2, "라멘": 2.6, "우동": 2.1, "파스타": 1.2}</code></pre>
       <p>이제 온도 <code>0.2</code>, <code>0.7</code>, <code>1.5</code> 세 조건에서 각 메뉴 후보가 뽑힐 확률(%)이 어떻게 달라지는지 표로 펼쳐 봅니다.</p>
       <div class="code-block-header"><span>Python · 메뉴 선택 확률 비교 (셀 4)</span></div>
-<pre><code>rows = []
+<pre><code># 3) 온도 0.2 / 0.7 / 1.5에서 각 후보가 뽑힐 확률(%)을 표로 비교합니다.
+rows = []
 for temp in [0.2, 0.7, 1.5]:
-    probs = softmax_with_temp(candidate_logits, temp)
-    row = {"temperature": temp}          # 한 줄(행)을 딕셔너리로 만들고
-    for tok, pct in probs.items():       # 후보 토큰마다 '국밥 (%)' 같은 열을 하나씩 추가합니다.
+    probs = softmax_with_temp(candidate_logits, temp)  # 온도별 확률 계산
+    row = {"temperature": temp}                        # 한 줄(행) 딕셔너리 생성
+    for tok, pct in probs.items():                     # 후보별 '메뉴 (%)' 열 추가
         row[f"{tok} (%)"] = pct
     rows.append(row)
 
 prob_df = pd.DataFrame(rows)
 print("temperature별 다음 토큰 선택 확률(%):")
-print(prob_df.to_string(index=False))</code></pre>
+print(prob_df.to_string(index=False))
+# 예상 결과: 0.2일 때 국밥 94.9%, 1.5일 때 41.4%로 평탄화</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 4 stdout)</span></div>
 <pre class="nb-output-pre"><code>temperature별 다음 토큰 선택 확률(%):
@@ -311,34 +321,42 @@ print(prob_df.to_string(index=False))</code></pre>
 
       <p>똑같은 슬로건 작성 요청을 지정한 온도에서 5번 독립 호출해 답변을 모으는 <code>sample_n_times()</code> 함수를 만듭니다. <code>gpt-6-luna</code>는 추론 모델이라 <span class="hl-red"><code>temperature</code>는 추론을 끈 호출에서만 받을 수 있으므로</span>, <code>temperature</code>를 쓰는 모든 호출에 <span class="hl-blue"><code>reasoning={"effort": "none"}</code></span>을 함께 적습니다(이유와 단계별 차이는 5절에서 직접 실험합니다).</p>
       <div class="code-block-header"><span>Python · 슬로건 반복 생성 함수 (셀 5)</span></div>
-<pre><code># 1) 창의적 표현이 어울리는 개강 축하 슬로건 생성 프롬프트를 준비합니다.
+<pre><code># ---------------------------------------------------
+# 같은 슬로건 요청을 지정한 온도로 n번 반복 호출하는 함수
+# ---------------------------------------------------
+# 창의적 표현이 어울리는 개강 축하 슬로건 생성 프롬프트입니다.
 SLOGAN_PROMPT = (
     "신입 AI 개발자 부트캠프 개강을 축하하는 짧고 재치 있는 한국어 슬로건을 "
     "딱 한 문장(25자 이내)으로 만들어 줘."
 )
 
-# 2) 같은 프롬프트를 지정한 temperature로 n번 반복 호출해 문장 다양성을 측정합니다.
 def sample_n_times(prompt: str, temperature: float, n: int = 5) -&gt; list[str]:
+    """같은 프롬프트를 지정한 temperature로 n번 독립 호출합니다."""
     outputs = []
     for _ in range(n):
         <span class="code-hl" data-tip="이전 답변을 대화 이력으로 넘기지 않고, 매번 백지 상태에서 같은 프롬프트만 독립적으로 보내 온도별 표현 다양성을 비교합니다.">resp = client.responses.create(</span>
-            model=MODEL,
-            <span class="code-hl" data-tip="`gpt-6-luna`의 내부 생각 단계를 끄는 설정입니다. **`temperature`는 추론을 끈(`'none'`) 호출에서만 함께 쓸 수 있어** 이 줄이 꼭 필요합니다. 이 줄을 빼면 기본 추론 강도 `'medium'`이 적용되어 바로 아랫줄의 `temperature` 때문에 `400 BadRequestError`가 납니다.">reasoning={"effort": "none"},</span>
-            input=prompt,
-            <span class="code-hl" data-tip="두 실험에서 프롬프트와 출력 한도는 완전히 같고, 오직 다음 토큰을 고르는 온도(`temperature`)만 다르게 줍니다.">temperature=temperature,</span>
-            max_output_tokens=60,
+            model=MODEL,                   # 과정 기본 모델 지정
+            <span class="code-hl" data-tip="`gpt-6-luna`의 내부 생각 단계를 끄는 설정입니다. `temperature`는 추론을 끈(&#x27;none&#x27;) 호출에서만 함께 쓸 수 있어 이 줄이 꼭 필요합니다.">reasoning={"effort": "none"},</span>  # temperature 사용 시 추론 끄기 필수!
+            input=prompt,                  # 매번 이전 대화 없이 독립 호출해요
+            <span class="code-hl" data-tip="두 실험에서 프롬프트와 출력 한도는 완전히 같고, 오직 다음 토큰을 고르는 온도(`temperature`)만 다르게 줍니다.">temperature=temperature,</span>       # 다음 토큰 확률 분포 조절 다이얼
+            max_output_tokens=60,          # 짧은 한 문장용 출력 상한
         )
         outputs.append(resp.output_text.strip())
     return outputs</code></pre>
       <p>반복 호출 함수가 준비되었으면 먼저 낮은 온도(<code>temperature=0.0</code>)로 똑같은 슬로건 요청을 5번 보내 결과를 모아 둡니다.</p>
       <div class="code-block-header"><span>Python · 온도 0.0의 슬로건 수집 (셀 6)</span></div>
-<pre><code># 3) 낮은 온도 설정(0.0)과 창의적 브레인스토밍 설정(0.9)의 5회 고유 문장 수를 비교합니다.
-<span class="code-hl" data-tip="이번 실행에서는 5번 모두 같은 문장(고유 문장 1/5)이 나왔습니다. 단, 온도 0.0이라도 서버 환경에 따라 간혹 다른 표현이 나오거나 틀린 사실을 일관되게 말할 수 있습니다.">low_temp_outputs = sample_n_times(SLOGAN_PROMPT, temperature=0.0, n=5)</span></code></pre>
+<pre><code># 3) 낮은 온도(0.0)에서 같은 슬로건 요청을 5번 반복 호출해 결과를 모읍니다.
+# 매 호출이 독립적이므로 5회 결과가 얼마나 비슷한지 비교할 수 있어요.
+<span class="code-hl" data-tip="낮은 온도(0.0)에서 5번 호출하면 표현이 거의 하나로 수렴합니다. 단, 낮은 온도가 사실 정확성을 보장하지는 않습니다.">low_temp_outputs = sample_n_times(SLOGAN_PROMPT, temperature=0.0, n=5)</span></code></pre>
       <p>저장해 둔 <code>temperature=0.0</code> 결과 5개를 출력하고, 중복을 뺀 고유 문장이 몇 개인지 세어 봅니다.</p>
       <div class="code-block-header"><span>Python · 낮은 온도에서 다섯 번 생성 (셀 7)</span></div>
-<pre><code>print(f"=== temperature=0.0 (고유 문장 수: {len(set(low_temp_outputs))}/5) ===")
+<pre><code># 4) 온도 0.0의 5회 결과와 중복을 뺀 고유 문장 수를 출력합니다.
+# set()으로 중복 문장을 제거해 표현이 얼마나 하나로 수렴하는지 관찰해요.
+unique_low = len(set(low_temp_outputs))
+print(f"=== temperature=0.0 (고유 문장 수: {unique_low}/5) ===")
 for i, text in enumerate(low_temp_outputs, 1):
-    print(f"  {i}. {text}")</code></pre>
+    print(f"  {i}. {text}")
+# 예상 결과: 5회 모두 같거나 1~2개 문장으로 수렴</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 7 stdout)</span></div>
 <pre class="nb-output-pre"><code>=== temperature=0.0 (고유 문장 수: 1/5) ===
@@ -352,21 +370,27 @@ for i, text in enumerate(low_temp_outputs, 1):
       <div class="output-note">다섯 번 모두 한 글자도 다르지 않은 똑같은 슬로건이 나와 고유 문장 수가 <code>1/5</code>입니다. 👀 temperature=0.0에서 고유 문장 수(1/5)와 5줄의 반복을 확인하세요. 슬로건 문구 자체는 실행 환경에 따라 조금 달라도 고유 문장 수가 1~2로 수렴하면 정상입니다.</div>
       <p>이번에는 온도만 <code>0.9</code>로 높여 똑같은 요청을 5번 보내 새 리스트에 저장합니다.</p>
       <div class="code-block-header"><span>Python · 온도 0.9의 슬로건 수집 (셀 8)</span></div>
-<pre><code><span class="code-hl" data-tip="이번 실행에서는 5번 모두 서로 다른 슬로건(고유 문장 5/5)이 나왔습니다(다시 실행하면 우연히 겹치는 문장이 생길 수도 있습니다).">high_temp_outputs = sample_n_times(SLOGAN_PROMPT, temperature=0.9, n=5)</span></code></pre>
+<pre><code># 5) 높은 온도(0.9)에서 같은 슬로건 요청을 5번 반복 호출해 결과를 모읍니다.
+# 프롬프트는 그대로 두고 temperature만 높여 표현 다양성을 관찰해요.
+<span class="code-hl" data-tip="온도를 0.9로 높이면 후보 확률 분포가 평탄해져 회차마다 다양한 표현이 생성됩니다.">high_temp_outputs = sample_n_times(SLOGAN_PROMPT, temperature=0.9, n=5)</span></code></pre>
       <p>저장해 둔 <code>temperature=0.9</code> 결과 5개를 펼쳐 문장이 얼마나 다양해졌는지 비교해 봅니다.</p>
       <div class="code-block-header"><span>Python · 높은 온도에서 다섯 번 생성 (셀 9)</span></div>
-<pre><code>print(f"\n=== temperature=0.9 (고유 문장 수: {len(set(high_temp_outputs))}/5) ===")
+<pre><code># 6) 온도 0.9에서 생성된 5개 슬로건과 고유 문장 수를 출력합니다.
+# 앞선 temperature=0.0 결과와 고유 문장 수 차이를 눈으로 비교해요.
+unique_high = len(set(high_temp_outputs))
+print(f"\n=== temperature=0.9 (고유 문장 수: {unique_high}/5) ===")
 for i, text in enumerate(high_temp_outputs, 1):
-    print(f"  {i}. {text}")</code></pre>
+    print(f"  {i}. {text}")
+# 예상 결과: 회차마다 서로 다른 표현이 다양하게 출력 (보통 4~5/5)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 9 stdout)</span></div>
 <pre class="nb-output-pre"><code>
 === temperature=0.9 (고유 문장 수: 5/5) ===
-  1. AI 꿈나무들, 오늘부터 코딩 꽃길!
-  2. AI 새싹들, 오늘부터 알고리즘 꽃길 시작!
-  3. 신입 개발자, 오늘부터 AI와 레벨업!
-  4. 신입 개발자 출격! 버그는 잡고 꿈은 학습하자!
-  5. AI 꿈나무, 오늘부터 코드에 날개 달자!
+  1. AI 신입생, 오늘부터 오류도 실력으로!
+  2. AI 새싹들, 오늘부터 코딩 꽃길!
+  3. AI의 첫 줄, 개발의 무한대!
+  4. AI 신입들아, 오늘부터 버그와 동거 시작!
+  5. AI 첫걸음, 오늘부터 버그도 동료!
 </code></pre>
       </div>
       <div class="output-note">이번 기록에서는 고유 문장 수가 5입니다. 첫 줄의 수와 실제 목록에서 센 개수가 같은지 확인하세요.<br>
@@ -415,23 +439,29 @@ for i, text in enumerate(high_temp_outputs, 1):
       <p>응답의 <code>usage</code>에는 이번 호출에 사용한 토큰 수가 들어 있습니다. 마지막 필드가 앞의 두 필드를 더한 값인지 확인하세요.</p>
       <p>슬로건 한 번을 요청한 뒤 usage의 입력·출력·합계를 나란히 읽습니다.</p>
       <div class="code-block-header"><span>Python · 한 요청의 토큰 읽기 (셀 10)</span></div>
-<pre><code># 슬로건 한 번을 생성하고, 이 요청의 실제 사용량을 읽습니다.
+<pre><code># 슬로건 한 번을 생성하고, 이 요청의 실제 사용량(usage)을 한 줄로 읽습니다.
+# 출력 상한(60)과 실제 생성된 output_tokens가 별개임을 함께 관찰해요.
 resp = client.responses.create(
-    model=MODEL,
-    reasoning={"effort": "none"},
+    model=MODEL,                   # 과정 기본 모델 지정
+    reasoning={"effort": "none"},  # temperature=0.0을 쓰기 위해 추론 끄기
     input="AI 개발자 부트캠프 개강을 축하하는 슬로건 한 문장을 써 줘.",
-    temperature=0.0,
-    max_output_tokens=60,
+    temperature=0.0,               # 일관된 한 문장 생성
+    max_output_tokens=60,          # 출력 토큰의 최대 상한(천장)
 )
-<span class="code-hl" data-tip="이번 호출의 사용량입니다. 저장된 한 줄은 입력 31, 출력 29, 합계 60토큰입니다.">u = resp.usage</span>
-print(f"input_tokens={u.input_tokens}, output_tokens={u.output_tokens}, total_tokens={u.total_tokens}")</code></pre>
+<span class="code-hl" data-tip="이번 호출의 실제 청구 기준 토큰 사용량입니다. input_tokens + output_tokens == total_tokens를 확인하세요.">u = resp.usage</span>
+print(
+    f"input_tokens={u.input_tokens}, "
+    f"output_tokens={u.output_tokens}, "
+    f"total_tokens={u.total_tokens}"
+)
+# 예상 결과: input_tokens + output_tokens == total_tokens</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 10 stdout)</span></div>
-<pre class="nb-output-pre"><code>input_tokens=31, output_tokens=29, total_tokens=60
+<pre class="nb-output-pre"><code>input_tokens=31, output_tokens=30, total_tokens=61
 </code></pre>
       </div>
-      <div class="output-note">입력 31과 출력 29를 합하면 총 60입니다. 공교롭게 합계가 출력 상한(<code>max_output_tokens=60</code>)과 같은 숫자지만, 상한은 출력 29토큰에만 적용되는 별개의 값입니다.<br>
-        <strong>출력 결과 읽기</strong> 입력 31토큰과 출력 29토큰을 더하면 합계 60토큰입니다. 여기까지가 필수 실습입니다. 이제 <a href="./mp02-resume-interview-structured-evaluator.html">MP-02</a>에서 공부 메모를 한 줄로 요약하고, 12일차 10강에서 화면 만들기를 시작합니다.</div>
+      <div class="output-note">입력 31과 출력 30을 합하면 총 61입니다. 출력 상한(<code>max_output_tokens=60</code>)보다 합계가 1 더 크듯, 상한은 출력(30토큰)에만 적용되는 별개의 값입니다.<br>
+        <strong>출력 결과 읽기</strong> 입력 31토큰과 출력 30토큰을 더하면 합계 61토큰입니다. 여기까지가 필수 실습입니다. 이제 <a href="./mp02-resume-interview-structured-evaluator.html">MP-02</a>에서 공부 메모를 한 줄로 요약하고, 12일차 10강에서 화면 만들기를 시작합니다.</div>
 
       <h2 id="sec-3">3. [선택 실습] 멀티턴 누적 토큰 장부 읽기</h2>
       <p>
@@ -442,20 +472,22 @@ print(f"input_tokens={u.input_tokens}, output_tokens={u.output_tokens}, total_to
 
       <p>자료구조에 대한 다섯 질문을 정하고 이력·기록·누계를 비웁니다.</p>
       <div class="code-block-header"><span>Python · 다섯 턴 장부 초기화 (셀 11)</span></div>
-<pre><code># 1) 파이썬 자료구조 주제로 이어지는 5턴 연속 대화 시나리오와 기록용 변수를 준비합니다.
+<pre><code># 1) 파이썬 자료구조 주제로 이어지는 5턴 연속 대화 시나리오를 준비합니다.
 turns = [
     "파이썬 리스트와 튜플의 가장 큰 차이를 두 문장으로 알려 줘.",
-    "방금 설명한 내용을 바탕으로 딕셔너리 키로 튜플을 쓸 수 있는 이유도 두 문장으로 알려 줘.",
+    "방금 설명을 바탕으로 딕셔너리 키로 튜플을 쓸 수 있는 이유도 두 문장으로 알려 줘.",
     "그럼 리스트를 딕셔너리 키로 쓰려 하면 어떤 에러가 나? 한 문장으로 답해 줘.",
-    "지금까지 나온 자료구조 3가지(리스트, 튜플, 딕셔너리)의 핵심을 3줄 불릿으로 정리해 줘.",
+    "지금까지 나온 자료구조 3가지 핵심을 3줄 불릿으로 정리해 줘.",
     "마지막으로 초보자가 헷갈리지 않게 한 문장 암기 팁을 만들어 줘.",
 ]
 
-history: list[dict[str, str]] = []  # 매 턴 통째로 다시 보낼 대화 기록
-records = []                         # 턴별 토큰 기록 (나중에 표로 만들어요)
-cum_input = 0
-cum_output = 0
-print("준비된 턴 수:", len(turns))</code></pre>
+# 매 턴 통째로 다시 보낼 대화 이력과 턴별 토큰 장부 변수를 초기화합니다.
+history: list[dict[str, str]] = []  # 누적 user/assistant 대화 목록
+records = []                        # 턴별 토큰 기록 (DataFrame 변환용)
+cum_input = 0                       # 누적 입력 토큰 합계
+cum_output = 0                      # 누적 출력 토큰 합계
+print("준비된 턴 수:", len(turns))
+# 예상 결과: 준비된 턴 수: 5</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 11 stdout)</span></div>
 <pre class="nb-output-pre"><code>준비된 턴 수: 5
@@ -465,42 +497,50 @@ print("준비된 턴 수:", len(turns))</code></pre>
 
       <p>질문과 기존 답을 함께 보내고 새 응답의 사용량을 돌려주는 함수를 정의합니다. 08강 <code>send_turn()</code>과 같은 원칙으로, 질문을 먼저 <code>history</code>에 넣지 않고 <code>input=history + [user_msg]</code>로 전송한 뒤 응답이 정상 완료(<code>status == "completed"</code>)된 경우에만 질문과 답을 한 쌍으로 저장합니다. 호출이 예외로 끝나거나 답이 잘려도 답 없는 user 턴이 이력에 남지 않습니다.</p>
       <div class="code-block-header"><span>Python · 한 턴의 이력 전송 (셀 12)</span></div>
-<pre><code>def ask_next_turn(history: list, q: str):
-    user_msg = {"role": "user", "content": q}  # 아직 history에 넣지 않습니다(08강 send_turn과 같은 원칙).
+<pre><code># ---------------------------------------------------
+# 이전 대화 이력 전체와 새 질문을 보내는 멀티턴 함수
+# ---------------------------------------------------
+def ask_next_turn(history: list, q: str):
+    """기존 이력에 새 질문을 붙여 호출하고, 완료된 턴만 이력에 저장합니다."""
+    # 호출 성공 전에는 history에 넣지 않아요(08강 send_turn과 같은 원칙).
+    user_msg = {"role": "user", "content": q}
+    guide = "당신은 간결한 파이썬 강사입니다. 한국어로 요청 분량만 지키세요."
     resp = client.responses.create(
-        model=MODEL,
-        reasoning={"effort": "none"},
-        instructions="당신은 간결한 파이썬 강사입니다. 한국어로 요청한 분량만 정확히 지키세요.",
-        input=history + [user_msg],  # 기존 이력 + 이번 질문을 새 리스트로 만들어 전송
-        temperature=0.2,
-        max_output_tokens=180,
+        model=MODEL,                   # 과정 기본 모델 지정
+        reasoning={"effort": "none"},  # 일반 설명이므로 추론 끄기
+        instructions=guide,            # 간결한 답변 규칙 지정
+        input=history + [user_msg],    # 기존 이력 + 이번 질문을 함께 전송해요
+        temperature=0.2,               # 안정적인 설명용 낮은 온도
+        max_output_tokens=180,         # 턴당 출력 상한
     )
     answer = resp.output_text.strip()
     if resp.status == "completed" and answer:
-        # 정상 완료된 턴만 user·assistant 한 쌍으로 저장합니다(호출 실패·잘린 답은 이력에 남기지 않음).
+        # 정상 완료된 턴만 user·assistant 한 쌍으로 이력에 추가해요.
         history.extend([user_msg, {"role": "assistant", "content": answer}])
     else:
         print(f"⚠️ 이 턴은 history에 저장하지 않습니다 (status={resp.status})")
     return resp.usage</code></pre>
       <p>함수가 준비되었으니 다섯 질문을 순서대로 보내면서 매 턴의 입력·출력 토큰과 누적 합계를 장부(<code>records</code>)에 기록합니다.</p>
       <div class="code-block-header"><span>Python · 다섯 턴 사용량 기록 (셀 13)</span></div>
-<pre><code># 2) 매 턴 전체 history를 재전송하면서 이번 턴 입력 토큰과 누적 입력 토큰이 불어나는 과정을 기록합니다!
+<pre><code># 2) 매 턴 전체 history를 재전송하며 입력 토큰이 불어나는 과정을 기록합니다.
 for idx, q in enumerate(turns, 1):
-    sent_messages = len(history) + 1  # 이번 호출에 실어 보낼 메시지 수(기존 이력 + 새 질문 1개)
+    # 이번 호출에 실어 보낼 메시지 수(기존 이력 + 새 질문 1개)를 셉니다.
+    sent_messages = len(history) + 1
     usage = ask_next_turn(history, q)
-    in_tok = usage.input_tokens
-    out_tok = usage.output_tokens
-    <span class="code-hl" data-tip="세션 전체의 총 청구 비용을 계산하려면 마지막 5턴의 `in_tok` 하나만 보는 것이 아니라 **1턴부터 5턴까지 매 호출에서 소비된 `in_tok`을 모두 누적 합산(`+=`)**해야 합니다. 많은 입문자가 마지막 턴의 `input_tokens`만 전체 세션 비용으로 착각해 예산을 과소 산정하니 주의하세요!">cum_input += in_tok</span>
-    cum_output += out_tok
+    in_tok = usage.input_tokens    # 이번 호출의 입력 토큰 수
+    out_tok = usage.output_tokens  # 이번 호출의 출력 토큰 수
+    <span class="code-hl" data-tip="세션 전체의 총 청구 비용을 계산하려면 마지막 턴의 in_tok 하나가 아니라 1턴부터 5턴까지 매 호출의 in_tok을 모두 누적 합산(+=)해야 합니다.">cum_input += in_tok</span>            # 전체 세션 누적 입력 토큰 합산
+    cum_output += out_tok          # 전체 세션 누적 출력 토큰 합산
     records.append({
         "턴": idx,
-        "전달 메시지 수": sent_messages,     # 호출 시점 메시지 수
+        "전달 메시지 수": sent_messages,
         "이번 턴 입력 토큰": in_tok,
         "이번 턴 출력 토큰": out_tok,
         "누적 입력 토큰": cum_input,
         "누적 출력 토큰": cum_output,
     })
-print("기록 완료:", len(records), "턴")</code></pre>
+print("기록 완료:", len(records), "턴")
+# 예상 결과: 기록 완료: 5 턴</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 13 stdout)</span></div>
 <pre class="nb-output-pre"><code>기록 완료: 5 턴
@@ -510,35 +550,41 @@ print("기록 완료:", len(records), "턴")</code></pre>
 
       <p>수집한 레코드를 표로 바꾸고 현재 턴과 누적 열을 비교합니다.</p>
       <div class="code-block-header"><span>Python · 턴별 장부 읽기 (셀 14)</span></div>
-<pre><code># 3) DataFrame 표로 1턴 대비 5턴의 입력 토큰 배율 증가를 한눈에 확인합니다.
+<pre><code># 3) DataFrame 표로 1턴 대비 5턴의 입력 토큰 증가 추세를 확인합니다.
+# 전달 메시지 수가 1 -&gt; 3 -&gt; 5 -&gt; 7 -&gt; 9로 늘며 입력 토큰이 커져요.
 token_df = pd.DataFrame(records)
-print(token_df.to_string(index=False))</code></pre>
+print(token_df.to_string(index=False))
+# 예상 결과: 5개 행 표 출력, 누적 입력이 가속 증가</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 14 stdout)</span></div>
 <pre class="nb-output-pre"><code> 턴  전달 메시지 수  이번 턴 입력 토큰  이번 턴 출력 토큰  누적 입력 토큰  누적 출력 토큰
- 1         1          60          47        60        47
- 2         3         146          66       206       113
- 3         5         247          34       453       147
- 4         7         326          84       779       231
- 5         9         440          30      1219       261
+ 1         1          57          48        57        48
+ 2         3         143          50       200        98
+ 3         5         228          22       428       120
+ 4         7         281          81       709       201
+ 5         9         392          35      1101       236
 </code></pre>
       </div>
-      <div class="output-note">전달 메시지 수는 1·3·5·7·9개로 늘고 누적 입력은 마지막에 1,219입니다. 다섯 번째 요청 하나의 입력은 440입니다. 👀 턴이 갈수록 전달 메시지 수가 1·3·5·7·9로 늘고 이번 턴 입력 토큰도 커지는 추세를 보세요. 정확한 토큰 숫자는 조금 달라도 누적 입력의 가속 증가 패턴은 동일합니다.</div>
+      <div class="output-note">전달 메시지 수는 1·3·5·7·9개로 늘고 누적 입력은 마지막에 1,101입니다. 다섯 번째 요청 하나의 입력은 392입니다. 👀 턴이 갈수록 전달 메시지 수가 1·3·5·7·9로 늘고 이번 턴 입력 토큰도 커지는 추세를 보세요. 정확한 토큰 숫자는 조금 달라도 누적 입력의 가속 증가 패턴은 동일합니다.</div>
       <p>첫 행과 마지막 행에서 이번 턴 입력 토큰만 꺼내 배율을 구합니다.</p>
       <div class="code-block-header"><span>Python · 입력 증가 배율 검산 (셀 15)</span></div>
-<pre><code>first_in = records[0]["이번 턴 입력 토큰"]
+<pre><code># 4) 1턴 대비 5턴의 단일 호출 입력 토큰 증가 배율을 계산합니다.
+# 누적 합계가 아니라 각 턴의 단일 입력 토큰끼리 비교해요.
+first_in = records[0]["이번 턴 입력 토큰"]
 last_in = records[-1]["이번 턴 입력 토큰"]
-print(f"\n관찰: 1턴 입력 토큰({first_in}) → 5턴 입력 토큰({last_in})으로 {last_in / first_in:.1f}배 증가했습니다!")</code></pre>
+ratio = last_in / first_in
+print(f"\n관찰: 1턴 입력({first_in}) → 5턴 입력({last_in})으로 {ratio:.1f}배 증가!")
+# 예상 결과: 5턴 입력이 1턴 입력의 약 6~8배 수준으로 증가</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 15 stdout)</span></div>
 <pre class="nb-output-pre"><code>
-관찰: 1턴 입력 토큰(60) → 5턴 입력 토큰(440)으로 7.3배 증가했습니다!
+관찰: 1턴 입력(57) → 5턴 입력(392)으로 6.9배 증가!
 </code></pre>
       </div>
-      <div class="output-note">440 ÷ 60을 소수점 한 자리로 표시한 7.3배입니다. 누적 입력 1,219를 분자로 쓰지 않았는지 확인하세요.<br>
+      <div class="output-note">392 ÷ 57을 소수점 한 자리로 표시한 6.9배입니다. 누적 입력 1,101을 분자로 쓰지 않았는지 확인하세요.<br>
 
-        <strong>🔍 출력 결과 읽기:</strong> 마지막 요청의 입력은 440토큰, 다섯 요청에서 사용한 입력의 합은 1,219토큰입니다.
-        <code>60 + 146 + 247 + 326 + 440 = 1,219</code>로 검산하세요. 5턴째 출력은 30토큰이며, 누적 출력은 <code>47 + 66 + 34 + 84 + 30 = 261</code>토큰입니다.
+        <strong>🔍 출력 결과 읽기:</strong> 마지막 요청의 입력은 392토큰, 다섯 요청에서 사용한 입력의 합은 1,101토큰입니다.
+        <code>57 + 143 + 228 + 281 + 392 = 1,101</code>로 검산하세요. 5턴째 출력은 35토큰이며, 누적 출력은 <code>48 + 50 + 22 + 81 + 35 = 236</code>토큰입니다.
         전체 이력을 다시 보냈기 때문에 앞선 턴의 질문과 답도 다음 요청의 입력에 포함됩니다.
       </div>
 
@@ -548,40 +594,60 @@ print(f"\n관찰: 1턴 입력 토큰({first_in}) → 5턴 입력 토큰({last_in
         <span class="hl-blue">response.usage</span>는 역할이 완전히 다릅니다.
       </p>
       <ul>
-        <li><code>max_output_tokens</code>: 모델이 <strong>생성할 수 있는 출력 토큰의 최대 상한선(천장)</strong>입니다. 아래 저장 출력에서 상한을 250으로 둔 요청은 <strong>133토큰</strong>을 출력했습니다.</li>
+        <li><code>max_output_tokens</code>: 모델이 <strong>생성할 수 있는 출력 토큰의 최대 상한선(천장)</strong>입니다. 아래 저장 출력에서 상한을 250으로 둔 요청은 <strong>138토큰</strong>을 출력했습니다.</li>
         <li><code>response.usage.input_tokens</code> / <code>output_tokens</code>: 실제 요금 청구서에 찍히는 소비량입니다.</li>
         <li>실습의 예시 단가는 <code>gpt-6-luna</code> 기준 100만 토큰당 입력 약 $0.10, 출력 약 $0.50입니다(실무 견적에는 최신 공식 단가를 넣으세요). 두 사용량에 각각의 단가를 적용합니다.</li>
       </ul>
 
       <p>입력과 출력에 각각의 예시 단가를 곱해 달러 요금을 계산하는 <code>estimate_cost_usd()</code> 함수를 작성합니다.</p>
       <div class="code-block-header"><span>Python · 토큰 비용 함수 (셀 16)</span></div>
-<pre><code># 1) 입력 단가($0.10/1M)와 출력 단가($0.50/1M)를 분리해 달러 예상 비용을 산출하는 정산 함수입니다.
+<pre><code># ---------------------------------------------------
+# 입력·출력 단가를 분리해 달러 예상 비용을 산출하는 함수
+# ---------------------------------------------------
 def estimate_cost_usd(
     input_tokens: int,
     output_tokens: int,
-    in_price_per_1m: float = 0.10,
-    out_price_per_1m: float = 0.50,
+    in_price_per_1m: float = 0.10,   # 입력 100만 토큰당 예시 단가($)
+    out_price_per_1m: float = 0.50,  # 출력 100만 토큰당 예시 단가($)
 ) -&gt; float:
-    """gpt-6-luna 예시 단가($0.10 / 1M input, $0.50 / 1M output) 기준 예상 비용(USD) 계산."""
-    <span class="code-hl" data-tip="과금은 상한값이 아니라 실제 생성된 `output_tokens` 기준입니다. 반대로 `incomplete`로 잘린 응답도 이미 생성한 토큰은 청구되므로 재호출이 더 손해입니다.">return (input_tokens / 1_000_000) * in_price_per_1m + (output_tokens / 1_000_000) * out_price_per_1m</span></code></pre>
+    """gpt-6-luna 예시 단가 기준 예상 비용(USD)을 계산합니다."""
+    # 실제 청구서처럼 입력과 출력 토큰에 각각의 단가를 곱해 더해요.
+    in_cost = (input_tokens / 1_000_000) * in_price_per_1m
+    out_cost = (output_tokens / 1_000_000) * out_price_per_1m
+    <span class="code-hl" data-tip="과금은 상한값이 아니라 실제 생성된 input_tokens와 output_tokens에 각 단가를 적용해 산출합니다.">return in_cost + out_cost</span></code></pre>
       <p>비용 계산 함수가 준비되었으면 같은 설명 요청을 출력 한도 <code>40</code>과 <code>250</code>으로 각각 한 번씩 보내 응답을 모아 둡니다.</p>
       <div class="code-block-header"><span>Python · 두 상한의 응답 수집 (셀 17)</span></div>
-<pre><code># 2) max_output_tokens 상한이 40(절단)일 때와 250(완결)일 때의 status 및 실제 과금 토큰을 비교합니다.
+<pre><code># 2) max_output_tokens 상한 40(절단) vs 250(완결) 응답을 수집합니다.
+# 같은 질문을 출력 상한만 다르게 보내 두 응답 객체를 저장해 둬요.
+PROMPT_ATTN = (
+    "트랜스포머의 자기어텐션 원리를 초보자가 이해할 수 있게 "
+    "4문장으로 설명해 줘."
+)
 cap_responses = []
 for cap in [40, 250]:
     r = client.responses.create(
-        model=MODEL,
-        reasoning={"effort": "none"},
-        input="트랜스포머의 자기어텐션 원리를 초보자가 이해할 수 있게 4문장으로 설명해 줘.",
-        temperature=0.2,
-        max_output_tokens=cap,
+        model=MODEL,                   # 과정 기본 모델 지정
+        reasoning={"effort": "none"},  # temperature와 함께 쓰므로 추론 끄기
+        input=PROMPT_ATTN,             # 동일한 4문장 설명 요청
+        temperature=0.2,               # 안정적인 설명용 낮은 온도
+        max_output_tokens=cap,         # 출력 상한만 40 / 250으로 변경해요
     )
-    <span class="code-hl" data-tip="상한 설정값과 응답 객체를 한 쌍으로 저장해 두어, 다음 셀에서 표를 만들 때 API를 중복 호출하지 않게 합니다.">cap_responses.append((cap, r))</span></code></pre>
+    <span class="code-hl" data-tip="상한 설정값과 응답 객체를 한 쌍으로 저장해 두어 다음 셀에서 표를 만들 때 API를 중복 호출하지 않게 합니다.">cap_responses.append((cap, r))</span>
+print("수집된 응답 수:", len(cap_responses))
+# 예상 결과: 수집된 응답 수: 2</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 17 stdout)</span></div>
+<pre class="nb-output-pre"><code>수집된 응답 수: 2
+</code></pre>
+      </div>
       <p>저장해 둔 두 응답의 완료 상태, 실제 사용 토큰 수, 예상 달러 요금을 표로 나란히 비교해 봅니다.</p>
       <div class="code-block-header"><span>Python · 실제 사용량으로 비용 비교 (셀 18)</span></div>
-<pre><code>compare_rows = []
+<pre><code># 3) 설정한 상한값이 아니라 실제 사용된 usage 기준으로 비용을 비교합니다.
+compare_rows = []
 for cap, r in cap_responses:
+    # 완결되지 않은 경우(incomplete) 중단 사유를 꺼내 표시해요.
     reason = r.incomplete_details.reason if r.incomplete_details else "-"
+    cost_usd = estimate_cost_usd(r.usage.input_tokens, r.usage.output_tokens)
     compare_rows.append({
         "max_output_tokens": cap,
         "status": r.status,
@@ -589,21 +655,22 @@ for cap, r in cap_responses:
         "실제 input_tokens": r.usage.input_tokens,
         "실제 output_tokens": r.usage.output_tokens,
         "응답 길이(글자)": len(r.output_text),
-        "예상 비용($)": f"{estimate_cost_usd(r.usage.input_tokens, r.usage.output_tokens):.6f}",
+        "예상 비용($)": f"{cost_usd:.6f}",
     })
 
-print(pd.DataFrame(compare_rows).to_string(index=False))</code></pre>
+print(pd.DataFrame(compare_rows).to_string(index=False))
+# 예상 결과: cap=40은 incomplete(잘림), cap=250은 completed(실사용량만 과금)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 18 stdout)</span></div>
 <pre class="nb-output-pre"><code> max_output_tokens     status incomplete_reason  실제 input_tokens  실제 output_tokens  응답 길이(글자) 예상 비용($)
-                40 incomplete max_output_tokens               35                40         63 0.000024
-               250  completed                 -               35               133        219 0.000070
+                40 incomplete max_output_tokens               35                40         62 0.000024
+               250  completed                 -               35               138        226 0.000073
 </code></pre>
       </div>
-      <div class="output-note">상한 40은 40토큰에서 끊겼고 상한 250은 133토큰을 쓰고 끝났습니다. 비용 열은 상한이 아닌 실사용량으로 계산됩니다.<br>
+      <div class="output-note">상한 40은 40토큰에서 끊겼고 상한 250은 138토큰을 쓰고 끝났습니다. 비용 열은 상한이 아닌 실사용량으로 계산됩니다.<br>
 
-        <strong>🔍 출력 결과 읽기:</strong> 상한 250에서 실제 입력 35토큰과 출력 133토큰을 사용했습니다.
-        예시 단가를 적용하면 <code>(35 × 0.10 + 133 × 0.50) / 1,000,000 = $0.0000700</code>입니다. 표는 달러 금액을 소수점 여섯 자리로 표시해 <code>0.000070</code>으로 보여 줍니다.
+        <strong>🔍 출력 결과 읽기:</strong> 상한 250에서 실제 입력 35토큰과 출력 138토큰을 사용했습니다.
+        예시 단가를 적용하면 <code>(35 × 0.10 + 138 × 0.50) / 1,000,000 = $0.0000725</code>입니다. 표는 달러 금액을 소수점 여섯 자리로 반올림해 <code>0.000073</code>으로 보여 줍니다.
       </div>
 
       <div class="io-grid">
@@ -614,7 +681,7 @@ print(pd.DataFrame(compare_rows).to_string(index=False))</code></pre>
 incomplete_reason : max_output_tokens
 실제 input_tokens : 35
 실제 output_tokens: 40 (상한 도달 → 문장 중간 잘림!)
-응답 글자 수      : 63자 · 예상 비용: $0.000024</code></pre>
+응답 글자 수      : 62자 · 예상 비용: $0.000024</code></pre>
           </div>
         </div>
         <div class="io-panel">
@@ -623,8 +690,8 @@ incomplete_reason : max_output_tokens
 <pre><code>status            : completed
 incomplete_reason : -
 실제 input_tokens : 35
-실제 output_tokens: 133
-응답 글자 수      : 219자 · 예상 비용: $0.000070</code></pre>
+실제 output_tokens: 138
+응답 글자 수      : 226자 · 예상 비용: $0.000073</code></pre>
           </div>
         </div>
       </div>
@@ -809,101 +876,117 @@ for temp in (0.0, 0.9):
       </div>
 
       <p>같은 계산 문제를 추론 강도만 <code>none</code> → <code>low</code> → <code>medium</code>으로 바꿔 보내고, 응답 시간·출력 토큰·내부 추론 토큰을 표로 나란히 비교합니다.</p>
-      <div class="code-block-header"><span>Python · 추론 강도별 시간과 토큰 비교 (셀 19)</span></div>
-<pre><code>import time
+      <div class="code-block-header"><span>Python · 추론 강도별 호출 함수 정의 (셀 19)</span></div>
+<pre><code># ---------------------------------------------------
+# 같은 수학 문제를 추론 강도(effort)만 바꿔 호출하는 함수
+# ---------------------------------------------------
+# 응답 지연 시간 측정을 위해 표준 time 모듈을 불러옵니다.
+import time
 
-REASONING_QUESTION = "연속된 세 양의 홀수의 제곱의 합이 251이고, 그중 가장 큰 수에 17을 곱한 값은 얼마인지 식과 답을 한 줄로 적어 줘."
+REASONING_QUESTION = (
+    "연속된 세 양의 홀수의 제곱의 합이 251이고, "
+    "그중 가장 큰 수에 17을 곱한 값은 얼마인지 식과 답을 한 줄로 적어 줘."
+)
 
-# (1) 같은 질문을 추론 강도(effort)만 바꿔 보내고, 응답 시간과 토큰 사용량을 함께 돌려주는 함수입니다.
 def ask_with_effort(effort: str):
+    """지정한 추론 강도로 질문하고 (응답 객체, 소요 초)를 반환합니다."""
     started = time.perf_counter()
     resp = client.responses.create(
         model=MODEL,
-        <span class="code-hl" data-tip="답하기 전 내부 사고 깊이를 정하는 추론 강도(`none`~`max`, 기본 `medium`)입니다. 단순 작업은 `none`에서 시작해 필요할 때만 한 단계씩 올리세요.">reasoning={"effort": effort},  # "none"이면 생각 단계를 건너뛰고, "low" 이상이면 답하기 전에 속으로 먼저 풉니다.</span>
-        <span class="code-hl" data-tip="이 함수에는 `temperature` 인자가 없습니다. 추론 강도가 `'low'` 이상인 호출에 `temperature`를 넣으면 `400 BadRequestError`가 나기 때문에, **강도를 바꿔 가며 부르는 함수에서는 `temperature`를 아예 빼 두는 편이 안전**합니다.">input=REASONING_QUESTION,      # 추론을 켠 호출에는 temperature를 넣지 않습니다!</span>
-        store=False,
+        <span class="code-hl" data-tip="답하기 전 내부 사고 깊이를 정하는 추론 강도(none~max)입니다. 단순 작업은 none에서 시작해 필요할 때만 한 단계씩 올리세요.">reasoning={"effort": effort},</span>  # 'none'은 직답, 'low' 이상은 내부 풀이!
+        <span class="code-hl" data-tip="추론 강도가 low 이상인 호출에 temperature를 넣으면 400 BadRequestError가 나므로 temperature 인자를 생략합니다.">input=REASONING_QUESTION,</span>      # 추론 ON 호출에는 temperature 생략!
+        store=False,                   # 단발 실험이라 서버 저장 생략
     )
-    return resp, time.perf_counter() - started
-
-# (2) effort를 none -&gt; low -&gt; medium으로 올려 가며 응답 시간·출력 토큰·내부 추론 토큰을 한 줄씩 기록합니다.
+    return resp, time.perf_counter() - started</code></pre>
+      <p>정의한 함수로 추론 강도를 <code>none</code> → <code>low</code> → <code>medium</code> 순으로 올려 가며 시간·토큰·답변을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 추론 강도별 시간과 토큰 비교 (셀 20)</span></div>
+<pre><code># (2) effort를 none -&gt; low -&gt; medium으로 올려 가며 시간과 토큰을 비교합니다.
 effort_rows, effort_responses = [], {}
 for effort in ["none", "low", "medium"]:
     resp, elapsed = ask_with_effort(effort)
     effort_responses[effort] = resp
+    # output_tokens 안에 내부 추론 토큰(reasoning_tokens)이 함께 들어 있어요.
     effort_rows.append({
         "effort": effort,
         "응답 시간(초)": round(elapsed, 2),
         "output_tokens": resp.usage.output_tokens,
-        <span class="code-hl" data-tip="`usage.output_tokens_details.reasoning_tokens`는 모델이 **속으로 생각하는 데 쓴 토큰 수**입니다. 화면에는 보이지 않지만 `output_tokens`에 포함되어 출력 단가로 과금됩니다. `effort='none'`이면 항상 `0`입니다.">"reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens,</span>
+        <span class="code-hl" data-tip="모델이 속으로 생각하는 데 쓴 토큰 수입니다. 화면에는 보이지 않지만 output_tokens에 포함되어 출력 단가로 과금됩니다.">"reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens,</span>
     })
 
 print(pd.DataFrame(effort_rows).to_string(index=False))
 for effort, resp in effort_responses.items():
     answer = resp.output_text.strip().replace("\n", " ")
-    print(f"[{effort:&gt;6} 답변] {answer}")</code></pre>
+    print(f"[{effort:&gt;6} 답변] {answer}")
+# 예상 결과: none은 reasoning_tokens=0, low/medium은 추론 토큰 증가 &amp; 정답 187</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 19 stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 20 stdout)</span></div>
 <pre class="nb-output-pre"><code>effort  응답 시간(초)  output_tokens  reasoning_tokens
-  none      0.78             36                 0
-   low      1.32            128                95
-medium      1.36            144               111
-[  none 답변] \(13^2+15^2+17^2=251\)이므로, \(17\times17=\boxed{289}\)입니다.
-[   low 답변] \(7^2+9^2+11^2=251,\quad 11\times17=\boxed{187}\)
-[medium 답변] \(7^2+9^2+11^2=251,\quad 11\times17=\boxed{187}\)
+  none      0.97             74                 0
+   low      0.98            120                73
+medium      1.26            127               101
+[  none 답변] 세 수를 \(x-2, x, x+2\)라 하면 \((x-2)^2+x^2+(x+2)^2=251\)에서 \(x=7\)이므로, 가장 큰 수에 17을 곱하면 \(11\times17=\boxed{187}\)입니다.
+[   low 답변] \(7^2+9^2+11^2=251\)이므로 가장 큰 수에 17을 곱하면 \(11\times17=\boxed{187}\)입니다.
+[medium 답변] 7²+9²+11²=251이므로, 11×17=187.
 </code></pre>
       </div>
-      <div class="output-note"><code>reasoning_tokens</code> 열이 <code>none</code>에서는 0, <code>low</code>에서는 95, <code>medium</code>에서는 111입니다. 추론을 켜자 출력 토큰이 36 → 128 → 144로 약 4배가 되었고 응답 시간도 0.78초 → 1.3초대로 늘었습니다.<br>
+      <div class="output-note"><code>reasoning_tokens</code> 열이 <code>none</code>에서는 0, <code>low</code>에서는 73, <code>medium</code>에서는 101입니다. 추론을 켜자 출력 토큰이 74 → 120 → 127로 늘었고 응답 시간도 0.97초 → 1.26초로 길어졌습니다.<br>
 
-        <strong>🔍 출력 결과 읽기:</strong> 답변 줄을 비교해 보세요. 생각 없이 바로 답한 <code>none</code>은 <code>13² + 15² + 17² = 251</code>이라는 <span class="hl-red">틀린 식</span>(실제로는 169 + 225 + 289 = 683)을 쓰고 289라고 답했습니다. 반면 <code>low</code>와 <code>medium</code>은 속으로 먼저 풀어 본 덕분에 <span class="hl-green"><code>7² + 9² + 11² = 49 + 81 + 121 = 251</code></span>, <code>11 × 17 = 187</code>이라는 정답을 냈습니다. 이번 실행에서는 "계산이 틀린다 → 한 단계 올린다"는 선택 기준이 그대로 드러났습니다. 다만 응답 시간은 네트워크 상태에 따라 매번 달라지고, <code>none</code>이 정답을 맞히는 실행도 있으므로 시간보다 <strong>토큰 수의 차이</strong>를 중심으로 읽으세요. (문제에 "양의"를 넣은 이유는 답을 하나로 고정하기 위해서입니다. 조건이 없으면 −11, −9, −7도 제곱의 합이 251이 됩니다.)
+        <strong>🔍 출력 결과 읽기:</strong> 답변 줄을 비교해 보세요. 이번 실행에서는 세 조건 모두 최종 답 <code>187</code>을 냈지만, 생각 없이 바로 답한 <code>none</code>은 중간 방정식 풀이에서 <span class="hl-red"><code>x = 7</code>이라고 잘못 적은 뒤</span>(실제 세 수 7·9·11의 가운데 수는 <code>9</code>) 암산으로 <code>11 × 17 = 187</code>을 적었습니다. 반면 <code>low</code>와 <code>medium</code>은 속으로 먼저 풀어 본 덕분에 <span class="hl-green"><code>7² + 9² + 11² = 251</code></span>이라는 정확한 근거 식과 함께 정답 <code>187</code>을 냈습니다. 다만 응답 시간과 풀이 정확도는 실행마다 달라질 수 있으므로 <strong>추론 토큰 수의 차이</strong>를 중심으로 읽으세요. (문제에 "양의"를 넣은 이유는 답을 하나로 고정하기 위해서입니다. 조건이 없으면 −11, −9, −7도 제곱의 합이 251이 됩니다.)
       </div>
 
       <p>추론을 켠(<code>medium</code>) 응답 한 건을 골라, 총 출력 토큰에서 내부 추론 토큰을 빼어 실제 화면에 보인 답변 토큰이 몇 개였는지 검산합니다.</p>
-      <div class="code-block-header"><span>Python · 내부 추론 토큰 검산 (셀 20)</span></div>
-<pre><code># (3) 주의: 총 출력 토큰(output_tokens) 안에는 화면에 안 보이는 내부 추론 토큰(reasoning_tokens)이 포함되어 과금됩니다!
-r_reason = effort_responses["medium"]  # 추론을 켠(effort="medium") 응답 한 건을 골라 정산합니다.
+      <div class="code-block-header"><span>Python · 내부 추론 토큰 검산 (셀 21)</span></div>
+<pre><code># (3) 총 출력 토큰 안에 내부 추론 토큰이 포함되어 있음을 분해해 관찰합니다.
+# 요금 계산 시 output_tokens에 reasoning_tokens를 또 더하면 이중 계산이에요!
+r_reason = effort_responses["medium"]  # 추론을 켠(medium) 응답을 선택해요
 in_t = r_reason.usage.input_tokens
 out_t = r_reason.usage.output_tokens
-<span class="code-hl" data-tip="화면에 보이지 않는 내부 추론 토큰(`reasoning_tokens`)을 확인합니다. 이 토큰도 `usage.output_tokens`에 합산 과금되며 `max_output_tokens` 한도를 소모합니다.">reason_t = r_reason.usage.output_tokens_details.reasoning_tokens</span>
-visible_t = out_t - reason_t
+<span class="code-hl" data-tip="화면에 보이지 않는 내부 추론 토큰(reasoning_tokens)입니다. usage.output_tokens에 이미 합산되어 과금됩니다.">reason_t = r_reason.usage.output_tokens_details.reasoning_tokens</span>
+visible_t = out_t - reason_t           # 실제 화면에 보인 답변 토큰 수예요
+
 print(f"  입력 토큰(input_tokens)          : {in_t}")
 print(f"  총 출력 토큰(output_tokens)       : {out_t}  &lt;-- 과금 기준 합계!")
 print(f"    ├─ 내부 추론(reasoning_tokens) : {reason_t}")
 print(f"    └─ 화면 표출(visible tokens)   : {visible_t}")
-passed = soft_check(reason_t &gt; 0 and out_t &gt;= reason_t, "총 출력 토큰 안에 내부 추론 토큰이 포함됨", label="reasoning")</code></pre>
+print(f"  검산 확인: {reason_t} + {visible_t} = {reason_t + visible_t}")
+# 예상 결과: 내부 추론(reasoning_tokens) &gt; 0, 추론 + 표출 == 총 출력 토큰</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 20 stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 21 stdout)</span></div>
 <pre class="nb-output-pre"><code>  입력 토큰(input_tokens)          : 53
-  총 출력 토큰(output_tokens)       : 144  &lt;-- 과금 기준 합계!
-    ├─ 내부 추론(reasoning_tokens) : 111
-    └─ 화면 표출(visible tokens)   : 33
-✅ [통과] reasoning: 총 출력 토큰 안에 내부 추론 토큰이 포함됨
+  총 출력 토큰(output_tokens)       : 127  &lt;-- 과금 기준 합계!
+    ├─ 내부 추론(reasoning_tokens) : 101
+    └─ 화면 표출(visible tokens)   : 26
+  검산 확인: 101 + 26 = 127
 </code></pre>
       </div>
-      <div class="output-note">총 출력 144토큰 안에 내부 추론 111토큰과 화면 답변 33토큰이 함께 들어 있습니다(요금 계산 시 144에 111을 한 번 더 더하면 이중 계산이 됩니다!).<br>
+      <div class="output-note">총 출력 127토큰 안에 내부 추론 101토큰과 화면 답변 26토큰이 함께 들어 있습니다(요금 계산 시 127에 101을 한 번 더 더하면 이중 계산이 됩니다!).<br>
 
-        <strong>🔍 출력 결과 읽기:</strong> 추론을 켠 응답의 <code>usage.output_tokens</code>(144)에는 이미 내부 추론 토큰(111)이 포함되어 있으므로 <code>111 + 33 = 144</code>가 성립합니다. 화면에 보인 답은 33토큰뿐인데 요금은 144토큰만큼 청구된다는 뜻입니다. 출력의 약 77%가 눈에 보이지 않는 생각에 쓰였습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 추론을 켠 응답의 <code>usage.output_tokens</code>(127)에는 이미 내부 추론 토큰(101)이 포함되어 있으므로 <code>101 + 26 = 127</code>이 성립합니다. 화면에 보인 답은 26토큰뿐인데 요금은 127토큰만큼 청구된다는 뜻입니다. 출력의 약 80%가 눈에 보이지 않는 생각에 쓰였습니다.
       </div>
 
       <p>마지막으로 추론을 켠 채 습관적으로 <code>temperature=0.0</code>을 함께 넘겼을 때 어떤 에러가 나는지 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 추론 + 온도 동시 전달 예외 확인 (셀 21)</span></div>
-<pre><code>from openai import BadRequestError
+      <div class="code-block-header"><span>Python · 추론 + 온도 동시 전달 예외 확인 (셀 22)</span></div>
+<pre><code># (4) 추론을 켠 채(effort="low") temperature를 넘기면 400 오류가 납니다.
+# 예외 타입을 잡기 위해 OpenAI BadRequestError 클래스를 불러와요.
+from openai import BadRequestError
 
-# (4) 추론을 켠 채(effort="low") 습관적으로 temperature=0.0을 함께 전달하면 즉시 400 BadRequestError가 터집니다!
 try:
     client.responses.create(
         model=MODEL,
-        <span class="code-hl" data-tip="추론 강도를 `'low'`로 켰습니다. 이 줄을 아예 빼도 `gpt-6-luna`의 기본값 `'medium'`이 적용되어 **추론이 켜진 상태**가 된다는 점에 주의하세요.">reasoning={"effort": "low"},</span>
-        <span class="code-hl" data-tip="추론이 켜진 호출(`'low'` 이상 또는 `reasoning` 생략)에 **`temperature`를 함께 전달하면 즉시 `400 BadRequestError`가 발생**합니다. `temperature`를 쓰려면 `reasoning={'effort': 'none'}`으로 추론을 끄고, 추론을 켜려면 `temperature` 인자를 빼야 합니다.">temperature=0.0,</span>
+        <span class="code-hl" data-tip="추론 강도를 low로 켰습니다. 이 줄을 생략해도 기본값 medium으로 추론이 켜진 상태가 됩니다.">reasoning={"effort": "low"},</span>  # 추론을 켠 상태예요
+        <span class="code-hl" data-tip="추론이 켜진 호출에 temperature를 함께 전달하면 즉시 400 BadRequestError가 발생합니다.">temperature=0.0,</span>              # 추론 ON + temperature는 400 오류 유발!
         input="테스트 질문",
-        store=False,
+        store=False,                  # 테스트 요청이라 서버 저장 생략
     )
 except BadRequestError as err:
-    print(f"\n[주의 검증] {MODEL}에 reasoning effort='low' + temperature=0.0 전달 시 예외 포착:")
-    print(f"  -&gt; {type(err).__name__} (status={err.status_code}): {err.body.get('message')}")</code></pre>
+    msg = err.body.get("message")
+    print(f"\n[예외 관찰] {MODEL}에 effort='low' + temperature=0.0 전달:")
+    print(f"  -&gt; {type(err).__name__} (status={err.status_code}): {msg}")
+# 예상 결과: BadRequestError (status=400) 메시지 출력</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 21 stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 22 stdout)</span></div>
 <pre class="nb-output-pre"><code>
-[주의 검증] gpt-6-luna에 reasoning effort='low' + temperature=0.0 전달 시 예외 포착:
+[예외 관찰] gpt-6-luna에 effort='low' + temperature=0.0 전달:
   -&gt; BadRequestError (status=400): Unsupported parameter: 'temperature' is not supported with this model.
 </code></pre>
       </div>
@@ -918,49 +1001,73 @@ except BadRequestError as err:
       </p>
 
       <p>먼저 1,024토큰보다 짧은 질문을 보내 <code>input_tokens</code>와 <code>cached_tokens</code>를 함께 읽어 봅니다.</p>
-      <div class="code-block-header"><span>Python · 짧은 입력의 캐시 기록 (셀 22)</span></div>
-<pre><code># 1) 1,024토큰 미만 짧은 프롬프트: OpenAI 자동 프롬프트 캐시 최소 길이(1,024토큰) 미달로 항상 cached_tokens=0!
+      <div class="code-block-header"><span>Python · 짧은 입력의 캐시 기록 (셀 23)</span></div>
+<pre><code># 1) 1,024토큰 미만 짧은 프롬프트는 프롬프트 캐시 대상이 되지 않습니다.
 short_resp = client.responses.create(
     model=MODEL,
-    reasoning={"effort": "none"},
+    reasoning={"effort": "none"},        # 단순 안내라 추론 끄기
     instructions="친절한 금융 상담원입니다.",
     input="체크카드 분실 신고는 어디서 하나요? 한 문장으로 답해 줘.",
     temperature=0.0,
 )
-<span class="code-hl" data-tip="`usage.input_tokens_details.cached_tokens`는 전체 입력 토큰 중 **서버 프롬프트 캐시에서 재사용되어 할인 단가가 적용된 토큰 수**를 나타냅니다. 입력 전체 길이가 **최소 `1,024`토큰 미만**이면 똑같은 프롬프트를 백 번 보내도 캐시가 작동하지 않아 `0`이 찍힙니다.">short_cached = short_resp.usage.input_tokens_details.cached_tokens</span>
-print(f"[짧은 프롬프트 (&lt;1,024토큰)] input_tokens={short_resp.usage.input_tokens}, cached_tokens={short_cached} (최소 1,024토큰 미달)")</code></pre>
+short_in = short_resp.usage.input_tokens
+<span class="code-hl" data-tip="서버 프롬프트 캐시에서 재사용된 입력 토큰 수입니다. 최소 1,024토큰 미만이면 항상 0이 찍힙니다.">short_cached = short_resp.usage.input_tokens_details.cached_tokens</span>
+print(
+    f"[짧은 프롬프트 (&lt;1,024토큰)] "
+    f"input_tokens={short_in}, cached_tokens={short_cached}"
+)
+# 예상 결과: 입력 ~40토큰, cached_tokens=0 (1,024토큰 미달)</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 22 stdout)</span></div>
-<pre class="nb-output-pre"><code>[짧은 프롬프트 (&lt;1,024토큰)] input_tokens=40, cached_tokens=0 (최소 1,024토큰 미달)
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 23 stdout)</span></div>
+<pre class="nb-output-pre"><code>[짧은 프롬프트 (&lt;1,024토큰)] input_tokens=40, cached_tokens=0
 </code></pre>
       </div>
       <div class="output-note">입력 전체가 40토큰이라 1,024토큰 기준에 못 미치므로 캐시 재사용 토큰은 <code>0</code>입니다.</div>
       <p>이번에는 44개 조항으로 이루어진 긴 고정 가이드(1,024토큰 이상)를 앞쪽에 두고 첫 번째 질문을 보냅니다.</p>
-      <div class="code-block-header"><span>Python · 긴 고정 지시문 첫 요청 (셀 23)</span></div>
-<pre><code># 2) 1,024토큰 이상 고정된 정적 규정집 프리픽스 구성 (동적 질문은 맨 뒤에 배치해야 앞부분 캐시가 적중합니다!)
-<span class="code-hl" data-tip="자동 프롬프트 캐시는 프롬프트 **맨 앞부분(Prefix)이 한 글자도 바뀌지 않고 일치할 때만** 작동하므로 `1,024`토큰 이상의 고정 규정집을 앞쪽 `instructions`에 둡니다. 만약 첫 줄에 매번 바뀌는 현재 시각(`datetime.now()`)이나 사용자 이름을 넣으면 뒤쪽 전체 캐시가 깨지므로 바뀌는 내용은 항상 뒤쪽에 두세요!">STATIC_COMPLIANCE_GUIDE = (</span>
-    "[사내 디지털 금융 AI 상담 표준 가이드 v2026]\n"
-    + "\n".join(
-        f"제{i:02d}조: 모든 수수료·한도·금리 안내는 검증된 최신 개정 약관 조항과 출처 쪽수를 함께 안내해야 한다."
-        for i in range(1, 45)
-    )
+      <div class="code-block-header"><span>Python · 긴 고정 지시문 첫 요청 (셀 24)</span></div>
+<pre><code># 2) 1,024토큰 이상의 고정 규정집을 앞쪽(instructions)에 배치합니다.
+# 매 요청마다 바뀌는 질문은 뒤쪽(input)에 두어야 앞부분 캐시가 적중해요!
+clause_tpl = (
+    "제{i:02d}조: 모든 수수료·한도·금리 안내는 검증된 최신 개정 약관 조항과 "
+    "출처 쪽수를 함께 안내해야 한다."
 )
-long_q1 = client.responses.create(model=MODEL, reasoning={"effort": "none"}, instructions=STATIC_COMPLIANCE_GUIDE, input="제01조 핵심을 한 문장으로 요약해 줘.", temperature=0.0)
-print(f"[장문 지침 호출 1] input_tokens={long_q1.usage.input_tokens}, cached_tokens={long_q1.usage.input_tokens_details.cached_tokens}")</code></pre>
+<span class="code-hl" data-tip="자동 프롬프트 캐시는 맨 앞부분(Prefix)이 동일할 때만 작동하므로 1,024토큰 이상의 고정 규정집을 앞쪽 instructions에 둡니다.">STATIC_COMPLIANCE_GUIDE = (</span>
+    "[사내 디지털 금융 AI 상담 표준 가이드 v2026]\n"
+    + "\n".join(clause_tpl.format(i=i) for i in range(1, 45))
+)
+long_q1 = client.responses.create(
+    model=MODEL,
+    reasoning={"effort": "none"},
+    instructions=STATIC_COMPLIANCE_GUIDE,  # 고정 규정집을 맨 앞에 배치
+    input="제01조 핵심을 한 문장으로 요약해 줘.",
+    temperature=0.0,
+)
+c1 = long_q1.usage.input_tokens_details.cached_tokens
+print(f"[장문 지침 호출 1] input={long_q1.usage.input_tokens}, cached={c1}")
+# 예상 결과: input 약 1,600+토큰, 첫 호출이라 cached=0</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 23 stdout)</span></div>
-<pre class="nb-output-pre"><code>[장문 지침 호출 1] input_tokens=1670, cached_tokens=0
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 24 stdout)</span></div>
+<pre class="nb-output-pre"><code>[장문 지침 호출 1] input=1670, cached=0
 </code></pre>
       </div>
       <div class="output-note">입력은 1,670토큰으로 길이 기준을 넘겼지만 첫 번째 호출이므로 캐시 재사용은 <code>0</code>입니다.</div>
       <p>앞부분 고정 가이드는 그대로 두고 뒤쪽 질문만 바꾸어 두 번째 호출의 <code>cached_tokens</code>를 확인합니다.</p>
-      <div class="code-block-header"><span>Python · 앞부분이 같은 두 번째 요청 (셀 24)</span></div>
-<pre><code>long_q2 = client.responses.create(model=MODEL, reasoning={"effort": "none"}, instructions=STATIC_COMPLIANCE_GUIDE, input="금리 안내 시 필수 표기 항목을 한 문장으로 답해 줘.", temperature=0.0)
-print(f"[장문 지침 호출 2] input_tokens={long_q2.usage.input_tokens}, cached_tokens={long_q2.usage.input_tokens_details.cached_tokens}")
-print("  호출 2 요약:", long_q2.output_text.strip())</code></pre>
+      <div class="code-block-header"><span>Python · 앞부분이 같은 두 번째 요청 (셀 25)</span></div>
+<pre><code># 3) 앞부분 고정 지시문은 유지하고 뒤쪽 질문만 바꿔 캐시 재사용을 봅니다.
+long_q2 = client.responses.create(
+    model=MODEL,
+    reasoning={"effort": "none"},
+    instructions=STATIC_COMPLIANCE_GUIDE,  # 앞부분 프리픽스 완전 동일 유지
+    input="금리 안내 시 필수 표기 항목을 한 문장으로 답해 줘.",
+    temperature=0.0,
+)
+c2 = long_q2.usage.input_tokens_details.cached_tokens
+print(f"[장문 지침 호출 2] input={long_q2.usage.input_tokens}, cached={c2}")
+print("  호출 2 요약:", long_q2.output_text.strip())
+# 예상 결과: 같은 프리픽스가 캐시 적중하면 cached &gt; 0 (서버 분산 시 0 가능)</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 24 stdout)</span></div>
-<pre class="nb-output-pre"><code>[장문 지침 호출 2] input_tokens=1674, cached_tokens=1647
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 25 stdout)</span></div>
+<pre class="nb-output-pre"><code>[장문 지침 호출 2] input=1674, cached=1647
   호출 2 요약: 금리를 안내할 때는 검증된 최신 개정 약관의 해당 조항과 출처 쪽수를 함께 표기해야 합니다.
 </code></pre>
       </div>
@@ -1028,54 +1135,63 @@ print("  호출 2 요약:", long_q2.output_text.strip())</code></pre>
       </div>
 
       <p>온도·상한을 정한 뒤 각 응답의 상태와 사용량을 누적합니다.</p>
-      <div class="code-block-header"><span>Python · 세 응원 메시지 표본 (셀 25)</span></div>
-<pre><code># 🎛️ 아래 MY_TEMPERATURE(0.0~1.0)와 MY_MAX_OUTPUT_TOKENS(30, 80, 200 등)를 직접 바꿔 실행해 보세요!
+      <div class="code-block-header"><span>Python · 세 응원 메시지 표본 (셀 26)</span></div>
+<pre><code># 아래 MY_TEMPERATURE와 MY_MAX_OUTPUT_TOKENS를 바꿔 직접 실험해 보세요.
 MY_TEMPERATURE = 0.7        # 0.0 ~ 1.0 사이 값으로 변경해 보세요
 MY_MAX_OUTPUT_TOKENS = 120  # 30, 80, 200 등으로 변경해 보세요
-N_SAMPLES = 3
+N_SAMPLES = 3               # 반복 호출 횟수예요
 MY_PROMPT = "AI 엔지니어를 꿈꾸는 학생에게 건네는 응원 메시지를 2문장으로 써 줘."
 
-# 1) N_SAMPLES회 반복 호출하며 각 회차의 완결 상태(status)와 누적 토큰 비용을 집계합니다.
+# N_SAMPLES회 반복 호출하며 각 회차의 status와 토큰 사용량을 누적합니다.
 total_in, total_out = 0, 0
 for idx in range(1, N_SAMPLES + 1):
     r = client.responses.create(
         model=MODEL,
-        reasoning={"effort": "none"},
+        reasoning={"effort": "none"},        # temperature 사용 시 추론 끄기
         input=MY_PROMPT,
         temperature=MY_TEMPERATURE,
         max_output_tokens=MY_MAX_OUTPUT_TOKENS,
     )
-    total_in += r.usage.input_tokens
-    total_out += r.usage.output_tokens
-    print(f"[{idx}회차 | status={r.status} | in={r.usage.input_tokens}, out={r.usage.output_tokens}]")
-    print(" ", r.output_text.strip())</code></pre>
-      <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 25 stdout)</span></div>
-<pre class="nb-output-pre"><code>[1회차 | status=completed | in=34, out=73]
-  AI 엔지니어를 향한 꿈을 품고 꾸준히 배우고 도전하는 너의 열정이 정말 멋져! 작은 실패에도 주저하지 말고 한 걸음씩 나아가다 보면, 언젠가 네가 만든 기술이 세상을 더 나은 곳으로 바꿀 거야.
-[2회차 | status=completed | in=34, out=72]
-  AI 엔지니어를 향한 꿈은 호기심과 꾸준한 도전으로 한 걸음씩 가까워질 거예요. 실패를 배움의 기회로 삼으며 계속 나아간다면, 언젠가 세상을 더 나은 곳으로 만드는 AI를 직접 만들 수 있을 거예요!
-[3회차 | status=completed | in=34, out=65]
-  AI 엔지니어를 향한 꿈을 품고 한 걸음씩 나아가는 너를 진심으로 응원해! 호기심과 꾸준한 노력이 쌓이면 언젠가 세상을 더 나은 곳으로 바꾸는 AI를 만들 수 있을 거야.
-</code></pre>
-      </div>
-      <div class="output-note">세 응답 모두 입력은 34토큰이고 출력은 73·72·65로 달랐습니다. 다음 셀에서 합산할 열을 구분하세요. 👀 1~3회차의 입력 토큰(34) 고정과 출력 토큰(73·72·65) 변동을 비교하세요. 실행할 때마다 표현이 조금 달라질 수 있지만 문구와 출력 토큰은 달라도 입력 토큰은 세 번 모두 같아야 합니다.</div>
-      <p>수집된 입력·출력 누계로 세 번의 총 예상 비용을 계산합니다.</p>
-      <div class="code-block-header"><span>Python · 세 요청의 총비용 (셀 26)</span></div>
-<pre><code>print(f"\n총 합계: 입력 {total_in} 토큰 + 출력 {total_out} 토큰 (예상 비용: ${estimate_cost_usd(total_in, total_out):.6f})")</code></pre>
+    total_in += r.usage.input_tokens         # 입력 토큰 누적
+    total_out += r.usage.output_tokens       # 출력 토큰 누적
+    in_t, out_t = r.usage.input_tokens, r.usage.output_tokens
+    print(f"[{idx}회차 | status={r.status} | in={in_t}, out={out_t}]")
+    print(" ", r.output_text.strip())
+# 예상 결과: 3회 모두 입력 토큰은 같고, 출력 문구와 출력 토큰만 달라짐</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 26 stdout)</span></div>
-<pre class="nb-output-pre"><code>
-총 합계: 입력 102 토큰 + 출력 210 토큰 (예상 비용: $0.000115)
+<pre class="nb-output-pre"><code>[1회차 | status=completed | in=34, out=68]
+  AI 엔지니어를 꿈꾸는 여러분, 호기심을 잃지 않고 꾸준히 배우다 보면 여러분의 아이디어가 세상을 바꾸는 기술로 자라날 거예요. 실패도 성장의 과정이니 자신을 믿고 한 걸음씩 나아가세요!
+[2회차 | status=completed | in=34, out=78]
+  AI 엔지니어를 꿈꾸는 여러분, 호기심을 잃지 않고 꾸준히 배우다 보면 작은 아이디어도 세상을 바꾸는 기술로 자라날 거예요. 실패를 두려워하지 말고 한 걸음씩 도전해 보세요—여러분의 꿈을 진심으로 응원합니다!
+[3회차 | status=completed | in=34, out=71]
+  AI 엔지니어를 향한 꿈은 호기심과 꾸준한 도전으로 한 걸음씩 현실이 될 거예요. 실패를 배움의 기회로 삼으며 계속 나아간다면, 세상을 더 나은 곳으로 만드는 멋진 기술을 만들어 낼 수 있어요!
 </code></pre>
       </div>
-      <div class="output-note">입력 102와 출력 210을 서로 다른 단가로 계산하면 예시 비용은 0.000115달러입니다. 👀 총 입력·출력 토큰 합계와 예상 비용($0.000115)을 보세요. 출력 토큰이 조금 달라지면 비용 소수점도 따라 변하지만 입력 단가·출력 단가 합산 구조는 같습니다.</div>
+      <div class="output-note">세 응답 모두 입력은 34토큰이고 출력은 68·78·71로 달랐습니다. 다음 셀에서 합산할 열을 구분하세요. 👀 1~3회차의 입력 토큰(34) 고정과 출력 토큰(68·78·71) 변동을 비교하세요. 실행할 때마다 표현이 조금 달라질 수 있지만 문구와 출력 토큰은 달라도 입력 토큰은 세 번 모두 같아야 합니다.</div>
+      <p>수집된 입력·출력 누계로 세 번의 총 예상 비용을 계산합니다.</p>
+      <div class="code-block-header"><span>Python · 세 요청의 총비용 (셀 27)</span></div>
+<pre><code># 2) 3회 호출에서 실제로 사용한 입력·출력 토큰 합계로 예상 비용을 냅니다.
+# 앞에서 정의한 estimate_cost_usd() 함수로 달러 요금을 정산해요.
+total_cost = estimate_cost_usd(total_in, total_out)
+print(
+    f"\n총 합계: 입력 {total_in} 토큰 + 출력 {total_out} 토큰 "
+    f"(예상 비용: ${total_cost:.6f})"
+)
+# 예상 결과: 입력·출력 토큰 합계와 소수점 6자리 달러 비용 출력</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 셀 27 stdout)</span></div>
+<pre class="nb-output-pre"><code>
+총 합계: 입력 102 토큰 + 출력 217 토큰 (예상 비용: $0.000119)
+</code></pre>
+      </div>
+      <div class="output-note">입력 102와 출력 217을 서로 다른 단가로 계산하면 예시 비용은 0.000119달러입니다. 👀 총 입력·출력 토큰 합계와 예상 비용($0.000119)을 보세요. 출력 토큰이 조금 달라지면 비용 소수점도 따라 변하지만 입력 단가·출력 단가 합산 구조는 같습니다.</div>
 
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
           <strong>[필수 실습]</strong> 노트북 셀 1에서 환경을 준비하고 셀 5~9에서 온도별 고유 문장 수를 직접 세어 출력과 대조하세요. 셀 10에서는 이번 호출의 입력과 출력을 더해 합계와 비교하세요.
-          <strong>[선택 실습]</strong> 셀 11~15에서 턴별 누계를 검산하거나, 셀 16~18에서 상한과 실제 사용량을 비교하고 셀 19~21에서 추론 강도(<code>none</code> · <code>low</code> · <code>medium</code>)에 따라 응답 시간과 추론 토큰이 어떻게 달라지는지, 추론 토큰이 어느 항목에 포함되는지 찾아보세요.
+          <strong>[선택 실습]</strong> 셀 11~15에서 턴별 누계를 검산하거나, 셀 16~18에서 상한과 실제 사용량을 비교하고 셀 19~22에서 추론 강도(<code>none</code> · <code>low</code> · <code>medium</code>)에 따라 응답 시간과 추론 토큰이 어떻게 달라지는지, 추론 토큰이 어느 항목에 포함되는지 찾아보세요.
         </p>
       </div>
 
@@ -1092,29 +1208,41 @@ for idx in range(1, N_SAMPLES + 1):
           <div class="blank-solution-body">
             <p class="blank-compare-note">추론 모델 응답과 토큰 수는 실행마다 달라지므로 단일 정답 <code>assert</code>가 없습니다. <code>reasoning_tokens</code>가 <code>output_tokens</code> 안에 포함되어 과금된다는 점을 코드로 정확히 분해했는지 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code># ✍️ 백지 훈련 코딩 풀이 예시 (독립 시나리오: reasoning_effort 추론 토큰 분해 정산)
+<pre><code># 백지 훈련 풀이 예시: reasoning_effort('none' vs 'low') 추론 토큰 분해
+# 응답 시간 측정용 time 모듈과 OpenAI 클라이언트를 불러옵니다.
 import time
 from openai import OpenAI
 
 reason_client = OpenAI()
 PUZZLE = (
-    &quot;월·화·수 사흘 동안 A, B, C 세 발표자가 하루에 한 명씩 발표한다. &quot;
-    &quot;A는 수요일이 아니고, B는 A보다 먼저 발표한다. 월·화·수 발표 순서를 한 줄로 적어 줘.&quot;
+    "월·화·수 사흘 동안 A, B, C 세 발표자가 하루에 한 명씩 발표한다. "
+    "A는 수요일이 아니고, B는 A보다 먼저 발표한다. "
+    "월·화·수 발표 순서를 한 줄로 적어 줘."
 )
 
-for effort in (&quot;none&quot;, &quot;low&quot;):
+# effort="none"과 "low"를 비교합니다(추론 모드라 temperature 인자는 생략!).
+for effort in ("none", "low"):
     t0 = time.perf_counter()
     resp = reason_client.responses.create(
-        model=&quot;gpt-6-luna&quot;,
-        reasoning={&quot;effort&quot;: effort},  # 추론 사용 시 temperature는 전달하지 않음!
+        model="gpt-6-luna",
+        reasoning={"effort": effort},  # 추론 강도만 변경해 비교해요
         input=PUZZLE,
-        store=False,
+        store=False,                   # 단발 퍼즐이라 서버 저장 생략
     )
     sec = time.perf_counter() - t0
     out_t = resp.usage.output_tokens
     reason_t = resp.usage.output_tokens_details.reasoning_tokens
-    visible_t = out_t - reason_t
-    print(f&quot;[effort={effort:&gt;4}] {sec:.2f}s | out={out_t} (추론 {reason_t} + 표출 {visible_t}) -&gt; {resp.output_text.strip()}&quot;)</code></pre>
+    visible_t = out_t - reason_t       # 화면에 표시된 답변 토큰 수
+    ans = resp.output_text.strip()
+    print(f"[effort={effort:&gt;4}] {sec:.2f}s | out={out_t} "
+          f"(추론 {reason_t} + 표출 {visible_t}) -&gt; {ans}")
+# 예상 결과: 정답 B-A-C, low에서 reasoning_tokens &gt; 0 확인</code></pre>
+            <div class="nb-output">
+              <div class="nb-output-header"><span>▶ 노트북 실행 결과 (09_temperature_and_token_accounting.ipynb · 백지 훈련 stdout)</span></div>
+<pre class="nb-output-pre"><code>[effort=none] 0.67s | out=7 (추론 0 + 표출 7) -&gt; B-A-C
+[effort= low] 0.95s | out=86 (추론 66 + 표출 20) -&gt; 월요일: B → 화요일: A → 수요일: C
+</code></pre>
+            </div>
           </div>
         </details>
       </div>

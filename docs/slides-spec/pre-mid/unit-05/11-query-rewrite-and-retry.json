@@ -114,14 +114,14 @@
       "eyebrow": "CORE CODE · STEP 1",
       "title": "커스텀 리듀서 merge_unique_docs & RetryRAGState 설계",
       "code_label": "Python · _doc_key 중복 제거 누적 리듀서 장착",
-      "code": "from typing import Optional\n# 앞 셀에서 _doc_key, CRAGBaseState와 전체 14번째 셀의 모듈 준비\ndef merge_unique_docs(existing: Optional[List[Document]],\n                      new: Optional[List[Document]]) -> List[Document]:\n    merged = list(existing or [])\n    seen = {_doc_key(d) for d in merged}\n    for doc in new or []:\n        key = _doc_key(doc)\n        if key not in seen:\n            merged.append(doc); seen.add(key)\n    return merged\n\nclass RetryRAGState(CRAGBaseState):\n    search_query: str\n    retry_count: int; max_retries: int\n    filtered_docs: Annotated[List[Document], merge_unique_docs]  # 05-03 커스텀 리듀서!\n    grade_logs: Annotated[List[dict], operator.add]\n    round_pages: Annotated[List[dict], operator.add]",
+      "code": "class RetryRAGState(CRAGBaseState):\n    search_query: str\n    retry_count: int\n    max_retries: int\n    filtered_docs: Annotated[List[Document], merge_unique_docs]\n    grade_logs: Annotated[List[dict], operator.add]\n    round_pages: Annotated[List[dict], operator.add]\n# 병합 결과를 출력으로 직접 확인\nprint('filtered_docs 리듀서:', RetryRAGState.__annotations__['filtered_docs'].__metadata__[0].__name__)",
       "highlights": [
         {
           "match": "Annotated[List[Document], merge_unique_docs]",
           "tip": "노드가 이번 라운드에 새로 통과한 문단만 반환해도 LangGraph가 1차+2차 문단을 중복 없이 자동 병합합니다."
         },
         {
-          "match": "_doc_key(d)",
+          "match": "merge_unique_docs",
           "tip": "청크 ID, 파일명, 쪽수, 본문 앞 80자를 묶어 비교합니다. 같은 쪽에 있는 서로 다른 두 예시 문단이 남습니다."
         }
       ],
@@ -131,7 +131,7 @@
         "**03강 완벽 복습**: `(existing, new) -> merged` 2인자 순수 함수 시그니처라 `Annotated` 리듀서로 바로 꽂힙니다."
       ],
       "output": "1차 + 2차 입력 건수: 2 + 3\n병합한 문단 키: [(..., 1, '반품 접수'), (..., 2, '보냉백 회수'), (..., 2, '품질보증'), (..., 3, '해동 예외')]\nfiltered_docs 리듀서: merge_unique_docs",
-      "output_note": "중복 청크 1건만 제거되고 같은 2쪽의 다른 본문과 3쪽 신규 근거까지 4건이 모두 보존되어 assert를 통과했습니다.",
+      "output_note": "중복 청크 1건만 제거되고 같은 2쪽의 다른 본문과 3쪽 신규 근거까지 4건이 모두 보존되어 출력으로 확인했습니다.",
       "speaker_notes": "🎙️ 발화 포인트: `page_num`만 키로 쓰면 왜 위험한지(2쪽 안에 보냉백과 품질보증 두 청크가 공존) 짚어 주면 `_doc_key` 설계의 세심함을 학생들이 확실히 이해합니다. ⏱ 시간 배분: 4분(C키 코드 확대 → 하이라이트 클릭 해설 → 출력 대조). ❓ 예상 질문: 핵심 줄을 뺐거나 값을 바꿨을 때 출력이 어떻게 달라지는지 짧게 물어보세요.",
       "source_anchor": "#sec-2"
     },
@@ -155,21 +155,21 @@
       "kind": "code",
       "eyebrow": "CORE CODE · STEP 2",
       "title": "근거 판정 뒤에 생성·재검색·종료 중 한 경로 고르기",
-      "code_label": "TODO 5~6 · 상태와 다섯 노드 함수를 준비한 뒤 연결",
-      "code": "from langgraph.graph import StateGraph, START, END\n\ndef route_after_grade(state: RetryRAGState):\n    if state[\"grade\"] == \"sufficient\":\n        return \"generate\"\n    if state[\"retry_count\"] < state[\"max_retries\"]:\n        return \"rewrite_query\"\n    return \"end_no_evidence\"\n\nbuilder = StateGraph(RetryRAGState)\nfor name, fn in [(\"analyze_target\", analyze_target_node),\n                 (\"retrieve\", retrieve_node), (\"grade_docs\", grade_docs_node),\n                 (\"rewrite_query\", rewrite_query_node), (\"generate\", generate_node)]:\n    builder.add_node(name, fn)\nbuilder.add_edge(START, \"analyze_target\")\nbuilder.add_edge(\"analyze_target\", \"retrieve\")\nbuilder.add_edge(\"retrieve\", \"grade_docs\")\nbuilder.add_conditional_edges(\"grade_docs\", route_after_grade, {\n    \"generate\": \"generate\", \"rewrite_query\": \"rewrite_query\", \"end_no_evidence\": END})\nbuilder.add_edge(\"rewrite_query\", \"retrieve\")\nbuilder.add_edge(\"generate\", END)\nretry_graph = builder.compile()",
+      "code_label": "TODO 4~5 · 라우터와 5노드 순환 간선 조립",
+      "code": "def route_after_grade(state: RetryRAGState):\n    if state['grade'] == 'sufficient':\n        return 'generate'\n    if state['retry_count'] < state['max_retries']:\n        return 'rewrite_query'\n    return 'end_no_evidence'\n\nbuilder.add_conditional_edges('grade_docs', route_after_grade, route_map)\nbuilder.add_edge('rewrite_query', 'retrieve')  # 순환 간선\nretry_graph = builder.compile()",
       "highlights": [
         {
-          "match": "state[\"grade\"] == \"sufficient\"",
+          "match": "state['grade'] == 'sufficient'",
           "tip": "상한을 다 써도 이번 판정이 충분하면 생성합니다."
         },
         {
-          "match": "\"end_no_evidence\": END",
+          "match": "return 'end_no_evidence'",
           "tip": "종료 분기의 이름입니다. 실행 노드 목록에는 마지막 grade_docs까지만 남습니다."
         }
       ],
       "bullets": [
-        "**TODO 3에서 먼저** 등급·판본은 유지하고 부족한 항목으로 검색어를 바꿀 때 횟수를 1 올리세요.",
-        "**TODO 4에서 먼저** 누적 문단을 출처와 함께 조립해 생성 노드에 넘기세요."
+        "**TODO 3에서 먼저** `rewrite_query_node` 안에서 `rewriter_chain.invoke(...)`를 호출하고 `retry_count`를 1 올리세요(`generate_node`는 제공됨).",
+        "**TODO 4~5** 3갈래 라우터를 완성하고 `rewrite_query -> retrieve` 순환 간선과 `generate -> END`를 연결해 컴파일하세요."
       ],
       "output": "충분 · 횟수 0 또는 1 → generate\n부족 · 횟수 0 → rewrite_query → retrieve\n부족 · 횟수 1 → end_no_evidence → END",
       "output_note": "재검색 한도를 다 쓴 상태에서도 충분성 판정이 먼저입니다.",
@@ -180,7 +180,7 @@
     {
       "kind": "visual",
       "eyebrow": "MERMAID DIAGRAM · CRAG 4/5",
-      "title": "재검색 후 두 번째 판정에서 갈리는 두 질문",
+      "title": "재검색 후 두 질문 모두 근거를 보완해 생성한 흐름",
       "svg": "assets/images/mermaid-u05-11-crag-step4-rewrite-loop.svg",
       "callouts": [
         {
@@ -189,40 +189,36 @@
         },
         {
           "title": "재검색 후 충분한 구어체 질문",
-          "text": "“현관에 반나절”을 상온 방치로 바꿔 검색한 뒤 3쪽의 해동 예외를 인용해 답했습니다."
+          "text": "“현관에 반나절”을 상온 방치로 바꿔 2차 검색한 뒤 3쪽 해동 예외를 인용해 생성했습니다."
         },
         {
           "title": "재검색 후에도 부족한 복합 질문",
-          "text": "1·3쪽을 모았지만 해동 항목의 직접 인용 검증에 실패했습니다. 두 번째 판정에서 생성 없이 끝났습니다."
+          "text": "1차에서 1쪽을 지키고 2차에서 1·3쪽을 누적해 두 하위 질문 모두 생성했습니다(재실행 시 인용 검증 실패면 종료 가능)."
         }
       ],
-      "speaker_notes": "그림에서 재검색 뒤 grade_docs로 돌아와 다시 분기하는 지점을 짚습니다. 구어체와 복합 질문은 재검색 한 번까지 같고 그 뒤 충분성 판정이 다릅니다. 저장된 복합 질문은 여섯 노드로 끝납니다.",
+      "speaker_notes": "그림에서 재검색 뒤 grade_docs로 돌아와 다시 분기하는 지점을 짚습니다. 이번 저장 실행에서는 구어체([3])와 복합 질문([1, 3]) 모두 7번째 노드 generate까지 도달했습니다.",
       "mode": "full",
       "source_anchor": "#sec-3"
     },
     {
       "kind": "code",
       "eyebrow": "CORE CODE · STEP 3",
-      "title": "1·3쪽을 모두 찾았는데 복합 질문은 왜 빈 답변일까요?",
-      "code_label": "전체 23·27번째 셀(코드 13·15)의 두 실행 결과 비교",
-      "code": "# run_retry_rag로 얻은 두 결과를 사용합니다.\nfor result in (thaw_res, comp_res):\n    print(result[\"round_pages\"][-1][\"merged_total_pages\"])\n    print(result[\"grade\"], result[\"visited_nodes\"][-1])\n    print(result[\"sufficiency_reason\"])\n    print(repr(result[\"answer\"]))\n\nanswer = comp_res[\"answer\"]\nif comp_res[\"grade\"] == \"sufficient\":\n    soft_check(\"14일\" in answer and (\"해동\" in answer or \"상온\" in answer),\n               \"14일 + 해동 모두 답변\", label=\"완결 답변\")\nelse:\n    assert not answer and \"generate\" not in comp_res[\"visited_nodes\"]",
+      "title": "구어체 [3]·복합 [1, 3] 교차 라운드 병합과 인용 가드 확인",
+      "code_label": "전체 25·28~29번째 셀(구어체·복합 질문 실행 비교)",
+      "code": "for res in (thaw_res, comp_res):\n    print('누적 쪽수:', res['round_pages'][-1]['merged_total_pages'])\n    print('판정/마지막:', res['grade'], res['visited_nodes'][-1])\n    print('가드 사유:', res['sufficiency_reason'])\n    print('답변:', res['answer'][:120] if res['answer'] else '(생성 없이 종료)')",
       "highlights": [
         {
-          "match": "result[\"sufficiency_reason\"]",
+          "match": "res['sufficiency_reason']",
           "tip": "해동 시 무상 반품 가능 여부의 직접 인용을 확인할 수 없었다는 기록을 찾으세요."
-        },
-        {
-          "match": "assert not answer",
-          "tip": "근거가 부족한 채로 종료했다면 빈 답변과 생성 노드 미방문을 둘 다 확인합니다."
         }
       ],
       "bullets": [
-        "**구어체** 수령 알림 후 6시간 이상 상온 방치로 해동되면 무상 반품에서 제외된다고 3쪽을 인용합니다.",
-        "**복합 질문** 1·3쪽의 세 문단을 모았지만 해동 예외 인용을 검증하지 못했습니다."
+        "**구어체 해동 질문**: 1차 `[]` → 2차 `[3]`, `sufficient`, `generate`로 3쪽 상온 방치 해동 무상 반품 제외를 인용합니다.",
+        "**복합 질문**: 1차 `[1]` → 2차 이번 통과·누적 모두 `[1, 3]`, `sufficient` · 미확보 `[]`로 14일(1쪽)과 해동 예외(3쪽)를 모두 생성합니다."
       ],
-      "output": "구어체  [] → [2, 3]    sufficient   → generate\n        3쪽 근거로 무상 반품 제외 안내\n복합    [1] → [1, 3]   insufficient → grade_docs\n        해동 항목 직접 인용 미확인\n        answer='' · generate 미실행",
-      "output_note": "재실행에서 충분하면 단순 변심 기한 14일과 해동 예외가 모두 맞는지 문장과 출처까지 확인하세요.",
-      "speaker_notes": "전체 12번째 셀에서 soft_check를 가져오고 20번째에서 그래프를 컴파일합니다. 이후 23~29번째 셀을 차례로 실행해 두 결과를 얻습니다. 단어 포함 검사 뒤에는 해동 조건과 결론이 뒤집히지 않았는지 직접 읽으세요.",
+      "output": "구어체  [] -> [3]      sufficient -> generate (3쪽 해동 예외 인용)\n복합    [1] -> [1, 3]  sufficient -> generate (미확보=[], 1쪽 14일 + 3쪽 해동 인용)",
+      "output_note": "이번 저장 실행에서는 두 질문 모두 생성(generate)에 성공했습니다. 재실행 시 직접 인용 검증이 실패하면 생성 없이 종료하는 분기도 가능합니다.",
+      "speaker_notes": "이번 저장 실행에서는 구어체 해동 질문은 3쪽 근거로, 복합 질문은 누적된 1쪽과 3쪽 근거가 두 하위 질문을 모두 뒷받침해 마지막에 generate가 실행됐습니다. 각 답변 옆의 출처 인용과 재실행 시 부족 분기로 빠질 가능성도 함께 짚어 주세요.",
       "source_anchor": "#sec-3",
       "output_label": "완성본 저장 결과 요약 · 최종 근거와 마지막 노드"
     },
@@ -266,12 +262,13 @@
       "student_file": "notebooks-student/unit-05/11_query_rewrite_and_retry.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**TODO 1~2 · 전체 11·14번째 셀(코드 5·7)** 등급·판본을 유지하는 체인과 문단 병합 리듀서를 연결하세요.",
-        "**TODO 3~4 · 전체 17번째 셀(코드 10)** 재작성 횟수를 올리고 생성에는 누적 문단을 쓰세요.",
-        "**TODO 5~6 · 전체 18·20번째 셀(코드 11·12)** 세 분기를 연결하고 재검색이 `retrieve`로 돌아가게 컴파일하세요."
+        "**TODO 1 (셀 11)**: 제공된 `rewriter_prompt`와 `llm.with_structured_output(RewrittenQuery)`를 연결하세요.",
+        "**TODO 2 (셀 14)**: `RetryRAGState.filtered_docs`에 `Annotated[List[Document], merge_unique_docs]` 리듀서를 연결하세요.",
+        "**TODO 3 (셀 19)**: `rewrite_query_node`에서 `rewriter_chain.invoke(...)`를 호출하고 `retry_count`에 `+ 1`을 더하세요.",
+        "**TODO 4~5 (셀 20·22)**: `route_after_grade` 3갈래 라우터와 `rewrite_query -> retrieve` 순환 간선을 연결하세요."
       ],
-      "pitfall": "**전체 23~29번째 셀(코드 13~16)** 구어체의 3쪽 인용과 복합 질문의 병합 결과를 확인하세요. 충분하면 두 항목을 답하고, 부족하면 답변이 비고 생성 기록도 없어야 합니다.",
-      "speaker_notes": "필수 과제는 TODO 1~6과 실행 경로 검증입니다. 선택 실험의 저장 결과는 원 질문과 재작성 질문 모두 필터와 k=5에서 3쪽을 회수했습니다. 필터를 끄고 k도 낮춘 결과만으로 두 변수 각각의 효과를 분리할 수 없습니다.",
+      "pitfall": "**셀 25~29 실행 확인**: 구어체([3])와 복합 질문([1, 3])의 병합 쪽수·충분성 판정·답변 인용을 확인하세요. 재실행에서 직접 인용이 부족하면 생성 없이 끝나는 분기도 확인할 수 있습니다.",
+      "speaker_notes": "필수 과제는 TODO 1~5와 실행 경로 검증입니다. 선택 실험의 최신 저장 결과는 (a) 원 질문+필터+k=5와 (c) 재작성+필터+k=5만 3쪽을 회수(O)했고, (b) 재작성+필터 없음+k=2는 회수하지 못했습니다(X). 필터·k 확장과 재작성의 역할을 함께 관찰하도록 안내하세요.",
       "source_anchor": "#sec-2",
       "study_items": [
         "**선택 · 전체 31번째 셀(코드 17)** 원 질문과 재작성 질문에 같은 필터와 `k=5`를 적용해 3쪽 회수 여부를 비교하세요."
@@ -289,7 +286,7 @@
       "study_mission": {
         "reading": "웹 교재 11강에서 구어체 해동 구출 로그와 교란 변수 분리 실험(a·b·c) 해석을 정독하세요.",
         "blank_drill": "선택 · 전체 35번째 셀(코드 19)에서 대상 연도·직군을 보존하는 재작성 체인과 세 갈래 라우터를 작성하세요.",
-        "next_preview": "12강에서는 `end_no_evidence` 자리에 $0 결정적 `abstain_response` 보류 노드를 장착해 완성형 6노드 CRAG와 골든 문항 6종을 완주합니다."
+        "next_preview": "12강에서는 상한 도달 시 빈 종료 대신 안전하게 멈추는 abstain_response 노드를 연결합니다."
       },
       "speaker_notes": "이제 CRAG 5단계 중 마지막 1조각(`abstain_response`)만 남았습니다. 바로 이어지는 12강에서 보류 노드를 꽂고 프레시마켓 골든 데이터셋 6종을 전수 검증하며 CRAG를 완주합니다.",
       "source_anchor": "#sec-4"

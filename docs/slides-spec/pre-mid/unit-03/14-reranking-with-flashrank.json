@@ -5,7 +5,7 @@
   "title": "14. FlashRank 리랭킹(재정렬) 원리와 2단 결합",
   "subtitle": "후보에 정답이 있는지 먼저 확인하고 FlashRank로 순위를 다시 매깁니다. 두 순위의 재융합은 선택 심화입니다.",
   "goals": [
-    "1차 고속 Bi-Encoder(3.25ms)와 2차 정밀 Cross-Encoder FlashRank(651ms)의 구조·속도 차이와 2단계 검색 원리를 설명할 수 있다.",
+    "1차 고속 Bi-Encoder(질문 임베딩 이후 2.07ms)와 2차 Cross-Encoder FlashRank(12건 재정렬 645.60ms)의 구조·속도 차이와 2단계 검색 원리를 설명할 수 있다.",
     "`fetch_k=2` 후보 누락 사례와 한국어 다국어 모델(`ms-marco-MultiBERT-L-12`) 지정 이유 및 단독 덮어쓰기의 한계를 진단할 수 있다.",
     "선택 심화에서 두 순위를 재융합하고 네 방식의 검색 성적을 비교한다."
   ],
@@ -27,7 +27,7 @@
       "kind": "concept",
       "eyebrow": "WHY & MENTAL MODEL",
       "title": "1차 넓게 빠르게(Bi-Encoder) → 2차 좁게 정밀하게(Cross-Encoder)",
-      "banner": "Bi-Encoder는 3.25ms로 빠르지만 질문·문서를 따로 인코딩하고, Cross-Encoder는 651ms지만 질문·문서를 맞대고 읽습니다.",
+      "banner": "Bi-Encoder(k=12)는 질문 임베딩 이후 2.07ms로 빠르고, Cross-Encoder(12건 재정렬)는 645.60ms지만 질문·문서를 맞대고 읽습니다.",
       "columns": [
         {
           "tone": "problem",
@@ -62,19 +62,19 @@
       "mode": "full",
       "callouts": [
         {
-          "title": "1단계: 빠른 1차 후보 수집 (3.25ms)",
-          "text": "Bi-Encoder 벡터 검색 또는 Hybrid(RRF)로 전체 코퍼스에서 유력 후보 `fetch_k=10~12`건을 밀리초 만에 추립니다."
+          "title": "1단계: 빠른 1차 후보 수집 (k=12, 2.07ms)",
+          "text": "질문 임베딩 이후 Bi-Encoder 벡터 검색 또는 Hybrid(RRF)로 유력 후보 `fetch_k=10~12`건을 밀리초 만에 추립니다."
         },
         {
-          "title": "2단계: 정밀 Cross-Encoder 채점 (651ms)",
+          "title": "2단계: 정밀 Cross-Encoder 채점 (12건, 645.60ms)",
           "text": "`(질문, 후보 문서)` 쌍을 함께 모델에 넣어 토큰 간 교차 어텐션으로 `relevance_score`를 매깁니다."
         },
         {
           "title": "왜 전체 문서에 안 돌릴까?",
-          "text": "12건에 651ms(약 200배 느림)이므로 문서 10만 건에 직접 돌리면 90분이 걸립니다 — 반드시 2단계로 씁니다."
+          "text": "12건 재정렬에 645.60ms가 걸리므로 대규모 코퍼스에 전수 적용하기 어렵습니다 — 반드시 2단계로 씁니다."
         }
       ],
-      "speaker_notes": "07강에서 왼쪽 청킹 그림을 봤던 바로 그 SVG의 오른쪽 절반입니다. '3.25ms vs 651ms = 약 200배 속도 차이'라는 실측 숫자가 2단계 아키텍처의 존재 이유를 완벽히 설명합니다.",
+      "speaker_notes": "07강에서 왼쪽 청킹 그림을 봤던 바로 그 SVG의 오른쪽 절반입니다. 질문 임베딩 이후 벡터 검색(k=12, 2.07ms)과 CPU Cross-Encoder 12건 재정렬(645.60ms)의 실측 차이가 2단계 아키텍처의 존재 이유를 설명합니다.",
       "source_anchor": "#sec-3"
     },
     {
@@ -121,9 +121,9 @@
     {
       "kind": "code",
       "eyebrow": "FLASHRANK IMPLEMENTATION & SPEED",
-      "title": "다국어 FlashRank Ranker 구현 · 3.25ms vs 651ms · fetch_k=2 한계",
+      "title": "다국어 FlashRank 구현 · 2.07ms vs 645.60ms · fetch_k=2 한계",
       "code_label": "Python · flashrank.Ranker + RerankRequest & 속도/누락 실측",
-      "code": "from flashrank import Ranker, RerankRequest\n\nranker = Ranker(model_name=\"ms-marco-MultiBERT-L-12\")  # 한국어 다국어 Cross-Encoder 필수!\n\ndef flashrank_rerank(query: str, candidate_docs: list[Document],\n    top_n: int = 3) -> list[Document]:\n    passages = [{\"id\": i, \"text\": d.page_content, \"meta\": dict(d.metadata)} for i,\n        d in enumerate(candidate_docs)]\n    ranked = ranker.rerank(RerankRequest(query=query, passages=passages))\n    return [\n        Document(page_content=r[\"text\"], metadata={**r[\"meta\"],\n            \"relevance_score\": float(r[\"score\"])})\n        for r in ranked[:top_n]\n    ]\n# 속도 실측: 1차 Bi-Encoder(k=12) = 3.25 ms | 2차 FlashRank(12->3) = 651.00 ms (약 200배!)\n# Case A(fetch_k=2): small_cands에 Q01 정답 부재 -> score=0.9989/0.9988이나 hit_at_k == 0.0!",
+      "code": "from flashrank import Ranker, RerankRequest\n\nranker = Ranker(model_name=\"ms-marco-MultiBERT-L-12\")  # 한국어 다국어 Cross-Encoder 필수!\n\ndef flashrank_rerank(query: str, candidate_docs: list[Document],\n    top_n: int = 3) -> list[Document]:\n    passages = [{\"id\": i, \"text\": d.page_content, \"meta\": dict(d.metadata)} for i,\n        d in enumerate(candidate_docs)]\n    ranked = ranker.rerank(RerankRequest(query=query, passages=passages))\n    return [\n        Document(page_content=r[\"text\"], metadata={**r[\"meta\"],\n            \"relevance_score\": float(r[\"score\"])})\n        for r in ranked[:top_n]\n    ]\n# 속도 실측: 1차 Bi-Encoder(k=12) = 2.07 ms | 2차 FlashRank(12->3) = 645.60 ms\n# Case A(fetch_k=2): small_cands에 Q01 정답 부재 -> score=0.9989/0.9988이나 hit_at_k == 0.0!",
       "highlights": [
         {
           "match": "model_name=\"ms-marco-MultiBERT-L-12\"",
@@ -135,12 +135,12 @@
         }
       ],
       "bullets": [
-        "**네이티브 API 사용 이유**: `flashrank.Ranker` + `RerankRequest` 직접 호출로 버전 호환성·투명성 확보",
-        "**200배 속도 대비**: 순수 벡터 검색 3.25ms vs CPU Cross-Encoder 12건 재정렬 651.00ms",
-        "**Case B 정직한 관찰**: Q01에서 벡터 4위 → 하이브리드 1위 → FlashRank 단독 재정렬 후 오히려 **2위**로 하락!"
+        "**장난감 4문장 먼저 확인**: 짧은 영문 4문장에서는 4위 정답이 `0.9839`점으로 **1위 상승**(무관한 문장은 `0.001` 이하)",
+        "**속도 대비(k=12)**: 질문 임베딩 이후 순수 벡터 검색 `2.07ms` vs CPU Cross-Encoder 12건 재정렬 `645.60ms`",
+        "**한국어 약관 정직한 관찰**: 리랭커는 무조건 올리는 마법 부품이 아니라 내 도메인에서 실측해 고르는 부품(Q01은 1위 → 2위)"
       ],
       "output_label": "▶ 실행 결과 (14_reranking_with_flashrank.ipynb)",
-      "output": "1차 벡터 검색(Bi-Encoder, k=12) 순수 소요:   3.25 ms\n2차 FlashRank 재정렬(Cross-Encoder, 12->3): 651.00 ms\n[Case A · fetch_k=2] #1 score=0.9989 (오답) | #2 score=0.9988 (오답) -> Hit@2=0.0\n[Case B · Q01 순위] 벡터 4등 → 하이브리드 1등 → FlashRank 단독 2등",
+      "output": "[장난감 4문장] toy_04(4위 -> 1위, 0.9839) vs 무관 문장(0.0003~0.0012)\n1차 벡터 검색(Bi-Encoder, k=12) 순수 소요:   2.07 ms\n2차 FlashRank 재정렬(Cross-Encoder, 12->3): 645.60 ms\n[Case A · fetch_k=2] #1 score=0.9989 (오답) | #2 score=0.9988 (오답) -> Hit@2=0.0\n[Case B · Q01 순위] 벡터 4등 → 하이브리드 1등 → FlashRank 단독 2등",
       "output_note": "리랭커는 1차 후보 밖을 구출하지 못하며, 소형 CPU 리랭커 단독 덮어쓰기는 1차 하이브리드 1위를 오히려 2위로 내릴 수도 있습니다.",
       "speaker_notes": "Q01의 정답이 하이브리드 검색 1위에서 재정렬 뒤 2위로 내려간 이유를 이야기해 보세요. 재융합은 필수 실습을 마친 뒤 선택합니다.",
       "source_anchor": "#sec-1"
@@ -168,19 +168,19 @@
       "student_file": "notebooks-student/unit-03/14_reranking_with_flashrank.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**설명 포함 5·7번 셀**　다국어 모델을 준비하고 재정렬 함수에서 문서 점수를 기록하세요.",
-        "**16·18번 셀**　후보가 2건일 때와 10건일 때 정답이 있는지 확인하세요.",
-        "**21번 셀**　하이브리드 후보를 만들고 맨 앞의 ID가 `c009`로 끝나는지 확인하세요."
+        "**# TODO 1 (셀 7)**: 제공된 `ranker`로 `flashrank_rerank` 함수를 완성하고 셀 8 장난감 4문장 순위 상승을 확인하세요.",
+        "**# TODO 2 (셀 17)**: `fetch_k=2` 좁은 후보 실험으로 1차 그물 밖 정답은 구출 불가임을 확인하세요.",
+        "**# TODO 3 (셀 22)**: `hybrid_rrf_candidates`로 선택적 등급·판본 필터와 1차 하이브리드 후보 수집을 연결하세요."
       ],
       "pitfall": "① `Ranker()`에 모델명을 비워 두면 영문 전용 모델이 내려받아져 한국어 순위가 무너집니다(`ms-marco-MultiBERT-L-12` 필수). ② `fetch_k`를 `top_n`과 똑같이 작게 주면 리랭킹할 후보 풀이 부족해 재정렬 효과가 사라집니다.",
-      "speaker_notes": "설명 셀을 포함한 번호입니다. 여기까지가 필수입니다. 선택 실습을 생략하면 마지막 정리 슬라이드로 이동하세요.",
+      "speaker_notes": "설명 셀을 포함한 1-기반 번호입니다(TODO 1=셀 7, TODO 2=셀 17, TODO 3=셀 22). 여기까지가 필수 실습이며 선택 실습을 생략하면 마지막 정리 슬라이드로 이동하세요.",
       "source_anchor": "#sec-2"
     },
     {
       "kind": "table",
       "eyebrow": "4 PIPELINES & ABLATION RESULTS",
       "title": "선택 심화 · 네 가지 검색 방식과 가중치 비교",
-      "banner": "FlashRank 단독 덮어쓰기 대신 Hybrid(1.5) + FlashRank(1.0) 2단 재융합 + 메타 필터가 Hit@3 1.000 · Recall@3 0.917을 달성합니다.",
+      "banner": "리랭킹 단독 추가 시 0.750/0.833 → 0.667/0.722로 하락하지만, 메타데이터 필터 결합 시 Recall@3 0.917 · MRR@3 0.833을 달성합니다.",
       "headers": [
         "파이프라인 / Ablation 조건",
         "Hit@3",
@@ -262,11 +262,11 @@
       "student_file": "notebooks-student/unit-03/14_reranking_with_flashrank.ipynb",
       "timer_minutes": 10,
       "todos": [
-        "**설명 포함 23~27번 셀**　네 가지 방식으로 검색하고 여섯 문항의 순위와 Hit@3를 비교하세요.",
-        "**39번 셀**　A/S FAQ 5건을 재정렬하고 원래 순위와 가중치 `[1.5, 1.0]`으로 재융합하세요."
+        "**# TODO 4**: `top_three_pipelines`에서 1차 하이브리드 순위(1.5)와 2차 리랭커 순위(1.0)를 재융합하세요.",
+        "**백지 훈련**: 전자제품 A/S FAQ 5건을 재정렬하고 원래 순위와 가중치 `[1.5, 1.0]`으로 재융합해 비교하세요."
       ],
       "pitfall": "`reciprocal_rank_fusion`이 문서를 식별하는 기준은 `doc.metadata[\"chunk_id\"]`이므로, 직접 만든 전자제품 FAQ 5건에도 고유 `chunk_id`를 반드시 넣어 주세요.",
-      "speaker_notes": "비교 실험과 백지 훈련 모두 선택입니다. 23번 셀의 TODO 5를 채운 뒤 비교표를 읽고, FAQ 훈련은 새 자료로 진행합니다.",
+      "speaker_notes": "비교 실험과 백지 훈련 모두 선택 심화입니다. TODO 4를 채운 뒤 4가지 파이프라인 비교표를 읽고, 전자제품 A/S FAQ 훈련에서 단독 재정렬과 2단 재융합 순위를 눈으로 비교하게 안내하세요.",
       "source_anchor": "#sec-3"
     },
     {
@@ -274,13 +274,13 @@
       "eyebrow": "WRAP-UP & STUDY MISSION",
       "title": "14강 핵심 정리 — 2단계 리랭킹의 원리 · 한계 · 2단 앙상블 해법",
       "takeaways": [
-        "**속도 vs 정밀도 2단계**: 1차 Bi-Encoder(3.25ms)로 `fetch_k=10~12`를 넓게 잡고 2차 다국어 FlashRank(651ms)로 정밀 채점합니다.",
-        "**리랭커의 명확한 경계**: 1차 후보 밖에 있는 근거는 구출 불가이며, 소형 CPU 리랭커 단독 덮어쓰기는 고유번호·사양 질문에서 역전될 수 있습니다.",
+        "**속도 vs 정밀도 2단계**: 1차 Bi-Encoder(질문 임베딩 이후 2.07ms, k=12)로 넓게 잡고 2차 다국어 FlashRank(645.60ms, 12건)로 채점합니다.",
+        "**정직한 실측 판단**: 리랭커는 무조건 올리는 마법 부품이 아니라 내 한국어 도메인에서 실측해 고르는 부품이며, 이번 약관 6문항에서는 메타데이터 필터 결합(`Recall@3=0.917`) 효과가 더 컸습니다.",
         "**선택 심화**　두 순위를 다시 합친 결과는 개발용 여섯 문항에서 비교했습니다."
       ],
       "study_mission": {
         "reading": "Q01의 정답이 후보에 없을 때와 순위가 밀렸을 때를 구분하세요.",
-        "blank_drill": "선택 심화 · 설명 포함 39번 셀에서 전자제품 FAQ 두 순위를 재융합해 보세요.",
+        "blank_drill": "선택 심화 · 설명 포함 42번 셀에서 전자제품 FAQ 5건의 두 순위를 재융합해 보세요.",
         "next_preview": "14b강에서는 텍스트 추출만으로는 완전히 깨지는 PDF 표·차트를 GPU 없이 **Responses API Vision**으로 해독하는 멀티모달 RAG를 구축합니다."
       },
       "speaker_notes": "다음 14b강은 Unit 03에서 단일 강의 코드량이 가장 많은 멀티모달 Vision PDF RAG 실습입니다. Base64 워밍업 후 한 번 호흡을 끊어 진행할 예정임을 미리 예고해 주세요.",

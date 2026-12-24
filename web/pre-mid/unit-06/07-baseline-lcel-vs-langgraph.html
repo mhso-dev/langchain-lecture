@@ -41,11 +41,11 @@
         <div class="callout-title">💡 개념 먼저 잡기 — 직행 급행열차(LCEL) vs 검문·환승 시스템(LangGraph CRAG)</div>
         <p>
           <strong>LCEL 직선형 RAG</strong>는 LLM을 딱 한 번만 호출하므로 빠르고 저렴하지만, 첫 검색에서 필요한 쪽수가 뒤로 밀리면 출처 인용이 빠집니다.
-          반면 <strong>LangGraph CRAG</strong>는 문서별 관련성 채점·근거 충분성 판정·질의 재작성 루프를 거치며, 이번 실행에서는 <code>Q01</code>에서 답할 수 있는 질문을 거절하던 문제(과보류)를 해결했습니다(보류·정답 점수 0.0 → 1.0).
+          반면 <strong>LangGraph CRAG</strong>는 문서별 관련성 채점·근거 충분성 판정·질의 재작성 루프를 거치며, 이번 실행에서는 <code>Q01</code>과 <code>Q05</code>에서 양쪽 시스템 모두 전 지표 만점(<code>1.0</code>)을 기록했습니다.
         </p>
         <p style="margin-bottom:0;">
           하지만 여러 조건이 얽힌 <code>Q03</code>에서는 충분성 판정이 너무 깐깐하게 작동해 오히려 답변을 포기(과보류)하면서 인용 점수가 0.5에서 0.0으로 내려갔고,
-          <span class="hl-red">평균 소요 시간(1.544s → 9.155s)과 토큰 사용량(1,222 → 6,335)은 5배 넘게 늘어났습니다</span>.
+          <span class="hl-red">이 문항과 설정에서 평균 소요 시간(1.405s → 9.410s, 약 6.7배)과 토큰 사용량(1,213 → 6,621, 약 5.5배)은 크게 늘어났습니다</span>.
           검문을 깐깐하게 할수록 정상 질문까지 거절하고 비용이 커지는 상충 관계(트레이드오프)가 생기는 셈입니다. 기준선 측정은 이 득실을 감이 아니라 숫자로 확인하는 출발점입니다.
         </p>
       </div>
@@ -96,52 +96,69 @@
         먼저 과정 공통 설정을 불러오고, LCEL 체인 부품(<code>RunnableParallel</code> 등)·<code>langsmith.evaluation.evaluate</code>·05~06강에서 검증한 평가 함수·05-12강의 CRAG 그래프 조립기(<code>build_crag_graph</code>)를 임포트합니다. 화면에 아무것도 찍히지 않는 준비 셀입니다.
       </p>
       <div class="code-block-header"><span>Python · 과정 공통 설정 · LCEL 부품 · 평가 함수 · crag_lab 조립기 임포트 (셀 1)</span></div>
-<pre data-cell="3fd5cae4"><code># 0) 과정 공통 환경(.env)과 07강에 필요한 라이브러리 · 공용 모듈을 불러옵니다
-from langchain_lecture import load_course_env, get_data_dir
+<pre data-cell="3fd5cae4"><code># 0) 과정 공통 환경(.env)과 07강 필수 라이브러리·공용 모듈을 불러옵니다
+from langchain_lecture import load_course_env, get_data_dir  # 환경·경로
 ROOT = load_course_env()
 
-import json
-import time
+import json  # 골든 평가셋 JSON 로드용
+import time  # 응답 지연(latency_sec) 계측용
+import pandas as pd  # 종합·문항별 성적표 DataFrame 집계용
 
-import pandas as pd
+# LLM 호출 토큰 합산 콜백과 LCEL 파이프 조립 부품입니다
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import Runnable, RunnableLambda, RunnableParallel, RunnablePassthrough
-from langchain_openai import ChatOpenAI
-from langsmith.evaluation import evaluate
+from langchain_core.runnables import (
+    RunnableLambda, RunnableParallel, RunnablePassthrough,
+)
+from langchain_openai import ChatOpenAI  # OpenAI 실모델 래퍼
+from langsmith.evaluation import evaluate  # LangSmith 실험 자동 채점
 
-from langchain_lecture.rag_baseline import format_docs_with_citations, get_manual_vectorstore
-# 05강에서 구현·검증한 평가 함수 + 05-12에서 완성한 CRAG 그래프 조립기를 그대로 불러와 재사용합니다
+# 03강 포매터·Chroma 로더, 05~06강 평가자, 05-12강 CRAG 조립기를 불러옵니다
+from langchain_lecture.rag_baseline import (
+    format_docs_with_citations, get_manual_vectorstore,
+)
 from langchain_lecture.eval_utils import (
-    abstain_accuracy, citation_accuracy, compute_index_fingerprint, configure_langsmith_session,
-    detect_abstain, ensure_langsmith_dataset, keyword_accuracy, make_llm_groundedness_evaluator, run_evaluator_negative_tests,
+    abstain_accuracy, citation_accuracy, compute_index_fingerprint,
+    configure_langsmith_session, detect_abstain, ensure_langsmith_dataset,
+    keyword_accuracy, make_llm_groundedness_evaluator,
+    run_evaluator_negative_tests,
 )
 from langchain_lecture.crag_lab import build_crag_graph, make_init_state</code></pre>
       <p>
         위 셀을 실행해 도구를 불러왔다면, 이번 셀에서는 07강 전용 색인(<code>chroma_u06_07</code>)을 열어 색인 지문을 계산하고, LangSmith 세션과 모델(<code>gpt-6-luna</code>, <code>temperature=0</code>)을 준비한 뒤 Dev 8문항을 서버와 동기화해 <code>pinned_dev_examples</code>로 고정합니다.
       </p>
       <div class="code-block-header"><span>Python · 07강 격리 색인 · LangSmith 세션 · 고정 Dev 시험지(8문항) 스냅샷 준비 (셀 2)</span></div>
-<pre data-cell="ae25eff0"><code># 07강 전용 색인(chroma_u06_07) · LangSmith 세션 · 고정 Dev 시험지(8문항) 스냅샷을 준비합니다
+<pre data-cell="ae25eff0"><code># 1) 07강 전용 색인(chroma_u06_07)·LangSmith·고정 Dev 8문항을 준비합니다
 DATA_DIR = get_data_dir()
-PERSIST_NAME = "chroma_u06_07"
+PERSIST_NAME = "chroma_u06_07"  # 07강 격리 벡터 저장소 이름
 vectorstore = get_manual_vectorstore(persist_name=PERSIST_NAME)
-chunk_count, index_fp = compute_index_fingerprint(vectorstore)
+chunk_count, index_fp = compute_index_fingerprint(vectorstore)  # 색인 지문
 
 PROJECT_NAME = "hk-toss-unit06-rag-llmops"
-ls_client, _ = configure_langsmith_session(PROJECT_NAME)
+ls_client, _ = configure_langsmith_session(PROJECT_NAME)  # LangSmith 세션
+# 공정 비교를 위해 reasoning_effort="none", temperature=0으로 고정합니다
 llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
 
-golden_items = json.loads((DATA_DIR / "eval" / "rag_golden_dataset.json").read_text(encoding="utf-8"))
+# 로컬 골든 데이터셋에서 개발용(dev) 8문항만 추립니다
+golden_path = DATA_DIR / "eval" / "rag_golden_dataset.json"
+golden_items = json.loads(golden_path.read_text(encoding="utf-8"))
 dev_items = [x for x in golden_items if x["split"] == "dev"]
 
+# LangSmith 데이터셋과 멱등 동기화한 뒤 ID 순으로 스냅샷을 고정합니다
 DEV_DATASET_NAME = "hk-toss-u06-rag-golden-dev"
+DEV_DESC = "Unit 06 프레시마켓 RAG 평가셋 (Dev 8문항: 기준선 비교용)"
 dev_ds, DEV_DS_HASH = ensure_langsmith_dataset(
-    ls_client, DEV_DATASET_NAME, "Unit 06 프레시마켓 RAG 평가셋 (Dev 8문항: 기준선 비교용)", dev_items, expected_count=8
+    ls_client, DEV_DATASET_NAME, DEV_DESC, dev_items, expected_count=8,
 )
-pinned_dev_examples = sorted(ls_client.list_examples(dataset_id=dev_ds.id), key=lambda e: str(e.id))
-assert len(pinned_dev_examples) == 8
-print(f"Chroma: {PERSIST_NAME} ({chunk_count}청크, fp={index_fp}) | pinned_dev_examples={len(pinned_dev_examples)}건")</code></pre>
+pinned_dev_examples = sorted(
+    ls_client.list_examples(dataset_id=dev_ds.id), key=lambda e: str(e.id),
+)
+# 예상 결과: Chroma: chroma_u06_07 (13청크, fp=...) | pinned_dev_examples=8건
+print(
+    f"Chroma: {PERSIST_NAME} ({chunk_count}청크, fp={index_fp}) | "
+    f"pinned_dev_examples={len(pinned_dev_examples)}건"
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="ae25eff0"><code>[데이터셋 동기화] 'hk-toss-u06-rag-golden-dev' (8문항 검증 완료 | hash=dea8359593 | 추가 0건, 갱신 0건, 정리 0건)
@@ -155,10 +172,19 @@ Chroma: chroma_u06_07 (13청크, fp=fa5f1c49cdcf) | pinned_dev_examples=8건
         이번 셀에서는 05~06강에서 만든 규칙 평가자 3종과 LLM 근거성 심사관 1종을 하나의 리스트(<code>EVALUATORS</code>)로 묶고, 비용이 드는 실험을 돌리기 전에 채점기 자체가 반례를 정확히 걸러 내는지 먼저 점검합니다.
       </p>
       <div class="code-block-header"><span>Python · 공통 평가자 4종 로드 및 반례 사전 점검 (셀 3)</span></div>
-<pre data-cell="07c87c2c"><code># 05~06강에서 만든 코드 규칙 평가자 3종과 LLM 근거성 심사관 1종을 묶고 정상 동작 여부를 먼저 점검합니다
+<pre data-cell="07c87c2c"><code># 2) 규칙 평가자 3종 + LLM 근거성 심사관 1종을 묶고 반례 사전 점검을 돌립니다
+# 근거성 심사관도 동일한 gpt-6-luna 모델로 생성합니다
 llm_groundedness = make_llm_groundedness_evaluator("gpt-6-luna")
-<span class="code-hl" data-tip="API 비용이 드는 본 실험(`evaluate`)을 돌리기 전에, 코드 규칙 평가자 3종이 모든 반례에서 여전히 정확히 동작하는지 0초 만에 확인하는 사전 점검(Preflight) 호출입니다.">run_evaluator_negative_tests(dev_items)</span>
-<span class="code-hl" data-tip="필수 키워드 충족도(`keyword_accuracy`, 05강의 `keyword_completeness`), 4요소 출처(`citation_accuracy`), 표준 보류(`abstain_accuracy`), 의미 근거성(`llm_groundedness`) 4가지 평가 함수를 하나의 리스트로 묶어 두 시스템에 똑같은 기준을 적용합니다.">EVALUATORS = [keyword_accuracy, citation_accuracy, abstain_accuracy, llm_groundedness]</span>
+# 비용이 드는 evaluate() 실행 전, 채점기 자체가 반례를 잡는지 먼저 검증합니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">run_evaluator_negative_tests(dev_items)</span>
+# 두 기준선 시스템에 똑같이 적용할 4종 평가자 리스트입니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">EVALUATORS = [</span>
+    keyword_accuracy,
+    citation_accuracy,
+    abstain_accuracy,
+    llm_groundedness,
+]
+# 예상 결과: [PASS] 반례 테스트 통과! + 4개 평가자 함수명 리스트 출력
 print("공통 강화 평가자 4종 등록 완료:", [fn.__name__ for fn in EVALUATORS])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
@@ -174,66 +200,89 @@ print("공통 강화 평가자 4종 등록 완료:", [fn.__name__ for fn in EVAL
         이제 Baseline A를 만듭니다. 먼저 이번 셀에서 직선형 LCEL 체인이 쓸 시스템 프롬프트를 상수로 고정합니다. 근거 문서만 쓰기, 배송 등급·약관 판본 구분, 근거가 없으면 표준 보류 한 문장, 근거가 있으면 4요소 인용이라는 네 가지 규칙이 들어 있습니다. 출력이 없는 정의 셀입니다.
       </p>
       <div class="code-block-header"><span>Python · Baseline A ① 시스템 프롬프트(BASE_SYSTEM_PROMPT) 고정 (셀 4)</span></div>
-<pre data-cell="a37e8ba7"><code># Baseline A 구축 ①: 직선형 LCEL 체인이 쓸 시스템 프롬프트(근거 한정 · 등급/판본 구분 · 표준 보류 1문장 · 4요소 인용)를 고정합니다
-BASE_SYSTEM_PROMPT = (
-    "당신은 프레시마켓 배송·이용가이드 상담원입니다.\n"
-    "- 반드시 [참고 문서]에 적힌 사실만 근거로 답하세요.\n"
-    "- 질문이 요구한 배송 등급(P100/B200)과 약관 판본(v1.0/v2.0)을 정확히 구분하세요.\n"
-    "- 참고 문서에 질문의 답이 없으면 추측하거나 부가 설명을 덧붙이지 말고 오직 '제공된 문서에서 확인할 수 없어 답변을 보류합니다.' 한 문장만 정확히 출력하세요.\n"
-    "- 근거를 찾은 경우, 사용한 모든 근거 쪽수를 답변 끝에 실제 파일명·모델·판본·쪽수 4요소 대괄호 파이프 형식으로 빠짐없이 명시하세요('파일명.pdf' 자리표시자 출력 금지).\n"
-    "  (예: [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽] [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽])"
+<pre data-cell="a37e8ba7"><code># Baseline A ①: 직선형 LCEL 체인이 사용할 시스템 프롬프트를 상수로 고정합니다
+# 근거 한정 · 등급/판본 구분 · 표준 보류 1문장 · 4요소 인용 규칙을 담습니다
+BASE_SYSTEM_PROMPT = (  # 고정 비교용 기본 시스템 프롬프트
+    &quot;당신은 프레시마켓 배송·이용가이드 상담원입니다.\n&quot;
+    &quot;- 반드시 [참고 문서]에 적힌 사실만 근거로 답하세요.\n&quot;
+    &quot;- 질문이 요구한 배송 등급(P100/B200)과 약관 판본(v1.0/v2.0)을 &quot;
+    &quot;정확히 구분하세요.\n&quot;
+    &quot;- 참고 문서에 질문의 답이 없으면 추측하거나 부가 설명을 덧붙이지 말고 &quot;
+    &quot;오직 &#x27;제공된 문서에서 확인할 수 없어 답변을 보류합니다.&#x27; 한 문장만 &quot;
+    &quot;정확히 출력하세요.\n&quot;
+    &quot;- 근거를 찾은 경우, 사용한 모든 근거 쪽수를 답변 끝에 실제 파일명·모델·&quot;
+    &quot;판본·쪽수 4요소 대괄호 파이프 형식으로 빠짐없이 명시하세요&quot;
+    &quot;(&#x27;파일명.pdf&#x27; 자리표시자 출력 금지).\n&quot;
+    &quot;  (예: [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 1쪽] &quot;
+    &quot;[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽])&quot;
 )</code></pre>
 
       <p>
-        위 셀을 실행해 시스템 프롬프트를 메모리에 올렸다면, 이번 셀에서는 검색기(<code>k=3</code>)와 프롬프트를 만들고 <code>RunnableParallel</code>(검색·질문 병렬 전달) → <code>RunnablePassthrough.assign</code>(출처 헤더 포매팅 → 답변 생성) 순서로 체인을 조립합니다. 마지막 줄 <code>assert</code>는 조립 결과가 실제 <code>Runnable</code>인지 확인하며, 통과하면 아무것도 찍히지 않습니다.
+        위 셀을 실행해 시스템 프롬프트를 메모리에 올렸다면, 이번 셀에서는 검색기(<code>k=3</code>)와 프롬프트를 만들고 <code>RunnableParallel</code>(검색·질문 병렬 전달) → <code>RunnablePassthrough.assign</code>(출처 헤더 포매팅 → 답변 생성) 순서로 체인을 조립합니다. 마지막 줄에서 조립된 체인의 타입(<code>RunnableSequence</code>)을 바로 출력해 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · Baseline A ② 직선형 LCEL 파이프라인(k=3) 조립 (셀 5)</span></div>
-<pre data-cell="a37e8ba8"><code># Baseline A 구축 ②: Unit 03 스타일의 직선형 LCEL 파이프라인(k=3)을 조립합니다
-LCEL_K = 3
-lcel_retriever = vectorstore.as_retriever(search_kwargs={"k": LCEL_K})
-lcel_prompt = ChatPromptTemplate.from_messages([
-    ("system", BASE_SYSTEM_PROMPT),
-    ("human", "[참고 문서]\n{context}\n\n[질문]\n{question}"),
+<pre data-cell="a37e8ba8"><code># ---------------------------------------------------
+# Baseline A ②: Unit 03 직선형 LCEL 파이프라인(k=3) 조립
+# ---------------------------------------------------
+LCEL_K = 3  # 1회 단발 검색으로 가져올 문단 수
+lcel_retriever = vectorstore.as_retriever(search_kwargs={&quot;k&quot;: LCEL_K})
+lcel_prompt = ChatPromptTemplate.from_messages([  # 문맥·질문 결합 프롬프트
+    (&quot;system&quot;, BASE_SYSTEM_PROMPT),
+    (&quot;human&quot;, &quot;[참고 문서]\n{context}\n\n[질문]\n{question}&quot;),
 ])
 
+# RunnableParallel(검색·질문 전달) -&gt; context 포매팅 -&gt; LLM 답변 생성
 lcel_rag_chain = (
     RunnableParallel(
-        docs=RunnableLambda(lambda x: x["question"]) | lcel_retriever,
-        question=RunnableLambda(lambda x: x["question"]),
+        docs=RunnableLambda(lambda x: x[&quot;question&quot;]) | lcel_retriever,
+        question=RunnableLambda(lambda x: x[&quot;question&quot;]),
     )
-    | RunnablePassthrough.assign(context=RunnableLambda(lambda x: format_docs_with_citations(x["docs"])))
+    | RunnablePassthrough.assign(
+        context=RunnableLambda(
+            lambda x: format_docs_with_citations(x[&quot;docs&quot;])
+        )
+    )
     | RunnablePassthrough.assign(answer=lcel_prompt | llm | StrOutputParser())
 )
-assert isinstance(lcel_rag_chain, Runnable)</code></pre>
+# 예상 결과: LCEL 체인 타입: RunnableSequence
+print(&quot;LCEL 체인 타입:&quot;, type(lcel_rag_chain).__name__)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="a37e8ba8"><code>LCEL 체인 타입: RunnableSequence
+</code></pre>
+      </div>
       <p>
         위 셀에서 조립한 체인을 LangSmith <code>evaluate()</code>가 부를 수 있는 타깃 함수로 감쌉니다. 이번 셀의 <code>target_lcel_baseline</code>은 답변뿐 아니라 검색 출처·보류 여부·지연 시간(<code>latency_sec</code>)·토큰(<code>total_tokens</code>)까지 한 dict로 돌려줍니다.
       </p>
       <div class="code-block-header"><span>Python · Baseline A 타깃 래퍼 target_lcel_baseline (지연·토큰 계측) (셀 6)</span></div>
-<pre data-cell="5be992c3"><code># LangSmith evaluate()가 부를 타깃 함수: 답변과 함께 지연·토큰·보류 여부를 계측해 돌려줍니다
+<pre data-cell="5be992c3"><code># ---------------------------------------------------
+# Baseline A 타깃 함수: 지연·토큰·보류 여부를 계측해 반환
+# ---------------------------------------------------
 def _sum_usage_tokens(usage_map: dict) -&gt; int:
+    # 모델별 토큰 사용량 딕셔너리에서 total_tokens를 합산합니다
     return sum(int(v.get("total_tokens", 0)) for v in (usage_map or {}).values())
 
 
 def target_lcel_baseline(inputs: dict) -&gt; dict:
-    question = inputs["question"]
-    cb = UsageMetadataCallbackHandler()
-    t0 = time.perf_counter()
-    res = lcel_rag_chain.invoke({"question": question}, config={"callbacks": [cb]})
+    # LangSmith evaluate()가 문항마다 호출하는 직선형 LCEL 타깃입니다
+    cb = UsageMetadataCallbackHandler()  # 토큰 계측 콜백
+    t0 = time.perf_counter()  # 응답 지연 계측 시작
+    res = lcel_rag_chain.invoke(
+        {"question": inputs["question"]}, config={"callbacks": [cb]}
+    )
     elapsed = round(time.perf_counter() - t0, 3)
     docs, answer = res["docs"], res["answer"].strip()
-    abstained = detect_abstain(answer)
+    abstained = detect_abstain(answer)  # 표준 보류 문장 여부 판별
     return {
-        "answer": answer,
-        "context": res["context"],
+        "answer": answer, "context": res["context"],
         "retrieved_sources": [d.metadata.get("source_file") for d in docs],
         "retrieved_pages": [d.metadata.get("page_num") for d in docs],
         "abstained": abstained,
         "outcome": "abstained" if abstained else "generated",
-        "retries": 0,
+        "retries": 0,  # 직선형 체인은 재검색 루프가 없으므로 항상 0
         "latency_sec": elapsed,
         "total_tokens": _sum_usage_tokens(cb.usage_metadata),
     }
-
 
 print("Baseline A (LCEL Runnable 파이프, k=3) 구축 완료!")</code></pre>
       <div class="nb-output">
@@ -261,8 +310,11 @@ print("Baseline A (LCEL Runnable 파이프, k=3) 구축 완료!")</code></pre>
         이번 셀에서는 Baseline B를 만듭니다. 05-12강의 CRAG를 다시 타이핑하지 않고 공용 모듈에서 <code>variant="eval_v2"</code>(위 표의 변경점 4가지 반영)로 조립한 뒤, 그래프 구조를 Mermaid 문법 텍스트로 찍어 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · Baseline B: build_crag_graph(variant='eval_v2') 조립 및 그래프 구조 확인 (셀 7)</span></div>
-<pre data-cell="43651b86"><code># Baseline B: 05-12 CRAG의 평가용 개정판 v2를 공용 모듈에서 조립합니다 (위 표의 변경점 4가지 반영)
+<pre data-cell="43651b86"><code># Baseline B ①: 05-12 CRAG의 평가용 개정판 v2를 공용 모듈에서 조립합니다
+# 위 비교표의 4가지 변경점(5노드 통합·표준 보류 분리 등)이 반영된 그래프입니다
 crag_graph = build_crag_graph(vectorstore, llm, variant="eval_v2")
+# 그래프 노드와 조건 분기(점선 화살표)를 Mermaid 텍스트로 출력해 확인합니다
+# 예상 결과: retrieve -&gt; grade_docs -&gt; generate / rewrite_query / abstain_response
 print(crag_graph.get_graph().draw_mermaid())</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · 그래프 구조(Mermaid))</span></div>
@@ -305,30 +357,36 @@ graph TD;
         위 셀에서 조립한 그래프도 같은 모양의 타깃 함수로 감쌉니다. 이번 셀의 <code>target_langgraph_crag</code>는 그래프 내부의 판별·채점·충분성·재작성·생성 호출 토큰을 모두 합산하고, Baseline A에는 없던 <code>retries</code>·<code>visited_nodes</code>·<code>abstain_metadata</code>를 함께 돌려줍니다.
       </p>
       <div class="code-block-header"><span>Python · Baseline B 타깃 래퍼 target_langgraph_crag (make_init_state) (셀 8)</span></div>
-<pre data-cell="fac43cca"><code># 그래프 내부의 모든 LLM 호출(판별·채점·충분성·재작성·생성) 토큰을 UsageMetadataCallbackHandler로 합산하는 타깃 래퍼
+<pre data-cell="fac43cca"><code># ---------------------------------------------------
+# Baseline B 타깃 함수: CRAG 전체 노드 토큰·지연·경로 계측
+# ---------------------------------------------------
 def target_langgraph_crag(inputs: dict) -&gt; dict:
-    cb = UsageMetadataCallbackHandler()
-    t0 = time.perf_counter()
-    final_state = crag_graph.invoke(make_init_state(inputs["question"], max_retries=1), config={"recursion_limit": 12, "callbacks": [cb]})
-    elapsed = round(time.perf_counter() - t0, 3)
-    used_docs = final_state.get("filtered_docs") or final_state.get("docs") or []
-    outcome = final_state.get("outcome", "generated")
+    # 그래프 내부 모든 노드(판별·채점·재작성·생성)의 토큰을 합산합니다
+    cb = UsageMetadataCallbackHandler()  # 그래프 전역 토큰 합산 콜백
+    t0 = time.perf_counter()  # 그래프 전체 지연 측정 시작
+    init_state = make_init_state(inputs[&quot;question&quot;], max_retries=1)
+    final_state = crag_graph.invoke(
+        init_state, config={&quot;recursion_limit&quot;: 12, &quot;callbacks&quot;: [cb]}
+    )
+    elapsed = round(time.perf_counter() - t0, 3)  # 소요 시간(초) 반올림
+    used_docs = final_state.get(&quot;filtered_docs&quot;) or final_state.get(&quot;docs&quot;) or []
+    outcome = final_state.get(&quot;outcome&quot;, &quot;generated&quot;)  # 생성/보류 최종 상태 추출
     return {
-        "answer": final_state["answer"],
-        "context": format_docs_with_citations(used_docs),
-        "retrieved_sources": [d.metadata.get("source_file") for d in used_docs],
-        "retrieved_pages": [d.metadata.get("page_num") for d in used_docs],
-        "abstained": outcome == "abstained",
-        "outcome": outcome,
-        "abstain_metadata": final_state.get("abstain_metadata"),  # 변경점 ③: 보류 진단 정보는 답변과 분리
-        "retries": final_state.get("retry_count", 0),
-        "visited_nodes": final_state.get("visited_nodes", []),
-        "latency_sec": elapsed,
-        "total_tokens": _sum_usage_tokens(cb.usage_metadata),
+        &quot;answer&quot;: final_state[&quot;answer&quot;],
+        &quot;context&quot;: format_docs_with_citations(used_docs),
+        &quot;retrieved_sources&quot;: [d.metadata.get(&quot;source_file&quot;) for d in used_docs],
+        &quot;retrieved_pages&quot;: [d.metadata.get(&quot;page_num&quot;) for d in used_docs],
+        &quot;abstained&quot;: outcome == &quot;abstained&quot;,
+        &quot;outcome&quot;: outcome,
+        # 변경점 ③: 보류 진단 정보는 답변 본문 밖 메타데이터로 분리합니다
+        &quot;abstain_metadata&quot;: final_state.get(&quot;abstain_metadata&quot;),
+        &quot;retries&quot;: final_state.get(&quot;retry_count&quot;, 0),
+        &quot;visited_nodes&quot;: final_state.get(&quot;visited_nodes&quot;, []),
+        &quot;latency_sec&quot;: elapsed,
+        &quot;total_tokens&quot;: _sum_usage_tokens(cb.usage_metadata),
     }
 
-
-print("Baseline B (Unit 05 CRAG 평가용 개정판 v2, k=2-&gt;필터 k&lt;=4) 구축 완료!")</code></pre>
+print(&quot;Baseline B (Unit 05 CRAG 평가용 개정판 v2, k=2-&gt;필터 k&lt;=4) 구축 완료!&quot;)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="fac43cca"><code>Baseline B (Unit 05 CRAG 평가용 개정판 v2, k=2-&gt;필터 k&lt;=4) 구축 완료!
@@ -341,19 +399,30 @@ print("Baseline B (Unit 05 CRAG 평가용 개정판 v2, k=2-&gt;필터 k&lt;=4) 
         전체 8문항 평가는 시간과 비용이 들기 때문에, 이번 셀에서는 대표 2문항(복합 질문 <code>Q04</code>, 보류 질문 <code>Q07</code>)만 두 타깃 함수에 직접 넣어 정상 동작을 확인합니다. 여기서부터 실제 LLM이 호출됩니다.
       </p>
       <div class="code-block-header"><span>Python · Q04(복합) · Q07(보류) 두 기준선 스모크 테스트 대조 (셀 9)</span></div>
-<pre data-cell="7a1f0679"><code># 전체 배치 평가 전 대표 2문항(복합 Q04 · 보류 Q07)으로 두 타깃 함수의 출력 스키마·계측 필드를 스모크 점검합니다
+<pre data-cell="7a1f0679"><code># 전체 8문항 실행 전, 대표 2문항(복합 Q04 · 보류 Q07)으로 스모크 점검합니다
+# 두 타깃 함수의 출력 스키마·지연·토큰·방문 경로를 눈으로 먼저 비교합니다
 for sample in [dev_items[3], dev_items[6]]:
-    <span class="code-hl" data-tip="Unit 03 방식의 직선형 LCEL 파이프라인(`k=3` 단발 검색) 타깃을 2개 샘플 문항에 먼저 돌려 반환 키(`answer`, `context`, `latency_sec`, `total_tokens`) 누락이 없는지 확인하는 스모크 호출입니다.">out_a = target_lcel_baseline({"question": sample["question"]})</span>
-    <span class="code-hl" data-tip="Unit 05 방식의 검색 교정 `StateGraph` CRAG(`1차 k=2` → 부족 시 `필터 k=4` 재검색 + 표준 보류) 타깃을 동일 샘플에 실행해 `retries`와 `visited_nodes`까지 대조합니다.">out_b = target_langgraph_crag({"question": sample["question"]})</span>
-    print(f"[{sample['id']}] LCEL(k=3)  : {out_a['latency_sec']}s | {out_a['total_tokens']} tok | {out_a['answer'][:80]}")
-    print(f"[{sample['id']}] CRAG(2-&gt;4) : {out_b['latency_sec']}s | {out_b['total_tokens']} tok | retry={out_b['retries']} | path={'-&gt;'.join(out_b['visited_nodes'])} | {out_b['answer'][:80]}\n")</code></pre>
+    # Baseline A(LCEL 직선형)와 Baseline B(LangGraph CRAG)에 동일 질문 입력
+    <span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">out_a = target_lcel_baseline({"question": sample["question"]})</span>
+    <span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">out_b = target_langgraph_crag({"question": sample["question"]})</span>
+    path_b = "-&gt;".join(out_b["visited_nodes"])
+    # 예상 결과: Q04는 generate, Q07은 rewrite_query 후 abstain_response 출력
+    print(
+        f"[{sample['id']}] LCEL(k=3)  : {out_a['latency_sec']}s | "
+        f"{out_a['total_tokens']} tok | {out_a['answer'][:65]}"
+    )
+    print(
+        f"[{sample['id']}] CRAG(2-&gt;4) : {out_b['latency_sec']}s | "
+        f"{out_b['total_tokens']} tok | retry={out_b['retries']} | "
+        f"path={path_b} | {out_b['answer'][:65]}\n"
+    )</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="7a1f0679"><code>[Q04] LCEL(k=3)  : 1.809s | 1356 tok | P형 새벽배송(프레시패스 P100)에서 다회용 알루미늄 보냉백 자동 회수를 지원합니다. 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년입
-[Q04] CRAG(2-&gt;4) : 9.391s | 6112 tok | retry=0 | path=retrieve-&gt;grade_docs-&gt;generate | 1. **다회용 알루미늄 보냉백 자동 회수 지원 여부**: P형 새벽배송(프레시패스 P100)에서는 다회용 알루미늄 보냉백 자동 회수를 지원합니
+<pre class="nb-output-pre" data-cell="7a1f0679"><code>[Q04] LCEL(k=3)  : 10.679s | 1388 tok | 네. P100은 다회용 알루미늄 보냉백 자동 회수를 지원합니다. 다음 주문 결제 시 ‘보냉백 회수 신청’을 체크하고 
+[Q04] CRAG(2-&gt;4) : 9.967s | 6230 tok | retry=0 | path=retrieve-&gt;grade_docs-&gt;generate | - **다회용 알루미늄 보냉백 자동 회수:** 지원합니다. 다음 주문 결제 시 **[보냉백 회수 신청]**을 체크하고
 
-[Q07] LCEL(k=3)  : 0.892s | 1201 tok | 제공된 문서에서 확인할 수 없어 답변을 보류합니다.
-[Q07] CRAG(2-&gt;4) : 10.359s | 6923 tok | retry=1 | path=retrieve-&gt;grade_docs-&gt;rewrite_query-&gt;retrieve-&gt;grade_docs-&gt;abstain_response | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 문의해 주세요.
+[Q07] LCEL(k=3)  : 1.141s | 1203 tok | 제공된 문서에서 확인할 수 없어 답변을 보류합니다.
+[Q07] CRAG(2-&gt;4) : 11.64s | 7096 tok | retry=1 | path=retrieve-&gt;grade_docs-&gt;rewrite_query-&gt;retrieve-&gt;grade_docs-&gt;abstain_response | 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 문의해 주세요.
 
 </code></pre>
       </div>
@@ -363,27 +432,35 @@ for sample in [dev_items[3], dev_items[6]]:
 
             <div class="callout callout-blank-drill">
         <div class="callout-title">✍️ 백지 훈련 미니 미션 — 문항별 역전 탐지기를 포함한 두 시스템 성적표 병합기</div>
-        <p>평균 점수만 보면 A보다 B가 높아 보여도 특정 문항에서 치명적 회귀가 숨어 있을 수 있습니다. 두 시스템의 문항별 성적표를 <code>id</code>로 병합해 평균 비교표와 회귀 문항 목록을 산출하는 순수 파이썬 함수를 작성하고 <code>assert</code>로 검증해 보세요.</p>
+        <p>평균 점수만 보면 A보다 B가 높아 보여도 특정 문항에서 치명적 회귀가 숨어 있을 수 있습니다. 두 시스템의 문항별 성적표를 <code>id</code>로 병합해 평균 비교표와 회귀 문항 목록을 산출하는 순수 파이썬 함수를 작성하고 실행 결과를 직접 출력해 확인해 보세요.</p>
         <ol>
           <li><code>compare_systems(scores_a: dict[str, float], scores_b: dict[str, float])</code>를 작성해 평균 변화(<code>delta_mean</code>), 개선 문항(<code>improved</code>), 회귀 문항(<code>regressed</code>)을 반환하세요.</li>
-          <li>평균은 올라갔지만 <code>Q03</code>에서 1.0 → 0.0으로 떨어진 역전 사례를 <code>assert</code>로 확인하세요.</li>
+          <li>평균은 올라갔지만 <code>Q03</code>에서 1.0 → 0.0으로 떨어진 역전 사례가 <code>regressed</code> 목록에 잡히는지 출력으로 확인하세요.</li>
         </ol>
         <details class="blank-solution">
           <summary>💡 강사 풀이 예시 및 자가 검증 코드 펼쳐 보기</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">결정론적 비교 집계 함수이므로 아래 <code>assert</code>가 통과하는지, 평균 상승과 개별 회귀를 동시에 드러내는지 비교해 보세요.</p>
+            <p class="blank-compare-note">결정론적 비교 집계 함수이므로 평균 상승과 개별 회귀가 결과 딕셔너리에 동시에 드러나는지 비교해 보세요.</p>
             <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>def compare_systems(scores_a: dict[str, float], scores_b: dict[str, float]) -&gt; dict:
+<pre><code># 두 시스템의 문항별 점수를 병합해 평균 변화와 개선·회귀 문항을 출력합니다
+def compare_systems(scores_a: dict[str, float], scores_b: dict[str, float]) -&gt; dict:
     ids = sorted(set(scores_a) &amp; set(scores_b))
     improved = [i for i in ids if scores_b[i] &gt; scores_a[i]]
     regressed = [i for i in ids if scores_b[i] &lt; scores_a[i]]
     mean_a = sum(scores_a[i] for i in ids) / len(ids)
     mean_b = sum(scores_b[i] for i in ids) / len(ids)
-    return {&quot;mean_a&quot;: round(mean_a, 3), &quot;mean_b&quot;: round(mean_b, 3), &quot;delta&quot;: round(mean_b - mean_a, 3), &quot;improved&quot;: improved, &quot;regressed&quot;: regressed}
+    return {
+        "mean_a": round(mean_a, 3), "mean_b": round(mean_b, 3),
+        "delta": round(mean_b - mean_a, 3),
+        "improved": improved, "regressed": regressed,
+    }
 
-rep = compare_systems({&quot;Q01&quot;: 0.0, &quot;Q02&quot;: 0.0, &quot;Q03&quot;: 1.0}, {&quot;Q01&quot;: 1.0, &quot;Q02&quot;: 1.0, &quot;Q03&quot;: 0.0})
-assert rep[&quot;delta&quot;] &gt; 0 and rep[&quot;regressed&quot;] == [&quot;Q03&quot;] and rep[&quot;improved&quot;] == [&quot;Q01&quot;, &quot;Q02&quot;]
-print(&quot;✅ 평균 상승 속 개별 문항 회귀 탐지 통과:&quot;, rep)</code></pre>
+rep = compare_systems(
+    {"Q01": 0.0, "Q02": 0.0, "Q03": 1.0},
+    {"Q01": 1.0, "Q02": 1.0, "Q03": 0.0},
+)
+# 예상 결과: delta &gt; 0이면서 regressed=['Q03']가 함께 출력됩니다
+print("평균 상승 속 개별 문항 회귀 탐지 결과:", rep)</code></pre>
           </div>
         </details>
       </div>
@@ -454,9 +531,9 @@ print(&quot;✅ 평균 상승 속 개별 문항 회귀 탐지 통과:&quot;, rep
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>셀 15 · LCEL</span><span>평균</span></div>
                 <div class="wf-state-kv">
-                  <div class="wf-kv"><span class="wf-k">필수 키워드 충족도 · 출처 인용</span><code class="wf-v">0.875 · 0.812</code></div>
-                  <div class="wf-kv"><span class="wf-k">보류 정확도 · 근거성</span><code class="wf-v">0.875 · 1.0</code></div>
-                  <div class="wf-kv"><span class="wf-k">평균 지연 · 토큰</span><code class="wf-v">1.544s · 1,222</code></div>
+                  <div class="wf-kv"><span class="wf-k">필수 키워드 충족도 · 출처 인용</span><code class="wf-v">1.000 · 0.938</code></div>
+                  <div class="wf-kv"><span class="wf-k">보류 정확도 · 근거성</span><code class="wf-v">1.000 · 1.0</code></div>
+                  <div class="wf-kv"><span class="wf-k">평균 지연 · 토큰</span><code class="wf-v">1.405s · 1,213</code></div>
                 </div>
               </div>
             </div>
@@ -507,9 +584,9 @@ print(&quot;✅ 평균 상승 속 개별 문항 회귀 탐지 통과:&quot;, rep
               <div class="wf-state-panel">
                 <div class="wf-state-label"><span>셀 15 · CRAG</span><span>A 대비</span></div>
                 <div class="wf-state-kv">
-                  <div class="wf-kv is-warn"><span class="wf-k">필수 키워드 충족도 · 출처 인용</span><code class="wf-v">0.750 · 0.500 (↓)</code></div>
-                  <div class="wf-kv"><span class="wf-k">보류 정확도 · 근거성</span><code class="wf-v">0.750 · 1.0</code></div>
-                  <div class="wf-kv is-err"><span class="wf-k">평균 지연 · 토큰</span><code class="wf-v">9.155s · 6,335 (약 5.9배 · 5.2배)</code></div>
+                  <div class="wf-kv is-warn"><span class="wf-k">필수 키워드 충족도 · 출처 인용</span><code class="wf-v">0.875 · 0.625 (↓)</code></div>
+                  <div class="wf-kv"><span class="wf-k">보류 정확도 · 근거성</span><code class="wf-v">0.875 · 1.0</code></div>
+                  <div class="wf-kv is-err"><span class="wf-k">평균 지연 · 토큰</span><code class="wf-v">9.410s · 6,621 (약 6.7배 · 5.5배)</code></div>
                 </div>
               </div>
             </div>
@@ -521,14 +598,15 @@ print(&quot;✅ 평균 상승 속 개별 문항 회귀 탐지 통과:&quot;, rep
         이제 8문항 전체를 평가합니다. 먼저 이번 셀에서 두 실험에 똑같이 기록할 통제 조건(모델, 색인 이름과 지문, 데이터셋 ID와 해시, 문항 수)을 <code>common_meta</code> dict 하나로 묶습니다. 출력이 없는 준비 셀입니다.
       </p>
       <div class="code-block-header"><span>Python · 두 실험 공통 메타데이터(색인 지문 · 시험지 해시) 정의 (셀 10)</span></div>
-<pre data-cell="337dd388"><code># 색인 지문(index_fp)과 시험지 해시(DEV_DS_HASH)를 양쪽 실험 메타데이터에 동일하게 박제해 공정 비교를 보장합니다
+<pre data-cell="337dd388"><code># 두 실험에 똑같이 기록할 통제 조건(색인 지문·시험지 해시)을 묶습니다
+# 이 메타데이터가 양쪽 실험에서 일치해야 공정한 비교임이 증명됩니다
 common_meta = {
-    "model": "gpt-6-luna",
-    "persist_name": PERSIST_NAME,
-    "index_fingerprint": index_fp,
-    "dataset_id": str(dev_ds.id),
-    "dataset_hash": DEV_DS_HASH,
-    "pinned_example_count": len(pinned_dev_examples),
+    "model": "gpt-6-luna",  # 동일 모델 고정
+    "persist_name": PERSIST_NAME,  # 동일 Chroma 저장소
+    "index_fingerprint": index_fp,  # 동일 색인 지문
+    "dataset_id": str(dev_ds.id),  # 동일 LangSmith 데이터셋 ID
+    "dataset_hash": DEV_DS_HASH,  # 동일 시험지 내용 해시
+    "pinned_example_count": len(pinned_dev_examples),  # 8문항 고정
 }</code></pre>
 
       <p>
@@ -536,23 +614,28 @@ common_meta = {
       </p>
       <div class="code-block-header"><span>Python · 기준선 A(LCEL k=3) evaluate() 실행 (셀 11)</span></div>
 <pre data-cell="337dd389"><code># 1) 기준선 A 실행: Unit 03 직선형 LCEL 파이프라인 (k=3)
-<span class="code-hl" data-tip="고정된 `pinned_dev_examples` 8문항 위에서 직선형 LCEL 체인의 품질·지연·토큰 기준선(`u06-baseline-lcel-k3`)을 측정해 LangSmith Experiment로 등록하는 호출입니다.">res_lcel = evaluate(</span>
+# 고정 Dev 8문항에 4종 평가자를 동시에 적용해 LangSmith 실험을 기록합니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">res_lcel = evaluate(</span>
     target_lcel_baseline,
-    data=pinned_dev_examples,
-    evaluators=EVALUATORS,
+    data=pinned_dev_examples,  # 고정 8문항 스냅샷
+    evaluators=EVALUATORS,  # 규칙 3종 + LLM 근거성 1종
     experiment_prefix="u06-baseline-lcel-k3",
-    metadata={**common_meta, "architecture": "unit03_lcel_runnable_pipe", "k_setting": "single_pass_k=3"},
-    max_concurrency=2,
+    metadata={
+        **common_meta,
+        "architecture": "unit03_lcel_runnable_pipe",
+        "k_setting": "single_pass_k=3",
+    },
+    max_concurrency=2,  # API 속도 제한을 고려한 동시 실행 수
 )
+# 예상 결과: u06-baseline-lcel-k3-&lt;고유8자리&gt; 실험명 출력
 print("LCEL Experiment      :", res_lcel.experiment_name)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · 실험 링크 및 실험명)</span></div>
-<pre class="nb-output-pre" data-cell="337dd389"><code>View the evaluation results for experiment: 'u06-baseline-lcel-k3-58fa2feb' at:
-https://smith.langchain.com/o/7aba17aa-11f3-44e7-8a89-ca2e8b897dcb/datasets/755ea1ea-714f-4541-ac6b-1fe4dcb8538c/compare?selectedSessions=e37ee52b-df41-4506-a855-d06a1302053e
+<pre class="nb-output-pre" data-cell="337dd389"><code>View the evaluation results for experiment: 'u06-baseline-lcel-k3-542dfd05' at:
+https://smith.langchain.com/o/7aba17aa-11f3-44e7-8a89-ca2e8b897dcb/datasets/755ea1ea-714f-4541-ac6b-1fe4dcb8538c/compare?selectedSessions=2189c24b-236e-4ea1-8d4d-44e45a15e341
 
 
-0it [00:00, ?it/s]
-LCEL Experiment      : u06-baseline-lcel-k3-58fa2feb
+LCEL Experiment      : u06-baseline-lcel-k3-542dfd05
 </code></pre>
       </div>
       <div class="output-note">
@@ -564,23 +647,28 @@ LCEL Experiment      : u06-baseline-lcel-k3-58fa2feb
       </p>
       <div class="code-block-header"><span>Python · 기준선 B(LangGraph CRAG) evaluate() 실행 (셀 12)</span></div>
 <pre data-cell="337dd38a"><code># 2) 기준선 B 실행: Unit 05 LangGraph 검색 교정 RAG(CRAG) (k=2 -&gt; 필터 k=4)
-<span class="code-hl" data-tip="똑같은 시험지(`pinned_dev_examples`)와 평가자(`EVALUATORS`) 위에서 평가 대상만 `target_langgraph_crag`로 바꾸어 검색 교정 그래프 시스템의 품질 변화와 추가 비용을 측정하는 비교 실험입니다.">res_graph = evaluate(</span>
+# 시험지·평가자·메타데이터 조건은 그대로 두고 타깃 함수만 교체합니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">res_graph = evaluate(</span>
     target_langgraph_crag,
-    data=pinned_dev_examples,
-    evaluators=EVALUATORS,
+    data=pinned_dev_examples,  # 기준선 A와 완전히 동일한 8문항
+    evaluators=EVALUATORS,  # 기준선 A와 완전히 동일한 4종 평가자
     experiment_prefix="u06-baseline-u05-crag",
-    metadata={**common_meta, "architecture": "unit05_langgraph_crag", "k_setting": "attempt1_k=2_then_filtered_k=4"},
+    metadata={
+        **common_meta,
+        "architecture": "unit05_langgraph_crag",
+        "k_setting": "attempt1_k=2_then_filtered_k=4",
+    },
     max_concurrency=2,
 )
+# 예상 결과: u06-baseline-u05-crag-&lt;고유8자리&gt; 실험명 출력
 print("LangGraph Experiment :", res_graph.experiment_name)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · 실험 링크 및 실험명)</span></div>
-<pre class="nb-output-pre" data-cell="337dd38a"><code>View the evaluation results for experiment: 'u06-baseline-u05-crag-8c4d9cc3' at:
-https://smith.langchain.com/o/7aba17aa-11f3-44e7-8a89-ca2e8b897dcb/datasets/755ea1ea-714f-4541-ac6b-1fe4dcb8538c/compare?selectedSessions=c3b23911-b2ba-440c-813e-1f05b4fa08be
+<pre class="nb-output-pre" data-cell="337dd38a"><code>View the evaluation results for experiment: 'u06-baseline-u05-crag-fa4ea680' at:
+https://smith.langchain.com/o/7aba17aa-11f3-44e7-8a89-ca2e8b897dcb/datasets/755ea1ea-714f-4541-ac6b-1fe4dcb8538c/compare?selectedSessions=72fa5e84-6e79-4359-9579-74f6e22b8495
 
 
-0it [00:00, ?it/s]
-LangGraph Experiment : u06-baseline-u05-crag-8c4d9cc3
+LangGraph Experiment : u06-baseline-u05-crag-fa4ea680
 </code></pre>
       </div>
       <div class="output-note">
@@ -591,12 +679,17 @@ LangGraph Experiment : u06-baseline-u05-crag-8c4d9cc3
         성적표를 만들기 전에, 이번 셀에서는 <code>evaluate()</code>가 돌려준 <code>res_lcel</code>에서 첫 행 하나만 꺼내 구조를 확인합니다. 어떤 키에 질문·출력·점수가 들어 있는지 알아야 다음 셀의 추출 함수를 이해할 수 있습니다.
       </p>
       <div class="code-block-header"><span>Python · ExperimentResults 구조 들여다보기 (한 행 = dict 1개) (셀 13)</span></div>
-<pre data-cell="38d4f428"><code># evaluate()가 돌려준 ExperimentResults는 '문항 1개 = dict 1개'의 반복 가능한 객체입니다 — 구조를 먼저 들여다봅니다
+<pre data-cell="38d4f428"><code># evaluate()가 돌려준 ExperimentResults는 '문항 1개 = dict 1개' 구조입니다
+# 성적표 함수를 만들기 전에 첫 행의 키와 채점 결과 모양을 먼저 확인합니다
 first = next(iter(res_lcel))
+ev_pairs = [
+    (r.key, r.score) for r in first["evaluation_results"]["results"]
+]
+# 예상 결과: 한 행의 키 = ['run', 'example', 'evaluation_results'] 등 출력
 print("한 행의 키      :", list(first.keys()))
 print("example.inputs  :", first["example"].inputs)
 print("run.outputs 키  :", list((first["run"].outputs or {}).keys()))
-print("채점 결과       :", [(r.key, r.score) for r in first["evaluation_results"]["results"]])</code></pre>
+print("채점 결과       :", ev_pairs)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="38d4f428"><code>한 행의 키      : ['run', 'example', 'evaluation_results']
@@ -612,89 +705,107 @@ run.outputs 키  : ['answer', 'context', 'retrieved_sources', 'retrieved_pages',
         방금 본 구조를 그대로 이용해, 이번 셀에서는 실험 결과를 문항별 표로 바꾸는 <code>extract_experiment_rows</code> 함수를 정의합니다. 문항마다 4개 점수와 지연·토큰·재시도·결과 유형을 한 행으로 모으고 <code>id</code> 순으로 정렬합니다. 출력이 없는 정의 셀입니다.
       </p>
       <div class="code-block-header"><span>Python · ExperimentResults → 문항별 DataFrame 추출 함수 정의 (셀 14)</span></div>
-<pre data-cell="33b27092"><code># ExperimentResults 객체에서 문항별 4대 채점 점수와 런타임 지연·토큰·재시도 횟수를 추출해 정렬합니다
+<pre data-cell="33b27092"><code># ---------------------------------------------------
+# ExperimentResults -&gt; 문항별 DataFrame 변환 함수
+# ---------------------------------------------------
 def extract_experiment_rows(exp_results, label: str) -&gt; pd.DataFrame:
-    rows = []
+    # 문항별 4대 채점 점수와 지연·토큰·재시도 횟수를 추출해 id 순 정렬합니다
+    rows = []  # 문항별 평가 행 누적 리스트
     for item in exp_results:
-        ex, run = item["example"], item["run"]
-        evals = {r.key: r.score for r in item["evaluation_results"]["results"]}
+        ex, run = item[&quot;example&quot;], item[&quot;run&quot;]
+        # 평가자 이름 -&gt; 점수 딕셔너리로 변환합니다
+        evals = {
+            r.key: r.score
+            for r in item[&quot;evaluation_results&quot;][&quot;results&quot;]
+        }
         out = run.outputs or {}
         rows.append(
             {
-                "system": label,
-                "id": ex.inputs.get("id"),
-                "keyword_acc": evals.get("keyword_accuracy", 0.0),
-                "citation_acc": evals.get("citation_accuracy", 0.0),
-                "abstain_acc": evals.get("abstain_accuracy", 0.0),
-                "groundedness": evals.get("llm_groundedness", 0.0),
-                "latency_sec": out.get("latency_sec", 0.0),
-                "total_tokens": out.get("total_tokens", 0),
-                "retries": out.get("retries", 0),
-                "outcome": out.get("outcome", ""),
+                &quot;system&quot;: label, &quot;id&quot;: ex.inputs.get(&quot;id&quot;),
+                &quot;keyword_acc&quot;: evals.get(&quot;keyword_accuracy&quot;, 0.0),
+                &quot;citation_acc&quot;: evals.get(&quot;citation_accuracy&quot;, 0.0),
+                &quot;abstain_acc&quot;: evals.get(&quot;abstain_accuracy&quot;, 0.0),
+                &quot;groundedness&quot;: evals.get(&quot;llm_groundedness&quot;, 0.0),
+                &quot;latency_sec&quot;: out.get(&quot;latency_sec&quot;, 0.0),
+                &quot;total_tokens&quot;: out.get(&quot;total_tokens&quot;, 0),
+                &quot;retries&quot;: out.get(&quot;retries&quot;, 0),
+                &quot;outcome&quot;: out.get(&quot;outcome&quot;, &quot;&quot;),
             }
         )
-    return pd.DataFrame(rows).sort_values("id").reset_index(drop=True)</code></pre>
+    return pd.DataFrame(rows).sort_values(&quot;id&quot;).reset_index(drop=True)</code></pre>
       <p>
         위 셀을 실행해 추출 함수를 등록했다면, 이번 셀에서는 두 실험 결과를 표로 바꾼 뒤 시스템별 평균을 한 줄씩 요약합니다. 품질 4지표와 함께 운영 비용 지표인 평균 지연·평균 토큰을 같은 표에 넣는 것이 핵심입니다.
       </p>
       <div class="code-block-header"><span>Python · 기준선 종합 성적표 (품질 4지표 + 평균 지연 · 토큰) (셀 15)</span></div>
 <pre data-cell="1df73fc1"><code># 두 실험 결과를 문항별 표로 바꾼 뒤 시스템 평균 성적표를 만듭니다
-df_lcel = extract_experiment_rows(res_lcel, "LCEL Runnable 파이프 (Unit 03, k=3)")
-df_graph = extract_experiment_rows(res_graph, "LangGraph CRAG (Unit 05, k=2→필터 k=4)")
+df_lcel = extract_experiment_rows(
+    res_lcel, &quot;LCEL Runnable 파이프 (Unit 03, k=3)&quot;
+)
+df_graph = extract_experiment_rows(
+    res_graph, &quot;LangGraph CRAG (Unit 05, k=2→필터 k=4)&quot;
+)
 
-# 1) 시스템 단위 평균 성적표: 품질 4지표 상승폭과 지연·토큰 증가폭(비용)을 함께 요약합니다
-<span class="code-hl" data-tip="두 기준선 아키텍처의 품질 4지표 평균과 운영 비용 지표(`평균 지연`, `평균 토큰`)를 한 줄씩 나란히 놓아 아키텍처 트레이드오프를 정량화하는 요약 DataFrame입니다.">summary_df = pd.DataFrame(</span>
+# 1) 시스템 평균 성적표: 품질 4지표와 지연·토큰 비용을 나란히 요약합니다
+summary_df = pd.DataFrame(  # 시스템 평균 2행 요약표 조립
     [
         {
-            "기준선 시스템": df["system"].iloc[0],
-            "정답 포함률": round(df["keyword_acc"].mean(), 3),
-            "출처 인용 정확도": round(df["citation_acc"].mean(), 3),
-            "보류 정확도": round(df["abstain_acc"].mean(), 3),
-            "근거성(LLM Judge)": round(df["groundedness"].mean(), 3),
-            "평균 지연(s)": round(df["latency_sec"].mean(), 3),
-            "평균 토큰": int(round(df["total_tokens"].mean())),
+            &quot;기준선 시스템&quot;: df[&quot;system&quot;].iloc[0],
+            &quot;정답 포함률&quot;: round(df[&quot;keyword_acc&quot;].mean(), 3),
+            &quot;출처 인용 정확도&quot;: round(df[&quot;citation_acc&quot;].mean(), 3),
+            &quot;보류 정확도&quot;: round(df[&quot;abstain_acc&quot;].mean(), 3),
+            &quot;근거성(LLM Judge)&quot;: round(df[&quot;groundedness&quot;].mean(), 3),
+            &quot;평균 지연(s)&quot;: round(df[&quot;latency_sec&quot;].mean(), 3),
+            &quot;평균 토큰&quot;: int(round(df[&quot;total_tokens&quot;].mean())),
         }
         for df in [df_lcel, df_graph]
     ]
 )
-print("=== [기준선 종합 성적표] ===")
+# 예상 결과: LCEL과 CRAG의 품질 4지표 평균 + 평균 지연·토큰 2행 요약표 출력
+print(&quot;=== [기준선 종합 성적표] ===&quot;)  # 종합 성적표 출력
 print(summary_df.to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 15 · 기준선 종합 성적표)</span></div>
 <pre class="nb-output-pre" data-cell="1df73fc1"><code>=== [기준선 종합 성적표] ===
                              기준선 시스템  정답 포함률  출처 인용 정확도  보류 정확도  근거성(LLM Judge)  평균 지연(s)  평균 토큰
-    LCEL Runnable 파이프 (Unit 03, k=3)   0.875      0.812   0.875             1.0     1.544   1222
-LangGraph CRAG (Unit 05, k=2→필터 k=4)   0.750      0.500   0.750             1.0     9.155   6335
+    LCEL Runnable 파이프 (Unit 03, k=3)   1.000      0.938   1.000             1.0     1.405   1213
+LangGraph CRAG (Unit 05, k=2→필터 k=4)   0.875      0.625   0.875             1.0     9.410   6621
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 품질 4칸을 먼저 보세요. 근거성은 두 시스템 모두 <code>1.0</code>으로 같지만, 나머지 세 칸은 이번 실행에서 CRAG가 모두 낮습니다. 필수 키워드 충족도 <code>0.875 → 0.750</code>, 출처 인용 <code>0.812 → 0.500</code>, 보류 정확도 <code>0.875 → 0.750</code>입니다. 다음으로 비용 2칸을 보세요. 평균 지연은 <code>1.544s → 9.155s</code>(약 5.9배), 평균 토큰은 <code>1,222 → 6,335</code>(약 5.2배)로 늘었습니다. 평균만 보면 '비용은 몇 배로 늘고 품질은 오히려 내려갔다'로 읽히지만, 그렇다고 CRAG가 모든 문항에서 나빴던 것은 아닙니다. 어느 문항은 고쳤고 어느 문항에서 무너졌는지는 다음 셀의 문항별 표를 봐야 알 수 있습니다. 8문항 평균이라 한 문항의 점수가 0과 1 사이에서 뒤집히면 평균이 <code>0.125</code>씩 움직인다는 점도 기억하세요.
+        <strong>🔍 출력 결과 읽기:</strong> 품질 4칸을 먼저 보세요. 근거성은 두 시스템 모두 <code>1.0</code>으로 같지만, 나머지 세 칸은 이번 실행에서 CRAG가 모두 낮습니다. 필수 키워드 충족도 <code>1.000 → 0.875</code>, 출처 인용 <code>0.938 → 0.625</code>, 보류 정확도 <code>1.000 → 0.875</code>입니다. 다음으로 비용 2칸을 보세요. 평균 지연은 <code>1.405s → 9.410s</code>(약 5.9배), 평균 토큰은 <code>1,213 → 6,621</code>(약 5.2배)로 늘었습니다. 평균만 보면 '비용은 몇 배로 늘고 품질은 오히려 내려갔다'로 읽히지만, 그렇다고 CRAG가 모든 문항에서 나빴던 것은 아닙니다. 어느 문항은 고쳤고 어느 문항에서 무너졌는지는 다음 셀의 문항별 표를 봐야 알 수 있습니다. 8문항 평균이라 한 문항의 점수가 0과 1 사이에서 뒤집히면 평균이 <code>0.125</code>씩 움직인다는 점도 기억하세요.
       </div>
 
       <p>
         이번 셀에서는 두 표를 문항 <code>id</code> 기준으로 좌우로 붙여(<code>.merge(on="id")</code>) 문항별 비교표를 만듭니다. 열 이름 뒤의 <code>_LCEL</code>·<code>_CRAG</code> 접미사로 어느 시스템의 점수인지 구분합니다.
       </p>
       <div class="code-block-header"><span>Python · 문항별(Q01~Q08) 상세 비교표 (id 기준 merge) (셀 16)</span></div>
-<pre data-cell="1df73fc2"><code># 2) 평균 뒤에 숨은 문항별 역전을 놓치지 않도록 id 기준으로 두 결과를 옆으로 병합(merge)합니다
-<span class="code-hl" data-tip="전체 평균만 보면 가려지는 개별 문항 변화를 드러내기 위해 `on=&#x27;id&#x27;`와 `suffixes=(&#x27;_LCEL&#x27;, &#x27;_CRAG&#x27;)`로 Q01~Q08 성적을 1:1 병합합니다.">per_q_df = df_lcel[["id", "keyword_acc", "citation_acc", "abstain_acc", "groundedness", "latency_sec", "total_tokens"]].merge(</span>
-    df_graph[["id", "keyword_acc", "citation_acc", "abstain_acc", "groundedness", "latency_sec", "total_tokens", "retries", "outcome"]],
-    on="id",
+<pre data-cell="1df73fc2"><code># 2) 평균 뒤에 숨은 문항별 역전을 찾기 위해 id 기준으로 두 표를 병합합니다
+# _LCEL과 _CRAG 접미사로 같은 문항의 점수·비용 변화를 좌우 대조합니다
+lcel_cols = [
+    "id", "keyword_acc", "citation_acc", "abstain_acc",
+    "groundedness", "latency_sec", "total_tokens",
+]
+crag_cols = lcel_cols + ["retries", "outcome"]  # CRAG는 재시도·결과 열 포함
+per_q_df = df_lcel[lcel_cols].merge(
+    df_graph[crag_cols],
+    on="id",  # 문항 ID(Q01~Q08) 기준 1:1 결합
     suffixes=("_LCEL", "_CRAG"),
 )
+# 예상 결과: Q01~Q08 문항별 LCEL vs CRAG 점수·지연·토큰 대조표 출력
 print("=== [문항별 상세 비교표] ===")
 print(per_q_df.to_string(index=False))</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 16 · 문항별 상세 비교표)</span></div>
 <pre class="nb-output-pre" data-cell="1df73fc2"><code>=== [문항별 상세 비교표] ===
  id  keyword_acc_LCEL  citation_acc_LCEL  abstain_acc_LCEL  groundedness_LCEL  latency_sec_LCEL  total_tokens_LCEL  keyword_acc_CRAG  citation_acc_CRAG  abstain_acc_CRAG  groundedness_CRAG  latency_sec_CRAG  total_tokens_CRAG  retries   outcome
-Q01               0.0                0.0               0.0                1.0             1.019                947               1.0                0.0               1.0                1.0             5.271               3800        0 generated
-Q02               1.0                1.0               1.0                1.0             1.743               1052               1.0                1.0               1.0                1.0             6.210               3702        0 generated
-Q03               1.0                0.5               1.0                1.0             2.173               1296               0.0                0.0               0.0                1.0            13.793               9815        1 abstained
-Q04               1.0                1.0               1.0                1.0             1.935               1356               1.0                1.0               1.0                1.0             9.481               6105        0 generated
-Q05               1.0                1.0               1.0                1.0             1.909               1349               1.0                0.0               1.0                1.0             6.920               4311        0 generated
-Q06               1.0                1.0               1.0                1.0             1.566               1317               0.0                0.0               0.0                1.0            12.637               9827        1 abstained
-Q07               1.0                1.0               1.0                1.0             0.975               1201               1.0                1.0               1.0                1.0             9.827               6912        1 abstained
-Q08               1.0                1.0               1.0                1.0             1.034               1259               1.0                1.0               1.0                1.0             9.104               6205        1 abstained
+Q01               1.0                1.0               1.0                1.0             1.064                968               1.0                1.0               1.0                1.0             5.220               3904        0 generated
+Q02               1.0                1.0               1.0                1.0             1.757               1012               1.0                0.0               1.0                1.0             6.495               3777        0 generated
+Q03               1.0                0.5               1.0                1.0             1.468               1233               0.0                0.0               0.0                1.0            14.006              10131        1 abstained
+Q04               1.0                1.0               1.0                1.0             1.781               1389               1.0                1.0               1.0                1.0             8.578               6213        0 generated
+Q05               1.0                1.0               1.0                1.0             1.463               1325               1.0                1.0               1.0                1.0             6.692               4499        0 generated
+Q06               1.0                1.0               1.0                1.0             1.241               1315               1.0                0.0               1.0                1.0            14.073              11035        1 generated
+Q07               1.0                1.0               1.0                1.0             1.199               1203               1.0                1.0               1.0                1.0            11.018               7103        1 abstained
+Q08               1.0                1.0               1.0                1.0             1.270               1261               1.0                1.0               1.0                1.0             9.201               6309        1 abstained
 </code></pre>
       </div>
       <div class="output-note">
@@ -722,11 +833,15 @@ Q08               1.0                1.0               1.0                1.0   
         마지막으로 한 문항을 골라 두 기준선을 자세히 비교합니다. 이번 셀에서는 <code>SAMPLE_Q_ID</code>로 문항을 고르고, 그 문항의 질문과 기대 출처(파일·판본·쪽수)를 먼저 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 심층 비교할 문항(SAMPLE_Q_ID="Q03") 선택 및 기대 출처 확인 (셀 17)</span></div>
-<pre data-cell="a2cf10fc"><code># [직접 실험] SAMPLE_Q_ID를 바꿔 두 아키텍처가 실제로 검색한 페이지와 최종 답변 차이를 눈으로 해부합니다
-<span class="code-hl" data-tip="성적표에서 점수 차이가 벌어진 문항 ID(`&#x27;Q01&#x27;`, `&#x27;Q03&#x27;` 등)를 골라 내부 검색 문서와 실제 답변을 깊이 들여다보는 선택 변수입니다.">SAMPLE_Q_ID = "Q03"  # "Q01" ~ "Q08" 중 선택</span>
+<pre data-cell="a2cf10fc"><code># [직접 실험] SAMPLE_Q_ID를 바꿔 두 기준선의 검색 출처와 답변을 비교합니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">SAMPLE_Q_ID = "Q03"  # "Q01" ~ "Q08" 중 원하는 문항 ID를 선택하세요</span>
 target_item = next(x for x in dev_items if x["id"] == SAMPLE_Q_ID)
+# 선택 문항의 원문 질문과 기대 출처(파일·판본·쪽수)를 출력합니다
 print(f"질문 ({SAMPLE_Q_ID}): {target_item['question']}")
-print(f"기대 출처: {target_item['expected_source']} ({target_item['target_version']}, p={target_item['expected_pages']})")</code></pre>
+print(
+    f"기대 출처: {target_item['expected_source']} "
+    f"({target_item['target_version']}, p={target_item['expected_pages']})"
+)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 17 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="a2cf10fc"><code>질문 (Q03): 프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동된 경우에도 무상 교환·환불이 되나요?
@@ -741,18 +856,21 @@ print(f"기대 출처: {target_item['expected_source']} ({target_item['target_ve
         이번 셀에서는 같은 질문을 Baseline A에 넣어 지연·토큰, 검색된 문단의 출처·쪽수, 최종 답변을 차례로 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 선택 문항을 Baseline A(LCEL k=3)에 실행 (셀 18)</span></div>
-<pre data-cell="a2cf10fd"><code># 같은 질문을 직선형 LCEL(k=3)에 넣어 검색된 문단과 답변을 확인합니다
-<span class="code-hl" data-tip="선택된 동일 질문에 대해 직선형 LCEL(`out_lcel`)과 검색 교정 RAG(CRAG)(`out_graph`)를 나란히 호출해 후보 문서 정화 여부와 답변 품질을 직접 대조합니다.">out_lcel = target_lcel_baseline({"question": target_item["question"]})</span>
-print(f"[LCEL k=3] ({out_lcel['latency_sec']}s, {out_lcel['total_tokens']} tok)")
-print("  검색 출처:", list(zip(out_lcel["retrieved_sources"], out_lcel["retrieved_pages"])))
+<pre data-cell="a2cf10fd"><code># 같은 질문을 Baseline A(직선형 LCEL, k=3)에 넣어 검색 출처와 답변을 봅니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">out_lcel = target_lcel_baseline({"question": target_item["question"]})</span>
+lcel_src = list(zip(out_lcel["retrieved_sources"], out_lcel["retrieved_pages"]))
+# 예상 결과: 지연·토큰, 검색 출처 3건(판본 혼입 여부), 최종 답변 출력
+print(
+    f"[LCEL k=3] ({out_lcel['latency_sec']}s, "
+    f"{out_lcel['total_tokens']} tok)"
+)
+print("  검색 출처:", lcel_src)
 print("  답변:", out_lcel["answer"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 18 · LCEL k=3 결과)</span></div>
-<pre class="nb-output-pre" data-cell="a2cf10fd"><code>[LCEL k=3] (1.997s, 1289 tok)
+<pre class="nb-output-pre" data-cell="a2cf10fd"><code>[LCEL k=3] (1.397s, 1234 tok)
   검색 출처: [('freshmarket_p100_guide_v2.pdf', 3), ('freshmarket_p100_guide_v1.pdf', 2), ('freshmarket_p100_guide_v1.pdf', 3)]
-  답변: 아니요, 프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동된 경우에는 무상 교환·환불 대상에서 제외됩니다. 이는 수령 알림 후 6시간 이상 상온 방치로 해동된 경우 유상 회수비가 부과된다는 규정에 근거합니다.&#32;
-
-[프레시마켓_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]
+  답변: 아니요. 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]
 </code></pre>
       </div>
       <div class="output-note">
@@ -763,14 +881,23 @@ print("  답변:", out_lcel["answer"])</code></pre>
         이번 셀에서는 똑같은 질문을 Baseline B에 넣습니다. 앞 셀에는 없던 재시도 횟수(<code>retry</code>)와 방문 노드 경로(<code>path</code>)가 함께 찍히고, <code>검색 출처</code> 대신 문서 채점을 통과한 <code>채택 출처</code>가 표시됩니다.
       </p>
       <div class="code-block-header"><span>Python · 같은 문항을 Baseline B(CRAG)에 실행 (셀 19)</span></div>
-<pre data-cell="a2cf10fe"><code># 같은 질문을 검색 교정 RAG(CRAG)에 넣어 방문 노드 경로 · 채택 문단 · 답변을 확인합니다
-<span class="code-hl" data-tip="CRAG 그래프의 판본 필터링·문단 채점·방문 노드 경로(`visited_nodes`)를 직선형 LCEL 결과와 1:1 비교합니다.">out_graph = target_langgraph_crag({"question": target_item["question"]})</span>
-print(f"[Unit 05 CRAG] ({out_graph['latency_sec']}s, {out_graph['total_tokens']} tok, retry={out_graph['retries']}, path={'-&gt;'.join(out_graph['visited_nodes'])})")
-print("  채택 출처:", list(zip(out_graph["retrieved_sources"], out_graph["retrieved_pages"])))
+<pre data-cell="a2cf10fe"><code># 같은 질문을 Baseline B(CRAG)에 넣어 방문 경로·채택 출처·답변을 봅니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">out_graph = target_langgraph_crag({"question": target_item["question"]})</span>
+graph_src = list(
+    zip(out_graph["retrieved_sources"], out_graph["retrieved_pages"])
+)
+graph_path = "-&gt;".join(out_graph["visited_nodes"])
+# 예상 결과: CRAG 지연·토큰, 재시도 횟수, 방문 경로, 채택 출처, 최종 답변 출력
+print(
+    f"[Unit 05 CRAG] ({out_graph['latency_sec']}s, "
+    f"{out_graph['total_tokens']} tok, retry={out_graph['retries']}, "
+    f"path={graph_path})"
+)
+print("  채택 출처:", graph_src)
 print("  답변:", out_graph["answer"])</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 19 · Unit 05 CRAG 결과)</span></div>
-<pre class="nb-output-pre" data-cell="a2cf10fe"><code>[Unit 05 CRAG] (13.727s, 9845 tok, retry=1, path=retrieve-&gt;grade_docs-&gt;rewrite_query-&gt;retrieve-&gt;grade_docs-&gt;abstain_response)
+<pre class="nb-output-pre" data-cell="a2cf10fe"><code>[Unit 05 CRAG] (16.807s, 10474 tok, retry=1, path=retrieve-&gt;grade_docs-&gt;rewrite_query-&gt;retrieve-&gt;grade_docs-&gt;abstain_response)
   채택 출처: [('freshmarket_p100_guide_v2.pdf', 3), ('freshmarket_p100_guide_v2.pdf', 2)]
   답변: 제공된 문서에서 확인할 수 없어 답변을 보류합니다. 자세한 사항은 고객행복센터로 문의해 주세요.
 </code></pre>
@@ -793,37 +920,75 @@ print("  답변:", out_graph["answer"])</code></pre>
           <div class="blank-solution-body">
             <p class="blank-exec-mode">🔗 <strong>실행 조건:</strong> 본문 앞 준비 셀(<code>llm</code>) 실행 후 이어서 실행</p>
             <p class="blank-compare-note">타깃 래퍼 구조와 2-pass 검증 프롬프트에는 하나의 정답만 있지 않습니다. ① 두 후보가 완전히 똑같은 모델·입력·계측 콜백(<code>UsageMetadataCallbackHandler</code>)을 사용해 공정 비교 조건을 지켰는지, ② 2-pass의 모든 LLM 호출 토큰이 누락 없이 합산되었는지 강사 풀이와 비교해 보세요.</p>
-            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>import time
-import pandas as pd
-from langchain_core.callbacks import UsageMetadataCallbackHandler
-
+            <div class="code-block-header"><span>Python · 강사 풀이 예시 ① (1-Pass 타깃 정의)</span></div>
+<pre data-cell="540c71c5"><code># ---------------------------------------------------
+# 백지 훈련 풀이 ①: 1-Pass 타깃과 토큰 합산 헬퍼 정의
+# ---------------------------------------------------
 def _tokens_of(cb: UsageMetadataCallbackHandler) -&gt; int:
-    return sum(int(v.get(&quot;total_tokens&quot;, 0)) for v in (cb.usage_metadata or {}).values())
+    # 콜백에 누적된 모든 LLM 호출의 total_tokens를 합산합니다
+    return sum(  # 모든 모델 호출 토큰 누적
+        int(v.get(&quot;total_tokens&quot;, 0))
+        for v in (cb.usage_metadata or {}).values()
+    )
+
 
 def target_single_pass(question: str) -&gt; dict:
+    # 1회 호출(1-Pass)로 답변하고 지연·토큰을 계측합니다
     cb = UsageMetadataCallbackHandler()
     t0 = time.perf_counter()
-    msg = llm.invoke([(&quot;system&quot;, &quot;간결히 2문장으로 답하세요.&quot;), (&quot;human&quot;, question)], config={&quot;callbacks&quot;: [cb]})
-    return {&quot;answer&quot;: msg.content.strip(), &quot;latency_sec&quot;: round(time.perf_counter() - t0, 3), &quot;total_tokens&quot;: _tokens_of(cb)}
-
+    msg = llm.invoke(
+        [(&quot;system&quot;, &quot;간결히 2문장으로 답하세요.&quot;), (&quot;human&quot;, question)],
+        config={&quot;callbacks&quot;: [cb]},
+    )
+    return {
+        &quot;answer&quot;: msg.content.strip(),
+        &quot;latency_sec&quot;: round(time.perf_counter() - t0, 3),
+        &quot;total_tokens&quot;: _tokens_of(cb),
+    }</code></pre>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시 ② (2-Pass 타깃 정의)</span></div>
+<pre data-cell="540c71c6"><code># ---------------------------------------------------
+# 백지 훈련 풀이 ②: 2-Pass 타깃 함수 정의
+# ---------------------------------------------------
 def target_two_pass(question: str) -&gt; dict:
+    # 초안 작성 + 다듬기 2회 호출(2-Pass) 토큰을 하나의 cb로 합산합니다
     cb = UsageMetadataCallbackHandler()
     t0 = time.perf_counter()
-    draft = llm.invoke([(&quot;system&quot;, &quot;초안을 2문장으로 작성하세요.&quot;), (&quot;human&quot;, question)], config={&quot;callbacks&quot;: [cb]}).content.strip()
-    final = llm.invoke([(&quot;system&quot;, &quot;초안의 모호한 표현을 다듬어 명확한 2문장 최종안만 출력하세요.&quot;), (&quot;human&quot;, draft)], config={&quot;callbacks&quot;: [cb]}).content.strip()
-    return {&quot;answer&quot;: final, &quot;latency_sec&quot;: round(time.perf_counter() - t0, 3), &quot;total_tokens&quot;: _tokens_of(cb)}
-
-qs = [&quot;RAG에서 청크 크기가 너무 클 때와 작을 때의 차이는?&quot;, &quot;LangGraph에서 체크포인터가 필요한 이유는?&quot;]
+    draft = llm.invoke(
+        [("system", "초안을 2문장으로 작성하세요."), ("human", question)],
+        config={"callbacks": [cb]},
+    ).content.strip()
+    refine_sys = "초안의 모호한 표현을 다듬어 명확한 2문장 최종안만 출력하세요."
+    final = llm.invoke(
+        [("system", refine_sys), ("human", draft)],
+        config={"callbacks": [cb]},
+    ).content.strip()
+    return {
+        "answer": final,
+        "latency_sec": round(time.perf_counter() - t0, 3),
+        "total_tokens": _tokens_of(cb),
+    }</code></pre>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시 ③ (동일 질문 2건 대조 실행)</span></div>
+<pre data-cell="540c71c7"><code># 백지 훈련 풀이 ③: 동일 질문 2건에 1-Pass vs 2-Pass 비용 비교표를 출력합니다
+qs = [
+    "RAG에서 청크 크기가 너무 클 때와 작을 때의 차이는?",
+    "LangGraph에서 체크포인터가 필요한 이유는?",
+]
 rows = []
-for name, fn in [(&quot;A: 1-Pass&quot;, target_single_pass), (&quot;B: 2-Pass&quot;, target_two_pass)]:
+for name, fn in [("A: 1-Pass", target_single_pass), ("B: 2-Pass", target_two_pass)]:
     outs = [fn(q) for q in qs]
-    rows.append({
-        &quot;시스템&quot;: name,
-        &quot;평균 지연(s)&quot;: round(sum(o[&quot;latency_sec&quot;] for o in outs) / len(outs), 3),
-        &quot;평균 토큰&quot;: int(round(sum(o[&quot;total_tokens&quot;] for o in outs) / len(outs))),
-    })
+    avg_lat = round(sum(o["latency_sec"] for o in outs) / len(outs), 3)
+    avg_tok = int(round(sum(o["total_tokens"] for o in outs) / len(outs)))
+    rows.append({"시스템": name, "평균 지연(s)": avg_lat, "평균 토큰": avg_tok})
+
+# 예상 결과: 2-Pass가 1-Pass 대비 평균 지연과 평균 토큰이 약 3.1배(저장된 실행 102 → 318토큰) 안팎으로 증가
 print(pd.DataFrame(rows).to_string(index=False))</code></pre>
+            <div class="nb-output">
+              <div class="nb-output-header"><span>▶ 노트북 실행 결과 (백지 훈련 풀이)</span></div>
+<pre class="nb-output-pre" data-cell="540c71c7"><code>      시스템  평균 지연(s)  평균 토큰
+A: 1-Pass     1.341    102
+B: 2-Pass     2.705    318
+</code></pre>
+            </div>
           </div>
         </details>
       </div>

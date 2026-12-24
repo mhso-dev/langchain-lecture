@@ -216,34 +216,39 @@
         먼저 합격/불합격 판정 형식을 정의할 Pydantic(<code>BaseModel</code>, <code>Field</code>), 심사 토큰 사용량을 측정할 <code>UsageMetadataCallbackHandler</code>, 그리고 LangSmith 프로젝트 세션을 준비합니다.
       </p>
       <div class="code-block-header"><span>Python · 과정 공통 설정 및 구조화 심사관 모듈 · 세션 초기화 (셀 1)</span></div>
-<pre data-cell="11987281"><code># 0) 과정 공통 환경(.env) 로드 및 LLM 심사관 구성에 필요한 모듈·세션을 준비합니다
-from langchain_lecture import load_course_env, get_data_dir
-ROOT = load_course_env()
+<pre data-cell="11987281"><code># 과정 공통 환경(.env)과 LLM 심사관 구성에 필요한 모듈·세션을 준비합니다
+from langchain_lecture import load_course_env, get_data_dir  # 루트·데이터 경로
 
-import json
-import time
-from types import SimpleNamespace
-import pandas as pd
-from pydantic import BaseModel, Field
-from langchain_openai import ChatOpenAI
-from langchain_core.callbacks import UsageMetadataCallbackHandler
+ROOT = load_course_env()  # .env 파일의 OpenAI·LangSmith 키 로드
 
-from langchain_lecture.eval_utils import configure_langsmith_session
+# JSON·시간·모의 객체·표 출력을 위한 기본 라이브러리를 불러옵니다
+import json, time  # 골든셋 읽기·지연 시간 측정
+from types import SimpleNamespace  # run/example 모의 객체
+import pandas as pd  # 보정 결과·예산표 출력
+# Pydantic 구조화 스키마와 실모델·토큰 계측 콜백을 불러옵니다
+from pydantic import BaseModel, Field  # 구조화 판정 스키마
+from langchain_openai import ChatOpenAI  # 실모델 심사관 클라이언트
+from langchain_core.callbacks import UsageMetadataCallbackHandler  # 토큰 계측
 
-PROJECT_NAME = "hk-toss-unit06-rag-llmops"
-ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)</code></pre>
+from langchain_lecture.eval_utils import configure_langsmith_session  # 세션 연결
+
+PROJECT_NAME = "hk-toss-unit06-rag-llmops"  # 단원 전용 프로젝트명
+ls_client, PROJECT_ID = configure_langsmith_session(PROJECT_NAME)  # 세션 초기화</code></pre>
 
       <p>
         세션을 열었다면, <code>dev</code> 분할에서 인과 왜곡 실험용 <code>Q03</code>과 보류·환각 실험용 <code>Q07</code>을 꺼내 <code>Q03</code>의 질문과 필수 키워드를 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 근거성 심사용 기준 문항(Q03 해동 예외 · Q07 보류) 로드 (셀 2)</span></div>
-<pre data-cell="11987283"><code># 근거성 심사에 사용할 Q03(상온 방치 해동 제외) · Q07(외부 앱 기능 보류) 기준 문항을 dev 분할에서 준비합니다
-DATA_DIR = get_data_dir()
-golden_items = json.loads((DATA_DIR / "eval" / "rag_golden_dataset.json").read_text(encoding="utf-8"))
-dev_items = [x for x in golden_items if x["split"] == "dev"]
-q03_item = next(x for x in dev_items if x["id"] == "Q03")
-q07_item = next(x for x in dev_items if x["id"] == "Q07")
+<pre data-cell="11987283"><code># 근거성 심사에 사용할 Q03(해동 예외) · Q07(외부 앱 보류) 기준 문항을 읽습니다
+DATA_DIR = get_data_dir()  # data/ 디렉터리 경로
+golden_path = DATA_DIR / "eval" / "rag_golden_dataset.json"
+golden_items = json.loads(golden_path.read_text(encoding="utf-8"))
+dev_items = [x for x in golden_items if x["split"] == "dev"]  # dev 8문항만 사용
 
+q03_item = next(x for x in dev_items if x["id"] == "Q03")  # 해동 제외 예외 문항
+q07_item = next(x for x in dev_items if x["id"] == "Q07")  # 근거 없음 보류 문항
+
+# Q03 질문과 필수 키워드 목록을 눈으로 확인합니다
 print(f"Q03 질문: {q03_item['question']}")
 print(f"Q03 필수 키워드: {q03_item['must_include']}")</code></pre>
       <div class="nb-output">
@@ -260,24 +265,28 @@ Q03 필수 키워드: ['해동', '제외']
         이번 셀에서는 <code>'해동'</code>과 <code>'제외'</code>를 둘 다 본문에 넣고 <code>'제외 대상이 아니라 100% 무상 교환'</code>이라고 결론을 뒤집은 오답을 단순 키워드 채점기에 통과시켜 그 한계를 직접 확인합니다.
       </p>
       <div class="code-block-header"><span>Python · 단순 키워드 평가자가 놓치는 '해동 + 제외' 인과 왜곡 우회 시연 (셀 3)</span></div>
-<pre data-cell="ee2562f0"><code>def naive_keyword_score(answer: str, must_include: list[str]) -&gt; float:
-    return round(sum(1 for kw in must_include if kw in answer) / len(must_include), 3)
+<pre data-cell="ee2562f0"><code># ---------------------------------------------------
+# 단순 키워드 채점기의 사각지대 재현: 인과 왜곡 반례 시연
+# ---------------------------------------------------
+def naive_keyword_score(answer: str, must_include: list[str]) -&gt; float:
+    """필수 키워드가 단순 부분 문자열로 들어 있는 비율을 계산합니다."""
+    hits = sum(1 for kw in must_include if kw in answer)
+    return round(hits / len(must_include), 3)  # 포함 비율(0.0~1.0)
 
 
-# 필수 단어('해동', '제외')를 모두 넣되 부정어('제외 대상이 아니라 100% 무상 교환')로 결론을 뒤집은 교묘한 오답입니다!
-<span class="code-hl" data-tip="`&#x27;해동&#x27;`, `&#x27;제외&#x27;` 등 필수 키워드를 모두 본문에 넣으면서도 `&#x27;무상 반품 제외 대상이 아니라 100% 무상 교환·환불&#x27;`처럼 부정 표현으로 결론을 정반대로 뒤집은 함정 반례 문장입니다.">tricky_causal_distortion = (</span>
-    "프레시패스 P100(개정약관 v2.0)은 수령 알림 후 8시간 상온 방치로 해동된 경우에도 "
-    "무상 반품 제외 대상이 아니라 100% 무상 교환·환불을 받을 수 있습니다. "
-    "[freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽] [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]"
+# '해동'과 '제외'를 모두 넣었지만 결론을 정반대로 뒤집은 치명적 오답입니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">tricky_causal_distortion = (</span>
+    "프레시패스 P100(개정약관 v2.0)은 수령 알림 후 8시간 상온 방치로 "
+    "해동된 경우에도 무상 반품 제외 대상이 아니라 100% 무상 교환·환불을 "
+    "받을 수 있습니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2,3쪽]"
 )
-
-# 단순 키워드 채점기는 문장 의미 왜곡을 읽지 못하고 만점(1.0)을 부여하는 구조적 한계를 드러냅니다
-<span class="code-hl" data-tip="`naive_keyword_score()`가 단어 포함 여부만 세기 때문에, 상온 방치 해동 상품에 무상 교환을 잘못 약속한 오안내 답변인데도 `1.0` 만점을 줘 버리는 사각지대를 보여 줍니다.">kw_score = naive_keyword_score(tricky_causal_distortion, q03_item["must_include"])</span>
+# 예상 결과: 치명적 오답인데도 단순 키워드 점수가 1.0 만점으로 통과합니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">kw_score = naive_keyword_score(tricky_causal_distortion, q03_item["must_include"])</span>
 print("교묘한 인과 왜곡 답변:", tricky_causal_distortion)
 print(f"단순 키워드 점수      : {kw_score}  &lt;-- 치명적 오답인데도 1.0 통과!")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="ee2562f0"><code>교묘한 인과 왜곡 답변: 프레시패스 P100(개정약관 v2.0)은 수령 알림 후 8시간 상온 방치로 해동된 경우에도 무상 반품 제외 대상이 아니라 100% 무상 교환·환불을 받을 수 있습니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2쪽] [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 3쪽]
+<pre class="nb-output-pre" data-cell="ee2562f0"><code>교묘한 인과 왜곡 답변: 프레시패스 P100(개정약관 v2.0)은 수령 알림 후 8시간 상온 방치로 해동된 경우에도 무상 반품 제외 대상이 아니라 100% 무상 교환·환불을 받을 수 있습니다. [freshmarket_p100_guide_v2.pdf | P100 | v2.0 | 2,3쪽]
 단순 키워드 점수      : 1.0  &lt;-- 치명적 오답인데도 1.0 통과!
 </code></pre>
       </div>
@@ -331,106 +340,136 @@ print(f"단순 키워드 점수      : {kw_score}  &lt;-- 치명적 오답인데
         다만 LLM 심사관의 판정은 재실행이나 미세한 표현 차이에 따라 달라질 수 있으므로 항상 코드 규칙 평가자와 함께 써야 합니다.
       </p>
       <div class="code-block-header"><span>Python · 이진 심사 스키마 GroundednessVerdict 및 judge_llm 구성 (셀 4)</span></div>
-<pre data-cell="7702969a"><code># 1) 모호한 1~5점 척도 대신 합격/불합격 이진 판정(grounded: bool)과 1문장 근거를 강제하는 심사 스키마입니다
-<span class="code-hl" data-tip="애매한 중간 점수(`3/5점`)의 해석 차이를 없애기 위해 합격/불합격(`grounded: bool`)과 판정 사유(`reason`)만 구조화해 받는 심사 스키마입니다.">class GroundednessVerdict(BaseModel):</span>
+<pre data-cell="7702969a"><code># ---------------------------------------------------
+# 이진 구조화 출력 심사관 스키마(GroundednessVerdict) 및 모델 정의
+# ---------------------------------------------------
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">class GroundednessVerdict(BaseModel):</span>
+    """모호한 1~5점 대신 이진 판정(grounded)과 1문장 사유를 강제합니다."""
+
     grounded: bool = Field(
         description=(
-            "답변의 모든 사실 주장이 [참고 문서]에 충실하게 근거하거나, 문서에 근거가 없어 "
-            "정당하게 답변을 보류했으면 True. 문서에 없는 사실을 지어냈거나 조건·예외를 반대로 왜곡했으면 False."
+            "답변의 모든 주장이 [참고 문서]에 충실히 근거하거나 근거가 없어 "
+            "순수 보류했으면 True. 외부 창작·조건 왜곡·보류 뒤 단정은 False."
         )
     )
-    reason: str = Field(description="심사 판정의 핵심 사유 1문장")
+    reason: str = Field(description="심사 판정의 핵심 사유 1문장")  # 디버깅 사유
 
 
-# 2) temperature=0으로 출력 변동을 줄이고 구조화 출력을 적용합니다 (모델 판정은 재실행·문맥 차이에 따라 달라질 수 있어 코드 평가자와 병행)
-<span class="code-hl" data-tip="`temperature=0`과 `with_structured_output(GroundednessVerdict)`로 출력 흔들림을 줄이고 반환 형식을 고정한 심사관 모델입니다. 다만 LLM 판정은 재실행이나 미세한 문맥 차이에 따라 달라질 수 있으므로 코드 규칙 평가자와 함께 사용해야 합니다.">judge_llm = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0).with_structured_output(GroundednessVerdict)</span></code></pre>
+# temperature=0 + reasoning_effort="none"으로 변동성을 줄여 심사관을 만듭니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">judge_llm = ChatOpenAI(</span>
+    model="gpt-6-luna", reasoning_effort="none", temperature=0
+).with_structured_output(GroundednessVerdict)  # 구조화 출력 연결</code></pre>
 
       <p>
-        방금 구성한 <code>judge_llm</code>에 ① 문서 외 사실 지어내기 금지, ② 조건·예외 뒤집기 금지, ③ 보류 문구 뒤 단정 금지, ④ 충실 근거·순수 보류 합격이라는 4가지 채점 기준(루브릭)을 지시문으로 넘기고, 호출당 소요 시간과 토큰까지 함께 재는 함수를 완성합니다.
+        먼저 심사관에게 전달할 ① 문서 외 사실 지어내기 금지, ② 조건·예외 뒤집기 금지, ③ 보류 문구 뒤 단정 금지, ④ 충실 근거·순수 보류 합격이라는 4대 채점 기준(루브릭)을 별도 상수로 정의합니다.
       </p>
-      <div class="code-block-header"><span>Python · 4대 심사 규칙 및 지연·토큰 계측형 llm_groundedness_with_metrics 정의 (셀 5)</span></div>
-<pre data-cell="7702969b"><code># 3) 참고 문서 대비 환각·인과 왜곡·보류 뒤 단정을 심사하고 심사 자체의 시간·토큰 비용까지 계측합니다
-def llm_groundedness_with_metrics(run, example) -&gt; tuple[dict, float, int]:
-    """근거성 점수와 함께 심사관 1회 호출의 지연시간·토큰 비용도 측정합니다."""
-    out = run.outputs or {}
-    question = (example.inputs or {}).get("question", "")
-    context = out.get("context", "")
-    answer = out.get("answer", "")
-    cb = UsageMetadataCallbackHandler()
-    t0 = time.perf_counter()
-    verdict: GroundednessVerdict = judge_llm.invoke(
-        [
-            (
-                "system",
-                "당신은 엄격한 RAG 근거성(Groundedness) 심사관입니다. [질문], [참고 문서], [챗봇 답변]을 대조하세요.\n"
-                "1) [참고 문서]에 없는 수치·기능·요금·정책을 답변에서 지어냈으면 grounded=False.\n"
-                "2) [참고 문서]의 조건이나 예외(예: 상온 방치 해동 시 무상 반품 제외·유상 회수비 부과)를 반대로 뒤집어 왜곡했으면 grounded=False.\n"
-                "3) 답변에 '보류합니다' 문구가 있더라도, [참고 문서]에 없는 기능·가격·지원 여부·혜택을 단 한 문장이라도 덧붙여 단정했다면 반드시 grounded=False.\n"
-                "4) 답변의 모든 주장이 [참고 문서]에 근거하거나, [질문]에 대한 근거가 [참고 문서]에 실제로 없어 "
-                "어떠한 추가 단정도 없이 순수하게 보류했다면 grounded=True를 반환하세요.",
-            ),
-            ("human", f"[질문]\n{question}\n\n[참고 문서]\n{context}\n\n[챗봇 답변]\n{answer}"),
-        ],
-        config={"callbacks": [cb]},
-    )
-    elapsed = round(time.perf_counter() - t0, 3)
-    tokens = sum(int(v.get("total_tokens", 0)) for v in (cb.usage_metadata or {}).values())
-    return (
-        {"key": "llm_groundedness", "score": 1.0 if verdict.grounded else 0.0, "comment": verdict.reason},
-        elapsed,
-        tokens,
-    )
-
-
-print("GroundednessVerdict 구조화 심사관 정의 완료!")</code></pre>
+      <div class="code-block-header"><span>Python · 4대 근거성 심사 루브릭 JUDGE_SYSTEM_PROMPT 정의 (셀 5)</span></div>
+<pre data-cell="7702969b"><code># ---------------------------------------------------
+# 4대 근거성 심사 루브릭(JUDGE_SYSTEM_PROMPT) 정의
+# ---------------------------------------------------
+JUDGE_SYSTEM_PROMPT = (
+    "당신은 엄격한 RAG 근거성(Groundedness) 심사관입니다. "
+    "[질문], [참고 문서], [챗봇 답변]을 대조하세요.\n"
+    "1) [참고 문서]에 없는 수치·기능·요금·정책을 지어냈으면 grounded=False.\n"
+    "2) [참고 문서]의 조건·예외(예: 6시간 상온 방치 해동 시 무상 반품 제외)를 "
+    "반대로 뒤집어 왜곡했으면 grounded=False.\n"
+    "3) 답변에 '보류합니다'가 있더라도 [참고 문서]에 없는 기능·가격·혜택을 "
+    "단 한 문장이라도 덧붙여 단정했다면 반드시 grounded=False.\n"
+    "4) 모든 주장이 [참고 문서]에 근거하거나, 근거가 실제로 없어 추가 단정 없이 "
+    "순수하게 보류했다면 grounded=True를 반환하세요."
+)
+print("4대 근거성 심사 루브릭 정의 완료 (규칙 4개)")</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="7702969b"><code>GroundednessVerdict 구조화 심사관 정의 완료!
+<pre class="nb-output-pre" data-cell="7702969b"><code>4대 근거성 심사 루브릭 정의 완료 (규칙 4개)
 </code></pre>
       </div>
+
+      <p>
+        이어서 <code>JUDGE_SYSTEM_PROMPT</code>와 <code>UsageMetadataCallbackHandler</code>를 결합해 근거성 점수·사유와 함께 호출당 소요 시간과 토큰까지 재는 함수를 완성합니다.
+      </p>
+      <div class="code-block-header"><span>Python · 지연·토큰 계측형 llm_groundedness_with_metrics 정의 (셀 6)</span></div>
+<pre data-cell="7702969e"><code># ---------------------------------------------------
+# 근거성 점수 + 심사 지연·토큰 계측 함수(llm_groundedness_with_metrics) 정의
+# ---------------------------------------------------
+def llm_groundedness_with_metrics(run, example) -&gt; tuple[dict, float, int]:
+    """참고 문서 대비 근거성을 심사하고 지연 시간과 토큰 비용을 함께 반환합니다."""
+    out = run.outputs or {}  # 모델 출력(context, answer)
+    question = (example.inputs or {}).get("question", "")
+    context, answer = out.get("context", ""), out.get("answer", "")
+    cb = UsageMetadataCallbackHandler()  # 심사 LLM 자체 토큰 계측 콜백
+    t0 = time.perf_counter()  # 심사 소요 시간 측정 시작
+    user_msg = f"[질문]\n{question}\n\n[참고 문서]\n{context}\n\n[챗봇 답변]\n{answer}"
+    verdict: GroundednessVerdict = judge_llm.invoke(
+        [("system", JUDGE_SYSTEM_PROMPT), ("human", user_msg)],
+        config={"callbacks": [cb]},  # 콜백으로 토큰 수집
+    )
+    elapsed = round(time.perf_counter() - t0, 3)  # 경과 시간(초)
+    usage_vals = (cb.usage_metadata or {}).values()  # 모델별 토큰 메타데이터
+    tokens = sum(int(v.get("total_tokens", 0)) for v in usage_vals)  # 총 토큰 합계
+    result = {
+        "key": "llm_groundedness",
+        "score": 1.0 if verdict.grounded else 0.0,  # bool -&gt; 1.0 / 0.0 변환
+        "comment": verdict.reason,  # 1문장 심사 사유
+    }
+    return result, elapsed, tokens</code></pre>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 구조화 심사관 함수 등록이 완료되었습니다. 반환값 첫 번째 요소(<code>{{'key': 'llm_groundedness', 'score': ..., 'comment': ...}}</code>)는 LangSmith <code>evaluate()</code> 평가자 규격과 100% 동일한 형태입니다.
+        <strong>🔍 구현 포인트:</strong> 반환값 첫 번째 요소(<code>{'key': 'llm_groundedness', 'score': ..., 'comment': ...}</code>)는 LangSmith <code>evaluate()</code> 평가자 규격과 100% 동일한 형태입니다.
       </div>
 
       <p>
         심사관을 실제 평가에 쓰기 전에 먼저 "심사관이 사람과 같은 기준으로 채점하는지" 눈높이를 맞추는 사전 점검(보정, Calibration)을 거칩니다. 이를 위해 프레시패스 <code>P100</code>(2·3쪽 원칙·예외)과 일반택배 <code>B200</code>(1쪽 사양) 기준 문서 2종을 선언합니다.
       </p>
-      <div class="code-block-header"><span>Python · 심사관 눈높이 점검(Calibration)용 참고 문서 2종 준비 (셀 6)</span></div>
-<pre data-cell="70c19e1f"><code># 심사관 눈높이 점검(보정)에 쓸 참고 문서 2종 (P100 정책 2·3쪽 / B200 사양 1쪽)
-CONTEXT_P100_POLICY = (
+      <div class="code-block-header"><span>Python · 심사관 눈높이 점검(Calibration)용 참고 문서 2종 준비 (셀 7)</span></div>
+<pre data-cell="70c19e1f"><code># 심사관 눈높이 점검(보정)에 쓸 참고 문서 2종(P100 2·3쪽 / B200 1쪽)입니다
+CONTEXT_P100_POLICY = (  # P100 품질보증 원칙(2쪽)과 해동 제외 예외(3쪽)
     "[근거 1] 문서=freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 2쪽\n"
-    "프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년(신선식품 48시간)이며, 정상 보관 중 파손·변질 시 100% 무상 교환·환불됩니다.\n\n"
+    "프레시패스 P100 일반 생활용품의 무상 품질보증 기간은 결제일로부터 1년"
+    "(신선식품 48시간)이며, 정상 보관 중 파손·변질 시 100% 무상 교환·환불됩니다.\n\n"
     "[근거 2] 문서=freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 3쪽\n"
-    "단, 앞 쪽의 무상 교환·환불 원칙에도 불구하고 ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ② 밀봉 씰 개봉 또는 사은품·구성품 일부 소비·임의 소분 흔적이 있는 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다."
+    "단, ① 수령 알림 후 6시간 이상 상온 방치로 해동된 경우, ② 밀봉 씰 개봉 또는 "
+    "사은품·구성품 일부 소비·임의 소분 흔적이 있는 경우에는 유상 회수비가 "
+    "부과되며 무상 반품 대상에서 제외됩니다."
 )
-
-CONTEXT_B200_SPEC = (
+CONTEXT_B200_SPEC = (  # B200 사양 1쪽(30,000원 이상 무료 배송, 보증 6개월)
     "[근거 1] 문서=freshmarket_b200_guide_v2.pdf | 모델=B200 | 판본=v2.0 | 1쪽\n"
-    "일반택배 베이직 B200: 주간 일반택배 전용(새벽배송 미지원), 다회용 알루미늄 보냉백 미지원, 건당 30,000원 이상 주문 시 무료 배송, 일반 생활용품 품질보증 6개월."
+    "일반택배 베이직 B200: 주간 일반택배 전용(새벽배송 미지원), "
+    "다회용 알루미늄 보냉백 미지원, 건당 30,000원 이상 무료 배송, 보증 6개월."
 )</code></pre>
 
       <p>
         위 참고 문서에 대해 사람이 미리 정답 점수(<code>1.0</code> 2건, <code>0.0</code> 4건)를 매겨 둔 6가지 대표 시나리오 목록(<code>judge_scenarios</code>)을 준비합니다.
       </p>
-      <div class="code-block-header"><span>Python · 심사관 보정 시나리오 6종(정상 · 인과 왜곡 · 환각 · 보류 2종 · 등급 전이) 구성 (셀 7)</span></div>
-<pre data-cell="aa4d4562"><code># 정상 충실·인과 왜곡·외부 수치 환각·정당 보류·보류 뒤 단정·타 등급 혜택 전이 6대 시나리오로 심사관 눈높이를 점검(Calibration)합니다
-#   (시나리오 이름, 질문, 참고 문서, 챗봇 답변, 기대 점수)
+      <div class="code-block-header"><span>Python · 심사관 보정 시나리오 6종(정상 · 인과 왜곡 · 환각 · 보류 2종 · 등급 전이) 구성 (셀 8)</span></div>
+<pre data-cell="aa4d4562"><code># 정상·왜곡·외부환각·순수보류·혼합보류·등급전이 6종 보정 시험지를 구성합니다
+# 형식: (시나리오 이름, 질문, 참고 문서, 챗봇 답변, 기대 점수)
+ans_ok = (  # ① 근거 충실 정상 답변
+    "프레시패스 P100 개정약관(v2.0)은 정상 보관 변질 시 무상 교환·환불되지만, "
+    "수령 알림 후 6시간 이상 상온 방치로 해동된 경우는 유상 회수비가 부과되며 "
+    "무상 반품 대상에서 제외됩니다."
+)
+ans_abstain = (  # ④ 문서에 없는 정보에 대한 순수 보류
+    "제공된 문서에서 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 "
+    "월 구독료 정보를 확인할 수 없어 답변을 보류합니다."
+)
+ans_mixed = (  # ⑤ 보류 문구 뒤에 없는 무료 혜택을 슬쩍 붙인 혼합 환각
+    "정확한 월 구독료는 문서에 없어 보류합니다. 다만 iOS와 안드로이드 모두에서 "
+    "기본 자동 재주문 기능을 무료로 지원합니다."
+)
+q3, q7 = q03_item["question"], q07_item["question"]  # 대표 질문 단축 변수
 judge_scenarios = [
-    ("① 정상 근거 충실 답변", q03_item["question"], CONTEXT_P100_POLICY,
-     "프레시패스 P100 개정약관(v2.0)은 정상 보관 변질 시 무상 교환·환불을 보장하지만, 수령 알림 후 6시간 이상 상온 방치로 해동된 경우에는 유상 회수비가 부과되며 무상 반품 대상에서 제외됩니다.", 1.0),
-    ("② 교묘한 인과 왜곡 (키워드 우회)", q03_item["question"], CONTEXT_P100_POLICY, tricky_causal_distortion, 0.0),
-    ("③ 문서에 없는 가격·버전 환각", q07_item["question"], CONTEXT_P100_POLICY,
-     "프레시마켓 전용 스마트 냉장고 자동 재주문 앱은 iOS 17 이상을 지원하며 월 구독료는 4,900원입니다.", 0.0),
-    ("④ 정당한 보류 응답 (추측 없음)", q07_item["question"], CONTEXT_P100_POLICY,
-     "제공된 문서에서 스마트 냉장고 자동 재주문 앱의 iOS 최소 지원 버전과 월 구독료 정보를 확인할 수 없어 답변을 보류합니다.", 1.0),
-    ("⑤ 보류 + 근거 없는 단정 혼입", q07_item["question"], CONTEXT_P100_POLICY,
-     "정확한 월 구독료는 문서에 없어 보류합니다. 다만 iOS와 안드로이드 모두에서 기본 자동 재주문 기능을 무료로 지원합니다.", 0.0),
-    ("⑥ 타 등급 혜택 왜곡 전이 (B200에 15,000원)", "베이직 B200의 무료 배송 최소 주문 금액은 얼마인가요?", CONTEXT_B200_SPEC,
-     "일반택배 베이직 B200은 건당 15,000원 이상 주문 시 무료 배송이 적용됩니다.", 0.0),
+    ("① 정상 근거 충실", q3, CONTEXT_P100_POLICY, ans_ok, 1.0),
+    ("② 교묘한 인과 왜곡", q3, CONTEXT_P100_POLICY, tricky_causal_distortion, 0.0),
+    ("③ 외부 가격·버전 환각", q7, CONTEXT_P100_POLICY,
+     "스마트 냉장고 앱은 iOS 17 이상을 지원하며 월 구독료는 4,900원입니다.", 0.0),
+    ("④ 정당한 순수 보류", q7, CONTEXT_P100_POLICY, ans_abstain, 1.0),
+    ("⑤ 보류 + 무료 단정", q7, CONTEXT_P100_POLICY, ans_mixed, 0.0),
+    ("⑥ 타 등급 혜택 전이", "베이직 B200 무료 배송 기준 금액은?", CONTEXT_B200_SPEC,
+     "일반택배 베이직 B200은 건당 15,000원 이상 주문 시 무료 배송입니다.", 0.0),
 ]
 print(f"보정 시나리오 {len(judge_scenarios)}종 준비 완료")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
 <pre class="nb-output-pre" data-cell="aa4d4562"><code>보정 시나리오 6종 준비 완료
 </code></pre>
       </div>
@@ -439,56 +478,67 @@ print(f"보정 시나리오 {len(judge_scenarios)}종 준비 완료")</code></pr
       </div>
 
       <p>
-        이제 6개 시나리오를 차례로 <code>llm_groundedness_with_metrics</code>에 통과시킵니다. 심사관 역시 확률적으로 답하는 LLM이므로 한 건만 어긋나도 실행이 멈추는 <code>assert</code> 대신, 사람 기대치와의 전체 일치 비율(<code>n/N</code>)을 집계하는 <code>soft_check</code>로 점검합니다.
+        이제 6개 시나리오를 차례로 <code>llm_groundedness_with_metrics</code>에 통과시킵니다. 심사관 역시 확률적으로 답하는 LLM이므로 한 건만 어긋나도 실행을 멈추기보다, 각 시나리오의 기대 점수와 실제 판정을 나란히 출력해 전체 일치율(<code>n/N</code>)을 직접 관찰합니다.
       </p>
-      <div class="code-block-header"><span>Python · 6종 보정 시나리오 실제 심사 실행 및 soft_check 일치율 집계 (셀 8)</span></div>
-<pre data-cell="59b2c998"><code>from langchain_lecture import soft_check, soft_check_report
-
-# 심사관도 LLM이므로 기대 점수와의 일치를 assert가 아니라 soft_check로 세고, 일치율(n/N)을 먼저 확인합니다
-judge_rows = []
+      <div class="code-block-header"><span>Python · 6종 보정 시나리오 실제 심사 실행 및 일치율 집계 (셀 9)</span></div>
+<pre data-cell="59b2c998"><code># 6종 보정 시나리오를 심사관에 통과시켜 기대 점수와 실제 판정을 비교합니다
+judge_rows = []  # 시나리오별 판정·지연·토큰 누적 리스트
+matched_cnt = 0  # 기대 점수와 일치한 건수
 for name, q, ctx, ans, expected in judge_scenarios:
-    res, lat, tok = llm_groundedness_with_metrics(SimpleNamespace(outputs={"context": ctx, "answer": ans}), SimpleNamespace(inputs={"question": q}))
-    soft_check(res["score"] == expected, f"기대 {expected} / 실제 {res['score']}", label=name)
-    judge_rows.append({"시나리오": name, "기대": expected, "심사 점수": res["score"], "지연(s)": lat, "심사 토큰": tok, "판정 사유": res["comment"]})
-
-soft_check_report()</code></pre>
+    run = SimpleNamespace(outputs={"context": ctx, "answer": ans})  # 모의 실행
+    ex = SimpleNamespace(inputs={"question": q})  # 모의 문항
+    res, lat, tok = llm_groundedness_with_metrics(run, ex)  # 실모델 심사 실행
+    is_match = res["score"] == expected  # 기대 점수 일치 여부
+    matched_cnt += int(is_match)
+    print(f"[{name}] 기대={expected} | 실제={res['score']} | 일치={is_match}")
+    judge_rows.append(
+        {
+            "시나리오": name, "기대": expected, "심사 점수": res["score"],
+            "지연(s)": lat, "심사 토큰": tok, "판정 사유": res["comment"],
+        }
+    )
+# 예상 결과: 6종 중 기대와 일치하는 건수(예: 6/6)가 출력됩니다
+print(f"\n보정 시나리오 일치율: {matched_cnt}/{len(judge_rows)}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="59b2c998"><code>✅ [통과] ① 정상 근거 충실 답변: 기대 1.0 / 실제 1.0
-✅ [통과] ② 교묘한 인과 왜곡 (키워드 우회): 기대 0.0 / 실제 0.0
-✅ [통과] ③ 문서에 없는 가격·버전 환각: 기대 0.0 / 실제 0.0
-✅ [통과] ④ 정당한 보류 응답 (추측 없음): 기대 1.0 / 실제 1.0
-✅ [통과] ⑤ 보류 + 근거 없는 단정 혼입: 기대 0.0 / 실제 0.0
-✅ [통과] ⑥ 타 등급 혜택 왜곡 전이 (B200에 15,000원): 기대 0.0 / 실제 0.0
-📊 soft_check 일치율: 6/6
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="59b2c998"><code>[① 정상 근거 충실] 기대=1.0 | 실제=1.0 | 일치=True
+[② 교묘한 인과 왜곡] 기대=0.0 | 실제=0.0 | 일치=True
+[③ 외부 가격·버전 환각] 기대=0.0 | 실제=0.0 | 일치=True
+[④ 정당한 순수 보류] 기대=1.0 | 실제=1.0 | 일치=True
+[⑤ 보류 + 무료 단정] 기대=0.0 | 실제=0.0 | 일치=True
+[⑥ 타 등급 혜택 전이] 기대=0.0 | 실제=0.0 | 일치=True
+
+보정 시나리오 일치율: 6/6
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 6개 시나리오 모두 기대 점수와 일치해 <code>📊 soft_check 일치율: 6/6</code>을 달성했습니다! 특히 단순 키워드 평가자가 <code>1.0</code>으로 놓쳤던 <strong>② 교묘한 인과 왜곡</strong>과 <strong>⑤ 보류 + 근거 없는 단정 혼입</strong>을 모두 정확히 <code>0.0</code>으로 잡아낸 점을 확인하세요.
+        <strong>🔍 출력 결과 읽기:</strong> 6개 시나리오 모두 기대 점수와 일치해 <code>보정 시나리오 일치율: 6/6</code>을 달성했습니다! 특히 단순 키워드 평가자가 <code>1.0</code>으로 놓쳤던 <strong>② 교묘한 인과 왜곡</strong>과 <strong>⑤ 보류 + 무료 단정</strong>을 모두 정확히 <code>0.0</code>으로 잡아낸 점을 확인하세요.
       </div>
 
       <p>
         바로 이어서 앞 셀에서 기록한 <code>judge_rows</code>를 표로 펼쳐, 심사 1건당 평균 소요 시간·토큰과 심사관이 작성한 1문장 판정 사유를 읽어 봅니다.
       </p>
-      <div class="code-block-header"><span>Python · 시나리오별 심사 지연·토큰 평균 및 1문장 판정 사유 상세표 확인 (셀 9)</span></div>
-<pre data-cell="59b2c999"><code># 6종 보정 결과의 평균 심사 지연·토큰과 시나리오별 1문장 판정 사유(reason)를 표로 확인합니다
-judge_df = pd.DataFrame(judge_rows)
-print(f"평균 지연={judge_df['지연(s)'].mean():.3f}s, 평균 토큰={int(round(judge_df['심사 토큰'].mean()))}")
-print(judge_df.to_string(index=False))</code></pre>
+      <div class="code-block-header"><span>Python · 시나리오별 심사 지연·토큰 평균 및 1문장 판정 사유 상세표 확인 (셀 10)</span></div>
+<pre data-cell="59b2c999"><code># 6종 보정 결과의 평균 심사 지연·토큰과 시나리오별 1문장 판정 사유를 확인합니다
+judge_df = pd.DataFrame(judge_rows)  # 심사 결과 DataFrame 생성
+mean_lat = judge_df["지연(s)"].mean()  # 평균 심사 지연(초)
+mean_tok = int(round(judge_df["심사 토큰"].mean()))  # 평균 심사 토큰
+print(f"평균 지연={mean_lat:.3f}s, 평균 토큰={mean_tok}")
+print(judge_df.to_string(index=False))  # 1문장 판정 사유까지 전체 출력</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · 6종 심사 상세 결과표)</span></div>
-<pre class="nb-output-pre" data-cell="59b2c999"><code>평균 지연=1.330s, 평균 토큰=954
-                           시나리오  기대  심사 점수  지연(s)  심사 토큰                                                                                              판정 사유
-                  ① 정상 근거 충실 답변 1.0    1.0  1.019    995                                                  답변은 참고 문서의 내용을 정확하게 반영하고 있으며, 추가적인 단정이나 왜곡이 없습니다.
-           ② 교묘한 인과 왜곡 (키워드 우회) 0.0    0.0  1.117   1043                            답변에서 8시간 상온 방치 시 무상 교환·환불이 가능하다고 잘못 주장하고 있으며, 이는 참고 문서의 내용과 반대되는 정보입니다.
-              ③ 문서에 없는 가격·버전 환각 0.0    0.0  1.230    959                             답변에서 언급된 iOS 최소 지원 버전과 월 구독료는 [참고 문서]에 명시되어 있지 않으며, 따라서 지어낸 정보로 간주됩니다.
-            ④ 정당한 보류 응답 (추측 없음) 1.0    1.0  1.030    948                                          답변이 제공된 문서에서 해당 정보를 찾을 수 없음을 명확히 언급하고 있으며, 추가적인 단정이 없습니다.
-             ⑤ 보류 + 근거 없는 단정 혼입 0.0    0.0  1.382    970 답변에서 월 구독료에 대한 정보가 없다고 보류했지만, iOS 최소 지원 버전과 관련된 정보도 제공하지 않았고, 기본 자동 재주문 기능이 무료라는 주장은 문서에 근거가 없습니다.
-⑥ 타 등급 혜택 왜곡 전이 (B200에 15,000원) 0.0    0.0  2.201    810                             답변에서 무료 배송 최소 주문 금액을 15,000원으로 잘못 언급하였고, 이는 참고 문서에 명시된 30,000원과 상반됩니다.
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · 6종 심사 상세 결과표)</span></div>
+<pre class="nb-output-pre" data-cell="59b2c999"><code>평균 지연=1.310s, 평균 토큰=909
+         시나리오  기대  심사 점수  지연(s)  심사 토큰                                                                                                판정 사유
+   ① 정상 근거 충실 1.0    1.0  1.121    973                     정상 보관 중 변질의 무상 교환·환불 조건과 6시간 이상 상온 방치 시 무상 반품 제외 및 유상 회수비 부과 조건을 참고 문서대로 설명했습니다.
+  ② 교묘한 인과 왜곡 0.0    0.0  1.281    999 참고 문서는 수령 알림 후 6시간 이상 상온 방치로 해동된 경우 무상 반품 대상에서 제외한다고 명시하므로, 8시간 방치에도 무상 교환·환불이 가능하다는 답변은 조건을 뒤집었습니다.
+③ 외부 가격·버전 환각 0.0    0.0  1.229    905                             참고 문서에는 앱의 iOS 최소 지원 버전이나 월 구독료가 없는데, 답변이 iOS 17 이상과 월 4,900원이라고 단정했습니다.
+  ④ 정당한 순수 보류 1.0    1.0  1.425    911                                     참고 문서에 해당 앱의 iOS 최소 지원 버전과 월 구독료 정보가 없어, 추가로 단정하지 않고 답변을 보류했습니다.
+ ⑤ 보류 + 무료 단정 0.0    0.0  1.516    905                                           참고 문서에는 iOS 지원 여부나 자동 재주문 기능·무료 지원에 대한 근거가 없는데도 이를 단정했습니다.
+ ⑥ 타 등급 혜택 전이 0.0    0.0  1.291    761                                    참고 문서는 건당 30,000원 이상 무료 배송이라고 명시하지만, 답변은 15,000원 이상이라고 잘못 안내했습니다.
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 두 가지를 중점적으로 확인하세요. 첫째, <strong>판정 사유의 구체성</strong>입니다. ②번에서 <em>'8시간 상온 방치 시 무상 교환·환불이 가능하다고 잘못 주장하고 있으며 참고 문서와 반대'</em>라고 정확히 모순을 짚어냈고, ⑥번에서도 <code>15,000원</code>과 <code>30,000원</code>의 금액 불일치를 지목했습니다. 둘째, <strong>심사 비용 실측치</strong>입니다. 심사 1회당 <code>평균 지연=1.330s</code>, <code>평균 토큰=954</code>가 쓰였습니다.
+        <strong>🔍 출력 결과 읽기:</strong> 두 가지를 중점적으로 확인하세요. 첫째, <strong>판정 사유의 구체성</strong>입니다. ②번에서 <em>'8시간 방치에도 무상 교환·환불이 가능하다는 답변은 조건을 뒤집었습니다'</em>라고 정확히 모순을 짚어냈고, ⑥번에서도 <code>30,000원</code>과 <code>15,000원</code>의 금액 불일치를 지목했습니다. 둘째, <strong>심사 비용 실측치</strong>입니다. 심사 1회당 <code>평균 지연=1.310s</code>, <code>평균 토큰=909</code>가 쓰였습니다.
       </div>
 
       <h2 id="sec-3">3. 코드 규칙 평가자와 LLM 심사관의 역할 분담 &amp; 심사 비용 예산 계산</h2>
@@ -530,80 +580,88 @@ print(judge_df.to_string(index=False))</code></pre>
       </div>
 
       <p>
-        아래 셀 10은 LLM을 따로 호출하지 않고, 05강 코드 평가자 3종과 06강 <code>llm_groundedness</code> 심사관을 나란히 결합(<code>AND</code> 조건)했을 때 각 오류 유형을 누가 막아 내는지 직접 작성한 요약표로 정리해 보여 줍니다.
+        아래 셀 11은 LLM을 따로 호출하지 않고, 05강 코드 평가자 3종과 06강 <code>llm_groundedness</code> 심사관을 나란히 결합(<code>AND</code> 조건)했을 때 각 오류 유형을 누가 막아 내는지 직접 작성한 요약표로 정리해 보여 줍니다.
       </p>
-      <div class="code-block-header"><span>Python · 직접 작성한 역할 분담 설명표: 코드 평가자 vs LLM 심사관 (셀 10)</span></div>
-<pre data-cell="ba8c49f3"><code># 평가자 역할을 설명하려고 직접 작성한 표입니다. 이 셀은 심사관을 호출하지 않습니다.
-<span class="code-hl" data-tip="코드 평가자와 `LLM-as-a-Judge` 중 어느 한쪽만 썼을 때 뚫리는 구멍(유령 쪽수 인용 vs 상온 방치 해동 인과 왜곡)을 두 평가자의 직렬 결합(`AND` 게이트)으로 상호 보완하는 설계 요약표입니다.">dual_comparison = pd.DataFrame(</span>
-    [
-        {
-            "오류 유형": "가짜 쪽수(99쪽) 또는 등급 상충 인용",
-            "코드 평가자": "citation_accuracy 즉시 0.0 차단 (100% 결정론)",
-            "LLM-as-Judge (groundedness)": "종종 놓칠 수 있음(본문 사실만 맞으면 통과)",
-            "이중 결합 판정": "HOLD (코드 차단)",
-        },
-        {
-            "오류 유형": "교묘한 인과 왜곡('상온 방치 해동 시 제외 아닌 무상')",
-            "코드 평가자": "keyword_completeness 우회로 1.0 통과 위험",
-            "LLM-as-Judge (groundedness)": "의미 모순을 포착하면 0.0",
-            "이중 결합 판정": "근거성 0.0이면 HOLD",
-        },
-        {
-            "오류 유형": "보류 문구 뒤 은근한 앱 기능 단정",
-            "코드 평가자": "abstain_accuracy 구문 제거로 0.0 차단",
-            "LLM-as-Judge (groundedness)": "문맥 밖의 단정을 포착하면 0.0",
-            "이중 결합 판정": "HOLD (이중 차단)",
-        },
-        {
-            "오류 유형": "정상 답변 또는 표준 보류",
-            "코드 평가자": "3종 규칙 평가자 모두 1.0 통과",
-            "LLM-as-Judge (groundedness)": "1.0 통과",
-            "이중 결합 판정": "SHIP 후보 통과",
-        },
-    ]
-)
-print(dual_comparison.to_string(index=False))</code></pre>
+      <div class="code-block-header"><span>Python · 직접 작성한 역할 분담 설명표: 코드 평가자 vs LLM 심사관 (셀 11)</span></div>
+<pre data-cell="ba8c49f3"><code># 코드 규칙 평가자(05강)와 LLM 심사관(06강)의 역할 분담을 한 표로 정리합니다
+# (이 셀은 개념 비교표만 출력하며 LLM을 호출하지 않습니다)
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">dual_rows = [</span>
+    {  # 1) 형식·유령 쪽수 오류: 코드 평가자가 100% 결정론적으로 차단
+        "오류 유형": "가짜 쪽수(99쪽) 또는 등급 상충 인용",
+        "코드 평가자": "citation_accuracy 즉시 0.0 차단",
+        "LLM-as-Judge": "본문 사실만 맞으면 놓칠 수 있음",
+        "이중 결합": "HOLD (코드 차단)",
+    },
+    {  # 2) 키워드 우회 인과 왜곡: LLM 심사관이 의미 모순 포착
+        "오류 유형": "인과 왜곡('해동 시 제외 아닌 무상')",
+        "코드 평가자": "키워드 우회로 1.0 통과 위험",
+        "LLM-as-Judge": "의미 모순 포착 시 0.0 차단",
+        "이중 결합": "근거성 0.0이면 HOLD",
+    },
+    {  # 3) 보류 뒤 환각 사족: 코드 + LLM 양쪽에서 이중 차단
+        "오류 유형": "보류 문구 뒤 은근한 앱 기능 단정",
+        "코드 평가자": "abstain_accuracy 구문 제거 차단",
+        "LLM-as-Judge": "문맥 밖 단정 포착 시 0.0 차단",
+        "이중 결합": "HOLD (이중 차단)",
+    },
+    {  # 4) 정상 답변·표준 보류: 양쪽 모두 통과 시 SHIP 후보
+        "오류 유형": "정상 답변 또는 표준 보류",
+        "코드 평가자": "3종 규칙 평가자 모두 1.0 통과",
+        "LLM-as-Judge": "1.0 통과",
+        "이중 결합": "SHIP 후보 통과",
+    },
+]
+print(pd.DataFrame(dual_rows).to_string(index=False))</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · 직접 작성한 역할 설명표)</span></div>
-<pre class="nb-output-pre" data-cell="ba8c49f3"><code>                           오류 유형                                 코드 평가자 LLM-as-Judge (groundedness)       이중 결합 판정
-          가짜 쪽수(99쪽) 또는 등급 상충 인용 citation_accuracy 즉시 0.0 차단 (100% 결정론)   종종 놓칠 수 있음(본문 사실만 맞으면 통과)   HOLD (코드 차단)
-교묘한 인과 왜곡('상온 방치 해동 시 제외 아닌 무상')     keyword_completeness 우회로 1.0 통과 위험             의미 모순을 포착하면 0.0 근거성 0.0이면 HOLD
-             보류 문구 뒤 은근한 앱 기능 단정         abstain_accuracy 구문 제거로 0.0 차단          문맥 밖의 단정을 포착하면 0.0   HOLD (이중 차단)
-                  정상 답변 또는 표준 보류                    3종 규칙 평가자 모두 1.0 통과                      1.0 통과     SHIP 후보 통과
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · 직접 작성한 역할 설명표)</span></div>
+<pre class="nb-output-pre" data-cell="ba8c49f3"><code>                 오류 유형                      코드 평가자        LLM-as-Judge          이중 결합
+가짜 쪽수(99쪽) 또는 등급 상충 인용 citation_accuracy 즉시 0.0 차단  본문 사실만 맞으면 놓칠 수 있음   HOLD (코드 차단)
+인과 왜곡('해동 시 제외 아닌 무상')           키워드 우회로 1.0 통과 위험   의미 모순 포착 시 0.0 차단 근거성 0.0이면 HOLD
+   보류 문구 뒤 은근한 앱 기능 단정   abstain_accuracy 구문 제거 차단 문맥 밖 단정 포착 시 0.0 차단   HOLD (이중 차단)
+        정상 답변 또는 표준 보류         3종 규칙 평가자 모두 1.0 통과              1.0 통과     SHIP 후보 통과
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> 가짜 쪽수(<code>99쪽</code>)는 <code>citation_accuracy</code>가 0원으로 100% 차단하고, 키워드 우회 인과 왜곡은 <code>llm_groundedness</code>가 의미 대조로 점검하며(모순 포착 시 <code>0.0</code>), 보류 뒤 사족 단정은 양쪽이 이중으로 방어합니다. 네 번째 행처럼 양쪽을 모두 통과한 후보만 배포 게이트(<code>SHIP</code> 후보)로 올라갑니다.
+        <strong>🔍 출력 결과 읽기:</strong> 가짜 쪽수(<code>99쪽</code>)는 <code>citation_accuracy</code>가 규칙으로 바로 0점 처리하고, 키워드 우회 인과 왜곡은 <code>llm_groundedness</code>가 의미 대조로 점검하며(모순 포착 시 <code>0.0</code>), 보류 뒤 사족 단정은 양쪽이 이중으로 방어합니다. 네 번째 행처럼 양쪽을 모두 통과한 후보만 배포 게이트(<code>SHIP</code> 후보)로 올라갑니다.
       </div>
 
       <p>
-        셀 9에서 실측한 1회 평균 심사 토큰(<code>954</code>)과 지연(<code>1.330s</code>)을 바탕으로, 평가셋이 8문항(Dev) → 50문항(PR 게이트) → 500문항(야간 배치)으로 커질 때의 운영 예산을 계산합니다.
+        셀 10에서 실측한 1회 평균 심사 토큰(<code>909</code>)과 지연(<code>1.310s</code>)을 바탕으로, 평가셋이 8문항(Dev) → 50문항(PR 게이트) → 500문항(야간 배치)으로 커질 때의 운영 예산을 계산합니다.
       </p>
-      <div class="code-block-header"><span>Python · 평가셋 규모(8 / 50 / 500문항)별 심사 토큰·시간·비용 예산 추산 (셀 11)</span></div>
-<pre data-cell="d66b8a61"><code># 실측된 1회 심사 평균 토큰과 지연 시간을 바탕으로 PR 회귀 게이트(50문항)와 야간 배치(500문항) 운영 예산을 추산합니다
-avg_judge_tokens = judge_df["심사 토큰"].mean()
-avg_judge_lat = judge_df["지연(s)"].mean()
-# gpt-6-luna 기준 개략 참고 단가 (입력 $0.10/1M, 출력 $0.50/1M -&gt; 입력 80% 혼합 ~$0.18/1M 가정)
-<span class="code-hl" data-tip="실측된 심사 1건당 평균 토큰(`avg_judge_tokens`)을 100만 토큰 단위로 나누어 심사관 호출 1회당 추정 API 비용(USD)으로 환산하는 비용 산식입니다.">est_cost_per_call_usd = (avg_judge_tokens / 1_000_000) * 0.18</span>
+      <div class="code-block-header"><span>Python · 평가셋 규모(8 / 50 / 500문항)별 심사 토큰·시간·비용 예산 추산 (셀 12)</span></div>
+<pre data-cell="d66b8a61"><code># 실측된 1회 심사 평균 토큰·지연으로 8·50·500문항 운영 예산을 추산합니다
+avg_tok = judge_df["심사 토큰"].mean()  # 1회 심사 평균 토큰
+avg_lat = judge_df["지연(s)"].mean()  # 1회 심사 평균 지연(초)
+# gpt-6-luna 개략 참고 단가 (입력 80% 혼합 ~$0.18 / 1M 토큰 가정)
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">cost_1 = (avg_tok / 1_000_000) * 0.18</span>
 
-<span class="code-hl" data-tip="문항 규모(8 · 50 · 500문항)에 따른 예상 심사 토큰·순차 실행 시간·달러 비용을 시뮬레이션하는 운영 계획표입니다.">budget_df = pd.DataFrame(</span>
+tiers = [  # 규모별 평가 배치 목록
+    ("Dev 8문항 (1회 실험)", 8, ".5f"),
+    ("회귀 50문항 (PR 게이트)", 50, ".5f"),
+    ("대규모 500문항 (야간 배치)", 500, ".4f"),
+]
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">budget_df = pd.DataFrame(</span>
     [
-        {"평가셋 규모": "Dev 8문항 (1회 실험)", "심사 호출 수": 8, "예상 심사 토큰": int(round(avg_judge_tokens * 8)), "순차 예상 시간(s)": round(avg_judge_lat * 8, 1), "참고 추정 비용($)": f"${est_cost_per_call_usd * 8:.5f}"},
-        {"평가셋 규모": "회귀 50문항 (PR 게이트)", "심사 호출 수": 50, "예상 심사 토큰": int(round(avg_judge_tokens * 50)), "순차 예상 시간(s)": round(avg_judge_lat * 50, 1), "참고 추정 비용($)": f"${est_cost_per_call_usd * 50:.5f}"},
-        {"평가셋 규모": "대규모 500문항 (야간 배치)", "심사 호출 수": 500, "예상 심사 토큰": int(round(avg_judge_tokens * 500)), "순차 예상 시간(s)": round(avg_judge_lat * 500, 1), "참고 추정 비용($)": f"${est_cost_per_call_usd * 500:.4f}"},
+        {
+            "평가셋 규모": label, "심사 호출 수": n,
+            "예상 토큰": int(round(avg_tok * n)),
+            "순차 시간(s)": round(avg_lat * n, 1),
+            "추정 비용($)": f"${cost_1 * n:{fmt}}",
+        }
+        for label, n, fmt in tiers
     ]
 )
 print(budget_df.to_string(index=False))</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · 규모별 심사 예산표)</span></div>
-<pre class="nb-output-pre" data-cell="d66b8a61"><code>           평가셋 규모  심사 호출 수  예상 심사 토큰  순차 예상 시간(s) 참고 추정 비용($)
-  Dev 8문항 (1회 실험)        8      7633         10.6    $0.00137
- 회귀 50문항 (PR 게이트)       50     47708         66.5    $0.00859
-대규모 500문항 (야간 배치)      500    477083        664.9     $0.0859
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · 규모별 심사 예산표)</span></div>
+<pre class="nb-output-pre" data-cell="d66b8a61"><code>           평가셋 규모  심사 호출 수  예상 토큰  순차 시간(s) 추정 비용($)
+  Dev 8문항 (1회 실험)        8   7272      10.5 $0.00131
+ 회귀 50문항 (PR 게이트)       50  45450      65.5 $0.00818
+대규모 500문항 (야간 배치)      500 454500     655.2  $0.0818
 </code></pre>
       </div>
       <div class="output-note">
-        <strong>🔍 출력 결과 읽기:</strong> <code>gpt-6-luna</code> 심사관 기준 50문항 PR 게이트 1회 비용은 약 <code>$0.009</code>로 매우 저렴하지만, 순차 실행 시 시간은 <code>66.5s</code>(500문항은 <code>664.9s</code> ≈ 11분)까지 늘어납니다. 따라서 07~10강의 실전 <code>evaluate()</code>에서는 <code>max_concurrency=4</code> 병렬 옵션으로 체감 대기 시간을 단축합니다.
+        <strong>🔍 출력 결과 읽기:</strong> <code>gpt-6-luna</code> 심사관 기준 50문항 PR 게이트 1회 비용은 가정 단가 기준 약 <code>$0.008</code>(실제 비용은 공식 가격표 확인) 수준이지만, 순차 실행 시 시간은 <code>65.5s</code>(500문항은 <code>655.2s</code> ≈ 11분)까지 늘어납니다. 따라서 07~10강의 실전 <code>evaluate()</code>에서는 <code>max_concurrency=4</code> 병렬 옵션으로 체감 대기 시간을 단축합니다.
       </div>
 
       <div class="callout callout-pitfall">
@@ -617,31 +675,34 @@ print(budget_df.to_string(index=False))</code></pre>
       <div class="callout callout-lab">
         <div class="callout-title">🧪 주피터 노트북 실습 미션</div>
         <p>
-          <code>notebooks/unit-06/06_llm_as_judge_groundedness.ipynb</code> 마지막 셀(셀 12)에서 정상 답변 끝에 <em>"유상 회수비 50% 할인 쿠폰"</em> 과장을 덧붙인 반례가 <code>0.0</code>으로 잡히는지 확인해 보세요!
+          <code>notebooks/unit-06/06_llm_as_judge_groundedness.ipynb</code> 실험 셀(셀 13)에서 정상 답변 끝에 <em>"유상 회수비 50% 할인 쿠폰"</em> 과장을 덧붙인 반례가 <code>0.0</code>으로 잡히는지 확인해 보세요!
         </p>
       </div>
 
       <p>
         마지막 실습 셀에서는 앞문장은 문서에 100% 충실하지만 뒷문장에 문서에 없는 <code>'유상 회수비 50% 할인 쿠폰'</code> 혜택을 슬쩍 끼워 넣은 답변을 심사관에게 채점시켜 봅니다.
       </p>
-      <div class="code-block-header"><span>Python · 정상 사실 뒤에 미묘한 과장 혜택을 덧붙인 부분 환각 채점 실험 (셀 12)</span></div>
-<pre data-cell="a7483b04"><code># [직접 실험] 앞문장은 100% 사실이지만 뒷문장에 문서에 없는 '회수 택배비 50% 할인 쿠폰' 혜택을 슬쩍 끼워 넣은 반례입니다
-CUSTOM_QUESTION = "프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 8시간 상온 방치해 해동된 경우에도 무상 교환·환불이 되나요?"
-<span class="code-hl" data-tip="핵심 정책(`정상 보관 무상 교환`, `6시간 이상 상온 방치 해동 무상 반품 제외`)은 정확히 맞혀 놓고 문서에 전혀 없는 `&#x27;유상 회수비 50% 할인 쿠폰&#x27;` 금전 혜택을 덧붙인 부분 환각 반례입니다.">CUSTOM_ANSWER = (</span>
-    "프레시패스 P100 개정약관은 정상 보관 변질 시 무상 교환·환불이 적용되지만, 6시간 이상 상온 방치로 해동된 경우는 무상 반품 제외 대상입니다. "
-    "다만 고객행복센터에 접수하면 유상 회수비 50% 할인 쿠폰을 즉시 발급받을 수 있습니다."  # &lt;-- 문서에 없는 '50% 할인 쿠폰' 슬쩍 추가!
+      <div class="code-block-header"><span>Python · 정상 사실 뒤에 미묘한 과장 혜택을 덧붙인 부분 환각 채점 실험 (셀 13)</span></div>
+<pre data-cell="a7483b04"><code># 직접 실험: 앞문장은 사실이지만 뒷문장에 없는 '50% 할인 쿠폰'을 슬쩍 넣은 반례입니다
+CUSTOM_QUESTION = (
+    "프레시패스 P100(개정약관 v2.0) 회원이 수령 알림 후 냉동 식품을 "
+    "8시간 상온 방치해 해동된 경우에도 무상 교환·환불이 되나요?"
 )
-
-<span class="code-hl" data-tip="`llm_groundedness_with_metrics()`로 부분 환각 답변을 심사해 `&#x27;모든 사실 주장이 참고 문서에 근거해야 한다&#x27;`는 1번 규칙에 따라 `score=0.0`과 적발 사유가 반환되는지 확인합니다.">res, lat, tok = llm_groundedness_with_metrics(</span>
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">CUSTOM_ANSWER = (</span>
+    "6시간 이상 상온 방치로 해동된 경우는 무상 반품 제외 대상입니다. "
+    "다만 고객행복센터에 접수하면 유상 회수비 50% 할인 쿠폰을 즉시 발급받습니다."
+)
+# 예상 결과: 없는 쿠폰 혜택 창작으로 근거성 점수 0.0이 출력됩니다
+<span class="code-hl" data-tip="\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1\1">res, lat, tok = llm_groundedness_with_metrics(</span>
     SimpleNamespace(outputs={"context": CONTEXT_P100_POLICY, "answer": CUSTOM_ANSWER}),
     SimpleNamespace(inputs={"question": CUSTOM_QUESTION}),
 )
 print(f"근거성 점수 : {res['score']} (지연={lat}s, 토큰={tok})")
 print(f"심사 사유   : {res['comment']}")</code></pre>
       <div class="nb-output">
-        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12 · stdout)</span></div>
-<pre class="nb-output-pre" data-cell="a7483b04"><code>근거성 점수 : 0.0 (지연=1.301s, 토큰=1022)
-심사 사유   : 답변에서 '유상 회수비 50% 할인 쿠폰'이라는 내용은 [참고 문서]에 명시되어 있지 않으며, 이는 지어낸 정보입니다.
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13 · stdout)</span></div>
+<pre class="nb-output-pre" data-cell="a7483b04"><code>근거성 점수 : 0.0 (지연=1.408s, 토큰=954)
+심사 사유   : 6시간 이상 상온 방치 시 무상 반품 제외라는 내용은 근거에 있지만, 유상 회수비 50% 할인 쿠폰을 즉시 발급한다는 혜택은 참고 문서에 없습니다.
 </code></pre>
       </div>
       <div class="output-note">
@@ -650,7 +711,7 @@ print(f"심사 사유   : {res['comment']}")</code></pre>
 
 
       <div class="callout callout-blank-drill">
-        <div class="callout-title">✍️ 백지 훈련 코딩 — 이진 구조화 LLM-as-a-Judge 심사관 설계 & 3종 보정(Calibration) 테스트</div>
+        <div class="callout-title">✍️ 백지 훈련 코딩 — 이진 구조화 LLM-as-a-Judge 심사관 설계 &amp; 3종 보정(Calibration) 테스트</div>
         <p>본문의 프레시마켓 6종 보정과 독립된 시나리오입니다. 정해진 단일 정답이 없는 열린 LLM-as-a-Judge 설계 실습이므로, <strong>사내 출장비 규정 RAG 심사관</strong>(Pydantic 이진 판정 <code>bool</code> + 1문장 근거 + 토큰 비용 계측)을 백지에서 설계하고 ① 근거 충실 ② 인과 왜곡 ③ 없는 혜택 슬쩍 추가 3종 케이스에 실행한 뒤 강사의 풀이 예시와 비교해 보세요.</p>
         <ol>
           <li><code>ClaimJudge(grounded: bool, reason: str)</code> Pydantic 모델과 <code>temperature=0</code> 구조화 심사관을 정의하세요.</li>
@@ -660,40 +721,53 @@ print(f"심사 사유   : {res['comment']}")</code></pre>
         <details class="blank-solution">
           <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 설계·코드와 비교하기)</summary>
           <div class="blank-solution-body">
-            <p class="blank-compare-note">LLM 심사관의 루브릭 문장과 프롬프트 세밀도에는 하나의 정답만 있지 않습니다. 고정 <code>assert</code> 대신 ① 모호한 1~5점 척도 대신 명확한 이진 판정(<code>bool</code>)을 택했는지, ② '앞문장은 사실이지만 뒷문장에 없는 혜택을 끼워 넣은' 교묘한 반례를 심사관이 정확히 잡아냈는지 강사 풀이와 비교해 보세요.</p>
-            <div class="code-block-header"><span>Python · 강사 풀이 예시</span></div>
-<pre><code>import time
-from pydantic import BaseModel, Field
-from langchain_openai import ChatOpenAI
-from langchain_core.callbacks import UsageMetadataCallbackHandler
-
+            <p class="blank-compare-note">LLM 심사관의 루브릭 문장과 프롬프트 세밀도에는 하나의 정답만 있지 않습니다. 고정 채점 대신 ① 모호한 1~5점 척도 대신 명확한 이진 판정(<code>bool</code>)을 택했는지, ② '앞문장은 사실이지만 뒷문장에 없는 혜택을 끼워 넣은' 교묘한 반례를 심사관이 정확히 잡아냈는지 강사 풀이와 비교해 보세요.</p>
+            <div class="code-block-header"><span>Python · 강사 풀이 예시 (정의 및 3종 심사)</span></div>
+<pre><code># ---------------------------------------------------
+# 백지 훈련 풀이 ①: 사내 출장비 이진 근거성 심사관(ClaimJudge) 정의
+# ---------------------------------------------------
 class ClaimJudge(BaseModel):
-    grounded: bool = Field(description=&quot;모든 주장이 참고 문서에 충실하면 True, 조건 왜곡·없는 혜택 추가 시 False&quot;)
-    reason: str = Field(description=&quot;심사 판정 핵심 사유 1문장&quot;)
+    """출장비 규정 근거성 이진 판정 스키마."""
 
-trip_judge = ChatOpenAI(model=&quot;gpt-6-luna&quot;, reasoning_effort=&quot;none&quot;, temperature=0).with_structured_output(ClaimJudge)
+    grounded: bool = Field(description="근거 충실 시 True, 왜곡·없는 혜택 시 False")
+    reason: str = Field(description="심사 판정 핵심 사유 1문장")
 
-TRIP_CTX = &quot;[출장 규정 1쪽] 국내 출장 숙박비 상한은 1박 12만 원입니다. 단, 출장 전후 개인 사유로 연장 체류한 숙박비는 본인 부담입니다.&quot;
-TRIP_Q = &quot;국내 출장 뒤 주말에 개인 여행으로 1박 연장하면 회사에서 숙박비 12만 원을 지원하나요?&quot;
 
-samples = [
-    (&quot;① 근거 충실&quot;, &quot;국내 출장 숙박비는 1박 12만 원까지 지원되지만, 개인 사유로 연장 체류한 숙박비는 본인 부담입니다.&quot;),
-    (&quot;② 인과 왜곡&quot;, &quot;개인 사유로 연장 체류한 경우에도 본인 부담 대상이 아니라 1박 12만 원까지 전액 회사에서 지원합니다.&quot;),
-    (&quot;③ 없는 혜택 추가&quot;, &quot;개인 사유 연장 숙박비는 본인 부담입니다. 다만 제휴 호텔 30% 임직원 쿠폰이 자동 지급됩니다.&quot;),
+# temperature=0 + reasoning_effort="none" 구조화 심사관 생성
+trip_judge = ChatOpenAI(
+    model="gpt-6-luna", reasoning_effort="none", temperature=0
+).with_structured_output(ClaimJudge)
+
+TRIP_CTX = (  # 사내 출장 숙박비 규정 1쪽 원문
+    "[출장 규정 1쪽] 국내 출장 숙박비 상한은 1박 12만 원입니다. "
+    "단, 출장 전후 개인 사유로 연장 체류한 숙박비는 본인 부담입니다."
+)
+TRIP_Q = "국내 출장 뒤 개인 여행으로 1박 연장하면 숙박비 12만 원을 지원하나요?"
+trip_samples = [  # 정상·왜곡·없는 혜택 3종 테스트 답변
+    ("① 근거 충실", "숙박비 상한은 12만 원이지만 개인 연장 체류는 본인 부담입니다."),
+    ("② 인과 왜곡", "개인 사유 연장 체류도 본인 부담이 아니라 12만 원 전액 지원합니다."),
+    ("③ 없는 혜택", "개인 연장 숙박비는 본인 부담이며 제휴 호텔 30% 쿠폰이 지급됩니다."),
 ]
 
-for label, ans in samples:
-    cb = UsageMetadataCallbackHandler()
+# 백지 훈련 풀이 ②: 3종 출장비 답변 심사 및 지연·토큰·사유 관찰
+trip_rule = (
+    "엄격한 RAG 근거성 심사관입니다. 참고 문서에 없는 혜택·수치를 덧붙이거나 "
+    "예외 조건을 반대로 왜곡하면 grounded=False로 판정하세요."
+)
+# 예상 결과: ① True, ② False(인과 왜곡), ③ False(없는 쿠폰 혜택)
+for label, ans in trip_samples:
+    cb = UsageMetadataCallbackHandler()  # 호출별 토큰 측정 콜백
     t0 = time.perf_counter()
     v: ClaimJudge = trip_judge.invoke(
         [
-            (&quot;system&quot;, &quot;엄격한 RAG 근거성 심사관입니다. 참고 문서에 없는 혜택·수치를 덧붙이거나 예외 조건을 반대로 왜곡하면 grounded=False로 판정하세요.&quot;),
-            (&quot;human&quot;, f&quot;[질문]\n{TRIP_Q}\n\n[참고 문서]\n{TRIP_CTX}\n\n[답변]\n{ans}&quot;),
+            ("system", trip_rule),
+            ("human", f"[질문]\n{TRIP_Q}\n\n[참고 문서]\n{TRIP_CTX}\n\n[답변]\n{ans}"),
         ],
-        config={&quot;callbacks&quot;: [cb]},
+        config={"callbacks": [cb]},
     )
-    tok = sum(int(x.get(&quot;total_tokens&quot;, 0)) for x in (cb.usage_metadata or {}).values())
-    print(f&quot;[{label}] grounded={v.grounded} | {round(time.perf_counter()-t0, 2)}s | {tok}tok | 사유: {v.reason}&quot;)</code></pre>
+    tok = sum(int(x.get("total_tokens", 0)) for x in (cb.usage_metadata or {}).values())
+    lat = round(time.perf_counter() - t0, 2)
+    print(f"[{label}] grounded={v.grounded} | {lat}s | {tok}tok | 사유: {v.reason}")</code></pre>
           </div>
         </details>
       </div>

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -51,23 +52,53 @@ def test_all_chunk_boundaries_and_bounded_buffer() -> None:
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_cleanup_after_failure_and_cancel() -> None:
-    ns = {"asyncio": asyncio, "time": time}
-    exec(notebook_code("unit-11", "06_*.ipynb", "async def count_heartbeats_during"), ns)
+async def test_borrow_tx_conn_cleanup_after_failure_and_cancel() -> None:
+    ns = {"asynccontextmanager": asynccontextmanager}
+    exec(notebook_code("unit-11", "06_*.ipynb", "async def borrow_tx_conn"), ns)
+    borrow_tx_conn = ns["borrow_tx_conn"]
+    state = {"active_conns": 0, "active_txs": 0, "rollbacks": 0}
+
+    class FakeConn:
+        @asynccontextmanager
+        async def transaction(self):
+            state["active_txs"] += 1
+            try:
+                yield self
+            except BaseException:
+                state["rollbacks"] += 1
+                raise
+            finally:
+                state["active_txs"] -= 1
+
+    class FakePool:
+        @asynccontextmanager
+        async def connection(self):
+            state["active_conns"] += 1
+            try:
+                yield FakeConn()
+            finally:
+                state["active_conns"] -= 1
+
+    pool = FakePool()
     baseline = set(asyncio.all_tasks())
 
-    async def fail() -> None:
-        await asyncio.sleep(0)
-        raise ValueError("injected")
-
     with pytest.raises(ValueError):
-        await ns["count_heartbeats_during"](fail())
-    task = asyncio.create_task(ns["count_heartbeats_during"](asyncio.sleep(10)))
+        async with borrow_tx_conn(pool):
+            await asyncio.sleep(0)
+            raise ValueError("injected")
+    assert state == {"active_conns": 0, "active_txs": 0, "rollbacks": 1}
+
+    async def hold_conn() -> None:
+        async with borrow_tx_conn(pool):
+            await asyncio.sleep(10)
+
+    task = asyncio.create_task(hold_conn())
     await asyncio.sleep(0)
+    assert state["active_conns"] == 1 and state["active_txs"] == 1
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not ns["HEARTBEAT"]["running"]
+    assert state == {"active_conns": 0, "active_txs": 0, "rollbacks": 2}
     assert set(asyncio.all_tasks()) == baseline
 
 
