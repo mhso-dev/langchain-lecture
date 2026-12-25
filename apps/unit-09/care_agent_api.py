@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -206,7 +207,21 @@ def _format_vector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{float(v):.8f}" for v in vec) + "]"
 
 
-async def _ensure_pgvector_manual_table(pool) -> None:
+async def _close_openai_async_client(obj: Any) -> None:
+    """ChatOpenAI 또는 OpenAIEmbeddings 인스턴스가 소유한 비동기 OpenAI HTTP 클라이언트를 안전하게 닫습니다."""
+    if obj is None:
+        return
+    async_cli = getattr(obj, "root_async_client", None)
+    if async_cli is None:
+        async_cli = getattr(getattr(obj, "async_client", None), "_client", None)
+    if async_cli is not None and hasattr(async_cli, "is_closed") and not async_cli.is_closed():
+        await async_cli.close()
+
+
+async def _ensure_pgvector_manual_table(
+    pool,
+    embeddings: OpenAIEmbeddings | None = None,
+) -> None:
     """현재 스키마에 manual_embeddings 테이블이 비어 있으면 프레시마켓 이용가이드 청크를 pgvector로 적재합니다."""
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
@@ -233,8 +248,14 @@ async def _ensure_pgvector_manual_table(pool) -> None:
             return
 
     chunks = _load_offline_manual_chunks()
-    emb = OpenAIEmbeddings(model="text-embedding-3-small")
-    vectors = await emb.aembed_documents([c.page_content for c in chunks])
+    if embeddings is not None:
+        vectors = await embeddings.aembed_documents([c.page_content for c in chunks])
+    else:
+        local_emb = OpenAIEmbeddings(model="text-embedding-3-small")
+        try:
+            vectors = await local_emb.aembed_documents([c.page_content for c in chunks])
+        finally:
+            await _close_openai_async_client(local_emb)
 
     async with pool.connection() as conn:
         async with conn.transaction():
@@ -698,8 +719,14 @@ def _build_care_agent(
     checkpointer: AsyncPostgresSaver,
     store: AsyncPostgresStore,
     agent_mode: str,
+    app_state: Any = None,
 ):
     """deterministic($0) 모드와 llm(ChatOpenAI) 모드가 100% 동일한 @tool · HumanInTheLoopMiddleware · create_agent 그래프를 공유합니다."""
+    embeddings: OpenAIEmbeddings | None = (
+        OpenAIEmbeddings(model="text-embedding-3-small")
+        if (agent_mode == "llm" and os.environ.get("OPENAI_API_KEY"))
+        else None
+    )
 
     @tool
     async def get_order_detail(order_id: str, config: RunnableConfig) -> str:
@@ -757,10 +784,9 @@ def _build_care_agent(
         version: str | None = None,
     ) -> str:
         """프레시마켓 배송 등급(P100/B200)·약관 판본별 반품·신선도 보장·상온 방치 해동·보냉백 규정 문단을 검색합니다."""
-        if agent_mode == "llm" and os.environ.get("OPENAI_API_KEY"):
-            await _ensure_pgvector_manual_table(pool)
-            emb = OpenAIEmbeddings(model="text-embedding-3-small")
-            q_vec = _format_vector_literal(await emb.aembed_query(query))
+        if agent_mode == "llm" and embeddings is not None:
+            await _ensure_pgvector_manual_table(pool, embeddings=embeddings)
+            q_vec = _format_vector_literal(await embeddings.aembed_query(query))
             async with pool.connection() as conn:
                 async with conn.cursor() as cur:
                     if version in ("v1.0", "v2.0"):
@@ -970,6 +996,9 @@ def _build_care_agent(
         if agent_mode == "llm"
         else DeterministicCareChatModel()
     )
+    if app_state is not None:
+        app_state.care_llm = model
+        app_state.care_embeddings = embeddings
     hitl_middleware = HumanInTheLoopMiddleware(
         interrupt_on={
             "get_order_detail": False,
@@ -1185,7 +1214,13 @@ async def lifespan(app_instance: FastAPI):
     ):
         await checkpointer.setup()
         await store.setup()
-        agent = _build_care_agent(pool, checkpointer, store, agent_mode=agent_mode)
+        agent = _build_care_agent(
+            pool,
+            checkpointer,
+            store,
+            agent_mode=agent_mode,
+            app_state=app_instance.state,
+        )
         app_instance.state.db_pool = pool
         app_instance.state.db_schema = schema
         app_instance.state.agent_mode = agent_mode
@@ -1195,7 +1230,21 @@ async def lifespan(app_instance: FastAPI):
         app_instance.state.in_flight_threads = set()
         app_instance.state.care_agent = agent
         app_instance.state.care_graph = agent
-        yield
+        try:
+            yield
+        finally:
+            care_llm = getattr(app_instance.state, "care_llm", None)
+            async_cli = getattr(care_llm, "root_async_client", None)
+            if async_cli is not None and not async_cli.is_closed():
+                await async_cli.close()
+            await _close_openai_async_client(
+                getattr(app_instance.state, "care_embeddings", None)
+            )
+            store_task = getattr(store, "_task", None)
+            if store_task is not None and not store_task.done():
+                store_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await store_task
 
 
 app = FastAPI(title="프레시마켓 고객행복 에이전트 API", version="2.0.0", lifespan=lifespan)
