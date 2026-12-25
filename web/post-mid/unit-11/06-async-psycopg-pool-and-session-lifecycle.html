@@ -23,31 +23,44 @@
 
       <h1>06. 비동기 DB 커넥션 풀(psycopg3 AsyncConnectionPool)과 세션 수명 주기</h1>
 
-      <div class="callout callout-key"><div class="callout-title">이번 수업의 4가지 핵심 포인트</div><p><span class="hl-red">비동기 서버의 커넥션 누수와 실패 트랜잭션 잔류</span>를 막기 위해 <span class="hl-blue"><code>AsyncConnectionPool</code>과 <code>async with</code> 대여·반납(<code>1→0→1</code>)</span>, <span class="hl-yellow"><code>asyncio.gather</code> 동시 조회</span>, <span class="hl-green"><code>@asynccontextmanager borrow_tx_conn</code> 오류 복구 후 재조회</span>를 실습합니다.</p></div>
+      <p class="lesson-lead">
+        비동기 에이전트 서버에서 사용자 요청이 들어올 때마다 동기 <code>psycopg.connect()</code>로 새 DB 연결을 맺고 끊으면, 연결 수립 지연과 이벤트 루프 블로킹이 겹쳐 동시 요청 수십 건에도 응답이 멈춰 버립니다.
+        실전 백엔드에서는 미리 열어 둔 <mark class="hl-yellow">비동기 커넥션 풀(<code>AsyncConnectionPool</code>)</mark>에서 연결을 잠깐 빌려 쓰고 대기석으로 돌려주며, <span class="hl-blue"><code>@asynccontextmanager</code>로 풀 대여와 비동기 트랜잭션을 하나로 묶은 세션(<code>borrow_tx_conn</code>)</span>으로 중간 예외 시에도 실패 상태를 남기지 않고 깨끗이 반납해야 합니다.
+        친숙한 공유 우산 대여 예제로 <code>yield</code>와 <code>finally</code>의 자동 반납 순서를 먼저 익힌 뒤, 유휴 연결 수(<code>available</code>)가 <code>1 → 0 → 1</code>로 복귀하는 풀 통계와 오류 직후 재조회까지 직접 확인해 봅시다!
+      </p>
+
+      <div class="callout callout-key">
+        <div class="callout-title">학습 목표 &amp; 사전 지식</div>
+        <ul>
+          <li><code>yield</code> 기반 컨텍스트 매니저(<code>with</code> / <code>async with</code>)가 예외 상황에서도 자원 반납(<code>finally</code>)을 보장하는 원리를 설명할 수 있습니다.</li>
+          <li><code>AsyncConnectionPool</code>(<code>open_async_schema_pool</code>)에서 <code>async with pool.connection() as aconn:</code>으로 연결을 대여·반납하며 <code>pool_available</code>이 <code>1 → 0 → 1</code>로 돌아오는 통계를 확인할 수 있습니다.</li>
+          <li>제한된 풀 크기(<code>max_size=2</code>)로 여러 비동기 조회(<code>asyncio.gather</code>)를 동시에 처리하고 반납 통계를 읽을 수 있습니다.</li>
+          <li><code>@asynccontextmanager</code>로 풀 대여와 트랜잭션을 결합(<code>borrow_tx_conn</code>)해, 중간 오류 직후에도 같은 풀에서 정상 재조회가 가능함을 검증할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;"><strong>사전 지식:</strong> <code>Unit 01-11</code> <code>async</code> / <code>await</code> 기초 · <code>Unit 11-05</code> <code>COMMIT</code> / <code>ROLLBACK</code> 트랜잭션</p>
+      </div>
 
       <div class="callout callout-primer">
-<div class="callout-title">먼저 우산 한 개를 빌리고 반납해 봅니다</div>
-<p><code>yield</code>에서 우산을 건네고 본문을 마치면 <code>finally</code>에서 돌려받습니다. 같은 방식으로 <code>AsyncConnectionPool</code>에 미리 준비해 둔 DB 연결을 빌리고, 조회가 끝나면 반납합니다.</p>
-<ul>
-<li><strong>왜 <code>async with</code>를 쓰나요?</strong> 일반 파일을 열 때 쓰는 <code>with</code>처럼 블록이 끝나면 자동으로 연결을 반납해 주되, DB 응답을 기다리는 시간에는 <code>await</code>로 서버 제어권(이벤트 루프)을 다른 사용자 요청에게 양보하기 위해서입니다.</li>
-<li><strong>풀 통계로 대여·반납 확인하기</strong>: <code>pool.get_stats()</code>로 연결을 빌리기 전·대여 중·반납 후의 <code>available</code> 숫자가 <code>1 → 0 → 1</code>로 돌아오는지, 그리고 <code>max_size=2</code> 풀에서 5개 조회를 동시 실행한 뒤 <code>pool_size=2, available=2</code>로 복귀하는지 눈으로 확인합니다.</li>
-<li><strong>한 번에 두 가지를 섞어 배우지 않기</strong>: 먼저 DB도 <code>async</code>도 없는 친숙한 ‘우산 대여’ 예제로 <code>yield</code>의 순서를 가볍게 익힌 뒤, 3절에서 똑같은 모양에 <code>async</code>만 붙여 실전 <code>borrow_tx_conn</code> 코드를 완성합니다(파이썬 기본 문법 복습이 필요하면 <code>notebooks/unit-07/00_python_bridge.ipynb</code>를 가볍게 살펴보세요).</li>
-</ul>
-</div>
+        <div class="callout-title">💡 개념 먼저 잡기 — 공유 우산 대여소로 이해하는 비동기 커넥션 풀의 대여와 반납</div>
+        <p>아파트 현관의 공유 우산 대여소에서 <code>yield</code>로 우산을 빌려 외출했다가, 비가 그치든 돌풍이 불든 귀가할 때 <code>finally</code>에서 반드시 제자리에 꽂아 두듯, <span class="hl-blue"><code>AsyncConnectionPool</code></span>도 미리 준비해 둔 DB 연결을 빌려 쓰고 조회가 끝나면 끊지 않고 대기석으로 반납합니다.</p>
+        <ul>
+          <li><strong>왜 <code>async with</code>를 쓰나요?</strong> 일반 파일을 열 때 쓰는 <code>with</code>처럼 블록이 끝나면 자동으로 연결을 반납해 주되, DB 응답을 기다리는 시간에는 <code>await</code>로 서버 제어권(이벤트 루프)을 다른 사용자 요청에게 양보하기 위해서입니다.</li>
+          <li><strong>풀 통계로 대여·반납 확인하기</strong>: <code>pool.get_stats()</code>로 연결을 빌리기 전·대여 중·반납 후의 <code>available</code> 숫자가 <code>1 → 0 → 1</code>로 돌아오는지, 그리고 <code>max_size=2</code> 풀에서 5개 조회를 동시 실행한 뒤 <code>pool_size=2, available=2</code>로 복귀하는지 눈으로 확인합니다.</li>
+          <li><strong>한 번에 두 가지를 섞어 배우지 않기</strong>: 먼저 DB도 <code>async</code>도 없는 친숙한 ‘우산 대여’ 예제로 <code>yield</code>의 순서를 가볍게 익힌 뒤, 3절에서 똑같은 모양에 <code>async</code>만 붙여 실전 <code>borrow_tx_conn</code> 코드를 완성합니다(파이썬 기본 문법 복습이 필요하면 <code>notebooks/unit-07/00_python_bridge.ipynb</code>를 가볍게 살펴보세요).</li>
+        </ul>
+      </div>
 
       <figure class="diagram-card"><img src="../../assets/images/anim-u08-acid-commit-rollback-pool.svg" alt="풀 연결 대여부터 트랜잭션 종료와 자동 반납까지 수명 주기를 추적합니다." loading="lazy" /><figcaption class="diagram-caption">커넥션 풀에서 연결을 잠시 빌려 트랜잭션을 마친 뒤 끊지 않고 대기석으로 반납해 다음 요청이 곧바로 재사용하는 흐름입니다.</figcaption></figure>
 
-      <p>매 요청마다 무거운 DB 연결을 새로 맺고 끊는 대신, 미리 열어 둔 비동기 커넥션 풀에서 연결을 안전하게 빌려 쓰고 오류 발생 시에도 누수 없이 반납하는 구조를 익힙니다.</p>
-      <div class="callout callout-key"><p><strong>학습 목표</strong></p><ul><li><code>yield</code> 기반 컨텍스트 매니저(<code>with</code> / <code>async with</code>)가 예외 상황에서도 자원 반납(<code>finally</code>)을 보장하는 원리를 설명할 수 있습니다.</li><li><code>AsyncConnectionPool</code>(<code>open_async_schema_pool</code>)에서 <code>async with pool.connection() as aconn:</code>으로 연결을 대여·반납하며 <code>pool_available</code>이 <code>1 → 0 → 1</code>로 돌아오는 통계를 확인할 수 있습니다.</li><li>제한된 풀 크기(<code>max_size=2</code>)로 여러 비동기 조회(<code>asyncio.gather</code>)를 동시에 처리하고 반납 통계를 읽을 수 있습니다.</li><li><code>@asynccontextmanager</code>로 풀 대여와 트랜잭션을 결합(<code>borrow_tx_conn</code>)해, 중간 오류 직후에도 같은 풀에서 정상 재조회가 가능함을 검증할 수 있습니다.</li></ul></div>
-      <div class="callout callout-key"><p><strong>사전 지식</strong>: <code>Unit 01-11</code> <code>async</code> / <code>await</code> 기초 · <code>Unit 11-05</code> <code>COMMIT</code> / <code>ROLLBACK</code> 트랜잭션</p></div>
-
       <h2 id="sec-1">1. 컨텍스트 매니저(<code>yield</code>)로 이해하는 대여 · 자동 반납 원리</h2>
-      <p>커넥션 풀을 쓸 때 가장 주의해야 할 장애는 중간에 에러가 나서 빌려 간 DB 연결을 돌려주지 못하는 <strong>커넥션 누수(Connection Leak)</strong>입니다. 파이썬의 <code>@contextmanager</code>와 <code>@asynccontextmanager</code>는 <code>try ... yield ... finally</code> 구조로 본문에서 에러가 나더라도 항상 반납 코드를 실행해 줍니다.</p>
-      <div class="callout callout-key"><p>🔑 <strong>한 줄 비유</strong>: 아파트 현관의 공유 우산 대여소에서 우산을 빌려(<code>yield</code> 앞) 외출했다가, 비가 그치든 넘어지든 귀가할 때 반드시 제자리에 꽂아 두는(<code>finally</code>) 규칙과 같습니다.</p></div>
+      <p>
+        커넥션 풀을 운영할 때 가장 경계해야 할 장애는 도구 실행 도중 예외가 터져 빌려 간 연결을 돌려주지 못하는 <mark class="hl-yellow">커넥션 누수(Connection Leak)</mark>입니다.
+        <span class="hl-red">자원을 수동으로 빌리면 중간 에러 시 반납 코드가 건너뛰어져 풀이 금세 고갈</span>되지만, 파이썬의 <span class="hl-blue"><code>@contextmanager</code> · <code>@asynccontextmanager</code></span>는 <code>try ... yield ... finally</code> 구조로 어떤 예외가 발생하더라도 반납 블록 실행을 보장합니다.
+      </p>
       <div class="table-wrap"><table><thead><tr><th>작업 단계</th><th>동기 <code>psycopg</code> (<code>01~05강</code>)</th><th>비동기 <code>AsyncConnectionPool</code> (<code>06강</code>)</th></tr></thead><tbody><tr><td>연결 대여·반납</td><td><code>with get_schema_conn(SCHEMA) as conn:</code></td><td><code>async with pool.connection() as aconn:</code></td></tr><tr><td>트랜잭션 블록</td><td><code>with conn.transaction():</code></td><td><code>async with aconn.transaction():</code></td></tr><tr><td>쿼리 실행·인출</td><td><code>cur.execute(...)</code> / <code>cur.fetchone()</code></td><td><code>cur = await aconn.execute(...)</code> / <code>await cur.fetchone()</code></td></tr></tbody></table></div>
-      <div class="callout callout-pitfall"><p>⚠️ <strong>자주 하는 실수</strong>: <code>with</code>나 <code>try/finally</code> 없이 자원을 수동으로 빌리면 본문 도중 예외가 터질 때 반납 줄이 건너뛰어져 자원이 고갈됩니다.</p></div>
 
       <!--nb:1:begin-->
+      <p>비동기 동시 실행용 <code>asyncio</code>, 컨텍스트 매니저 모듈, 비동기 커넥션 풀 헬퍼를 불러오고 06강 전용 스키마(<code>care_u11_06</code>)를 초기화합니다.</p>
       <div class="code-block-header"><span>Python · 비동기 모듈 준비 및 격리 스키마 초기화 (셀 1)</span></div>
 <pre><code># 비동기 실습에 필요한 모듈을 불러오고 06강 전용 스키마(care_u11_06)를 초기화합니다.
 import asyncio  # 여러 비동기 DB 조회를 동시에 실행할 때 사용해요
@@ -66,8 +79,8 @@ from langchain_lecture.post_mid_db import (
 # 다른 강의와 겹치지 않는 11-06 전용 스키마를 준비합니다.
 SCHEMA = &quot;care_u11_06&quot;
 counts = init_care_desk_schema(SCHEMA, reset=True)
-# 예상 결과: customers 3건, orders 5건, service_tickets 2건, thread_sessions 2건
-print(f&quot;{SCHEMA} 초기화 완료:&quot;, counts)</code></pre>
+print(f&quot;{SCHEMA} 초기화 완료:&quot;, counts)
+# 예상 결과: customers 3건, orders 5건, service_tickets 2건, thread_sessions 2건</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 1 · stdout)</span></div>
 <pre class="nb-output-pre"><code>care_u11_06 초기화 완료: {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}
@@ -76,6 +89,7 @@ print(f&quot;{SCHEMA} 초기화 완료:&quot;, counts)</code></pre>
       <!--nb:1:end-->
 
       <!--nb:2:begin-->
+      <p>먼저 DB 연결 없이 순수 파이썬의 <code>@contextmanager</code>로 <code>yield</code> 대여와 <code>finally</code> 자동 반납 순서를 보여 주는 <code>borrow_umbrella</code> 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 컨텍스트 매니저 대여·자동 반납 원리 함수 정의 (셀 2)</span></div>
 <pre><code># ---------------------------------------------------
 # yield와 finally로 대여·자동 반납 순서를 보여 주는 우산 대여소 예제
@@ -85,13 +99,14 @@ def borrow_umbrella(label: str):
     # with 블록에 진입할 때 대여 단계가 먼저 실행됩니다.
     print(f&quot;[대여] {label} 우산을 꺼냅니다.&quot;)
     try:
-        yield f&quot;{label} 우산&quot;  # 호출한 본문 블록에 자원을 건네줘요
+        <span class="code-hl" data-tip="with 본문에 자원을 건네주고 본문이 끝나거나 예외가 나면 즉시 아래 finally 반납 블록으로 이어집니다.">yield f&quot;{label} 우산&quot;  # 호출한 본문 블록에 자원을 건네줘요</span>
     finally:
         # 본문이 정상 종료되든 예외가 터지든 finally 블록이 반드시 실행됩니다.
         print(f&quot;[반납] {label} 우산을 대여함에 돌려놓습니다.&quot;)</code></pre>
       <!--nb:2:end-->
 
       <!--nb:3:begin-->
+      <p>정상 종료될 때와 <code>with</code> 본문 도중 <code>RuntimeError</code>가 발생했을 때 각각 반납 로그가 어느 시점에 출력되는지 관찰합니다.</p>
       <div class="code-block-header"><span>Python · 정상 종료와 중간 예외 시 자동 반납 확인 (셀 3)</span></div>
 <pre><code># 정상 사용 때와 중간 에러 발생 때 모두 반납이 실행되는지 눈으로 확인합니다.
 with borrow_umbrella(&quot;파란&quot;) as item:
@@ -103,8 +118,8 @@ try:
         print(&quot;  -&gt; 외출 직후 돌풍 발생!&quot;)
         raise RuntimeError(&quot;우산살 파손 예외&quot;)
 except RuntimeError as err:
-    # 예상 결과: 예외 포착 전에 &#x27;[반납] 노란 우산을 대여함에 돌려놓습니다.&#x27;가 먼저 출력됨
-    print(&quot;  -&gt; 예외 처리 완료:&quot;, err)</code></pre>
+    print(&quot;  -&gt; 예외 처리 완료:&quot;, err)
+# 예상 결과: 예외 포착 전에 &#x27;[반납] 노란 우산을 대여함에 돌려놓습니다.&#x27;가 먼저 출력됨</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 3 · stdout)</span></div>
 <pre class="nb-output-pre"><code>[대여] 파란 우산을 꺼냅니다.
@@ -116,19 +131,22 @@ except RuntimeError as err:
   -&gt; 예외 처리 완료: 우산살 파손 예외
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 노란 우산 블록 안에서 <code>RuntimeError</code>가 터졌는데도 바깥 <code>except</code>가 실행되기 <strong>직전</strong>에 <code>[반납] 노란 우산을 대여함에 돌려놓습니다.</code>가 먼저 찍혔습니다. 이 <code>finally</code> 실행 순서가 바로 에이전트 도구 오류가 나더라도 DB 연결이 유실되지 않게 지켜 주는 핵심 원리입니다.</div>
       <!--nb:3:end-->
 
       <h2 id="sec-2">2. <code>AsyncConnectionPool</code>과 <code>async with</code> 대여 · 동시 조회 · 반납 확인</h2>
-      <p><code>open_async_schema_pool(SCHEMA, min_size=1, max_size=3)</code>은 내부에서 <code>AsyncConnectionPool(..., open=False)</code>를 만든 뒤 <code>await pool.open(wait=True)</code>로 연결을 열고 종료 시 <code>await pool.close()</code>로 정리합니다(노트북 셀에서는 최상위 <code>async with</code>를 바로 실행할 수 있지만 일반 <code>.py</code> 파일에서는 <code>async def main():</code> 안에 넣고 <code>asyncio.run(main())</code>으로 실행합니다). 연결 상한이 <code>max_size=2</code>인 풀에 5개 조회를 한꺼번에 요청하면 한 번에 최대 2개씩 연결을 빌려 처리하고, 나머지는 반납될 때까지 차례를 기다려 모두 완료됩니다.</p>
-      <div class="callout callout-key"><p>🔑 <strong>한 줄 비유</strong>: 카페에 에스프레소 머신(<code>max_size=2</code>)이 2대뿐이어도 주문 5건이 들어오면 손님마다 머신을 새로 사지 않고 2대를 번갈아 추출·반납하며 빠르게 쳐내는 것과 같습니다.</p></div>
-      <div class="callout callout-pitfall"><p>⚠️ <strong>자주 하는 실수</strong>: 한 연결(<code>aconn</code>) 하나를 여러 코루틴이 동시에 공유하면 순차 처리 충돌이 나고, <code>getconn()</code> 후 반납(<code>putconn</code>)을 빼먹으면 풀이 고갈되어 다음 요청이 기본 30초를 기다리다 <code>PoolTimeout</code> 오류를 만납니다.</p></div>
+      <p>
+        카페에 에스프레소 머신이 2대(<code>max_size=2</code>)뿐이어도 손님 5명의 주문이 들어오면 머신을 새로 사지 않고 2대를 번갈아 추출·반납하며 빠르게 쳐내듯, <span class="hl-blue"><code>open_async_schema_pool(SCHEMA, min_size=1, max_size=...)</code></span>은 제한된 연결 수로 다수의 비동기 코루틴(<span class="hl-blue"><code>asyncio.gather</code></span>)을 효율적으로 회전시킵니다.
+        이때 <span class="hl-red">하나의 연결 객체(<code>aconn</code>)를 여러 코루틴에 동시에 공유하면 프로토콜 충돌이 나므로</span>, <span class="hl-green">각 코루틴이 자기 차례에 <code>async with pool.connection() as aconn:</code>으로 개별 대여·반납</span>하도록 구성해야 합니다(노트북 셀에서는 최상위 <code>async with</code>를 바로 실행할 수 있고 일반 <code>.py</code>에서는 <code>asyncio.run(main())</code>으로 실행합니다).
+      </p>
 
       <div class="callout callout-primer">
-<div class="callout-title">💡 <code>open=False</code>로 만들고 바로 다음 줄에서 <code>await pool.open(wait=True)</code>를 부르는 이유</div>
-<p><code>open=False</code>는 객체를 만드는 순간 백그라운드에서 저절로 연결을 열지 못하게 막는 옵션이고, <code>await pool.open(wait=True)</code>는 “최소 연결(<code>min_size</code>)이 실제로 다 열릴 때까지 확실히 기다린 뒤 다음 줄로 넘어가라”는 명령입니다. 비동기 서버(<code>Unit 13-03</code> FastAPI <code>lifespan</code>)에서 DB 연결이 완전히 준비된 시점을 정확히 맞추기 위해 항상 이 두 줄을 짝지어 씁니다.</p>
-</div>
+        <div class="callout-title">💡 <code>open=False</code>로 만들고 바로 다음 줄에서 <code>await pool.open(wait=True)</code>를 부르는 이유</div>
+        <p style="margin-bottom:0;"><code>open=False</code>는 객체를 만드는 순간 백그라운드에서 저절로 연결을 열지 못하게 막는 옵션이고, <code>await pool.open(wait=True)</code>는 “최소 연결(<code>min_size</code>)이 실제로 다 열릴 때까지 확실히 기다린 뒤 다음 줄로 넘어가라”는 명령입니다. 비동기 서버(<code>Unit 13-03</code> FastAPI <code>lifespan</code>)에서 DB 연결이 완전히 준비된 시점을 정확히 맞추기 위해 항상 이 두 줄을 짝지어 씁니다.</p>
+      </div>
 
       <!--nb:4:begin-->
+      <p>비동기 커넥션 풀에서 연결 1개를 빌리기 전·빌려 쓰는 중·반납한 직후의 <code>pool.get_stats()</code> 통계를 찍어 유휴 연결 수 변화를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 비동기 커넥션 풀 대여 전·중·후 통계(1→0→1) 관찰 (셀 4)</span></div>
 <pre><code># 비동기 풀에서 연결 1개를 빌렸을 때와 반납했을 때 available(1 -&gt; 0 -&gt; 1)을 비교합니다.
 <span class="code-hl" data-tip="비동기 커넥션 풀을 안전하게 열고 블록 종료 시 모든 연결을 깨끗이 닫습니다.">async with open_async_schema_pool(SCHEMA, min_size=1, max_size=3) as pool:</span>
@@ -149,9 +167,9 @@ except RuntimeError as err:
 
     # 블록을 빠져나오자마자 연결이 풀에 자동 반납됩니다.
     after = pool.get_stats()
-    # 예상 결과: available이 1 -&gt; 0 -&gt; 1로 돌아오고 ORD-2026-1001 주문 1건 출력
     print(f&quot;반납 후: size={after[&#x27;pool_size&#x27;]}, available={after[&#x27;pool_available&#x27;]}&quot;)
-    print(&quot;비동기 조회 결과:&quot;, order_row)</code></pre>
+    print(&quot;비동기 조회 결과:&quot;, order_row)
+# 예상 결과: available이 1 -&gt; 0 -&gt; 1로 돌아오고 ORD-2026-1001 주문 1건 출력</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 4 · stdout)</span></div>
 <pre class="nb-output-pre"><code>대여 전: size=1, available=1
@@ -160,9 +178,11 @@ except RuntimeError as err:
 비동기 조회 결과: {&#x27;order_id&#x27;: &#x27;ORD-2026-1001&#x27;, &#x27;user_id&#x27;: &#x27;user_alice&#x27;, &#x27;amount_krw&#x27;: 68000}
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 전체 열려 있는 연결 수(<code>size=1</code>)는 그대로 유지된 채 대기 중인 유휴 연결만 <code>available=1 → 0 → 1</code>로 돌아왔습니다. 블록이 끝날 때 무거운 TCP/인증 연결을 끊어 버리지 않고 풀 대기석으로 즉시 되돌려 다음 요청이 재사용할 준비를 마쳤다는 뜻입니다.</div>
       <!--nb:4:end-->
 
       <!--nb:5:begin-->
+      <p>코루틴 하나가 실행될 때마다 풀에서 연결을 잠깐 빌려 주문 1건을 조회하고 즉시 반납하는 비동기 함수 <code>fetch_order_async</code>를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 풀 연결 대여 기반 단일 주문 비동기 조회 함수 정의 (셀 5)</span></div>
 <pre><code># ---------------------------------------------------
 # 커넥션 풀에서 연결을 잠깐 빌려 주문 1건을 비동기 조회하는 함수
@@ -181,6 +201,7 @@ async def fetch_order_async(pool, order_id: str) -&gt; dict | None:
       <!--nb:5:end-->
 
       <!--nb:6:begin-->
+      <p>최대 연결 상한이 2개(<code>max_size=2</code>)인 소규모 풀에 주문 5건 조회 코루틴을 <code>asyncio.gather</code>로 한꺼번에 보내 모두 완료되고 반납되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 제한된 풀 상한(max_size=2)으로 주문 5건 동시 조회 및 반납 확인 (셀 6)</span></div>
 <pre><code># 최대 연결 2개(max_size=2)인 풀로 주문 5건을 동시에 조회하고 반납 상태를 확인합니다.
 ORDER_IDS = [
@@ -197,23 +218,27 @@ async with open_async_schema_pool(SCHEMA, min_size=1, max_size=2) as pool:
     <span class="code-hl" data-tip="상한 2개인 풀에서 5개 코루틴이 최대 2개씩 차례로 빌리고 반납하며 모두 완료됩니다.">rows = await asyncio.gather(*tasks)</span>  # 최대 2개씩 빌리고 나머지는 차례를 기다려요
     stats = pool.get_stats()  # 모든 코루틴이 끝난 뒤 풀 통계를 읽어요
 
-# 예상 결과: 조회 5건 모두 완료, 이번 출력은 pool_size=2, available=2 (전량 대기석 복귀)
 print(f&quot;동시 조회 완료 건수: {len(rows)}건 | 주문 번호={[r[&#x27;order_id&#x27;] for r in rows]}&quot;)
-print(f&quot;최종 풀 상태: pool_size={stats[&#x27;pool_size&#x27;]}, available={stats[&#x27;pool_available&#x27;]}&quot;)</code></pre>
+print(f&quot;최종 풀 상태: pool_size={stats[&#x27;pool_size&#x27;]}, available={stats[&#x27;pool_available&#x27;]}&quot;)
+# 예상 결과: 조회 5건 모두 완료, 이번 출력은 pool_size=2, available=2 (전량 대기석 복귀)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 6 · stdout)</span></div>
 <pre class="nb-output-pre"><code>동시 조회 완료 건수: 5건 | 주문 번호=[&#x27;ORD-2026-1001&#x27;, &#x27;ORD-2026-1002&#x27;, &#x27;ORD-2025-0401&#x27;, &#x27;ORD-2026-1003&#x27;, &#x27;ORD-2026-1004&#x27;]
 최종 풀 상태: pool_size=2, available=2
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 초기 <code>min_size=1</code>이던 풀이 동시 요청 5건을 만나 상한인 <strong><code>pool_size=2</code></strong>까지만 연결을 늘려 5건을 모두 쳐냈고, 완료 직후 두 연결이 전량 대기석(<code>available=2</code>)으로 복귀했습니다. 덕분에 동시 에이전트 요청이 몰려도 DB 서버의 최대 연결 한도를 초과하지 않고 안정적으로 버틸 수 있습니다.</div>
       <!--nb:6:end-->
 
       <h2 id="sec-3">3. 실전 적용 — <code>@asynccontextmanager</code> 트랜잭션 세션(<code>borrow_tx_conn</code>)과 오류 후 재조회</h2>
-      <p>실전 비동기 서버(<code>Unit 13-03</code> FastAPI <code>lifespan</code>)와 에이전트 도구에서는 <strong>풀에서 연결 빌리기(<code>pool.connection()</code>)</strong>와 <strong>트랜잭션 경계(<code>aconn.transaction()</code>)</strong>를 <code>@asynccontextmanager</code> 함수 하나로 묶어 두면 편리합니다. 연결 상한이 <strong>단 1개(<code>max_size=1</code>)뿐인 풀</strong>에서 고의로 에러를 내 보았을 때, 그 직후 같은 풀에서 다시 조회가 정상 작동하는지로 자동 롤백과 반납을 함께 검증합니다.</p>
+      <p>
+        실전 비동기 서버(<code>Unit 13-03</code> FastAPI <code>lifespan</code>)와 쓰기 도구에서는 <mark class="hl-yellow">풀 대여(<code>pool.connection()</code>)와 비동기 트랜잭션(<code>aconn.transaction()</code>)을 중첩한 <code>@asynccontextmanager</code> 세션(<code>borrow_tx_conn</code>)</mark>을 표준으로 사용합니다.
+        <span class="hl-red">예외가 난 비동기 연결을 롤백하지 않은 채 재사용하면 <code>InFailedSqlTransaction</code> 오류로 후속 정상 쿼리까지 연쇄 실패</span>하므로, <span class="hl-green">연결이 딱 1개(<code>max_size=1</code>)뿐인 풀에서 고의로 에러를 낸 직후 같은 풀 재조회가 성공하는지로 자동 롤백과 반납을 함께 검증</span>합니다.
+      </p>
       <div class="table-wrap"><table><thead><tr><th>중첩 블록 계층</th><th>정상 종료 시</th><th>중간 예외(<code>CheckViolation</code> 등) 발생 시</th></tr></thead><tbody><tr><td>안쪽 <code>async with aconn.transaction():</code></td><td>변경 내용 자동 <code>COMMIT</code></td><td>변경 내용 자동 <code>ROLLBACK</code> (실패 상태 해제)</td></tr><tr><td>바깥 <code>async with pool.connection():</code></td><td>깨끗한 연결을 풀 대기석에 반납</td><td>롤백된 깨끗한 연결을 풀 대기석에 반납</td></tr></tbody></table></div>
-      <div class="callout callout-pitfall"><p>⚠️ <strong>자주 하는 실수</strong>: 예외가 난 비동기 연결을 롤백하지 않은 채 재사용하면 <code>InFailedSqlTransaction</code> 오류로 후속 정상 쿼리까지 연쇄 실패합니다.</p></div>
 
       <!--nb:7:begin-->
+      <p>바깥에서 풀 대여·자동 반납을, 안쪽에서 정상 커밋·예외 시 자동 롤백을 책임지는 비동기 세션 매니저 <code>borrow_tx_conn</code>을 정의합니다.</p>
       <div class="code-block-header"><span>Python · 풀 대여와 비동기 트랜잭션 결합 세션(borrow_tx_conn) 정의 (셀 7)</span></div>
 <pre><code># ---------------------------------------------------
 # 풀 연결 대여와 비동기 트랜잭션을 하나로 묶어 주는 세션 컨텍스트 매니저
@@ -228,6 +253,7 @@ async def borrow_tx_conn(pool):
       <!--nb:7:end-->
 
       <!--nb:8:begin-->
+      <p>연결이 단 1개(<code>max_size=1</code>)뿐인 풀에서 2단계 음수 환불액으로 고의 오류를 낸 직후, 같은 풀에서 즉시 재조회가 정상 작동하는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 단일 연결 풀(max_size=1) 오류 발생 후 동일 풀 정상 재조회 (셀 8)</span></div>
 <pre><code># 연결이 1개뿐인(max_size=1) 풀에서 중간 오류 후 같은 풀로 정상 재조회가 되는지 확인합니다.
 TARGET_OID = &quot;ORD-2026-1004&quot;
@@ -252,17 +278,19 @@ async with open_async_schema_pool(SCHEMA, min_size=1, max_size=1) as pool:
 
     # 2) 같은 max_size=1 풀에서 즉시 재조회해 롤백과 반납이 정상 작동했는지 확인합니다.
     <span class="code-hl" data-tip="단일 연결(max_size=1) 풀에서 오류 직후 같은 풀 재조회가 성공해 자동 롤백과 반납을 함께 확인합니다.">after_err = await fetch_order_async(pool, TARGET_OID)</span>
-    # 예상 결과: 롤백 후 같은 풀에 반납되어 DELIVERED 상태가 정상 조회됨
-    print(&quot;오류 직후 동일 풀 정상 재조회:&quot;, after_err[&quot;order_status&quot;])</code></pre>
+    print(&quot;오류 직후 동일 풀 정상 재조회:&quot;, after_err[&quot;order_status&quot;])
+# 예상 결과: 롤백 후 같은 풀에 반납되어 DELIVERED 상태가 정상 조회됨</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 8 · stdout)</span></div>
 <pre class="nb-output-pre"><code>중간 오류 포착 및 자동 롤백: service_tickets_requested_krw_check
 오류 직후 동일 풀 정상 재조회: DELIVERED
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 풀에 연결이 <strong>딱 1개(<code>max_size=1</code>)</strong>뿐이므로 뒤이은 <code>fetch_order_async</code>는 방금 <code>CheckViolation</code>을 겪은 바로 그 연결을 재사용했습니다. 그럼에도 <code>PoolTimeout</code>이나 <code>InFailedSqlTransaction</code> 없이 <code>DELIVERED</code>가 즉시 조회되었다는 것은 안쪽 롤백과 바깥 반납이 둘 다 정확히 끝났다는 결정적 증거입니다.</div>
       <!--nb:8:end-->
 
       <!--nb:9:begin-->
+      <p>마지막으로 예외 없이 정상 통과했을 때 같은 단일 연결 풀에서 커밋된 상태(<code>REFUND_PENDING</code>)가 즉시 읽히고 <code>available=1</code>로 복귀하는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 상태 열 독립 커밋 실험 및 풀 반납 확인 (셀 9)</span></div>
 <pre><code># 상태 열만 바꾸는 독립 실험: 정상 트랜잭션 후 같은 풀에서 커밋 반영과 반납을 확인합니다.
 # (앞 셀부터 다시 비교할 때는 셀 1 초기화를 먼저 실행해 DELIVERED 상태로 되돌리세요.)
@@ -275,11 +303,11 @@ async with open_async_schema_pool(SCHEMA, min_size=1, max_size=1) as pool:
     after_ok = await fetch_order_async(pool, TARGET_OID)
     end_stats = pool.get_stats()
 
-# 예상 결과: 주문 상태 REFUND_PENDING 확정 및 size=1, available=1
 print(&quot;정상 커밋 후 재조회 상태:&quot;, after_ok[&quot;order_status&quot;])
 print(
     f&quot;풀 반납 확인: size={end_stats[&#x27;pool_size&#x27;]}, available={end_stats[&#x27;pool_available&#x27;]}&quot;
-)</code></pre>
+)
+# 예상 결과: 주문 상태 REFUND_PENDING 확정 및 size=1, available=1</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 9 · stdout)</span></div>
 <pre class="nb-output-pre"><code>정상 커밋 후 재조회 상태: REFUND_PENDING
@@ -288,39 +316,93 @@ print(
       </div>
       <!--nb:9:end-->
 
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 비동기 커넥션 풀 운영 시 장애를 부르는 3가지 실수</div>
+        <ul>
+          <li><strong>수동 <code>getconn()</code> 호출 후 반납 누락</strong>: <code>async with pool.connection()</code> 대신 수동으로 연결을 꺼내 쓰다 예외로 반납을 놓치면 후속 요청들이 대기하다 <code>PoolTimeout</code>으로 멈춥니다.</li>
+          <li><strong>하나의 <code>aconn</code>을 여러 코루틴에 동시 전달</strong>: <code>asyncio.gather</code>에는 연결 객체가 아니라 <strong>풀 객체(<code>pool</code>)</strong>를 넘겨 각 코루틴이 개별 연결을 빌려 쓰게 해야 합니다.</li>
+          <li><strong>실패한 비동기 연결의 트랜잭션 미정리</strong>: <code>aconn.transaction()</code> 없이 쓰기 도중 에러가 난 연결은 실패 트랜잭션 상태가 남으므로 항상 <code>borrow_tx_conn</code> 패턴으로 감싸세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill" id="sec-drill">
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — <code>borrow_tx_conn</code>으로 상담 스레드 제목을 비동기 수정하고 풀 반납 확인하기</div>
+        <p>3절에서 완성한 <strong><code>borrow_tx_conn(pool)</code>을 그대로 재사용</strong>해, <code>thread_sessions</code> 테이블에서 본인 소유(<code>thread_id</code> + <code>user_id</code>) 스레드 제목을 비동기로 수정하는 <code>rename_thread_async</code> 코루틴 함수를 작성하고 반납 후 풀 통계를 확인해 보세요.</p>
+        <ol>
+          <li><code>async with borrow_tx_conn(pool) as aconn:</code> 안에서 <code>await aconn.execute(...)</code>로 <code>th_alice_001</code>(<code>user_alice</code>)의 <code>title</code>을 갱신하고 <code>cur.rowcount</code>를 반환하세요.</li>
+          <li><code>open_async_schema_pool(SCHEMA, min_size=1, max_size=2)</code> 블록 안에서 함수를 호출한 뒤 <code>pool.get_stats()[&#x27;pool_available&#x27;]</code>이 <code>pool_size</code>와 일치하는지 확인하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-exec-mode">🔗 <strong>확인 방법:</strong> 위 실습 스키마 셀 실행 후 쿼리/코드를 직접 실행하거나 내 설계안과 대조</p>
+            <div class="code-block-header"><span>Python · 백지 훈련 참고 풀이 — borrow_tx_conn 기반 비동기 스레드 제목 수정과 풀 반납 확인</span></div>
+<pre><code># ---------------------------------------------------
+# 백지 훈련: borrow_tx_conn으로 스레드 제목을 비동기 수정하고 반납 확인
+# ---------------------------------------------------
+async def rename_thread_async(pool, thread_id: str, user_id: str, title: str) -&gt; int:
+    async with borrow_tx_conn(pool) as aconn:
+        cur = await aconn.execute(
+            &quot;UPDATE thread_sessions SET title = %s &quot;
+            &quot;WHERE thread_id = %s AND user_id = %s;&quot;,
+            (title, thread_id, user_id),
+        )
+        return cur.rowcount
+
+
+async with open_async_schema_pool(SCHEMA, min_size=1, max_size=2) as pool:
+    updated = await rename_thread_async(
+        pool, &quot;th_alice_001&quot;, &quot;user_alice&quot;, &quot;비동기 풀 세션 점검 완료&quot;
+    )
+    st = pool.get_stats()
+    print(
+        f&quot;비동기 수정={updated}건 | &quot;
+        f&quot;size={st[&#x27;pool_size&#x27;]}, available={st[&#x27;pool_available&#x27;]}&quot;
+    )
+# 예상 결과: 비동기 수정=1건 | size=1, available=1</code></pre>
+          </div>
+        </details>
+      </div>
+
       <h2 id="sec-4">핵심 요약</h2>
-      <ul><li><strong>자동 반납 보장</strong>: <code>async with pool.connection() as aconn:</code> 블록을 쓰면 정상 완료든 예외 발생이든 연결이 풀로 반납(<code>available 1 → 0 → 1</code>)되어 누수와 <code>PoolTimeout</code>을 예방합니다.</li><li><strong>소규모 풀 회전</strong>: <code>max_size=2</code>처럼 제한된 연결 상한에서도 코루틴들이 최대 2개씩 차례로 빌리고 반납하며 동시 요청(<code>asyncio.gather</code>)을 처리합니다.</li><li><strong>트랜잭션 결합 세션(<code>borrow_tx_conn</code>)</strong>: <code>@asynccontextmanager</code> 안에서 풀 대여와 <code>aconn.transaction()</code>을 함께 감싸면 오류 직후에도 같은 풀에서 정상 재조회가 가능하며 <code>Unit 13-03</code> FastAPI 서버로 곧바로 이어집니다.</li></ul>
-      <div class="callout callout-primer"><p>📌 <strong>심화(선택)</strong> — 스터디 시간에는 학생용 노트북의 <code># TODO 1~4</code>를 힌트 없이 다시 작성해 보고 <code>max_size</code> 값을 바꿔 <code>pool.get_stats()</code> 변화를 관찰해 보세요.</p></div>
-      <div class="callout callout-key"><p>🔭 <strong>다음 강의 예고</strong>: <code>11-07</code>에서는 읽기 전용 분석 파일(<code>mode=ro</code>)과 SQL 검증 가드레일을 갖춘 Text-to-SQL 에이전트를 <code>create_agent</code>로 구현해 실전 질의와 삭제 차단 가드레일을 확인합니다.</p></div>
+      <ul>
+        <li><strong>자동 반납 보장</strong>: <code>async with pool.connection() as aconn:</code> 블록을 쓰면 정상 완료든 예외 발생이든 연결이 풀로 반납(<code>available 1 → 0 → 1</code>)되어 누수와 <code>PoolTimeout</code>을 예방합니다.</li>
+        <li><strong>소규모 풀 회전</strong>: <code>max_size=2</code>처럼 제한된 연결 상한에서도 코루틴들이 최대 2개씩 차례로 빌리고 반납하며 동시 요청(<code>asyncio.gather</code>)을 처리합니다.</li>
+        <li><strong>트랜잭션 결합 세션(<code>borrow_tx_conn</code>)</strong>: <code>@asynccontextmanager</code> 안에서 풀 대여와 <code>aconn.transaction()</code>을 함께 감싸면 오류 직후에도 같은 풀에서 정상 재조회가 가능하며 <code>Unit 13-03</code> FastAPI 서버로 곧바로 이어집니다.</li>
+      </ul>
 
       <div class="callout callout-primer">
-<div class="callout-title">📌 참고: 실무에서 순수 SQL 풀(<code>psycopg3</code>) vs ORM(<code>SQLAlchemy</code>)은 언제 선택할까?</div>
-<div class="table-wrap" style="margin-bottom:0;">
-<table>
-<thead>
-<tr>
-<th>구분</th>
-<th><code>psycopg3 AsyncConnectionPool</code> (본 과정 후반부 표준)</th>
-<th><code>SQLAlchemy 2.x Async</code> (ORM)</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>핵심 장점</strong></td>
-<td>SQL 쿼리를 눈에 보이게 직접 제어(<code>%s</code> 바인딩), LangGraph <code>AsyncPostgresSaver</code>·<code>pgvector</code>와 같은 드라이버로 깔끔하게 통합</td>
-<td>파이썬 클래스와 DB 테이블 자동 연결, 수십 개 테이블 변경 이력(<code>Alembic</code> 마이그레이션) 관리에 편리</td>
-</tr>
-<tr>
-<td><strong>추천 상황</strong></td>
-<td>AI 에이전트 도구 쿼리, LangGraph 대화 기록/장기 기억 공유 풀, 실시간 스트리밍 API (실제 속도 차이는 쿼리 환경별로 측정해 비교)</td>
-<td>복잡한 테이블 관계가 많이 얽혀 있는 전통적인 대규모 웹 백엔드</td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
+        <div class="callout-title">📌 심화(선택) — 스터디 자율 확장 및 <code>psycopg3</code> vs <code>SQLAlchemy</code> 선택 기준</div>
+        <p>스터디 시간에는 학생용 노트북의 <code># TODO 1~4</code>를 힌트 없이 다시 작성해 보고 <code>max_size</code> 값을 바꿔 <code>pool.get_stats()</code> 변화를 관찰해 보세요.</p>
+        <div class="table-wrap" style="margin-bottom:0;">
+          <table>
+            <thead>
+              <tr>
+                <th>구분</th>
+                <th><code>psycopg3 AsyncConnectionPool</code> (본 과정 후반부 표준)</th>
+                <th><code>SQLAlchemy 2.x Async</code> (ORM)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>핵심 장점</strong></td>
+                <td>SQL 쿼리를 눈에 보이게 직접 제어(<code>%s</code> 바인딩), LangGraph <code>AsyncPostgresSaver</code>·<code>pgvector</code>와 같은 드라이버로 깔끔하게 통합</td>
+                <td>파이썬 클래스와 DB 테이블 자동 연결, 수십 개 테이블 변경 이력(<code>Alembic</code> 마이그레이션) 관리에 편리</td>
+              </tr>
+              <tr>
+                <td><strong>추천 상황</strong></td>
+                <td>AI 에이전트 도구 쿼리, LangGraph 대화 기록/장기 기억 공유 풀, 실시간 스트리밍 API (실제 속도 차이는 쿼리 환경별로 측정해 비교)</td>
+                <td>복잡한 테이블 관계가 많이 얽혀 있는 전통적인 대규모 웹 백엔드</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
 
-      <p class="callout callout-key">다음 수업 · <a href="07-text-to-sql-agent-and-guardrails.html">11-07 · 읽기 전용 Text-to-SQL →</a></p>
+      <div class="callout callout-key">
+        <div class="callout-title">🔭 다음 강의 예고 — <a href="07-text-to-sql-agent-and-guardrails.html">11-07 · Text-to-SQL 에이전트와 읽기 전용 안전 가드레일</a></div>
+        <p style="margin-bottom:0;">원장을 바꾸는 고정 SQL 도구와 비동기 풀 수명 주기를 완성했으니, Unit 11의 마지막 <strong>07강</strong>에서는 열린 통계 질문에 답하는 Text-to-SQL 분석 에이전트를 <code>create_agent</code>로 조립하고 <code>SELECT</code> 전용 검증기 + <code>mode=ro</code> 읽기 전용 가드레일을 직접 시험합니다.</p>
+      </div>
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

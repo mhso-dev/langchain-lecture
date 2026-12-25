@@ -23,6 +23,12 @@
 
       <h1>05. 트랜잭션 원자성(COMMIT vs ROLLBACK)과 부분 변경 사고 복구</h1>
 
+      <p class="lesson-lead">
+        에이전트의 환불 접수 도구가 주문 상태를 <code>&#x27;REFUND_PENDING&#x27;</code>으로 바꾼 직후 두 번째 쿼리인 환불 티켓 생성에서 예외로 멈추면, 주문은 환불 대기인데 정작 접수된 티켓은 <code>0건</code>인 원장 불일치 사고가 터집니다.
+        업무상 한 몸인 여러 쓰기 쿼리는 <mark class="hl-yellow"><code>with conn.transaction():</code> 원자성(Atomicity) 블록</mark>으로 감싸 모두 성공할 때만 영구 확정(<code>COMMIT</code>)하고 중간 오류 시 시작 전으로 되돌리며(<code>ROLLBACK</code>), 동시·중복 요청은 <span class="hl-blue"><code>SELECT ... FOR UPDATE</code> 행 잠금과 상태 검사</span>로 방어해야 합니다.
+        <code>autocommit=True</code>의 부분 변경 사고부터 고의 실패 자동 롤백, 정상 커밋, 그리고 두 세션 사이의 행 잠금 경합까지 직접 눈으로 대조해 봅시다!
+      </p>
+
       <!-- p5w2-prereq:start -->
       <div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
         <span>🔗 <strong style="color:var(--text-primary);">막히면 2분 복습:</strong> <a href="01-postgres-setup-and-relational-schema.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 11-01 PK·FK·CHECK 스키마</a> · <a href="04-dml-parameter-binding-and-sql-injection.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 11-04 DML과 %s 파라미터 바인딩</a></span>
@@ -30,30 +36,37 @@
       </div>
       <!-- p5w2-prereq:end -->
 
-      <div class="callout callout-key"><div class="callout-title">이번 수업의 4가지 핵심 포인트</div><p><span class="hl-red"><code>autocommit=True</code> 부분 변경(주문만 바뀌고 티켓은 없음)</span>을 확인한 뒤 <span class="hl-green"><code>with conn.transaction():</code> + <code>cur.rowcount != 1</code></span>로 <span class="hl-yellow">변경 전 → 고의 실패 자동 <code>ROLLBACK</code> → 정상 <code>COMMIT</code> 3단계</span>와 <span class="hl-blue">두 연결 <code>FOR UPDATE NOWAIT</code> 행 잠금 · 순차 재요청 상태 검사</span>를 비교합니다.</p></div>
+      <div class="callout callout-key">
+        <div class="callout-title">학습 목표 &amp; 사전 지식</div>
+        <ul>
+          <li><code>autocommit=True</code> 상태에서 두 번째 쿼리가 실패할 때 주문만 바뀌고 티켓은 없는 부분 변경(Partial Update) 사고를 확인합니다.</li>
+          <li><code>with conn.transaction():</code>과 <code>cur.rowcount != 1</code> 검증으로 <strong>변경 전 → 고의 실패 자동 <code>ROLLBACK</code> 후 → 정상 <code>COMMIT</code> 후</strong> 3단계 원장 변화를 직접 비교할 수 있습니다.</li>
+          <li>커밋 전 미확정 변경이 다른 세션에 보이지 않는 격리(<code>Dirty Read</code> 차단) 동작을 두 연결로 확인할 수 있습니다.</li>
+          <li>두 연결에서 <code>SELECT ... FOR UPDATE</code> 행 잠금(<code>LockNotAvailable</code>)과 상태 검사의 역할을 구분해 동시·중복 환불 요청을 방어할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;"><strong>사전 지식:</strong> <code>Unit 11-01</code> <code>CHECK</code> 무결성 제약 · <code>Unit 11-04</code> <code>%s</code> 파라미터 바인딩과 <code>cur.rowcount</code> 검증</p>
+      </div>
 
       <div class="callout callout-primer">
-<div class="callout-title">💡 개념 먼저 잡기 — 계좌 이체에서 “내 통장 출금”과 “상대 통장 입금”은 따로 떨어질 수 없습니다</div>
-<p>
+        <div class="callout-title">💡 개념 먼저 잡기 — 계좌 이체에서 “내 통장 출금”과 “상대 통장 입금”은 따로 떨어질 수 없습니다</div>
+        <p>
           친구에게 10만 원을 송금하는데 ① 내 통장에서 10만 원을 뺀 직후 은행 전산망이 잠깐 끊겨 ② 친구 통장 입금이 실패했다고 상상해 보세요. 만약 1번 출금만 그대로 확정된다면 내 돈 10만 원은 공중으로 사라져 버립니다!
         </p>
-<p>
-          그래서 데이터베이스는 업무상 하나인 여러 SQL 작업을 한 꾸러미로 묶어서, <strong>“두 작업이 모두 성공했을 때만 영구 확정(<code>COMMIT</code>)하거나, 하나라도 실패하면 시작 전 상태로 되돌리는(<code>ROLLBACK</code>)”</strong> <mark class="hl-yellow">트랜잭션 원자성(Atomicity · All-or-Nothing)</mark> 기능을 제공합니다. 에이전트의 환불·교환·결제 도구가 반드시 갖춰야 할 핵심 안전장치입니다.
+        <p>
+          그래서 데이터베이스는 업무상 하나인 여러 SQL 작업을 한 꾸러미로 묶어서, <strong>“두 작업이 모두 성공했을 때만 영구 확정(<code>COMMIT</code>)하거나, 하나라도 실패하면 시작 전 상태로 되돌리는(<code>ROLLBACK</code>)”</strong> <mark class="hl-yellow">트랜잭션 원자성(Atomicity · All-or-Nothing)</mark> 기능을 제공합니다. 에이전트의 환불·교환·결제 도구가 반드시 갖춰야 할 핵심 가드레일(안전장치)입니다.
         </p>
-</div>
+      </div>
 
       <figure class="diagram-card"><img src="../../assets/images/anim-u08-acid-commit-rollback-pool.svg" alt="차감 뒤 원장 기록이 실패하면 ROLLBACK으로 잔액과 원장 모두 원상 복구합니다." loading="lazy" /><figcaption class="diagram-caption">1단계 작업이 성공했더라도 2단계 기록에서 실패하면 ROLLBACK이 작동해 앞선 변경까지 함께 취소하고 두 표가 어긋나지 않게 지킵니다.</figcaption></figure>
 
-      <p>주문 상태 변경과 환불 티켓 생성처럼 함께 성공하거나 함께 취소되어야 하는 여러 쓰기 작업을 하나의 트랜잭션으로 묶어 두 표가 어긋나는 사고를 방지합니다.</p>
-      <div class="callout callout-key"><p><strong>학습 목표</strong></p><ul><li><code>autocommit=True</code> 상태에서 두 번째 쿼리가 실패할 때 주문만 바뀌고 티켓은 없는 부분 변경(Partial Update) 사고를 확인합니다.</li><li><code>with conn.transaction():</code>과 <code>cur.rowcount != 1</code> 검증으로 <strong>변경 전 → 고의 실패 자동 <code>ROLLBACK</code> 후 → 정상 <code>COMMIT</code> 후</strong> 3단계 원장 변화를 직접 비교할 수 있습니다.</li><li>커밋 전 미확정 변경이 다른 세션에 보이지 않는 격리(<code>Dirty Read</code> 차단) 동작을 두 연결로 확인할 수 있습니다.</li><li>두 연결에서 <code>SELECT ... FOR UPDATE</code> 행 잠금(<code>LockNotAvailable</code>)과 상태 검사의 역할을 구분해 동시·중복 환불 요청을 방어할 수 있습니다.</li></ul></div>
-      <div class="callout callout-key"><p><strong>사전 지식</strong>: <code>Unit 11-01</code> <code>CHECK</code> 무결성 제약 · <code>Unit 11-04</code> <code>%s</code> 파라미터 바인딩과 <code>cur.rowcount</code> 검증</p></div>
-
       <h2 id="sec-1">1. 원장 상태 점검 함수와 부분 변경(Partial Update) 사고</h2>
-      <p>환불 처리는 <strong>① <code>orders</code> 테이블의 주문 상태를 <code>&#x27;REFUND_PENDING&#x27;</code>으로 바꾸는 작업</strong>과 <strong>② <code>service_tickets</code>에 환불 티켓을 추가하는 작업</strong> 두 단계로 이루어집니다. 만약 두 작업이 개별 자동 확정(<code>autocommit=True</code>)으로 실행되면, 1단계만 확정되고 2단계가 에러로 멈춰 주문만 바뀌고 티켓은 없는 불일치 상태가 됩니다.</p>
-      <div class="callout callout-key"><p>🔑 <strong>한 줄 비유</strong>: 계좌 이체에서 &quot;내 통장 출금&quot;만 성공하고 &quot;상대 통장 입금&quot;이 실패했는데 출금이 취소되지 않는 상황과 같습니다.</p></div>
-      <div class="callout callout-pitfall"><p>⚠️ <strong>자주 하는 실수</strong>: 여러 테이블을 잇달아 수정하는 에이전트 도구에서 <code>autocommit=True</code>를 켜 두면 중간 에러 시 앞선 <code>UPDATE</code>를 되돌릴 방법이 사라집니다.</p></div>
+      <p>
+        환불 접수는 <strong>① <code>orders</code> 테이블의 주문 상태를 <code>&#x27;REFUND_PENDING&#x27;</code>으로 갱신하는 작업</strong>과 <strong>② <code>service_tickets</code>에 환불 티켓을 추가하는 작업</strong>이 항상 한 쌍으로 움직여야 합니다.
+        <span class="hl-red">여러 테이블을 잇달아 고치는 도구에서 <code>autocommit=True</code>를 켜 두면 첫 쿼리가 실행 즉시 영구 확정되어 버려</span>, 두 번째 쿼리가 무결성 제약으로 실패했을 때 앞선 변경을 되돌릴 수 없는 <mark class="hl-yellow">부분 변경(Partial Update) 사고</mark>로 이어집니다.
+      </p>
 
       <!--nb:1:begin-->
+      <p>환경 변수와 무결성·잠금 예외 포착용 <code>psycopg</code> 모듈을 불러오고 05강 전용 격리 스키마(<code>care_u11_05</code>)를 초기화합니다.</p>
       <div class="code-block-header"><span>Python · 격리 스키마 초기화 및 예외 모듈 준비 (셀 1)</span></div>
 <pre><code># 환경 변수를 로드하고 05강 전용 격리 스키마(care_u11_05)를 초기화합니다.
 import psycopg  # 예외 클래스(CheckViolation, LockNotAvailable) 포착에 사용해요
@@ -67,8 +80,8 @@ from langchain_lecture.post_mid_db import get_schema_conn, init_care_desk_schema
 # 다른 강의와 겹치지 않는 11-05 전용 스키마를 초기화합니다.
 SCHEMA = &quot;care_u11_05&quot;
 counts = init_care_desk_schema(SCHEMA, reset=True)  # 초기 시드를 새로 적재해요
-# 예상 결과: customers 3건, orders 5건, service_tickets 2건, thread_sessions 2건
-print(f&quot;{SCHEMA} 초기화 완료:&quot;, counts)</code></pre>
+print(f&quot;{SCHEMA} 초기화 완료:&quot;, counts)
+# 예상 결과: customers 3건, orders 5건, service_tickets 2건, thread_sessions 2건</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 1 · stdout)</span></div>
 <pre class="nb-output-pre"><code>care_u11_05 초기화 완료: {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}
@@ -77,6 +90,7 @@ print(f&quot;{SCHEMA} 초기화 완료:&quot;, counts)</code></pre>
       <!--nb:1:end-->
 
       <!--nb:2:begin-->
+      <p>두 테이블이 어긋났는지 한눈에 비교할 수 있도록 지정한 주문의 현재 상태와 연결된 <code>REFUND</code> 티켓 목록을 함께 읽어 오는 <code>inspect_order_ledger</code> 도우미 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 주문 상태와 환불 티켓 원장 대조 함수 정의 (셀 2)</span></div>
 <pre><code># ---------------------------------------------------
 # 주문 상태와 환불 티켓 건수를 한눈에 대조하는 원장 점검 함수
@@ -105,11 +119,12 @@ def inspect_order_ledger(order_id: str) -&gt; dict:
       <!--nb:2:end-->
 
       <!--nb:3:begin-->
+      <p><code>autocommit=True</code> 연결에서 1단계 주문 상태 변경 후 2단계 티켓 삽입에 고의로 음수 금액(<code>-5000</code>)을 넣어 부분 변경 사고를 재현하고, 다음 비교 실험을 위해 초기 상태로 복원합니다.</p>
       <div class="code-block-header"><span>Python · 자동 확정 모드의 부분 변경 사고 관찰 및 복원 (셀 3)</span></div>
 <pre><code># autocommit=True에서 2단계가 실패할 때 생기는 부분 변경 사고를 관찰하고 복원합니다.
 TARGET_OID = &quot;ORD-2026-1001&quot;  # 3단계 비교 실험에 사용할 대상 주문 번호예요
 
-with get_schema_conn(SCHEMA, autocommit=True) as bad_conn, bad_conn.cursor() as cur:
+<span class="code-hl" data-tip="쿼리마다 즉시 확정되는 모드여서 2단계가 실패해도 1단계 주문 상태 변경을 되돌릴 수 없습니다.">with get_schema_conn(SCHEMA, autocommit=True) as bad_conn, bad_conn.cursor() as cur:</span>
     # 1단계: 주문 상태를 환불 대기로 바꾸자마자 즉시 확정되어 버립니다.
     cur.execute(
         &quot;UPDATE orders SET order_status = &#x27;REFUND_PENDING&#x27; WHERE order_id = %s;&quot;,
@@ -126,10 +141,10 @@ with get_schema_conn(SCHEMA, autocommit=True) as bad_conn, bad_conn.cursor() as 
     except psycopg.errors.CheckViolation as err:
         print(&quot;2단계 티켓 삽입 실패:&quot;, err.diag.constraint_name)
 
-# 예상 결과: 주문만 REFUND_PENDING이고 환불 티켓은 0건인 불일치 상태 확인 후 복원
 print(&quot;주문만 바뀐 불일치 상태:&quot;, inspect_order_ledger(TARGET_OID))
 init_care_desk_schema(SCHEMA, reset=True)  # 다음 3단계 비교를 위해 초기화해요
-print(&quot;초기 상태로 복원 완료  :&quot;, inspect_order_ledger(TARGET_OID))</code></pre>
+print(&quot;초기 상태로 복원 완료  :&quot;, inspect_order_ledger(TARGET_OID))
+# 예상 결과: 주문만 REFUND_PENDING이고 환불 티켓은 0건인 불일치 상태 확인 후 복원</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 3 · stdout)</span></div>
 <pre class="nb-output-pre"><code>2단계 티켓 삽입 실패: service_tickets_requested_krw_check
@@ -137,14 +152,18 @@ print(&quot;초기 상태로 복원 완료  :&quot;, inspect_order_ledger(TARGET
 초기 상태로 복원 완료  : {&#x27;order_status&#x27;: &#x27;DELIVERED&#x27;, &#x27;refund_count&#x27;: 0, &#x27;refund_tickets&#x27;: []}
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 2단계 티켓 삽입이 <code>service_tickets_requested_krw_check</code>로 거절되었는데도 1단계 <code>UPDATE</code>는 이미 확정되어 <code>'order_status': 'REFUND_PENDING', 'refund_count': 0</code>이라는 <strong>원장 불일치</strong>가 남았습니다. 실서비스라면 고객 화면에는 “환불 대기 중”이라 뜨지만 상담사 대기열에는 티켓이 한 건도 없는 장애 상태입니다.</div>
       <!--nb:3:end-->
 
       <h2 id="sec-2">2. <code>with conn.transaction():</code> 원자성 — 변경 전 → 고의 실패 롤백 후 → 정상 커밋 후 3단계 비교</h2>
-      <p><code>psycopg</code>의 <code>with conn.transaction():</code> 블록으로 두 쿼리를 감싸면, 블록 안에서 예외가 밖으로 나가는 순간 <strong>1단계 <code>UPDATE</code>까지 자동으로 <code>ROLLBACK</code>(원상 복구)</strong> 되고, 두 단계가 모두 통과했을 때만 한꺼번에 <code>COMMIT</code>됩니다. 이때 <code>11-04</code>에서 배운 <code>if cur.rowcount != 1:</code> 검사를 <code>UPDATE</code> 직후에 넣어 두면 주문 번호가 없거나 소유자가 다를 때 즉시 예외를 일으켜 잘못된 티켓 삽입까지 막아 줍니다.</p>
+      <p>
+        두 쓰기 쿼리를 <code>psycopg</code>의 <span class="hl-blue"><code>with conn.transaction():</code></span> 블록으로 감싸면, 블록 안에서 예외가 바깥으로 빠져나가는 즉시 <strong>1단계 <code>UPDATE</code>까지 자동으로 <code>ROLLBACK</code>(원상 복구)</strong> 되고 두 작업이 모두 통과했을 때만 한꺼번에 <code>COMMIT</code>됩니다.
+        여기에 <span class="hl-green">1단계 직후 <code>if cur.rowcount != 1:</code> 검증으로 없는 주문이나 타인 소유일 때 곧바로 <code>ValueError</code>를 일으키도록 결합</span>하고, <span class="hl-red">예외를 트랜잭션 블록 안쪽에서 <code>try/except</code>로 삼키지 않도록 주의</span>해야 원자성이 온전히 작동합니다.
+      </p>
       <div class="table-wrap"><table><thead><tr><th>관찰 단계</th><th>실행 내용</th><th><code>order_status</code></th><th><code>refund_count</code></th></tr></thead><tbody><tr><td><strong>① 변경 전</strong></td><td>초기 시드 원장 확인</td><td><code>&#x27;DELIVERED&#x27;</code></td><td><code>0</code></td></tr><tr><td><strong>② 고의 실패 롤백 후</strong></td><td>1단계 <code>UPDATE</code> 후 2단계 <code>-5000</code>원 실패</td><td><strong><code>&#x27;DELIVERED&#x27;</code> (자동 복구)</strong></td><td><strong><code>0</code></strong></td></tr><tr><td><strong>③ 정상 커밋 후</strong></td><td>정상 금액 <code>68000</code>원으로 두 작업 모두 성공</td><td><strong><code>&#x27;REFUND_PENDING&#x27;</code></strong></td><td><strong><code>1</code></strong></td></tr></tbody></table></div>
-      <div class="callout callout-pitfall"><p>⚠️ <strong>자주 하는 실수</strong>: 블록 안에서 파이썬 예외(예: 금액 검증 <code>ValueError</code>)를 <code>try/except</code>로 삼키면 앞선 <code>UPDATE</code>가 그대로 <code>COMMIT</code>되고, DB 오류(<code>CheckViolation</code> 등)를 삼키면 반대로 전체가 조용히 취소되어 성공한 줄 오해하게 되므로 예외는 항상 블록 바깥에서 잡으세요.</p></div>
 
       <!--nb:4:begin-->
+      <p>주문 상태 변경(1행 수정 검증 포함)과 환불 티켓 생성을 하나의 <code>with conn.transaction():</code> 블록으로 묶은 <code>process_refund_atomic</code> 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 1행 검증과 트랜잭션으로 묶은 환불 처리 함수 정의 (셀 4)</span></div>
 <pre><code># ---------------------------------------------------
 # 주문 상태 변경(1행 검증)과 환불 티켓 등록을 한 트랜잭션으로 묶은 함수
@@ -174,6 +193,7 @@ def process_refund_atomic(order_id: str, user_id: str, refund_krw: int) -&gt; in
       <!--nb:4:end-->
 
       <!--nb:5:begin-->
+      <p>먼저 변경 전 원장을 찍어 본 뒤 음수 금액(<code>-5000</code>원)으로 2단계 실패를 유도해 1단계 주문 상태까지 <code>&#x27;DELIVERED&#x27;</code>로 자동 복구되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 변경 전 상태와 고의 실패 자동 롤백 후 비교 (셀 5)</span></div>
 <pre><code># [1단계: 변경 전]과 [2단계: 고의 실패(-5000원) 자동 롤백 후] 원장 상태를 비교합니다.
 print(&quot;[1단계 · 변경 전 상태    ]:&quot;, inspect_order_ledger(TARGET_OID))
@@ -185,8 +205,8 @@ except psycopg.errors.CheckViolation as err:
     # 예외가 트랜잭션 블록 밖으로 나오면서 1단계 UPDATE까지 자동으로 취소됩니다.
     print(f&quot;고의 실패 포착 ({err.diag.constraint_name}) -&gt; 자동 ROLLBACK 실행됨&quot;)
 
-# 예상 결과: &#x27;고의 실패 포착 (...)&#x27; 출력 후 DELIVERED · refund_count=0 그대로 유지
-print(&quot;[2단계 · 고의 실패 롤백 후]:&quot;, inspect_order_ledger(TARGET_OID))</code></pre>
+print(&quot;[2단계 · 고의 실패 롤백 후]:&quot;, inspect_order_ledger(TARGET_OID))
+# 예상 결과: &#x27;고의 실패 포착 (...)&#x27; 출력 후 DELIVERED · refund_count=0 그대로 유지</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 5 · stdout)</span></div>
 <pre class="nb-output-pre"><code>[1단계 · 변경 전 상태    ]: {&#x27;order_status&#x27;: &#x27;DELIVERED&#x27;, &#x27;refund_count&#x27;: 0, &#x27;refund_tickets&#x27;: []}
@@ -194,9 +214,11 @@ print(&quot;[2단계 · 고의 실패 롤백 후]:&quot;, inspect_order_ledger(T
 [2단계 · 고의 실패 롤백 후]: {&#x27;order_status&#x27;: &#x27;DELIVERED&#x27;, &#x27;refund_count&#x27;: 0, &#x27;refund_tickets&#x27;: []}
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 셀 3과 똑같은 <code>service_tickets_requested_krw_check</code> 오류가 2단계에서 터졌지만, 이번에는 <code>conn.transaction()</code>이 1단계 <code>UPDATE</code>까지 깨끗이 취소해 <code>'order_status': 'DELIVERED', 'refund_count': 0</code> 시작 상태로 되돌렸습니다.</div>
       <!--nb:5:end-->
 
       <!--nb:6:begin-->
+      <p>이어서 정상 금액(<code>68,000원</code>)을 전달해 두 테이블이 한꺼번에 확정(<code>COMMIT</code>)되는 모습과 발급된 티켓 시퀀스 번호를 관찰합니다.</p>
       <div class="code-block-header"><span>Python · 정상 금액 커밋 후 확정 상태와 시퀀스 번호 확인 (셀 6)</span></div>
 <pre><code># [3단계: 정상 금액(68,000원) 커밋 후] 두 테이블이 함께 확정 반영되는지 확인합니다.
 <span class="code-hl" data-tip="두 작업이 모두 성공하면 블록 종료 시점에 주문 상태와 티켓이 한꺼번에 영구 COMMIT됩니다.">issued_id = process_refund_atomic(TARGET_OID, &quot;user_alice&quot;, 68000)</span>
@@ -204,22 +226,26 @@ print(f&quot;두 작업 모두 정상 확정 -&gt; 발급된 ticket_id={issued_i
 
 # 참고: 자동 번호표(SERIAL 시퀀스)는 롤백된 2단계 실험(3번)도 소모하므로 번호가 4번이 됩니다.
 # 새로운 연결을 여는 inspect_order_ledger로 영구 COMMIT 여부를 검증합니다.
-# 예상 결과: ticket_id=4 발급, order_status=&#x27;REFUND_PENDING&#x27;, refund_count=1 (티켓 행 1건)
-print(&quot;[3단계 · 정상 커밋 완료 후]:&quot;, inspect_order_ledger(TARGET_OID))</code></pre>
+print(&quot;[3단계 · 정상 커밋 완료 후]:&quot;, inspect_order_ledger(TARGET_OID))
+# 예상 결과: ticket_id=4 발급, order_status=&#x27;REFUND_PENDING&#x27;, refund_count=1 (티켓 행 1건)</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 6 · stdout)</span></div>
 <pre class="nb-output-pre"><code>두 작업 모두 정상 확정 -&gt; 발급된 ticket_id=4
 [3단계 · 정상 커밋 완료 후]: {&#x27;order_status&#x27;: &#x27;REFUND_PENDING&#x27;, &#x27;refund_count&#x27;: 1, &#x27;refund_tickets&#x27;: [{&#x27;ticket_id&#x27;: 4, &#x27;requested_krw&#x27;: 68000, &#x27;ticket_status&#x27;: &#x27;PENDING_APPROVAL&#x27;}]}
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 초기 티켓이 2건이었는데 새로 발급된 번호가 <code>3</code>이 아니라 <strong><code>ticket_id=4</code></strong>인 점을 눈여겨보세요. PostgreSQL의 <code>SERIAL</code> 시퀀스는 동시 발급 속도를 높이기 위해 롤백된 트랜잭션(셀 5의 실패 시도 3번)이 뽑아 간 번호를 되감지 않으므로, 실서비스 원장에서 기본키 번호 사이에 빈칸이 생기는 것은 정상적인 동작입니다.</div>
       <!--nb:6:end-->
 
       <h2 id="sec-3">3. 실전 적용 — 커밋 전 격리(<code>Dirty Read</code> 차단)와 <code>SELECT ... FOR UPDATE</code> 행 잠금 · 중복 방어</h2>
-      <p>PostgreSQL의 기본 격리 수준(<code>READ COMMITTED</code>)에서는 세션 A가 트랜잭션 도중 바꾼 값을 <code>COMMIT</code>하기 전에는 외부 세션 B에서 보이지 않습니다. 또한 두 요청이 <strong>동시에</strong> 같은 주문을 환불하려 할 때는 <code>SELECT ... FOR UPDATE</code>가 행을 잠가 두 번째 트랜잭션을 줄 세우고(<code>NOWAIT</code> 옵션 시 <code>LockNotAvailable</code> 즉시 확인 가능), 앞 요청이 끝난 뒤 <strong>순차 재요청</strong>은 바뀐 상태(<code>&#x27;REFUND_PENDING&#x27;</code>)를 검사해 중복 티켓 생성을 건너뜁니다.</p>
+      <p>
+        PostgreSQL의 기본 격리 수준(<mark class="hl-yellow"><code>READ COMMITTED</code></mark>)에서는 한 세션이 트랜잭션 안에서 값을 고쳤더라도 <code>COMMIT</code>하기 전까지는 다른 세션에 보이지 않아 미확정 데이터를 읽는 <code>Dirty Read</code>가 차단됩니다.
+        여기에 두 요청이 <strong>동시에</strong> 같은 주문을 환불하려 들 때는 <span class="hl-blue"><code>SELECT ... FOR UPDATE</code> 행 잠금</span>이 뒤 요청을 줄 세우고, 앞 요청이 끝난 뒤 도착하는 <strong>순차 재요청</strong>은 <span class="hl-green">잠금 직후 확인한 주문 상태(<code>order_status != &#x27;DELIVERED&#x27;</code>)가 걸러내어</span> 이중 환불을 막아 줍니다.
+      </p>
       <div class="table-wrap"><table><thead><tr><th>방어 장치</th><th>작동 시점</th><th>막아 주는 상황</th></tr></thead><tbody><tr><td><code>SELECT ... FOR UPDATE</code> 행 잠금</td><td>두 트랜잭션이 <strong>동시에</strong> 같은 주문 행에 진입할 때</td><td>앞 트랜잭션 종료 전까지 뒤 요청의 동시 진입 차단</td></tr><tr><td><code>order_status != &#x27;DELIVERED&#x27;</code> 검사</td><td>잠금 해제 직후 또는 <strong>순차 재요청</strong>이 들어올 때</td><td>이미 <code>&#x27;REFUND_PENDING&#x27;</code>인 주문의 중복 접수 차단</td></tr></tbody></table></div>
-      <div class="callout callout-pitfall"><p>⚠️ <strong>자주 하는 실수</strong>: <code>FOR UPDATE</code> 없이 일반 <code>SELECT</code>로만 상태를 읽고 <code>INSERT</code>하면 동시에 도착한 두 요청이 둘 다 <code>&#x27;DELIVERED&#x27;</code>를 읽어 중복 처리를 시도할 수 있습니다.</p></div>
 
       <!--nb:7:begin-->
+      <p>독립된 두 연결(<code>conn_a</code>, <code>conn_b</code>)을 동시에 열어 세션 A가 커밋하기 전 변경값이 외부 세션 B에는 보이지 않는 격리 동작을 관찰합니다.</p>
       <div class="code-block-header"><span>Python · 두 독립 세션의 커밋 전 격리(Dirty Read 차단) 확인 (셀 7)</span></div>
 <pre><code># 세션 A가 커밋하기 전에는 세션 B에 미확정 변경이 보이지 않는 격리 동작을 관찰합니다.
 CHLOE_OID = &quot;ORD-2026-1004&quot;  # 격리 및 행 잠금 실험에 사용할 주문 번호예요
@@ -237,18 +263,20 @@ with get_schema_conn(SCHEMA) as conn_a, get_schema_conn(SCHEMA) as conn_b:
     b_view = conn_b.execute(
         &quot;SELECT order_status FROM orders WHERE order_id = %s;&quot;, (CHLOE_OID,)
     ).fetchone()[&quot;order_status&quot;]
-    conn_a.rollback()  # 확인 후 실험 변경을 깨끗이 되돌려요
+    <span class="code-hl" data-tip="격리 관찰이 끝난 미확정 변경을 명시적으로 취소해 원본 DELIVERED 상태를 유지합니다.">conn_a.rollback()  # 확인 후 실험 변경을 깨끗이 되돌려요</span>
 
-# 예상 결과: 세션 A 내부는 REFUND_PENDING, 외부 세션 B는 커밋 전이라 DELIVERED 유지
-print(f&quot;커밋 전 세션 A 조회={a_view} | 외부 세션 B 조회={b_view} (Dirty Read 차단)&quot;)</code></pre>
+print(f&quot;커밋 전 세션 A 조회={a_view} | 외부 세션 B 조회={b_view} (Dirty Read 차단)&quot;)
+# 예상 결과: 세션 A 내부는 REFUND_PENDING, 외부 세션 B는 커밋 전이라 DELIVERED 유지</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 7 · stdout)</span></div>
 <pre class="nb-output-pre"><code>커밋 전 세션 A 조회=REFUND_PENDING | 외부 세션 B 조회=DELIVERED (Dirty Read 차단)
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 같은 시점에 조회했는데도 변경 당사자인 세션 A는 <code>REFUND_PENDING</code>을, 외부 세션 B는 커밋된 마지막 상태인 <code>DELIVERED</code>를 읽었습니다. 덕분에 세션 A가 뒤이어 롤백하더라도 다른 사용자의 상담 에이전트가 취소될 임시 상태를 잘못 안내하는 일이 없습니다.</div>
       <!--nb:7:end-->
 
       <!--nb:8:begin-->
+      <p>이번에는 세션 A가 <code>FOR UPDATE</code>로 주문 행을 먼저 잠근 상태에서 세션 B가 <code>FOR UPDATE NOWAIT</code>로 동시 잠금을 시도할 때 <code>LockNotAvailable</code>로 차단되는지 확인합니다.</p>
       <div class="code-block-header"><span>Python · 두 연결에서 FOR UPDATE · NOWAIT 행 잠금 경합 확인 (셀 8)</span></div>
 <pre><code># 두 연결(conn_a, conn_b)로 FOR UPDATE 행 잠금이 다른 세션의 동시 잠금을 막는지 확인합니다.
 with get_schema_conn(SCHEMA) as conn_a, get_schema_conn(SCHEMA) as conn_b:
@@ -275,6 +303,7 @@ with get_schema_conn(SCHEMA) as conn_a, get_schema_conn(SCHEMA) as conn_b:
       <!--nb:8:end-->
 
       <!--nb:9:begin-->
+      <p>행 잠금(<code>FOR UPDATE</code>)과 소유자·상태 검사를 한 트랜잭션 안에 결합해 동시 요청과 순차 중복 요청을 모두 안전하게 처리하는 <code>request_refund_safely</code> 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 행 잠금과 상태 검사를 결합한 환불 접수 함수 정의 (셀 9)</span></div>
 <pre><code># ---------------------------------------------------
 # SELECT ... FOR UPDATE 행 잠금과 상태 검사를 결합한 환불 접수 함수
@@ -301,28 +330,85 @@ def request_refund_safely(order_id: str, user_id: str, refund_krw: int) -&gt; st
       <!--nb:9:end-->
 
       <!--nb:10:begin-->
+      <p>같은 주문(<code>ORD-2026-1004</code>)에 대해 본인 1차 요청, 본인 2차 순차 재요청, 타인 요청을 차례로 보내 각각의 반환 코드와 최종 원장 상태를 확인합니다.</p>
       <div class="code-block-header"><span>Python · 순차 재요청 및 타인 요청 방어 확인 (셀 10)</span></div>
 <pre><code># 순차 재요청 시 1차 커밋 후 바뀐 상태를 상태 검사가 감지해 중복 접수를 막는지 확인합니다.
 first_try = request_refund_safely(CHLOE_OID, &quot;user_chloe&quot;, 54000)
 second_try = request_refund_safely(CHLOE_OID, &quot;user_chloe&quot;, 54000)
 wrong_owner = request_refund_safely(CHLOE_OID, &quot;user_bob&quot;, 54000)
 
-# 예상 결과: 1차 CREATED, 2차 순차 재요청 ALREADY_PROCESSED, 타인 NOT_FOUND_OR_FORBIDDEN
 print(f&quot;1차={first_try} | 2차 순차 재요청={second_try} | 타인 요청={wrong_owner}&quot;)
-print(&quot;최종 원장 상태:&quot;, inspect_order_ledger(CHLOE_OID))</code></pre>
+print(&quot;최종 원장 상태:&quot;, inspect_order_ledger(CHLOE_OID))
+# 예상 결과: 1차 CREATED, 2차 순차 재요청 ALREADY_PROCESSED, 타인 NOT_FOUND_OR_FORBIDDEN</code></pre>
       <div class="nb-output">
         <div class="nb-output-header"><span>실행 결과 (셀 10 · stdout)</span></div>
 <pre class="nb-output-pre"><code>1차=CREATED | 2차 순차 재요청=ALREADY_PROCESSED | 타인 요청=NOT_FOUND_OR_FORBIDDEN
 최종 원장 상태: {&#x27;order_status&#x27;: &#x27;REFUND_PENDING&#x27;, &#x27;refund_count&#x27;: 1, &#x27;refund_tickets&#x27;: [{&#x27;ticket_id&#x27;: 5, &#x27;requested_krw&#x27;: 54000, &#x27;ticket_status&#x27;: &#x27;PENDING_APPROVAL&#x27;}]}
 </code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1차 요청만 <code>CREATED</code>로 확정(<code>ticket_id: 5</code>)되었고, 사용자가 버튼을 두 번 눌러 들어온 2차 순차 재요청은 <code>ALREADY_PROCESSED</code>, 타인 요청은 <code>NOT_FOUND_OR_FORBIDDEN</code>으로 명확히 분기되어 최종 환불 티켓이 딱 <strong>1건</strong>만 남았습니다. 동시 진입은 셀 8의 <code>FOR UPDATE</code>가, 직후 재요청은 상태 검사가 맡아 빈틈없이 맞물리는 구조입니다.</div>
       <!--nb:10:end-->
 
-      <h2 id="sec-4">핵심 요약</h2>
-      <ul><li><strong>원자성(Atomicity)</strong>: 두 개 이상의 테이블을 함께 고칠 때는 <code>with conn.transaction():</code>과 <code>cur.rowcount != 1</code> 검증을 결합해 두 표가 어긋나는 부분 변경을 막습니다.</li><li><strong>3단계 상태 검증</strong>: 변경 전(<code>DELIVERED</code>, 0건) → 중간 실패 시 자동 <code>ROLLBACK</code>(<code>DELIVERED</code>, 0건 복구) → 정상 성공 시 <code>COMMIT</code>(<code>REFUND_PENDING</code>, 1건 확정) 흐름을 확인합니다.</li><li><strong>격리·잠금·상태 검사</strong>: 커밋 전 미확정 변경은 외부 세션에 보이지 않으며, 동시 진입 경합은 <code>FOR UPDATE</code> 행 잠금이 줄 세우고 잠금 해제 후 재요청은 상태 검사가 걸러냅니다.</li></ul>
-      <div class="callout callout-key"><p>🔭 <strong>다음 강의 예고</strong>: <code>11-06</code>에서는 비동기 에이전트 서버에서 DB 연결을 미리 열어 두고 빌려 쓰고 반납하는 <code>AsyncConnectionPool</code>과 세션 수명 주기를 실습합니다.</p></div>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 트랜잭션과 동시성 제어에서 자주 발생하는 3가지 실수</div>
+        <ul>
+          <li><strong>다중 쓰기 도구에 <code>autocommit=True</code> 사용</strong>: 두 개 이상의 표를 갱신하는 도구에서 자동 확정을 켜 두면 중간 에러 시 앞선 쿼리를 되돌릴 수 없으므로 반드시 <code>with conn.transaction():</code>으로 묶으세요.</li>
+          <li><strong>트랜잭션 블록 안쪽에서 예외 삼키기</strong>: 블록 안에서 <code>try/except</code>로 예외를 잡은 채 그냥 빠져나오면 부분 변경이 그대로 커밋되거나 실패한 줄 모르고 지나치게 되므로 예외 처리는 블록 바깥에 두세요.</li>
+          <li><strong><code>FOR UPDATE</code> 없이 일반 <code>SELECT</code>로만 상태 확인 후 <code>INSERT</code></strong>: 동시에 도착한 두 요청이 둘 다 변경 전 상태(<code>&#x27;DELIVERED&#x27;</code>)를 읽어 중복 처리를 시도할 수 있으므로 쓰기 직전 조회에는 행 잠금을 걸어야 합니다.</li>
+        </ul>
+      </div>
 
-      <p class="callout callout-key">다음 수업 · <a href="06-async-psycopg-pool-and-session-lifecycle.html">11-06 · 비동기 연결 풀 →</a></p>
+      <div class="callout callout-blank-drill" id="sec-drill">
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — 행 잠금 기반 원자적 환불 철회 함수 만들기</div>
+        <p>방금 셀 10에서 환불 대기(<code>&#x27;REFUND_PENDING&#x27;</code>)로 바뀐 <code>ORD-2026-1004</code>(<code>user_chloe</code>) 주문을 고객 요청으로 철회한다고 가정해 봅시다. <strong>① 주문 행 <code>FOR UPDATE</code> 잠금·상태 확인</strong>, <strong>② 주문 상태 <code>&#x27;DELIVERED&#x27;</code> 복원</strong>, <strong>③ 진행 중 환불 티켓 상태 <code>&#x27;REJECTED&#x27;</code> 변경</strong> 세 단계를 하나의 트랜잭션으로 묶은 <code>cancel_refund_atomic</code> 함수를 작성해 보세요.</p>
+        <ol>
+          <li><code>with get_schema_conn(SCHEMA) as conn, conn.transaction(), conn.cursor() as cur:</code> 안에서 <code>LOCK_ORDER_SQL</code>로 행을 잠그고 현재 상태가 <code>&#x27;REFUND_PENDING&#x27;</code>일 때만 진행하세요.</li>
+          <li><code>orders</code> 상태를 <code>&#x27;DELIVERED&#x27;</code>로 되돌리고, 해당 주문의 <code>&#x27;PENDING_APPROVAL&#x27;</code> 환불 티켓을 <code>&#x27;REJECTED&#x27;</code>로 갱신한 뒤 <code>inspect_order_ledger(CHLOE_OID)</code>로 두 표가 함께 바뀌었는지 확인하세요.</li>
+        </ol>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-exec-mode">🔗 <strong>확인 방법:</strong> 위 실습 스키마 셀 실행 후 쿼리/코드를 직접 실행하거나 내 설계안과 대조</p>
+            <div class="code-block-header"><span>Python · 백지 훈련 참고 풀이 — 행 잠금 기반 원자적 환불 철회 함수</span></div>
+<pre><code># ---------------------------------------------------
+# 백지 훈련: 주문 상태 복원과 티켓 철회를 한 트랜잭션으로 처리하는 함수
+# ---------------------------------------------------
+def cancel_refund_atomic(order_id: str, user_id: str) -&gt; str:
+    with get_schema_conn(SCHEMA) as conn, conn.transaction(), conn.cursor() as cur:
+        cur.execute(LOCK_ORDER_SQL, (order_id, user_id))
+        row = cur.fetchone()
+        if not row or row[&quot;order_status&quot;] != &quot;REFUND_PENDING&quot;:
+            return &quot;NO_ACTIVE_REFUND&quot;
+        cur.execute(
+            &quot;UPDATE orders SET order_status = &#x27;DELIVERED&#x27; WHERE order_id = %s;&quot;,
+            (order_id,),
+        )
+        cur.execute(
+            &quot;UPDATE service_tickets SET ticket_status = &#x27;REJECTED&#x27; &quot;
+            &quot;WHERE order_id = %s AND ticket_status = &#x27;PENDING_APPROVAL&#x27;;&quot;,
+            (order_id,),
+        )
+        return &quot;CANCELLED&quot;
+
+
+print(&quot;환불 철회 결과:&quot;, cancel_refund_atomic(CHLOE_OID, &quot;user_chloe&quot;))
+print(&quot;철회 후 원장  :&quot;, inspect_order_ledger(CHLOE_OID))
+# 예상 결과: CANCELLED 반환 후 order_status=&#x27;DELIVERED&#x27;, 티켓 상태=&#x27;REJECTED&#x27; 동시 반영</code></pre>
+          </div>
+        </details>
+      </div>
+
+      <h2 id="sec-4">핵심 요약</h2>
+      <ul>
+        <li><strong>원자성(Atomicity)</strong>: 두 개 이상의 테이블을 함께 고칠 때는 <code>with conn.transaction():</code>과 <code>cur.rowcount != 1</code> 검증을 결합해 두 표가 어긋나는 부분 변경을 막습니다.</li>
+        <li><strong>3단계 상태 검증</strong>: 변경 전(<code>DELIVERED</code>, 0건) → 중간 실패 시 자동 <code>ROLLBACK</code>(<code>DELIVERED</code>, 0건 복구) → 정상 성공 시 <code>COMMIT</code>(<code>REFUND_PENDING</code>, 1건 확정) 흐름을 확인합니다.</li>
+        <li><strong>격리·잠금·상태 검사</strong>: 커밋 전 미확정 변경은 외부 세션에 보이지 않으며, 동시 진입 경합은 <code>FOR UPDATE</code> 행 잠금이 줄 세우고 잠금 해제 후 재요청은 상태 검사가 걸러냅니다.</li>
+      </ul>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔭 다음 강의 예고 — <a href="06-async-psycopg-pool-and-session-lifecycle.html">11-06 · 비동기 DB 커넥션 풀(psycopg3 AsyncConnectionPool)과 세션 수명 주기</a></div>
+        <p style="margin-bottom:0;">동기 연결에서의 트랜잭션 원자성과 행 잠금을 익혔으니, 다음 <strong>06강</strong>에서는 다중 사용자 비동기 에이전트 서버에서 DB 연결을 미리 열어 두고 안전하게 빌려 쓰고 반납하는 <code>AsyncConnectionPool</code>과 <code>@asynccontextmanager</code> 세션 수명 주기를 실습합니다.</p>
+      </div>
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>
   </div>

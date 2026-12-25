@@ -23,8 +23,8 @@
 
       <h1>11. RAG 그래프 ④ 조건 보존 질의 재작성과 1회 재검색</h1>
       <p class="lesson-lead">
-        1차 검색에서 근거가 부족(<code>INSUFFICIENT</code>)하다고 곧바로 포기하면 일상 구어체 질문이나 복합 질문을 절반도 해결하지 못합니다.
-        이번 강의에서는 <mark class="hl-yellow">원래 질문의 배송 등급(<code>P100</code>)·약관 버전(<code>v2.0</code>) 조건은 그대로 지키면서, 아직 못 찾은 세부 질문(<code>missing_aspects</code>)만 약관 공식 용어(<code>상온 방치 해동</code>, <code>무상 반품 제외</code>)로 바꿔 1회 다시 검색</mark>하고, 1차에서 찾은 유효 문단과 중복 없이 합치는(<code>merge_unique_docs</code>) 순환 구조를 구현합니다.
+        1차 검색에서 근거가 부족(<code>INSUFFICIENT</code>)하다고 곧바로 포기하면 일상 구어체 질문이나 두 가지 규정을 한꺼번에 묻는 복합 질문에서 핵심 예외 조항을 놓치기 쉽습니다.
+        이번 강의에서는 <mark class="hl-yellow">원래 질문의 배송 등급(<code>P100</code>)·약관 버전(<code>v2.0</code>) 조건은 그대로 지키면서, 아직 못 찾은 세부 질문(<code>missing_aspects</code>)만 약관 공식 용어(<code>상온 방치 해동</code>, <code>무상 반품 제외</code>)로 바꿔 1회 다시 검색</mark>하고, 1차에서 찾은 유효 문단과 중복 없이 합치는 <span class="hl-blue"><code>merge_unique_docs</code></span> 순환 구조를 구현합니다. 구어체 해동 질문과 복합 질문 두 시나리오로 재검색 구출과 교차 라운드 병합을 직접 눈으로 확인해 봅시다!
       </p>
 
       <div class="callout callout-primer">
@@ -41,12 +41,18 @@
         <figcaption class="diagram-caption">조건 유지 질의 재작성(<code>rewrite_query</code>)과 라운드 간 근거 병합(<code>merge_unique_docs</code>) — 원본 <code>question</code>과 1차 확보 문단을 지킨 채 빠진 항목만 추가로 찾아와 <code>sufficient</code>를 달성합니다.</figcaption>
       </figure>
 
-            <h2 id="sec-1">1. 질의 재작성과 재검색에서 자주 터지는 2가지 함정</h2>
+      <h2 id="sec-1">1. 질의 재작성과 재검색에서 자주 터지는 2가지 함정</h2>
+      <p>
+        검색어를 다시 써서 재검색 루프를 돌릴 때 초보자가 가장 흔히 겪는 사고는 <span class="hl-red">LLM이 문장을 매끄럽게 다듬느라 원래 질문에 있던 등급·판본 조건(<code>P100 · v2.0</code>)을 슬쩍 빼먹거나, 2차 검색 결과가 1차에서 애써 통과시킨 문단을 덮어써 버리는 현상</span>입니다. 코드를 작성하기 전에 두 함정의 원인과 방어 설계를 표로 먼저 대조해 봅시다.
+      </p>
       <div class="table-wrap"><table><thead><tr><th>함정</th><th>잘못된 패턴</th><th>발생하는 문제</th><th>우리 해결책</th></tr></thead><tbody>
         <tr><td><span class="hl-red"><strong>① 조건 유실</strong></span></td><td>"검색어만 좋게 고쳐 줘"</td><td><code>P100·v2.0</code> 조건이 증발해 다른 판본 검색</td><td><span class="hl-blue">등급·판본 보존 강제 + 2차 필터 결합</span></td></tr>
         <tr><td><span class="hl-red"><strong>② 1차 근거 덮어쓰기</strong></span></td><td><code>filtered = []</code>로 초기화</td><td>1차 채택 1쪽이 2차 때 사라짐</td><td><span class="hl-green"><code>merge_unique_docs</code> 커스텀 리듀서로 누적</span></td></tr>
       </tbody></table></div>
       <h2 id="sec-2">2. 환경 준비와 중복 제거 병합 리듀서 점검</h2>
+      <p>
+        먼저 11강 전용 격리 벡터 색인(<code>chroma_u05_11</code>, 13개 청크)과 실모델(<code>gpt-6-luna</code>)을 준비합니다. 이어서 1차와 2차 검색에서 통과한 문단을 중복 없이 합쳐 주는 커스텀 리듀서 <span class="hl-blue"><code>merge_unique_docs</code></span>의 동작을 장난감 문단으로 먼저 검산해 봅니다.
+      </p>
 
       <div class="code-block">
         <div class="code-block-header"><span>Python · 격리 색인(chroma_u05_11)과 실모델 준비</span></div>
@@ -71,14 +77,15 @@ vectorstore = get_manual_vectorstore(persist_name=&quot;chroma_u05_11&quot;)
 # temperature=0을 쓸 때는 reasoning_effort=&quot;none&quot;을 함께 적습니다
 llm = ChatOpenAI(model=&quot;gpt-6-luna&quot;, reasoning_effort=&quot;none&quot;, temperature=0)
 
-# 예상 결과: 색인 청크 수가 정수로 출력됩니다
-print(&quot;색인 청크 수:&quot;, len(vectorstore.get(include=[])[&quot;ids&quot;]))</code></pre>
+print(&quot;색인 청크 수:&quot;, len(vectorstore.get(include=[])[&quot;ids&quot;]))
+# 예상 결과: 색인 청크 수가 정수로 출력됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
         <pre class="nb-output-pre" data-cell="11-query-rewrite-and-retry-c00"><code>색인 청크 수: 13</code></pre>
       </div>
 
+      <p>공용 모듈(<code>crag_lab</code>)에 구현된 <code>merge_unique_docs</code> 리듀서의 내부 코드를 열어 어떤 기준으로 중복 문단을 걸러내는지 확인합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 공용 병합 리듀서 소스 확인</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c01"><code class="language-python"># 공용 모듈(crag_lab)의 중복 제거 병합 헬퍼 소스를 확인합니다
@@ -87,8 +94,8 @@ import inspect
 # 문단 고유 키와 중복 제거 병합 함수
 from langchain_lecture.crag_lab import _doc_key, merge_unique_docs
 
-# 예상 결과: merge_unique_docs 함수의 파이썬 소스 코드가 출력됩니다
-print(inspect.getsource(merge_unique_docs))</code></pre>
+print(inspect.getsource(merge_unique_docs))
+# 예상 결과: merge_unique_docs 함수의 파이썬 소스 코드가 출력됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -108,6 +115,7 @@ print(inspect.getsource(merge_unique_docs))</code></pre>
     return merged</code></pre>
       </div>
 
+      <p>같은 2쪽이라도 본문이 다른 청크(<code>보냉백 회수</code> vs <code>품질보증</code>)는 보존하고 완전히 동일한 청크만 제거하는지 1차(2건) + 2차(3건) 모의 문단으로 직접 시험합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 고정 문단으로 중복 제거 병합 확인</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c02"><code class="language-python"># ---------------------------------------------------
@@ -133,10 +141,10 @@ round2_docs = [sample_doc(2, &quot;보냉백 회수&quot;), p2b, p3]
 
 # 중복 제거 병합 결과를 눈으로 비교합니다
 merged_demo = merge_unique_docs(round1_docs, round2_docs)
-# 예상 결과: 입력 2 + 3건이 병합 후 4건(중복 1건 제거)으로 출력됩니다
 print(&quot;1차 + 2차 입력 건수:&quot;, len(round1_docs), &quot;+&quot;, len(round2_docs))
 print(&quot;병합 후 문단 수:&quot;, len(merged_demo))
-print(&quot;병합된 문단 키:&quot;, [_doc_key(d) for d in merged_demo])</code></pre>
+print(&quot;병합된 문단 키:&quot;, [_doc_key(d) for d in merged_demo])
+# 예상 결과: 입력 2 + 3건이 병합 후 4건(중복 1건 제거)으로 출력됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -145,9 +153,12 @@ print(&quot;병합된 문단 키:&quot;, [_doc_key(d) for d in merged_demo])</co
 병합된 문단 키: [('', '병합연습', 1, '반품 접수'), ('', '병합연습', 2, '보냉백 회수'), ('', '병합연습', 2, '품질보증'), ('', '병합연습', 3, '해동 예외')]</code></pre>
       </div>
 
-      <div class="output-note"><strong>🔍 결과 읽기:</strong> 1차 2건과 2차 3건을 합쳤지만 중복된 2쪽 문단 1건이 걸러져 총 4건만 순서대로 남습니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1차 2건(<code>1쪽 반품 접수</code>, <code>2쪽 보냉백 회수</code>)과 2차 3건을 합쳤지만 완전히 겹치는 <code>('', '병합연습', 2, '보냉백 회수')</code> 1건만 제거되고, 같은 2쪽의 다른 청크인 <code>'품질보증'</code>과 새 <code>3쪽 '해동 예외'</code>까지 총 <strong>4건</strong>이 순서대로 보존되었습니다.</div>
 
       <h3>2-2. 조건 보존 질의 재작성(<code>RewrittenQuery</code> · <code>rewriter_chain</code>)</h3>
+      <p>
+        03강에서 배운 일반 리스트 누적(<code>operator.add</code>) 대신 방금 확인한 <code>merge_unique_docs</code>를 쓸 준비가 끝났다면, 이제 <mark class="hl-yellow">배송 등급·약관 판본은 글자 그대로 유지한 채 <code>missing_aspects</code>만 약관 공식 용어로 번역하는 질의 재작성기</mark>를 조립합니다. 먼저 09~10강에서 완성한 공용 체인 묶음(<code>make_chains</code>)을 불러옵니다.
+      </p>
 
       <div class="code-block">
         <div class="code-block-header"><span>Python · 공용 체인 묶음(make_chains) 불러오기</span></div>
@@ -165,9 +176,9 @@ from langchain_lecture.crag_lab import (
 chains = make_chains(llm, variant=&quot;u05_11&quot;)
 
 # 판본 해석 결과와 체인 목록을 확인합니다
-# 예상 결과: (&#x27;v2.0&#x27;, ...) 와 4개 체인 이름이 출력됩니다
 print(&quot;판본 규칙 예시:&quot;, resolve_target_version(&quot;NONE&quot;, &quot;2026-10&quot;))
-print(&quot;준비된 체인:&quot;, [k for k in vars(chains)])</code></pre>
+print(&quot;준비된 체인:&quot;, [k for k in vars(chains)])
+# 예상 결과: (&#x27;v2.0&#x27;, ...) 와 4개 체인 이름이 출력됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -175,6 +186,7 @@ print(&quot;준비된 체인:&quot;, [k for k in vars(chains)])</code></pre>
 준비된 체인: ['target', 'grader', 'sufficiency', 'rewriter', 'generate']</code></pre>
       </div>
 
+      <p>재작성된 검색어(<code>rewritten_query</code>)와 어떤 표현을 공식 용어로 바꿨는지 요약한 전략(<code>strategy</code>)을 구조화해 받을 <code>RewrittenQuery</code> 스키마를 정의합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · RewrittenQuery 스키마 정의</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c04"><code class="language-python"># ---------------------------------------------------
@@ -198,6 +210,7 @@ class RewrittenQuery(BaseModel):
     strategy: str = Field(description=&quot;재작성 전략 한 줄 설명&quot;)</code></pre>
       </div>
 
+      <p>시스템 프롬프트에 <code>{target_model}</code>·<code>{target_version}</code> 보존과 <code>{missing_aspects}</code> 집중 규칙을 명시하고 <code>with_structured_output(RewrittenQuery)</code>으로 파이프를 연결합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · rewriter_chain 프롬프트 파이프 정의</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c05"><code class="language-python"># ---------------------------------------------------
@@ -221,9 +234,10 @@ rewriter_prompt = ChatPromptTemplate.from_messages([
     (&quot;system&quot;, RW_SYSTEM),
     (&quot;human&quot;, RW_HUMAN),
 ])
-rewriter_chain = rewriter_prompt | llm.with_structured_output(RewrittenQuery)</code></pre>
+<span class="code-hl" data-tip="프롬프트와 구조화 출력 모델을 파이프로 묶어 등급·판본이 보존된 검색어와 재작성 전략을 한 번에 생성합니다.">rewriter_chain = rewriter_prompt | llm.with_structured_output(RewrittenQuery)</span></code></pre>
       </div>
 
+      <p>구어체 해동 질문과 복합 질문 2건을 실모델로 호출해 <code>P100</code>과 <code>v2.0</code> 조건이 그대로 남으면서 부족한 키워드만 공식 용어로 바뀌는지 확인합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 실모델 재작성 호출과 조건 보존 확인</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c06"><code class="language-python"># 실모델로 rewriter_chain을 2회 호출해 등급·판본 보존 여부를 확인합니다
@@ -247,14 +261,14 @@ rw2 = rewriter_chain.invoke({
     &quot;search_query&quot;: combo_q,
 })
 
-# 예상 결과: 두 검색어 모두 &#x27;P100&#x27;과 &#x27;v2.0&#x27;을 유지한 공식 용어 검색어입니다
 print(&quot;[구어체 해동 재작성]:&quot;, rw1.rewritten_query)
 print(&quot;  전략:&quot;, rw1.strategy)
 print(&quot;[복합 부족 보강]:&quot;, rw2.rewritten_query)
 print(&quot;  전략:&quot;, rw2.strategy)
 # 재작성 검색어 안에 등급·판본 표기가 유지됐는지 확인합니다
 has_cond = &quot;P100&quot; in rw1.rewritten_query and &quot;v2.0&quot; in rw1.rewritten_query
-print(&quot;조건 보존(P100 &amp; v2.0):&quot;, has_cond)</code></pre>
+print(&quot;조건 보존(P100 &amp; v2.0):&quot;, has_cond)
+# 예상 결과: 두 검색어 모두 &#x27;P100&#x27;과 &#x27;v2.0&#x27;을 유지한 공식 용어 검색어입니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -264,8 +278,12 @@ print(&quot;조건 보존(P100 &amp; v2.0):&quot;, has_cond)</code></pre>
   전략: 부족한 하위 항목인 일반 생활용품의 무상 품질보증 기간을 공식 용어 중심으로 검색합니다.
 조건 보존(P100 &amp; v2.0): True</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 구어체 표현(<em>"현관에 반나절 뒀다가 녹았는데 공짜 반품"</em>)이 약관 본문에 실제 등장하는 <code>P100 v2.0 상온 방치로 해동된 ... 무상 반품 가능 여부</code>로 바뀌면서 <code>조건 보존(P100 &amp; v2.0): True</code>를 지켰습니다. 두 번째 복합 질문에서도 이미 찾은 새벽배송 최소 주문 금액은 빼고 <span class="hl-green">아직 부족한 <code>일반 생활용품 무상 품질보증 기간</code>에만 검색 초점을 모았습니다</span>.</div>
 
       <h3>2-3. <code>rewrite_query → retrieve</code> 순환 그래프 조립</h3>
+      <p>
+        개별 부품 검증을 마쳤으니 05강에서 배운 순환 간선 패턴을 RAG 파이프라인에 적용할 차례입니다. <span class="hl-blue"><code>Annotated[List[Document], merge_unique_docs]</code></span> 리듀서를 장착한 <code>RetryRAGState</code>를 선언하고, <code>grade_docs</code>가 <code>insufficient</code>일 때 <code>rewrite_query → retrieve</code>로 한 바퀴 되돌아가는 5노드 순환 그래프를 단계별로 조립합니다.
+      </p>
       <figure class="diagram-card">
         <img src="../../assets/images/focus-u05-11-query-rewrite-spotlight.svg" alt="CRAG 4단계 rewrite_query 집중 포인트" loading="lazy" />
         <figcaption class="diagram-caption">전체 CRAG 중 4단계 <code>rewrite_query</code>와 교차 라운드 병합 리듀서 구간.</figcaption>
@@ -292,22 +310,23 @@ class RetryRAGState(CRAGBaseState):
     # 무한 루프 방지를 위한 재검색 상한
     max_retries: int
     # 커스텀 리듀서로 라운드마다 중복 없이 자동 누적
-    filtered_docs: Annotated[List[Document], merge_unique_docs]
+    <span class="code-hl" data-tip="노드가 이번 라운드에 새로 통과한 문단 리스트만 반환해도 기존 채택 문단 뒤에 중복 없이 자동 병합합니다.">filtered_docs: Annotated[List[Document], merge_unique_docs]</span>
     # 판정 로그 누적 리스트
     grade_logs: Annotated[List[dict], operator.add]
     # 라운드별 쪽수 요약 누적 리스트
     round_pages: Annotated[List[dict], operator.add]
 
 
-# 예상 결과: filtered_docs 리듀서 이름으로 merge_unique_docs가 출력됩니다
 reducer = RetryRAGState.__annotations__[&quot;filtered_docs&quot;].__metadata__[0]
-print(&quot;filtered_docs 리듀서:&quot;, reducer.__name__)</code></pre>
+print(&quot;filtered_docs 리듀서:&quot;, reducer.__name__)
+# 예상 결과: filtered_docs 리듀서 이름으로 merge_unique_docs가 출력됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
         <pre class="nb-output-pre" data-cell="11-query-rewrite-and-retry-c07"><code>filtered_docs 리듀서: merge_unique_docs</code></pre>
       </div>
 
+      <p>질문에서 등급·판본과 필수 하위 항목을 뽑는 <code>analyze_target_node</code>와, 1차 검색(<code>k=2</code>, 필터 없음) 실패 시 2차 재검색에서 등급·판본 필터와 <code>k=5</code>로 시야를 넓히는 <code>retrieve_node</code>를 정의합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 질문 해석·검색 노드 정의</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c08"><code class="language-python"># ---------------------------------------------------
@@ -336,12 +355,13 @@ def retrieve_node(state: RetryRAGState) -&gt; dict:
     if state.get(&quot;retry_count&quot;, 0) == 0:  # 1차 검색 분기
         docs = vectorstore.similarity_search(q, k=2)
     else:  # 재검색: 등급·판본 필터를 켜고 후보 수를 5건으로 늘림
-        flt = build_chroma_filter(tm, tv) if tm in (&quot;P100&quot;, &quot;B200&quot;) else None
+        <span class="code-hl" data-tip="재검색 라운드에서는 보존해 둔 배송 등급과 약관 판본으로 메타데이터 필터를 걸어 다른 약관의 혼입을 막습니다.">flt = build_chroma_filter(tm, tv) if tm in (&quot;P100&quot;, &quot;B200&quot;) else None</span>
         kw = {&quot;k&quot;: 5, &quot;filter&quot;: flt} if flt else {&quot;k&quot;: 5}
         docs = vectorstore.similarity_search(q, **kw)
     return {&quot;docs&quot;: docs, &quot;visited_nodes&quot;: [&quot;retrieve&quot;]}</code></pre>
       </div>
 
+      <p>10강에서 작성한 2단계 근거 판정 로직을 읽기 쉽게 두 개의 보조 함수로 나눕니다. 먼저 등급·판본 메타데이터를 코드로 대조한 뒤 통과한 문단만 LLM 관련성 채점기에 넘기는 <code>_grade_single_doc</code>을 정의합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 개별 문단 1단계 판정 보조 함수</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c09"><code class="language-python"># ---------------------------------------------------
@@ -367,6 +387,7 @@ def _grade_single_doc(doc: Document, state: RetryRAGState, aspects: str):
     return verdict.answers_question, verdict.reason</code></pre>
       </div>
 
+      <p>이어서 지금까지 누적된 전체 채택 문단(<code>merged</code>)이 모든 필수 하위 항목(<code>required_aspects</code>)을 직접 인용으로 뒷받침하는지 대조하는 2단계 충분성 보조 함수 <code>_judge_sufficiency</code>를 정의합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 2단계 충분성 판정 보조 함수</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c10"><code class="language-python"># ---------------------------------------------------
@@ -390,6 +411,7 @@ def _judge_sufficiency(state: RetryRAGState, merged: list, aspects: str) -&gt; t
     return (&quot;sufficient&quot; if ok else &quot;insufficient&quot;), missing, covered, reason</code></pre>
       </div>
 
+      <p>두 보조 함수를 결합해 이번 라운드 통과 문단과 이전 라운드 누적 문단을 합친 뒤 <code>sufficient</code> / <code>insufficient</code>를 판정하고 라운드별 쪽수 요약을 기록하는 <code>grade_docs_node</code>를 완성합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 근거 판정 노드(grade_docs_node) 정의</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c11"><code class="language-python"># ---------------------------------------------------
@@ -407,7 +429,7 @@ def grade_docs_node(state: RetryRAGState) -&gt; dict:
         if passed:  # 통과한 부분 근거만 이번 라운드 채택 목록에 추가
             round_passed.append(doc)
     # 기존 라운드 근거를 잃지 않도록 중복 제거 병합을 먼저 수행합니다
-    merged = merge_unique_docs(state.get(&quot;filtered_docs&quot;, []), round_passed)
+    <span class="code-hl" data-tip="1차에서 확보한 문단과 이번 2차에서 새로 통과한 문단을 먼저 합친 뒤 전체 충분성을 판정합니다.">merged = merge_unique_docs(state.get(&quot;filtered_docs&quot;, []), round_passed)</span>
     grade, missing, covered, reason = _judge_sufficiency(state, merged, aspects)
     r_pages = sorted({d.metadata[&quot;page_num&quot;] for d in round_passed})
     m_pages = sorted({d.metadata[&quot;page_num&quot;] for d in merged})
@@ -423,6 +445,7 @@ def grade_docs_node(state: RetryRAGState) -&gt; dict:
     }</code></pre>
       </div>
 
+      <p>이제 아직 못 찾은 항목(<code>missing_aspects</code>)만 겨냥해 검색어를 다시 쓰면서 <span class="hl-red"><code>retry_count</code>를 반드시 1 올리는</span> <code>rewrite_query_node</code>와, 누적된 <code>filtered_docs</code> 전체로 최종 답변을 만드는 <code>generate_node</code>를 정의합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 질의 재작성·답변 생성 노드 정의</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c12"><code class="language-python"># ---------------------------------------------------
@@ -441,7 +464,7 @@ def rewrite_query_node(state: RetryRAGState) -&gt; dict:
     # retry_count를 올려야 다음 판정에서 재검색 상한이 정상 작동합니다
     return {
         &quot;search_query&quot;: rw.rewritten_query, &quot;rewrite_strategy&quot;: rw.strategy,
-        &quot;retry_count&quot;: state[&quot;retry_count&quot;] + 1, &quot;visited_nodes&quot;: [&quot;rewrite_query&quot;],
+        <span class="code-hl" data-tip="재작성할 때마다 retry_count를 1씩 올려야 max_retries 상한에 도달했을 때 무한 재검색 루프를 안전하게 빠져나갑니다.">&quot;retry_count&quot;: state[&quot;retry_count&quot;] + 1, &quot;visited_nodes&quot;: [&quot;rewrite_query&quot;],</span>
     }
 
 
@@ -457,6 +480,7 @@ def generate_node(state: RetryRAGState) -&gt; dict:
     return {&quot;answer&quot;: ans, &quot;visited_nodes&quot;: [&quot;generate&quot;]}</code></pre>
       </div>
 
+      <p>판정 직후 <code>grade</code>와 <code>retry_count &lt; max_retries</code> 두 조건을 읽어 즉시 생성(<code>generate</code>), 재작성 루프(<code>rewrite_query</code>), 근거 부족 종료(<code>end_no_evidence</code>) 세 갈래로 나누는 라우터 <code>route_after_grade</code>를 작성합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 3갈래 조건부 라우터 정의</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c13"><code class="language-python"># ---------------------------------------------------
@@ -481,6 +505,7 @@ def route_after_grade(
     return &quot;end_no_evidence&quot;</code></pre>
       </div>
 
+      <p>5개 노드와 3갈래 조건부 간선, 그리고 <code>rewrite_query → retrieve</code> 되돌림 순환 간선을 연결해 <code>retry_graph</code>를 컴파일하고 Mermaid 배선을 확인합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 순환 간선 연결 및 그래프 컴파일</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c14"><code class="language-python"># 5개 노드를 등록하고 순환 간선을 연결해 retry_graph를 컴파일합니다
@@ -504,14 +529,14 @@ route_map = {  # 라우터 반환 문자열과 실제 목적지 매핑
     &quot;rewrite_query&quot;: &quot;rewrite_query&quot;,
     &quot;end_no_evidence&quot;: END,  # 12강에서 abstain_response 노드로 교체
 }
-builder.add_conditional_edges(&quot;grade_docs&quot;, route_after_grade, route_map)
+<span class="code-hl" data-tip="grade_docs 판정 결과에 따라 즉시 생성(generate), 질의 재작성(rewrite_query), 재시도 상한 종료(END) 세 경로로 분기합니다.">builder.add_conditional_edges(&quot;grade_docs&quot;, route_after_grade, route_map)</span>
 # 핵심: 재작성 노드가 다시 검색 노드로 돌아가는 순환 간선입니다
-builder.add_edge(&quot;rewrite_query&quot;, &quot;retrieve&quot;)
+<span class="code-hl" data-tip="재작성된 공식 용어 검색어를 들고 retrieve 노드로 되돌아가 2차 재검색과 재판정 루프를 완성합니다.">builder.add_edge(&quot;rewrite_query&quot;, &quot;retrieve&quot;)</span>
 builder.add_edge(&quot;generate&quot;, END)  # 생성 완료 후 종료
 
 retry_graph = builder.compile()
-# 예상 결과: rewrite_query --&gt; retrieve 순환 간선이 포함된 Mermaid 코드가 나옵니다
-print(retry_graph.get_graph().draw_mermaid())</code></pre>
+print(retry_graph.get_graph().draw_mermaid())
+# 예상 결과: rewrite_query --&gt; retrieve 순환 간선이 포함된 Mermaid 코드가 나옵니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -540,12 +565,16 @@ graph TD;
 	classDef first fill-opacity:0
 	classDef last fill:#bfb6fc</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>grade_docs -.-&gt; rewrite_query</code> 조건부 점선과 <code>rewrite_query --&gt; retrieve</code> 실선 복귀 간선이 맞물려 <strong>재검색 순환 고리</strong>가 완성되었습니다. <code>analyze_target</code>은 루프 바깥 앞단에 한 번만 놓여 있어 재검색 중에도 처음 확정한 <code>target_model</code>·<code>target_version</code>이 흔들리지 않습니다.</div>
 
       <figure class="diagram-card">
         <img src="../../assets/images/mermaid-u05-11-crag-step4-rewrite-loop.svg" alt="즉시 단축 vs rewrite_query 순환 루프 비교" loading="lazy" />
         <figcaption class="diagram-caption">1차 검색에서 충분하면 즉시 <code>generate</code>, 부족하면 1회만 <code>rewrite_query → retrieve</code> 루프를 순환합니다.</figcaption>
       </figure>
       <h2 id="sec-3">3. 실전 시나리오 비교: 구어체 해동 구출 vs 복합 질문 병합</h2>
+      <p>
+        완성한 <code>retry_graph</code>에 1차 검색만으로는 실패하던 두 가지 실전 질문을 차례로 넣어 봅니다. 먼저 <mark class="hl-yellow">1차 채택 문단이 0건인 일상 구어체 해동 질문이 재작성 1회로 3쪽 예외 조항을 구출하는 경로</mark>를 확인하고, 이어서 1차 1쪽과 2차 3쪽 근거가 합쳐지는 복합 질문을 추적해 봅시다.
+      </p>
 
       <div class="code-block">
         <div class="code-block-header"><span>Python · 해동 구어체 질문 실행과 경로 확인</span></div>
@@ -561,11 +590,11 @@ def run_retry_rag(question: str, max_retries: int = 1) -&gt; RetryRAGState:
 # 구어체 상온 방치 해동 질문을 실행합니다
 thaw_res = run_retry_rag(thaw_q)
 
-# 예상 결과: analyze_target -&gt; ... -&gt; rewrite_query -&gt; retrieve -&gt; grade_docs -&gt; generate
 print(&quot;방문 경로    :&quot;, &quot; -&gt; &quot;.join(thaw_res[&quot;visited_nodes&quot;]))
 print(&quot;보존 조건    :&quot;, thaw_res[&quot;target_model&quot;], thaw_res[&quot;target_version&quot;])
 print(&quot;재작성 검색어:&quot;, thaw_res[&quot;search_query&quot;])
-print(&quot;라운드별 쪽수:&quot;, thaw_res[&quot;round_pages&quot;])</code></pre>
+print(&quot;라운드별 쪽수:&quot;, thaw_res[&quot;round_pages&quot;])
+# 예상 결과: analyze_target -&gt; ... -&gt; rewrite_query -&gt; retrieve -&gt; grade_docs -&gt; generate</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -574,13 +603,15 @@ print(&quot;라운드별 쪽수:&quot;, thaw_res[&quot;round_pages&quot;])</code
 재작성 검색어: P100 v2.0 상온 방치로 해동된 한우 밀키트 무상 반품 가능 여부
 라운드별 쪽수: [{&#x27;round&#x27;: 1, &#x27;this_round_passed_pages&#x27;: [], &#x27;merged_total_pages&#x27;: [], &#x27;merged_doc_count&#x27;: 0}, {&#x27;round&#x27;: 2, &#x27;this_round_passed_pages&#x27;: [3], &#x27;merged_total_pages&#x27;: [3], &#x27;merged_doc_count&#x27;: 1}]</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 1라운드에서는 구어체 검색어로 좁게 찾느라 통과 문단이 <strong>0건(<code>[]</code>)</strong>이었지만, <code>P100 v2.0</code> 조건을 지킨 재작성 검색어로 2라운드를 돌자 <strong>3쪽 해동 예외 조항(<code>[3]</code>, 1건)</strong>이 구출되어 <code>generate</code>까지 도달했습니다.</div>
 
+      <p>구출된 3쪽 근거를 바탕으로 생성된 최종 상담 답변과 출처 표기, 그리고 실제 재작성 횟수(<code>1회</code>)를 확인합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 해동 질문 최종 답변 확인</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c16"><code class="language-python"># 구출된 3쪽 근거로 만든 최종 답변을 직접 눈으로 확인합니다
-# 예상 결과: 상온 방치 해동 무상 반품 제외 안내와 [3쪽] 인용이 포함됩니다
 print(&quot;최종 답변:\n&quot;, thaw_res[&quot;answer&quot;])
-print(&quot;경로 재작성 횟수:&quot;, thaw_res[&quot;visited_nodes&quot;].count(&quot;rewrite_query&quot;))</code></pre>
+print(&quot;경로 재작성 횟수:&quot;, thaw_res[&quot;visited_nodes&quot;].count(&quot;rewrite_query&quot;))
+# 예상 결과: 상온 방치 해동 무상 반품 제외 안내와 [3쪽] 인용이 포함됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -589,6 +620,7 @@ print(&quot;경로 재작성 횟수:&quot;, thaw_res[&quot;visited_nodes&quot;].
 경로 재작성 횟수: 1</code></pre>
       </div>
 
+      <p>이번에는 1쪽에 있는 <strong>단순 변심 반품 기한</strong>과 3쪽에 있는 <strong>상온 방치 해동 예외</strong>를 한 문장에서 동시에 묻는 복합 질문을 실행해 라운드별 누적 쪽수 변화를 관찰합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 복합 질문 라운드별 누적 쪽수 확인</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c17"><code class="language-python"># 복합 질문으로 교차 라운드 근거 병합(Cross-Retry Merging)을 관찰합니다
@@ -598,7 +630,6 @@ compound_q = (
 )
 comp_res = run_retry_rag(compound_q)
 
-# 예상 결과: Round 1과 Round 2를 거쳐 누적 병합 쪽수에 1과 3이 함께 담깁니다
 print(&quot;방문 경로    :&quot;, &quot; -&gt; &quot;.join(comp_res[&quot;visited_nodes&quot;]))
 print(&quot;재작성 검색어:&quot;, comp_res[&quot;search_query&quot;])
 # 라운드별로 이번 통과 쪽수와 누적 병합 쪽수를 나란히 출력합니다
@@ -607,7 +638,8 @@ for rp in comp_res[&quot;round_pages&quot;]:
     cur = rp[&quot;this_round_passed_pages&quot;]
     tot = rp[&quot;merged_total_pages&quot;]
     cnt = rp[&quot;merged_doc_count&quot;]
-    print(f&quot;  - Round {r_no}: 이번 통과={cur} -&gt; 누적 병합={tot} ({cnt}건)&quot;)</code></pre>
+    print(f&quot;  - Round {r_no}: 이번 통과={cur} -&gt; 누적 병합={tot} ({cnt}건)&quot;)
+# 예상 결과: Round 1과 Round 2를 거쳐 누적 병합 쪽수에 1과 3이 함께 담깁니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -616,7 +648,9 @@ for rp in comp_res[&quot;round_pages&quot;]:
   - Round 1: 이번 통과=[1] -&gt; 누적 병합=[1] (1건)
   - Round 2: 이번 통과=[1, 3] -&gt; 누적 병합=[1, 3] (3건)</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> Round 1에서 먼저 확보한 <code>[1]</code>쪽(1건)을 버리지 않은 상태에서 해동 항목만 재작성해 Round 2를 돌자, 기존 1쪽 청크와의 중복은 걸러지고 1쪽 추가 청크와 새 3쪽 청크가 더해져 <span class="hl-green">누적 병합 쪽수가 <code>[1, 3]</code>(1건 → 총 3건)으로 완성</span>되었습니다.</div>
 
+      <p>누적된 <code>[1, 3]</code>쪽 근거가 직접 인용 가드(<code>verify_aspect_sufficiency</code>)를 통과해 두 하위 질문 모두 정확한 출처와 함께 답변되었는지 확인합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 복합 질문 충분성·직접 인용 가드 확인</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c18"><code class="language-python"># 복합 질문의 누적 쪽수·충분성 판정·직접 인용 가드 결과를 출력합니다
@@ -625,12 +659,12 @@ comp_pages = sorted({d.metadata[&quot;page_num&quot;] for d in comp_res[&quot;fi
 print(&quot;누적 채택 쪽수:&quot;, comp_pages)
 print(&quot;충분성 판정   :&quot;, comp_res[&quot;grade&quot;], &quot;| 미확보:&quot;, comp_res[&quot;missing_aspects&quot;])
 print(&quot;직접 인용 가드:&quot;, comp_res[&quot;sufficiency_reason&quot;])
-# 예상 결과: 충분하면 14일·해동 답변 출력, 부족하면 생성 없이 종료 안내 출력
 # 인용 가드 통과 시 답변이 채워지고, 부족 시 빈 문자열로 남습니다
 if comp_res[&quot;answer&quot;]:
     print(&quot;최종 답변:\n&quot;, comp_res[&quot;answer&quot;])
 else:
-    print(&quot;근거 검증이 부족해 generate 없이 종료했습니다(12강에서 보류 노드 연결).&quot;)</code></pre>
+    print(&quot;근거 검증이 부족해 generate 없이 종료했습니다(12강에서 보류 노드 연결).&quot;)
+# 예상 결과: 충분하면 14일·해동 답변 출력, 부족하면 생성 없이 종료 안내 출력</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -642,6 +676,7 @@ else:
 - **수령 후 냉동 식품을 상온 방치해 해동된 경우 무상 반품 가능 여부:** 수령 알림 후 **6시간 이상 상온 방치로 해동된 경우**에는 **무상 반품 대상에서 제외**되며, 유상 회수비가 부과됩니다. [freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 3쪽]</code></pre>
       </div>
 
+      <p>2차 재검색이 성공한 비결이 <strong>검색어 재작성</strong> 덕분인지, 아니면 <strong>등급·판본 필터 + <code>k=5</code> 확장</strong> 덕분인지 정확히 구분하기 위해 두 변수를 하나씩 분리한 교란 변수 통제 실험을 수행합니다.</p>
       <div class="code-block">
         <div class="code-block-header"><span>Python · 교란 변수 분리 실험(재작성 vs 필터+k=5)</span></div>
         <pre data-cell="11-query-rewrite-and-retry-c19"><code class="language-python"># 복합 질문에서 3쪽 회수 조건 3가지를 나란히 비교합니다
@@ -660,7 +695,6 @@ conditions = [  # 한 번에 변수(재작성/필터/k) 하나씩 비교할 조�
     (&quot;(c) 재작성 + 필터 + k=5&quot;, rewritten, flt, 5),  # 두 장치 결합 효과 확인
 ]
 print(&quot;재작성 검색어:&quot;, rewritten)
-# 예상 결과: 각 조건별 3쪽 회수 여부(O/X)와 문서 태그 목록이 출력됩니다
 for label, query, f, k in conditions:
     # 필터가 있을 때만 filter 인자를 넘겨 검색합니다
     docs = vectorstore.similarity_search(query, k=k, filter=f) if f else (
@@ -671,7 +705,8 @@ for label, query, f, k in conditions:
         for d in docs
     ]
     has_p3 = any(t == (&quot;P100&quot;, &quot;v2.0&quot;, 3) for t in tags)  # 3쪽 포함 여부
-    print(f&quot;  {label:28s} -&gt; 3쪽 회수={&#x27;O&#x27; if has_p3 else &#x27;X&#x27;} | {tags}&quot;)</code></pre>
+    print(f&quot;  {label:28s} -&gt; 3쪽 회수={&#x27;O&#x27; if has_p3 else &#x27;X&#x27;} | {tags}&quot;)
+# 예상 결과: 각 조건별 3쪽 회수 여부(O/X)와 문서 태그 목록이 출력됩니다</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -680,8 +715,12 @@ for label, query, f, k in conditions:
   (b) 재작성 + 필터 없음 + k=2        -&gt; 3쪽 회수=X | [(&#x27;P100&#x27;, &#x27;v2.0&#x27;, 2), (&#x27;P100&#x27;, &#x27;v1.0&#x27;, 2)]
   (c) 재작성 + 필터 + k=5           -&gt; 3쪽 회수=O | [(&#x27;P100&#x27;, &#x27;v2.0&#x27;, 2), (&#x27;P100&#x27;, &#x27;v2.0&#x27;, 3), (&#x27;P100&#x27;, &#x27;v2.0&#x27;, 1), (&#x27;P100&#x27;, &#x27;v2.0&#x27;, 1), (&#x27;P100&#x27;, &#x27;v2.0&#x27;, 1)]</code></pre>
       </div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 이번 복합 질문은 <code>(a)</code>처럼 원 질문에 등급·판본 필터와 <code>k=5</code> 확장만 적용해도 3쪽이 회수(<code>O</code>)되었지만, <code>(b)</code>처럼 검색어만 고치고 메타데이터 필터 없이 <code>k=2</code>만 조회하면 구약관인 <code>('P100', 'v1.0', 2)</code>가 한 자리를 차지해 정작 필요한 <code>v2.0</code> 3쪽을 놓칩니다(<code>3쪽 회수=X</code>). <span class="hl-green">구어체·복합 질문을 폭넓게 구출하려면 공식 용어 재작성과 등급·판본 필터 및 후보 수(<code>k=5</code>) 확장을 함께 묶는 구성이 안전합니다.</span></div>
 
       <h2 id="sec-4">4. 공식 용어 질문 즉시 통과(Round 1) 확인</h2>
+      <p>
+        재검색 루프를 달았다고 해서 쉬운 질문까지 매번 두 바퀴씩 돌면 응답 지연과 API 비용만 두 배로 늘어납니다. 이미 약관 공식 용어(<code>다회용 보냉백 자동 회수</code>, <code>미주문 경과 일수</code>)가 담긴 질문은 <span class="hl-green">1라운드에서 즉시 <code>sufficient</code> 판정을 받고 <code>rewrite_query</code> 없이 곧장 종료되는지</span> 확인해 봅시다.
+      </p>
 
       <div class="code-block">
         <div class="code-block-header"><span>Python · 공식 용어 질문 1라운드 즉시 종료 확인</span></div>
@@ -693,11 +732,11 @@ MY_QUESTION = (
 # 이미 공식 용어가 포함된 질문이므로 1라운드 즉시 통과를 기대합니다
 my_res = run_retry_rag(MY_QUESTION, max_retries=1)
 
-# 예상 결과: rewrite_query 없이 analyze_target -&gt; retrieve -&gt; grade_docs -&gt; generate
 print(&quot;방문 경로    :&quot;, &quot; -&gt; &quot;.join(my_res[&quot;visited_nodes&quot;]))
 print(&quot;대상/판본    :&quot;, my_res[&quot;target_model&quot;], my_res[&quot;target_version&quot;])
 print(&quot;라운드별 쪽수:&quot;, my_res[&quot;round_pages&quot;])
-print(&quot;답변:\n&quot;, my_res[&quot;answer&quot;])</code></pre>
+print(&quot;답변:\n&quot;, my_res[&quot;answer&quot;])
+# 예상 결과: rewrite_query 없이 analyze_target -&gt; retrieve -&gt; grade_docs -&gt; generate</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>
@@ -709,11 +748,14 @@ print(&quot;답변:\n&quot;, my_res[&quot;answer&quot;])</code></pre>
 - **미주문 경과 일수 기준:** 미주문 상태로 **30일 경과 시** 고객행복센터 방문 회수 접수가 필요합니다. [freshmarket_p100_guide_v2.pdf | 모델=P100 | 판본=v2.0 | 2쪽]</code></pre>
       </div>
 
-      <div class="output-note"><strong>🔍 결과 읽기:</strong> 공식 용어가 이미 담긴 질문은 <code>rewrite_query</code>를 건너뛰고 4스텝만에 <code>generate</code>로 직행합니다.</div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 공식 용어가 이미 담긴 질문은 Round 1에서 2쪽 근거(<code>merged_doc_count: 1</code>)만으로 충분성을 만족해, <code>rewrite_query</code>를 한 번도 거치지 않고 <code>analyze_target -&gt; retrieve -&gt; grade_docs -&gt; generate</code> 4스텝 최단 경로로 직행했습니다.</div>
 
       <div class="callout callout-pitfall">
-        <div class="callout-title">⚠️ 자주 하는 실수 — <code>retry_count</code> 증가 누락</div>
-        <p><span class="hl-red"><code>rewrite_query_node</code>에서 <code>retry_count</code>를 1 올리지 않으면 <code>GraphRecursionError</code>가 날 때까지 무한 재검색에 빠집니다.</span></p>
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 재작성 시 조건 유실과 <code>retry_count</code> 증가 누락</div>
+        <ul>
+          <li><span class="hl-red"><code>rewrite_query_node</code>에서 <code>retry_count + 1</code> 갱신을 빠뜨리기</span>: 카운터가 <code>0</code>에 머물러 있으면 근거 없는 질문이 들어왔을 때 <code>GraphRecursionError</code>가 터질 때까지 무한 재검색에 빠집니다.</li>
+          <li><span class="hl-red">재작성 프롬프트에 원본 질문만 넘기고 확정된 <code>target_model</code>·<code>target_version</code>을 생략하기</span>: 검색어가 매끄러워지는 대신 등급·판본 조건이 사라져 구약관(<code>v1.0</code>)이나 타 등급(<code>B200</code>) 문서가 섞여 들어옵니다.</li>
+        </ul>
       </div>
       <div class="callout callout-blank-drill">
         <div class="callout-title">✍️ 백지 훈련 코딩 — 사내 도서구입비 조건 보존 재작성기 + 3갈래 라우터</div>
@@ -761,10 +803,10 @@ rw = benefit_rewriter.invoke({
 # 충분/부족·상한 전/상한 도달 3가지 상태 조합을 시험합니다
 cases = [(&quot;sufficient&quot;, 0), (&quot;insufficient&quot;, 0), (&quot;insufficient&quot;, 1)]
 
-# 예상 결과: 2026과 정규직이 담긴 검색어 + [&#x27;generate&#x27;, &#x27;rewrite&#x27;, &#x27;stop&#x27;]
 print(&quot;재작성 검색어:&quot;, rw.rewritten_query)
 print(&quot;재작성 전략  :&quot;, rw.strategy)
-print(&quot;라우터 결과  :&quot;, [route_retry(g, r, 1) for g, r in cases])</code></pre>
+print(&quot;라우터 결과  :&quot;, [route_retry(g, r, 1) for g, r in cases])
+# 예상 결과: 2026과 정규직이 담긴 검색어 + [&#x27;generate&#x27;, &#x27;rewrite&#x27;, &#x27;stop&#x27;]</code></pre>
       </div>
       <div class="nb-output">
         <div class="nb-output-header"><span>▶ 실행 결과</span></div>

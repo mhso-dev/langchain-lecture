@@ -7,7 +7,8 @@
   "goals": [
     "비교할 정답을 먼저 계산하세요",
     "에이전트에게 합계만 요청하세요",
-    "틀린 값도 넣어 검사를 시험하세요"
+    "틀린 값도 넣어 검사를 시험하세요",
+    "두 후보 기록에서 품질 하한 통과 여부와 원시 토큰 비용 우위를 집계해 SHIP/HOLD를 판정하세요"
   ],
   "notebook_complete": "notebooks/unit-12/mp14_csv_eda_deep_agent_and_ci_deploy_gate.ipynb",
   "notebook_student": "notebooks-student/unit-12/mp14_csv_eda_deep_agent_and_ci_deploy_gate.ipynb",
@@ -67,6 +68,10 @@
         {
           "title": "3단계",
           "text": "틀린 값도 넣어 검사를 시험하세요"
+        },
+        {
+          "title": "4단계",
+          "text": "후보 지표 집계와 파레토 SHIP/HOLD 판정"
         }
       ],
       "speaker_notes": "Deep Agent가 작은 CSV를 읽고 계산한 합계가 맞는지 검사해, 틀린 결과가 다음 단계로 넘어가지 않게 하세요. 주문 두 줄 → 에이전트 답변 → 기준값과 비교 순서로 진행합니다. 그림을 보며 각 단계에서 다음 단계로 어떤 값을 넘기는지 먼저 말해 보게 하세요."
@@ -162,12 +167,42 @@
       "speaker_notes": "검사 대상은 숫자와 형식입니다. 잘못된 답을 넣어 보류되는 것까지 확인해야 다음 작업을 멈출 수 있습니다. 두 값이 정확히 같은지 `==`로 비교하세요. ‘15’도 ‘5’를 포함하므로 포함 여부만 검사하면 안 됩니다. `5`는 통과하고 `4`는 보류됩니다. 모델이 다른 형태로 답했다면 그 답도 보류되어야 합니다."
     },
     {
+      "kind": "todo",
+      "title": "4단계 · 종합 조립: 후보 지표 집계와 파레토 최저 비용 SHIP/HOLD 게이트",
+      "eyebrow": "종합 조립하기",
+      "source_anchor": "#sec-4",
+      "student_file": "notebooks-student/unit-12/mp14_csv_eda_deep_agent_and_ci_deploy_gate.ipynb",
+      "timer_minutes": 15,
+      "todos": [
+        "두 후보(`all_in`, `progressive`)의 문항별 기록에서 통과율(`q`), 원시 1만 건 비용(`cost`), 최대 지연(`max_s`)을 집계하세요.",
+        "12-05강 파레토 게이트 원칙대로 품질(`q >= min_q`)·예산(`cost <= max_usd`)·지연(`max_s <= 5.0`)을 모두 통과한 적격 후보만 추리세요.",
+        "적격 후보가 있으면 원시 토큰 비용이 가장 낮은 후보로 `SHIP`하고, 없으면 `HOLD`로 차단하는지 두 예산 조건($6.50 vs $4.00)에서 비교하세요."
+      ],
+      "pitfall": "표시용 `round()` 값 대신 `calc_raw_10k_usd(...)`가 돌려준 반올림 전 원시 `float` 비용으로 예산 한도와 최저 비용 우위를 비교하세요.",
+      "speaker_notes": "1~3단계의 단건 검산을 12-03~05강의 후보별 실험 지표 집계 및 품질·비용·지연 파레토 배포 게이트(SHIP/HOLD)로 확장해 직접 조립하는 단계입니다."
+    },
+    {
+      "kind": "code",
+      "title": "4단계 풀이 · 후보 지표 집계와 파레토 최저 비용 SHIP/HOLD 게이트",
+      "eyebrow": "함께 확인하기",
+      "source_anchor": "#sec-4",
+      "code": "def decide_deploy_gate(logs: dict, min_q: float = 1.0, max_usd: float = 6.5):\n    summaries = []\n    for name, rows in logs.items():\n        q = sum(1 for r in rows if r[\"ok\"]) / len(rows)\n        avg_in = sum(r[\"in_tok\"] for r in rows) / len(rows)\n        avg_out = sum(r[\"out_tok\"] for r in rows) / len(rows)\n        top_s = max(r[\"sec\"] for r in rows)\n        cost = calc_raw_10k_usd(avg_in, avg_out)\n        summaries.append({\"name\": name, \"q\": q, \"cost\": cost, \"max_s\": top_s})\n    ok = [\n        s for s in summaries\n        if s[\"q\"] >= min_q and s[\"cost\"] <= max_usd and s[\"max_s\"] <= 5.0\n    ]\n    if not ok:\n        return \"HOLD\", None, summaries\n    return \"SHIP\", min(ok, key=lambda s: s[\"cost\"])[\"name\"], summaries\n\ngate_ok, winner, stats = decide_deploy_gate(CANDIDATE_LOGS, max_usd=6.5)\ngate_hold, _, _ = decide_deploy_gate(CANDIDATE_LOGS, max_usd=4.0)",
+      "code_label": "Python",
+      "bullets": [
+        "두 후보가 동일한 품질 하한(`1.00`)을 통과했을 때 원시 토큰 비용이 더 낮은 `progressive`를 `SHIP`으로 채택하고, 예산 미달 시 `HOLD`로 멈춥니다."
+      ],
+      "output_label": "실행 결과",
+      "output": "[all_in] 품질=1.00 | 비용=$6.0067 | 최대=3.4s\n[progressive] 품질=1.00 | 비용=$4.5067 | 최대=3.6s\n예산 $6.50 판정: SHIP (채택=progressive) | 예산 $4.00 판정: HOLD",
+      "output_note": "품질이 둘 다 1.00일 때 원시 비용이 낮은 `progressive`($4.5067 < $6.0067)가 채택되고, $4.00 예산에서는 안전하게 `HOLD`됩니다.",
+      "speaker_notes": "단건 합계 검산(first_ok)이 후보 실험 기록의 통과율 집계로 이어지고, 품질·지연 제약 통과 후 원시 토큰 비용 우위로 SHIP/HOLD를 가르는 전체 파이프라인을 짚어 주세요."
+    },
+    {
       "kind": "summary",
       "title": "완성한 결과를 보여 주세요",
       "takeaways": [
-        "`5`가 출력됩니다. 첫 줄의 열 이름은 수량이 아닙니다.",
-        "숫자 `5`만 보이는지 확인하세요. ‘5개’처럼 글자가 붙으면 다음 검사에서 보류됩니다.",
-        "`5`는 통과하고 `4`는 보류됩니다. 모델이 다른 형태로 답했다면 그 답도 보류되어야 합니다."
+        "모델 밖에서 미리 구한 기준값(`5`)과 에이전트 응답을 대조해 정상(`5` 통과)과 오답(`4` 보류)을 구분합니다.",
+        "후보별 문항 통과율·원시 1만 건 토큰 비용·최대 지연을 집계해 품질 하한과 예산·지연 제약을 먼저 검사합니다.",
+        "동일 품질(`1.00`)을 통과한 두 후보 중 원시 비용이 낮은 `progressive`를 `SHIP`하고 제약 미달 시 `HOLD`로 차단합니다."
       ],
       "source_anchor": "#finish",
       "study_mission": {

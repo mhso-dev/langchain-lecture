@@ -23,38 +23,52 @@
 
       <h1>04. 에이전트 SSE 스트리밍(<code>text/event-stream</code>), 표준 <code>HumanInTheLoopMiddleware</code> <code>/resume</code> 및 듀얼 모드 검증</h1>
 
-<p class="lesson-lead">
-        에이전트가 어떤 도구를 실행하고 있는지와 실시간으로 생성하는 답변 조각(토큰)을 웹 표준 단방향 스트리밍인 <mark class="hl-yellow">Server-Sent Events(SSE, <code>text/event-stream</code>)</mark>로 중계하는 방법을 익힙니다.
-        환불 처리나 고객 안내 발송처럼 DB를 바꾸는 쓰기 도구는 별도의 임시 승인 테이블을 만들지 않고도, <span class="hl-blue">표준 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> + <code>AsyncPostgresSaver</code> 체크포인터</span>만으로 실행 직전에 멈추고 복원한 뒤 안전하게 이어서 실행(재개)할 수 있습니다.
-        나아가 오프라인 테스트 모드뿐 아니라 <span class="hl-green"><code>CARE_AGENT_MODE="llm"</code> 실제 <code>gpt-6-luna</code> 실시간 토큰 스트리밍</span>까지 똑같은 그래프 위에서 그대로 작동하는지 직접 확인합니다.
+      <p class="lesson-lead">
+        약관 검색과 주문 조회를 거치는 에이전트를 단발 응답 API로만 열어 두면 고객은 수 초 동안 멈춘 화면을 바라봐야 하고, 고위험 환불 도구가 실행되기 직전에 스트림을 멈춰 결재를 받는 흐름도 표현하기 어렵습니다.
+        실서비스 에이전트 백엔드는 웹 표준 단방향 스트리밍인 <mark class="hl-yellow">Server-Sent Events(SSE, <code>text/event-stream</code>)</mark>로 도구 진행 단계와 답변 토큰을 실시간 중계하다가, 쓰기 도구 앞에서 <code>interrupt</code> 프레임을 내보내고 멈춘 뒤 <span class="hl-blue">별도 <code>POST /api/threads/{thread_id}/resume</code> 결재 요청</span>으로 안전하게 재개합니다.
+        최소 SSE 제너레이터와 조각난 연락처 PII 마스킹부터 실제 <code>gpt-6-luna</code> 환불 결재 후 PostgreSQL 원장 반영까지 한 단계씩 눈으로 확인해 봅시다!
       </p>
 
-<div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
-        <span>🔗 <strong style="color:var(--text-primary);">막히면 2분 복습:</strong> <a href="03-fastapi-async-lifespan-and-pydantic-contracts.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 13-03 FastAPI lifespan 계약</a> · <a href="../unit-08/07-read-write-separation-and-hitl-interrupt.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 08-07 HITL interrupt와 Command(resume)</a> · <a href="../../pre-mid/unit-05/07c-langgraph-streaming-modes-and-events.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 05-07c LangGraph 스트리밍 모드</a></span>
+      <div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
+        <span>🔗 <strong style="color:var(--text-primary);">선수 지식 연결:</strong> <a href="02-postgressaver-and-postgresstore-persistence.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 13-02 PostgresSaver 영속 HITL 복원</a> · <a href="03-fastapi-async-lifespan-and-pydantic-contracts.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 13-03 FastAPI lifespan 계약</a> · <a href="../../pre-mid/unit-05/07c-langgraph-streaming-modes-and-events.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 05-07c LangGraph 스트리밍 모드</a></span>
         <a href="../../concept-map.html" style="margin-left:auto;font-size:12.2px;font-weight:700;color:var(--text-muted);text-decoration:none;">🗺️ 개념 지도 →</a>
       </div>
 
-<div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 주방 모니터에 주문이 실시간으로 뜨다가, 고액 환불 주문에서만 '점장 확인 대기' 벨이 울립니다</div>
+      <div class="callout callout-key">
+        <div class="callout-title">학습 목표 &amp; 사전 지식</div>
+        <ul>
+          <li><code>yield</code> 비동기 제너레이터와 <code>StreamingResponse(..., media_type="text/event-stream")</code>으로 SSE 프레임을 내보내고 줄 단위로 파싱할 수 있습니다.</li>
+          <li>실모델 모드(<code>CARE_AGENT_MODE="llm"</code>)에서 읽기 전용 SSE 토큰 스트리밍과 경계에 걸친 연락처 PII 버퍼 마스킹 동작을 관찰할 수 있습니다.</li>
+          <li>쓰기(환불) 요청 시 마지막 프레임으로 <code>interrupt</code>가 도착하며, 승인 전까지 주문 상태(<code>DELIVERED</code>)와 환불 티켓(<code>0건</code>) 원장이 보호됨을 확인할 수 있습니다.</li>
+          <li><code>/resume</code> 엔드포인트의 비허용 <code>edit</code> 정책 차단(<code>400</code>), 정상 <code>approve</code> 반영(<code>+1건</code>), <code>reject</code> 무변경(<code>0건</code>)과 중복 승인 <code>409 Conflict</code> 방어를 대조할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;"><strong>사전 지식:</strong> Unit 13-02 PostgresSaver·HITL 재개, Unit 13-03 FastAPI lifespan·TestClient</p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 주방 모니터에 조리 단계가 실시간으로 뜨다가, 고액 환불 주문에서만 ‘점장 결재 대기’ 벨이 울립니다</div>
         <p>
-          "환불 승인 대기 중"이라는 상태를 기록하려고 비즈니스 DB에 별도의 임시 승인 테이블을 또 만들면 어떻게 될까요? LangGraph 체크포인터와 임시 테이블 중 한쪽만 갱신되어 두 저장소의 상태가 엇갈리는 문제(이중 상태 불일치, Split-Brain)를 막느라 코드가 불필요하게 복잡해집니다.
+          “환불 승인 대기 중”이라는 상태를 기록하려고 비즈니스 DB에 별도의 임시 승인 테이블을 또 만들면, LangGraph 체크포인터와 임시 테이블 중 한쪽만 갱신되어 두 저장소가 엇갈리는 이중 상태 불일치(Split-Brain) 사고가 터지기 쉽습니다.
         </p>
-        <p>
-          <code>apps/unit-09/care_agent_api.py</code>(v2.0.0)는 Unit 07에서 배운 <strong>LangChain v1 표준 <code>HumanInTheLoopMiddleware</code></strong>를 그대로 웹 API로 확장해 이 문제를 깔끔하게 해결합니다.
-          ① 승인 대기 상태는 오직 <strong><code>AsyncPostgresSaver</code> 체크포인트(<code>HITLRequest</code>: <code>action_requests</code> · <code>review_configs</code>)</strong>가 전담하므로 <strong>일시 정지 중 비즈니스 DB 변경은 정확히 0건</strong>입니다.
-          ② 담당자가 <code>POST /api/threads/{thread_id}/resume</code>으로 <code>{"decisions": [{"type": "approve"}]}</code>를 보내는 순간에만 <strong>프로세스 잠금(<code>asyncio.Lock</code>) → DB 자문 잠금(<code>pg_try_advisory_lock</code>) → <code>@tool execute_refund_ticket</code> 내부의 행 잠금(<code>SELECT ... FOR UPDATE</code>) 단일 트랜잭션</strong>이 차례로 작동해 중복 없이 한 번에 반영됩니다.
+        <p style="margin-bottom:0;">
+          기준 서버 <code>apps/unit-09/care_agent_api.py</code>(v2.0.0)는 <strong>표준 <code>HumanInTheLoopMiddleware</code> + <code>AsyncPostgresSaver</code></strong>만으로 이 문제를 깔끔하게 풉니다.
+          승인 대기 상태는 오직 체크포인터가 전담하므로 <strong>일시 정지 중 비즈니스 원장 변경은 정확히 <code>0건</code></strong>이며, 담당자가 <code>/resume</code>으로 <code>approve</code>를 보내는 순간에만 <span class="hl-green">프로세스 잠금(<code>asyncio.Lock</code>) → DB 자문 잠금(<code>pg_try_advisory_lock</code>) → 행 잠금(<code>SELECT ... FOR UPDATE</code>) 단일 트랜잭션</span>이 작동해 중복 없이 딱 한 번만 반영됩니다.
         </p>
       </div>
 
-<div class="callout callout-key"><div class="callout-title">🎯 학습 목표</div><p><strong>학습 목표</strong><br />1. <code>yield</code> 비동기 제너레이터와 <code>StreamingResponse(..., media_type=&quot;text/event-stream&quot;)</code>으로 SSE 프레임을 내보내고 읽을 수 있습니다.<br />2. <code>with TestClient(app) as client:</code> 안에서 실모델(<code>CARE_AGENT_MODE=&quot;llm&quot;</code>) 읽기 전용 스트림과 연락처 PII 마스킹을 관찰할 수 있습니다.<br />3. 쓰기(환불) 요청 시 <code>interrupt</code>가 발생하며 승인 전 주문·티켓 원장이 <code>0건</code>으로 보호됨을 확인할 수 있습니다.<br />4. <code>/resume</code> 엔드포인트의 <code>edit</code> 정책 차단(<code>400</code>), 승인(<code>+1건</code>), 거절(<code>0건</code>) 결과를 DB 원장과 나란히 확인할 수 있습니다.</p></div>
-<div class="callout callout-key"><strong>사전 지식</strong>: <code>Unit 13-02</code>(PostgresSaver·HITL 재개), <code>Unit 13-03</code>(FastAPI lifespan·TestClient)</div>
-<div class="callout callout-primer">🎬 <strong>핵심 흐름 다이어그램 — 쓰기 도구 실행 직전에 <code>interrupt</code> 이벤트를 보내고 현재 스트림을 닫아 대기한 뒤, 별도 <code>/resume</code> 요청으로 승인이 도착했을 때만 DB 변경 트랜잭션을 실행합니다.</strong><br /><p align="center"><img src="../../assets/images/anim-u09-sse-hitl-resume-stream.svg" width="880" alt="interrupt 이벤트 후 그래프가 대기하고 별도 재개 요청으로 승인 결과를 반영합니다." /></p></div>
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u09-sse-hitl-resume-stream.svg" alt="interrupt 이벤트 후 그래프가 대기하고 별도 재개 요청으로 승인 결과를 반영합니다." loading="lazy" />
+        <figcaption class="diagram-caption">쓰기 도구 실행 직전에 <code>interrupt</code> SSE 이벤트를 내보내고 1차 스트림 연결을 깔끔히 닫아 대기한 뒤, 별도 HTTP <code>/resume</code> 요청으로 승인이 도착했을 때만 DB 변경 트랜잭션을 실행하는 흐름입니다.</figcaption>
+      </figure>
 
-<h2 id="sec-1-372">0. 워밍업 — SSE를 보내고 읽는 최소 구조</h2>
-<p>🔑 <strong>한 줄 비유</strong>: 완성된 편지를 한 번에 부치는 대신, 한 문장씩 엽서로 보내는 실시간 중계와 같습니다. ⚠️ <strong>자주 하는 실수</strong>: SSE 프레임 끝의 빈 줄(<code>\n\n</code>)을 빼먹으면 클라이언트가 이벤트 경계를 구분하지 못합니다.</p>
-<h4>셀 1 · 최소 SSE 생산자 앱 정의</h4>
+      <h2 id="sec-1">0. 워밍업 — SSE를 보내고 읽는 최소 구조</h2>
+      <p>
+        SSE는 복잡한 양방향 WebSocket 서버를 따로 띄우지 않고도 일반 HTTP 연결 하나로 서버에서 브라우저로 텍스트 조각을 계속 흘려보내는 가벼운 웹 표준입니다.
+        비동기 제너레이터 안에서 <mark class="hl-yellow"><code>data: {...}\n\n</code> 형식(마지막 빈 줄 <code>\n\n</code>이 프레임 경계 표식)</mark>으로 문자열을 <code>yield</code>하고 이를 <span class="hl-blue"><code>StreamingResponse(..., media_type="text/event-stream")</code></span>에 감싸 주기만 하면 됩니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 1 · 최소 SSE 생산자 앱 정의</span></div>
+      <p>먼저 세 단어(<code>"환불"</code>, <code>"규정"</code>, <code>"안내"</code>) 토큰 프레임과 종료 신호(<code>"done"</code>)를 차례로 흘려보내는 최소 SSE 생산자 앱을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 최소 SSE 스트리밍 생산자 앱 정의 (셀 1)</span></div>
 <pre><code># ---------------------------------------------------
 # 단어 3개와 done 프레임을 흘려보내는 최소 SSE 앱 정의
 # ---------------------------------------------------
@@ -72,21 +86,22 @@ async def demo_stream():
     async def gen():  # yield마다 SSE 프레임 한 개를 내보냅니다.
         for word in [&quot;환불&quot;, &quot;규정&quot;, &quot;안내&quot;]:
             body = json.dumps({&quot;type&quot;: &quot;token&quot;, &quot;text&quot;: word}, ensure_ascii=False)
-            yield f&quot;data: {body}\n\n&quot;  # data 줄 + 빈 줄 경계
+            <span class="code-hl" data-tip="SSE 규격에서 각 이벤트 프레임은 반드시 끝에 개행 두 번(\n\n, 빈 줄 한 줄)이 있어야 클라이언트가 이벤트 경계를 인식합니다.">yield f&quot;data: {body}\n\n&quot;  # data 줄 + 빈 줄 경계</span>
         yield &#x27;data: {&quot;type&quot;: &quot;done&quot;}\n\n&#x27;  # 스트림 종료 신호
 
-    return StreamingResponse(gen(), media_type=&quot;text/event-stream&quot;)</code></pre>
+    <span class="code-hl" data-tip="비동기 제너레이터를 HTTP text/event-stream 응답으로 감싸 프레임을 버퍼링 없이 순차 전송합니다.">return StreamingResponse(gen(), media_type=&quot;text/event-stream&quot;)</span></code></pre>
 
-<h4>셀 2 · SSE 응답을 줄 단위로 읽기</h4>
-
-<div class="code-block-header"><span>Python · 셀 2 · SSE 응답을 줄 단위로 읽기</span></div>
+      <p><code>client.stream("POST", "/demo/stream")</code>으로 스트림을 열어 응답 헤더의 <code>Content-Type</code>과 줄 단위로 도착하는 원시 프레임을 직접 관찰합니다.</p>
+      <div class="code-block-header"><span>Python · SSE 이벤트 스트림 줄 단위 수신 확인 (셀 2)</span></div>
 <pre><code># TestClient 스트림으로 데이터 줄과 빈 줄 구분자를 차례로 읽습니다.
 with TestClient(sse_demo) as client:
     with client.stream(&quot;POST&quot;, &quot;/demo/stream&quot;) as resp:
         print(&quot;Content-Type:&quot;, resp.headers[&quot;content-type&quot;])
         for line in resp.iter_lines():
             print(repr(line))  # 프레임 = data 한 줄 + 빈 줄 한 줄</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>Content-Type: text/event-stream; charset=utf-8
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+<pre class="nb-output-pre"><code>Content-Type: text/event-stream; charset=utf-8
 &#x27;data: {&quot;type&quot;: &quot;token&quot;, &quot;text&quot;: &quot;환불&quot;}&#x27;
 &#x27;&#x27;
 &#x27;data: {&quot;type&quot;: &quot;token&quot;, &quot;text&quot;: &quot;규정&quot;}&#x27;
@@ -94,12 +109,14 @@ with TestClient(sse_demo) as client:
 &#x27;data: {&quot;type&quot;: &quot;token&quot;, &quot;text&quot;: &quot;안내&quot;}&#x27;
 &#x27;&#x27;
 &#x27;data: {&quot;type&quot;: &quot;done&quot;}&#x27;
-&#x27;&#x27;</code></pre></div>
+&#x27;&#x27;</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 매 <code>'data: {...}'</code> 줄 바로 뒤에 빈 문자열 <code>''</code> 줄이 한 쌍씩 따라오는 모습이 선명하게 보입니다. 참고로 SSE 규격에서 <code>event: 이름</code> 줄은 선택 사항이어서 이 워밍업처럼 <code>data:</code>만 보내거나 3절처럼 <code>event:</code>와 <code>data:</code>를 함께 보내도 모두 표준 파서가 정상 처리합니다.
+      </div>
 
-<h4>셀 3 · 조각난 연락처 PII 마스킹 관찰</h4>
-<p>토큰이 <code>010-12</code>와 <code>34-5678</code>처럼 나뉘어 들어와도 <code>KoreanPIIStreamMasker</code> 버퍼가 안전하게 가려 줍니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 3 · 조각난 연락처 PII 마스킹 관찰</span></div>
+      <p>실시간 토큰 스트리밍에서는 전화번호가 <code>"010-12"</code>와 <code>"34-5678"</code>처럼 두 토큰으로 쪼개져 흘러나올 수 있으므로, 슬라이딩 버퍼를 두는 <code>KoreanPIIStreamMasker</code>로 분할 마스킹이 온전히 작동하는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 조각난 연락처 스트림 PII 마스킹 관찰 (셀 3)</span></div>
 <pre><code># 스트림용 PII 마스킹 도우미를 불러옵니다.
 from langchain_lecture.post_mid_db import KoreanPIIStreamMasker, mask_korean_pii
 
@@ -107,24 +124,35 @@ from langchain_lecture.post_mid_db import KoreanPIIStreamMasker, mask_korean_pii
 sample = &quot;연락처는 010-1234-5678 입니다.&quot;
 part1, part2 = sample[:11], sample[11:]  # 번호 중간에서 절단
 masker = KoreanPIIStreamMasker()        # 스트림 버퍼 마스커
-masked = masker.feed(part1) + masker.feed(part2) + masker.flush()
+<span class="code-hl" data-tip="토큰 경계에서 반으로 잘린 전화번호 조각을 내부 버퍼에 잠시 붙잡아 두었다가 패턴이 완성되면 마스킹해 내보냅니다.">masked = masker.feed(part1) + masker.feed(part2) + masker.flush()</span>
 expected = mask_korean_pii(sample)      # 전체 일괄 마스킹 기준
 # 분할 마스킹 결과가 전체 일괄 마스킹과 같은지 확인합니다.
 print(&quot;분할 마스킹:&quot;, masked)
 print(&quot;일괄 마스킹:&quot;, expected)
 print(&quot;일치 여부  :&quot;, masked == expected)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>분할 마스킹: 연락처는 010-****-5678 입니다.
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+<pre class="nb-output-pre"><code>분할 마스킹: 연락처는 010-****-5678 입니다.
 일괄 마스킹: 연락처는 010-****-5678 입니다.
-일치 여부  : True</code></pre></div>
+일치 여부  : True</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 전화번호 한가운데(<code>010-12</code> / <code>34-5678</code>)에서 문자열이 두 동강 났는데도, 토큰마다 단건 정규식만 돌리지 않고 스트림 버퍼(<code>feed</code> + <code>flush</code>)를 거친 덕분에 일괄 마스킹과 똑같이 <code>010-****-5678</code>로 가려졌습니다.
+      </div>
 
-<div class="callout callout-key"><p>ℹ️ SSE 프레임의 <code>event:</code> 줄은 이벤트 이름표이며 생략할 수 있습니다(셀 1은 <code>data:</code>만 쓰고, 셀 10의 미니 헬퍼는 <code>event:</code>와 <code>data:</code>를 함께 씁니다).</p></div>
+      <h2 id="sec-2">1. 준비 — 격리 스키마(<code>care_u13_04</code>)와 단일 실모델 앱 로드</h2>
+      <p>
+        이제 PostgreSQL 영속 체크포인터와 약관 검색·환불 티켓 도구가 연결된 실전 서버(<code>care_agent_api.py</code>)를 실모델 모드(<code>CARE_AGENT_MODE="llm"</code>)로 준비합니다.
+        각 요청 구간을 <span class="hl-green"><code>with TestClient(care_api.app) as client:</code> 블록으로 감싸 실행하면 <code>lifespan</code>이 비동기 풀과 <code>AsyncPostgresStore</code> 백그라운드 태스크를 경고 없이 깔끔하게 열고 정리</span>해 줍니다.
+      </p>
 
-<h2 id="sec-1-545">1. 준비 — 격리 스키마(<code>care_u13_04</code>)와 단일 실모델 앱 로드</h2>
-<p>앱을 한 번만 불러와 <code>with TestClient(care_api.app) as client:</code> 안에서 흐름을 실행합니다. 이렇게 하면 <code>AsyncPostgresStore</code> 백그라운드 태스크가 깔끔하게 종료되어 비동기 경고가 남지 않습니다.</p>
-<div class="callout callout-primer">🎬 <strong>실제 Mermaid 그래프 도식 — FastAPI SSE &amp; /resume가 구동하는 create_agent + HITL + PostgreSQL 그래프</strong><br /><p align="center"><img src="../../assets/images/mermaid-u09-04-sse-hitl-postgres-graph.svg" width="880" alt="POST /api/chat/stream 일시 정지(원장 0건) → AsyncPostgresSaver 영속 저장 → 재개 Mermaid 도식" /></p></div>
-<h4>셀 4 · <code>care_u13_04</code> 스키마 초기화</h4>
+      <figure class="diagram-card">
+        <img src="../../assets/images/mermaid-u09-04-sse-hitl-postgres-graph.svg" alt="POST /api/chat/stream 일시 정지(원장 0건) → AsyncPostgresSaver 영속 저장 → 재개 Mermaid 도식" loading="lazy" />
+        <figcaption class="diagram-caption">FastAPI <code>POST /api/chat/stream</code>과 <code>/resume</code> 엔드포인트가 내부적으로 구동하는 <code>create_agent</code> + <code>HumanInTheLoopMiddleware</code> + PostgreSQL 원장 연동 그래프입니다.</figcaption>
+      </figure>
 
-<div class="code-block-header"><span>Python · 셀 4 · care_u13_04 스키마 초기화</span></div>
+      <p>이 강의 전용 격리 스키마인 <code>care_u13_04</code>를 초기화하고 실모델 모드(<code>gpt-6-luna</code>) 환경 변수를 고정합니다.</p>
+      <div class="code-block-header"><span>Python · care_u13_04 격리 스키마 초기화 (셀 4)</span></div>
 <pre><code># 환경 변수와 격리 스키마 초기화 도우미를 불러옵니다.
 import os
 from langchain_lecture import load_course_env
@@ -139,11 +167,13 @@ SCHEMA_NAME = &quot;care_u13_04&quot;                # 이 강의 전용 격리 
 os.environ[&quot;CARE_API_SCHEMA&quot;] = SCHEMA_NAME
 counts = init_care_desk_schema(SCHEMA_NAME, reset=True)
 print(f&quot;스키마 초기화 완료 ({SCHEMA_NAME}): {counts}&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>스키마 초기화 완료 (care_u13_04): {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+<pre class="nb-output-pre"><code>스키마 초기화 완료 (care_u13_04): {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}</code></pre>
+      </div>
 
-<h4>셀 5 · SSE 수집과 원장 조회 도우미 정의</h4>
-
-<div class="code-block-header"><span>Python · 셀 5 · SSE 수집과 원장 조회 도우미 정의</span></div>
+      <p>SSE 응답에서 <code>data: </code> 프레임들을 딕셔너리 목록으로 파싱하는 <code>read_sse_events</code>와, 실제 PostgreSQL에서 주문 상태·승인 환불 티켓 건수를 직접 읽어 오는 <code>ledger</code> 함수를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · SSE 이벤트 수집과 DB 원장 조회 도우미 정의 (셀 5)</span></div>
 <pre><code># ---------------------------------------------------
 # SSE 이벤트 수집 함수와 주문·티켓 원장 조회 함수 정의
 # ---------------------------------------------------
@@ -153,7 +183,7 @@ def read_sse_events(client, user_id: str, payload: dict) -&gt; list[dict]:
     hdr = {&quot;X-User-Id&quot;: user_id}  # 요청 사용자 헤더
     with client.stream(&quot;POST&quot;, &quot;/api/chat/stream&quot;, headers=hdr, json=payload) as r:
         for line in r.iter_lines():  # 줄 단위 스트림 수신
-            if line.startswith(&quot;data: &quot;):  # 데이터 프레임만 파싱
+            <span class="code-hl" data-tip="빈 줄 구분자나 주석 줄은 건너뛰고 data: 접두어가 붙은 페이로드 줄만 골라 파이썬 딕셔너리로 복원합니다.">if line.startswith(&quot;data: &quot;):  # 데이터 프레임만 파싱</span>
                 events.append(json.loads(line[6:]))  # JSON 딕셔너리 변환
     return events
 
@@ -175,11 +205,14 @@ def ledger(order_id: str) -&gt; tuple[str, int]:
             cur.execute(cnt_sql, (order_id,))
             return st, cur.fetchone()[&quot;cnt&quot;]  # (주문 상태, 티켓 수) 반환</code></pre>
 
-<h2 id="sec-1-296">2. 단계별 <code>TestClient</code> 연결 — SSE 읽기 → 승인 대기(<code>0건</code>) → 승인(<code>+1건</code>)</h2>
-<p><code>with TestClient(care_api.app) as client:</code> 블록 안에서 ① 헬스체크·읽기 전용 SSE → ② 쓰기(환불) 요청 일시 정지 → ③ 승인 재개 후 티켓 <code>+1건</code> → ④ 별도 스레드 거절 후 <code>0건</code> 유지를 차례로 관찰합니다.</p>
-<h4>셀 6 · 앱 로드와 읽기 전용 SSE 토큰 스트리밍 관찰</h4>
+      <h2 id="sec-3">2. 단계별 <code>TestClient</code> 연결 — SSE 읽기 → 승인 대기(<code>0건</code>) → 승인(<code>+1건</code>)</h2>
+      <p>
+        이제 고객 상담의 실제 4단계를 연속으로 검증합니다.
+        ① 단순 반품 가능 여부 질문에서는 결재 정지 없이 도구 조회(<code>step</code> · <code>tool</code>) 뒤 <code>token</code> 조각들이 흘러와 <code>done</code>으로 끝나고, ② 실제 환불 실행 요청에서는 <code>interrupt</code>로 멈춰 DB 원장이 <code>0건</code>으로 지켜지며, ③ 비허용 금액 변조(<code>edit</code>)는 <code>400</code>으로 막힌 뒤 정상 <code>approve</code>에서만 티켓 <code>+1건</code>이 반영되고, ④ <code>reject</code>에서는 원장이 끝까지 불변으로 유지됩니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 6 · 앱 로드와 읽기 전용 SSE 토큰 스트리밍 관찰</span></div>
+      <p>먼저 앱을 로드하고 연락처가 섞인 읽기 전용 반품 규정 질문을 보내 실시간 SSE 이벤트 순서와 조합된 최종 답변을 관찰합니다.</p>
+      <div class="code-block-header"><span>Python · 앱 로드와 읽기 전용 SSE 토큰 스트리밍 관찰 (셀 6)</span></div>
 <pre><code># care_agent_api.py를 한 번만 불러와 TestClient로 실행합니다.
 care_api = load_course_app(&quot;unit-09&quot;, alias=&quot;care_api_u13_04&quot;, reload=True)
 # TestClient를 열어 헬스체크와 읽기 전용 스트림을 관찰합니다.
@@ -193,19 +226,23 @@ with TestClient(care_api.app) as client:
     })
     # 이벤트 종류 순서와 토큰 텍스트를 조립합니다.
     read_types = [e[&quot;type&quot;] for e in read_evts]
-    read_text = &quot;&quot;.join(e[&quot;text&quot;] for e in read_evts if e[&quot;type&quot;] == &quot;token&quot;)
+    <span class="code-hl" data-tip="진행 단계(step)와 도구 호출 알림(tool) 이벤트는 건너뛰고 실제 답변 글자 조각(token)만 순서대로 이어 붙입니다.">read_text = &quot;&quot;.join(e[&quot;text&quot;] for e in read_evts if e[&quot;type&quot;] == &quot;token&quot;)</span>
     print(f&quot;[① SSE 이벤트] 앞 8개={read_types[:8]} | 마지막={read_types[-1]}&quot;)
     print(f&quot;[① 마스킹 응답] {read_text}&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[헬스체크] mode=llm | schema=care_u13_04
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[헬스체크] mode=llm | schema=care_u13_04
 [① SSE 이벤트] 앞 8개=[&#x27;step&#x27;, &#x27;step&#x27;, &#x27;step&#x27;, &#x27;tool&#x27;, &#x27;step&#x27;, &#x27;step&#x27;, &#x27;tool&#x27;, &#x27;token&#x27;] | 마지막=done
 [① 마스킹 응답] 주문 **ORD-2026-1001**은 배송 완료 후 **9일**이 지났고, **미개봉** 상태입니다. 해당 주문의 약관 판본인 **P100 v2.0**은 미사용 일반 상품을 **14일 이내** 반품 접수할 수 있도록 규정하므로, 확인된 정보상 **반품 접수 가능 기간에 해당합니다**. 외관 훼손이 없어야 하며, 실제 접수 시에도 미사용 상태여야 합니다.
 
-현재는 반품 가능 여부만 안내드렸으며, 환불 처리는 진행하지 않았습니다.</code></pre></div>
+현재는 반품 가능 여부만 안내드렸으며, 환불 처리는 진행하지 않았습니다.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 앞선 03강·03a강의 순수 모델 서버가 일반 상식(7일)으로 답했던 것과 달리, 에이전트가 주문 조회와 <code>pgvector</code> 약관 검색(<code>tool</code> 이벤트 2회)을 거친 뒤 <strong><code>P100 v2.0</code> 기준 14일 이내 반품 가능</strong> 안내를 실시간 <code>token</code> 스트림으로 내보내고 <code>done</code>으로 정상 종료했습니다.
+      </div>
 
-<h4>셀 7 · 쓰기(환불) 요청 승인 대기 — 원장 <code>0건</code> 유지 확인</h4>
-<p>이번에는 환불을 요청해 <code>interrupt</code> 이벤트에서 멈춘 뒤, DB 원장의 주문 상태(<code>DELIVERED</code>)와 승인 티켓 수(<code>0건</code>)가 바뀌지 않았는지 확인합니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 7 · 쓰기(환불) 요청 승인 대기 — 원장 0건 유지 확인</span></div>
+      <p>이번에는 단순 문의가 아니라 실제 반품 환불 처리를 요청해 마지막 SSE 이벤트가 <code>interrupt</code>로 끝나는지, 그리고 승인 전 PostgreSQL 원장이 그대로 보존되는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 요청 승인 대기와 DB 원장 0건 유지 확인 (셀 7)</span></div>
 <pre><code># ② 쓰기 요청(환불) -&gt; HITL 일시 정지 -&gt; 티켓 무변경(0건) 확인
 with TestClient(care_api.app) as client:
     pause_evts = read_sse_events(client, &quot;user_alice&quot;, {
@@ -213,7 +250,7 @@ with TestClient(care_api.app) as client:
         &quot;message&quot;: &quot;ORD-2026-1001 미개봉 상품 반품 환불을 진행해 주세요.&quot;,
     })
     # 대기 중인 스레드 상태도 API로 함께 조회합니다.
-    st_json = client.get(
+    <span class="code-hl" data-tip="브라우저를 새로고침하더라도 GET /state 엔드포인트를 조회하면 AsyncPostgresSaver에 저장된 interrupted 대기 상태를 다시 그릴 수 있습니다.">st_json = client.get(</span>
         &quot;/api/threads/th_u13_refund_01/state&quot;,
         headers={&quot;X-User-Id&quot;: &quot;user_alice&quot;},  # 소유자 헤더 전달
     ).json()
@@ -223,13 +260,17 @@ intr_evt = pause_evts[-1]  # interrupt 프레임
 before_status, before_cnt = ledger(&quot;ORD-2026-1001&quot;)
 print(f&quot;[② 일시 정지] event={intr_evt[&#x27;type&#x27;]} | state={st_json[&#x27;status&#x27;]}&quot;)
 print(f&quot;[② 승인 전 DB] 주문={before_status} | 승인 환불 티켓={before_cnt}건&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[② 일시 정지] event=interrupt | state=interrupted
-[② 승인 전 DB] 주문=DELIVERED | 승인 환불 티켓=0건</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[② 일시 정지] event=interrupt | state=interrupted
+[② 승인 전 DB] 주문=DELIVERED | 승인 환불 티켓=0건</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 스트림이 <code>done</code>이 아닌 <code>event=interrupt</code>로 마감되며 스레드 상태가 <code>interrupted</code>로 기록되었고, 실제 DB 원장은 아직 <code>주문=DELIVERED</code>, <code>승인 환불 티켓=0건</code>으로 단 한 행도 바뀌지 않았습니다.
+      </div>
 
-<h4>셀 8 · <code>/resume</code> 정책 확인 — <code>edit</code> 차단(<code>400</code>) 후 <code>approve</code> 반영(<code>+1건</code>)</h4>
-<p>고위험 환불 도구에 허용되지 않은 <code>edit</code> 요청은 <code>400</code>으로 막히고, 정상 <code>approve</code> 요청만 티켓을 <code>+1건</code> 생성합니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 8 · /resume 정책 확인 — edit 차단(400) 후 approve 반영(+1건)</span></div>
+      <p>멈춰 있는 스레드에 환불 금액을 <code>999,999</code>원으로 조작하려는 비허용 <code>edit</code> 결정을 먼저 보내 <code>400</code> 차단을 확인한 뒤, 정상 <code>approve</code>로 재개해 DB 원장 변화를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · edit 정책 차단 400과 approve 원장 반영 확인 (셀 8)</span></div>
 <pre><code># ③ edit 차단(400) -&gt; 정상 approve 재개(200) -&gt; 티켓 +1건 확인
 hdr_alice = {&quot;X-User-Id&quot;: &quot;user_alice&quot;}
 # 금액 변조 edit 시도는 정책상 400으로 거절되어야 합니다.
@@ -238,7 +279,7 @@ forged = {
     &quot;args&quot;: {&quot;order_id&quot;: &quot;ORD-2026-1001&quot;, &quot;requested_krw&quot;: 999999, &quot;reason&quot;: &quot;변조&quot;},
 }
 with TestClient(care_api.app) as client:
-    r_edit = client.post(
+    <span class="code-hl" data-tip="execute_refund_ticket의 허용 결정 목록은 approve와 reject뿐이므로, 인자 변조를 노린 edit 결정은 서버 정책 검사가 HTTP 400으로 거부합니다.">r_edit = client.post(</span>
         &quot;/api/threads/th_u13_refund_01/resume&quot;,  # 환불 승인 재개 엔드포인트
         headers=hdr_alice,                       # 소유자 헤더
         json={&quot;decisions&quot;: [{&quot;type&quot;: &quot;edit&quot;, &quot;edited_action&quot;: forged}]},
@@ -255,14 +296,18 @@ after_status, after_cnt = ledger(&quot;ORD-2026-1001&quot;)
 print(f&quot;[③ edit 차단] HTTP {r_edit.status_code} | {r_edit.json()[&#x27;detail&#x27;]}&quot;)
 print(f&quot;[③ approve  ] HTTP {r_ok.status_code} | 티켓 #{r_ok.json()[&#x27;ticket_id&#x27;]}&quot;)
 print(f&quot;[③ 승인 후 DB] 주문={after_status} | 승인 환불 티켓={after_cnt}건&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[③ edit 차단] HTTP 400 | 도구 &#x27;execute_refund_ticket&#x27;에는 &#x27;edit&#x27; 결정이 허용되지 않습니다. 허용 목록: [&#x27;approve&#x27;, &#x27;reject&#x27;]
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[③ edit 차단] HTTP 400 | 도구 &#x27;execute_refund_ticket&#x27;에는 &#x27;edit&#x27; 결정이 허용되지 않습니다. 허용 목록: [&#x27;approve&#x27;, &#x27;reject&#x27;]
 [③ approve  ] HTTP 200 | 티켓 #3
-[③ 승인 후 DB] 주문=REFUNDED | 승인 환불 티켓=1건</code></pre></div>
+[③ 승인 후 DB] 주문=REFUNDED | 승인 환불 티켓=1건</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> Pydantic 문법 자체는 통과한 JSON이라도 해당 도구의 <code>review_configs</code> 허용 목록(<code>['approve', 'reject']</code>)에 없는 <code>edit</code> 변조 요청은 업무 규칙 검사가 <code>HTTP 400</code>으로 막아 냈고, 뒤이은 정식 <code>approve</code> 요청에서만 <code>티켓 #3</code>이 발급되며 주문 원장이 <code>DELIVERED → REFUNDED</code>(<code>1건</code>)로 전환되었습니다.
+      </div>
 
-<h4>셀 9 · 거절(<code>reject</code>) 재개 — 주문 상태와 티켓 <code>0건</code> 유지 확인</h4>
-<p>다른 고객(<code>user_chloe</code>) 주문에 환불을 요청한 뒤 거절하면 DB 원장은 전혀 바뀌지 않습니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 9 · 거절(reject) 재개 — 주문 상태와 티켓 0건 유지 확인</span></div>
+      <p>이번에는 다른 고객(<code>user_chloe</code>)의 주문(<code>ORD-2026-1004</code>)에서 환불 대기를 만든 뒤 <code>reject</code>로 거절해 주문 상태와 티켓 수가 그대로 유지되는지 대조합니다.</p>
+      <div class="code-block-header"><span>Python · 거절 재개 시 주문 상태와 티켓 0건 유지 확인 (셀 9)</span></div>
 <pre><code># ④ 별도 스레드에서 환불 대기 후 reject 재개 -&gt; DB 무변경 확인
 hdr_chloe = {&quot;X-User-Id&quot;: &quot;user_chloe&quot;}  # Chloe 본인 인증 헤더
 with TestClient(care_api.app) as client:
@@ -282,14 +327,20 @@ with TestClient(care_api.app) as client:
 chloe_status, chloe_cnt = ledger(&quot;ORD-2026-1004&quot;)  # 거절 뒤 원장 조회
 print(f&quot;[④ reject] HTTP {r_rej.status_code} | decision={r_rej.json()[&#x27;decision&#x27;]}&quot;)
 print(f&quot;[④ 거절 DB] 주문={chloe_status} | 승인 환불 티켓={chloe_cnt}건&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[④ reject] HTTP 200 | decision=reject
-[④ 거절 DB] 주문=DELIVERED | 승인 환불 티켓=0건</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[④ reject] HTTP 200 | decision=reject
+[④ 거절 DB] 주문=DELIVERED | 승인 환불 티켓=0건</code></pre>
+      </div>
 
-<h2 id="sec-1-348">3. 직접 설계 연습 — 미니 SSE + <code>409</code> 방어 <code>/resume</code></h2>
-<p>먼저 이벤트 한 건을 만드는 함수를 준비하고, 다음 셀에서 같은 승인을 두 번 보내 봅니다.</p>
-<h4>셀 10 · 표준 SSE 프레임 헬퍼와 대기 상태 정의</h4>
+      <h2 id="sec-4">3. 직접 설계 연습 — 미니 SSE + <code>409</code> 방어 <code>/resume</code></h2>
+      <p>
+        실제 웹 화면에서는 사용자가 응답이 느린 줄 알고 ‘환불 승인’ 버튼을 따닥 두 번 연속 클릭하는 일이 흔합니다.
+        이미 처리가 끝난 대기 상태에 두 번째 <code>/resume</code>이 도착했을 때 또 환불 도구를 실행하면 중복 환불 사고가 나므로, <span class="hl-green">대기 상태가 아닌 스레드의 재개 요청은 <code>409 Conflict</code>로 즉시 거절하는 멱등성 가드</span>를 직접 구현해 확인해 봅시다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 10 · 표준 SSE 프레임 헬퍼와 대기 상태 정의</span></div>
+      <p>먼저 <code>event:</code>와 <code>data:</code> 두 줄을 빈 줄(<code>\n\n</code>)로 마감하는 표준 <code>sse_frame</code> 헬퍼와 대기 상태 저장소·요청 모델을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 표준 SSE 프레임 헬퍼와 대기 상태 정의 (셀 10)</span></div>
 <pre><code># ---------------------------------------------------
 # 표준 SSE 프레임 생성기와 인메모리 대기 상태 정의
 # ---------------------------------------------------
@@ -311,9 +362,8 @@ class MiniResumeReq(BaseModel):
     thread_id: str  # 대상 대화방 ID
     decision: Literal[&quot;approve&quot;, &quot;reject&quot;]  # 허용 결정 2종</code></pre>
 
-<h4>셀 11 · 중복 승인 <code>409 Conflict</code> 방어 확인</h4>
-
-<div class="code-block-header"><span>Python · 셀 11 · 중복 승인 409 Conflict 방어 확인</span></div>
+      <p><code>PENDING</code> 상태일 때만 딱 1회 <code>RESOLVED</code>로 전이시키고, 같은 스레드에 두 번째 승인이 들어오면 <code>409 Conflict</code>를 내보내는 <code>/chat/resume</code> 엔드포인트를 시험합니다.</p>
+      <div class="code-block-header"><span>Python · 중복 승인 409 Conflict 방어 확인 (셀 11)</span></div>
 <pre><code># ---------------------------------------------------
 # 미니 /resume 앱 구성과 중복 승인 409 방어 확인
 # ---------------------------------------------------
@@ -327,7 +377,7 @@ PENDING_HITL[&quot;th_mini&quot;] = {&quot;status&quot;: &quot;PENDING&quot;}  #
 async def mini_resume(req: MiniResumeReq):
     item = PENDING_HITL.get(req.thread_id)
     if not item or item[&quot;status&quot;] != &quot;PENDING&quot;:
-        raise HTTPException(status_code=409, detail=&quot;이미 처리된 요청입니다.&quot;)
+        <span class="code-hl" data-tip="이미 승인 또는 거절되어 대기 중인 interrupt가 없는 스레드에 중복 클릭이 들어오면 409 Conflict로 재실행을 막습니다.">raise HTTPException(status_code=409, detail=&quot;이미 처리된 요청입니다.&quot;)</span>
     item[&quot;status&quot;] = &quot;RESOLVED&quot;  # 1회만 상태 전이
     return {&quot;thread_id&quot;: req.thread_id, &quot;decision&quot;: req.decision}
 
@@ -337,18 +387,50 @@ payload = {&quot;thread_id&quot;: &quot;th_mini&quot;, &quot;decision&quot;: &qu
 with TestClient(mini_app) as client:
     first = client.post(&quot;/chat/resume&quot;, json=payload)   # 첫 승인 -&gt; 200
     second = client.post(&quot;/chat/resume&quot;, json=payload)  # 중복 승인 -&gt; 409
-# 예상 결과: 첫 승인=200, 중복 승인=409
 print(&quot;SSE 샘플:&quot;, repr(sse_frame(&quot;token&quot;, {&quot;text&quot;: &quot;안녕&quot;})))
 print(&quot;첫 승인  -&gt;&quot;, first.status_code, first.json())
-print(&quot;중복 승인 -&gt;&quot;, second.status_code, second.json()[&quot;detail&quot;])</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>SSE 샘플: &#x27;event: token\ndata: {&quot;text&quot;: &quot;안녕&quot;}\n\n&#x27;
+print(&quot;중복 승인 -&gt;&quot;, second.status_code, second.json()[&quot;detail&quot;])
+# 예상 결과: 첫 승인=200, 중복 승인=409</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+<pre class="nb-output-pre"><code>SSE 샘플: &#x27;event: token\ndata: {&quot;text&quot;: &quot;안녕&quot;}\n\n&#x27;
 첫 승인  -&gt; 200 {&#x27;thread_id&#x27;: &#x27;th_mini&#x27;, &#x27;decision&#x27;: &#x27;approve&#x27;}
-중복 승인 -&gt; 409 이미 처리된 요청입니다.</code></pre></div>
+중복 승인 -&gt; 409 이미 처리된 요청입니다.</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 첫 번째 승인 요청은 <code>200</code>으로 정상 반영되었고, 똑같은 페이로드로 연달아 보낸 두 번째 요청은 <code>409 이미 처리된 요청입니다.</code>로 막혔습니다. 실전 <code>care_agent_api.py</code>도 동일한 원리로 체크포인터에 대기 중인 <code>interrupt</code>가 없으면 <code>409</code>를 반환합니다.
+      </div>
 
-<h2 id="sec-1-654">핵심 요약</h2>
-<ul><li>SSE는 <code>yield</code> 비동기 제너레이터와 <code>StreamingResponse(..., media_type=&quot;text/event-stream&quot;)</code>으로 프레임(<code>data: {...}\n\n</code>)을 순차 전송합니다.</li><li>쓰기(환불) 요청은 <code>interrupt</code>에서 멈춰 DB 원장을 <code>0건</code>으로 지키고, 별도 <code>/resume</code> 승인이 도착했을 때만 <code>+1건</code> 반영합니다.</li><li><code>with TestClient(app) as client:</code>를 사용하면 <code>AsyncPostgresStore</code> 등 비동기 자원이 경고 없이 깔끔하게 종료됩니다.</li></ul>
-<h2 id="sec-2-782">🔭 다음 강의 예고</h2>
-<p>다음 <code>13-05</code>강에서는 세션 인증과 <code>thread_id</code> 소유권 가드로 타인의 대화방과 승인 요청 접근을 차단합니다.</p>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — SSE 스트리밍과 <code>/resume</code> 연동 시 흔한 3가지 실수</div>
+        <ul>
+          <li><strong>SSE 프레임 끝에 개행 하나(<code>\n</code>)만 붙이기</strong>: <span class="hl-red"><code>\n\n</code> 빈 줄 경계가 빠지면 브라우저의 <code>EventSource</code>나 스트림 파서가 스트림이 끝날 때까지 이벤트를 한 건도 방출하지 못합니다.</span></li>
+          <li><strong><code>interrupt</code> 발생 후에도 1차 SSE HTTP 연결을 계속 열어 두기</strong>: 사람이 언제 승인 버튼을 누를지(10초 뒤일지 내일일지) 알 수 없으므로, <code>interrupt</code> 프레임을 내보낸 즉시 1차 스트림은 깔끔히 종료하고 결재는 별도 <code>POST /resume</code> 요청으로 받아야 서버 소켓이 고갈되지 않습니다.</li>
+          <li><strong>토큰 조각마다 단건 정규식만 돌려 PII 마스킹하기</strong>: 전화번호가 두 청크로 쪼개지면 단건 정규식을 그대로 통과하므로 반드시 <code>KoreanPIIStreamMasker</code>처럼 경계 버퍼를 둔 스트림 마스커를 거치세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — SSE 토큰 조립과 중복 재개 차단 확인하기</div>
+        <p>오늘 배운 <code>care_api.app</code>과 <code>read_sse_events</code>를 활용해 빈 셀에서 아래 3단계를 직접 수행해 보세요.</p>
+        <ol>
+          <li><code>user_bob</code> 헤더로 <code>POST /api/chat/stream</code>에 보냉백 회수 규정 질문을 보내고 <code>e["type"] == "token"</code>인 조각만 합쳐 한 문단으로 출력하세요.</li>
+          <li><code>th_u13_refund_01</code>처럼 이미 승인이 끝난 스레드에 다시 한 번 <code>POST /api/threads/th_u13_refund_01/resume</code>을 보내 <code>care_agent_api.py</code>의 실제 중복 방지 상태 코드를 확인하세요.</li>
+          <li><code>ledger("ORD-2026-1001")</code>를 호출해 중복 요청 뒤에도 승인된 환불 티켓 수가 여전히 <code>1건</code>인지 확인하세요.</li>
+        </ol>
+      </div>
+
+      <div class="callout callout-key" id="sec-5">
+        <div class="callout-title">📌 핵심 요약 &amp; 🔭 다음 강의 예고</div>
+        <ul>
+          <li><strong>실시간 SSE 프로토콜</strong>: <code>yield</code> 비동기 제너레이터와 <code>StreamingResponse(..., media_type="text/event-stream")</code>으로 <code>data: {...}\n\n</code> 프레임을 흘려보내며, 스트림 버퍼 마스커로 조각난 개인정보까지 보호합니다.</li>
+          <li><strong>무변경 일시 정지와 결재 재개</strong>: 쓰기(환불) 요청은 <code>interrupt</code>에서 멈춰 DB 원장을 <code>0건</code>으로 지키고, 비허용 <code>edit</code> 변조(<code>400</code>)를 막은 뒤 정식 <code>approve</code>에서만 <code>+1건</code> 반영합니다.</li>
+          <li><strong>중복 실행 차단</strong>: 이미 처리된 스레드에 재전송된 <code>/resume</code> 요청은 <code>409 Conflict</code>로 거절해 이중 환불을 방지합니다.</li>
+        </ul>
+        <p style="margin-bottom:0;">
+          <strong>🔭 다음 강의 예고:</strong> 만약 악의적인 사용자가 남의 <code>thread_id</code>를 추측해 <code>GET /state</code>나 <code>POST /resume</code>을 호출하면 어떻게 될까요? 정규 다음 진도인 <a href="05-session-auth-and-thread-ownership-guard.html"><strong>13-05. 인증 세션(user_id) ↔ thread_id 소유권 검증과 403 차단</strong></a>에서 타인 스레드 가로채기(IDOR) 방어를 구축합니다(선택 심화인 <a href="04b-a2a-remote-agent-delegation.html"><strong>13-04b A2A 원격 에이전트 위임</strong></a>도 함께 살펴볼 수 있습니다).
+        </p>
+      </div>
 
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>

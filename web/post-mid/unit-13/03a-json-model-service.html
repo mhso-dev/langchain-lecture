@@ -28,38 +28,52 @@
         <p><code>fastapi</code> · <code>pydantic</code> · <code>httpx</code> · <code>langchain-openai</code> · <code>uvicorn[standard]</code></p>
         <p>교재 루트 터미널에서 처음 한 번만 <code>uv sync --locked</code>를 실행하세요. 이미 설치했다면 해당 폴더의 <code>.venv</code> 커널을 선택하세요.</p>
         <p>PostgreSQL은 필요 없습니다. 셀 5부터 실제 모델(gpt-6-luna)을 호출하므로 루트 .env에 OPENAI_API_KEY를 준비하세요.</p>
-        <p>ASGITransport·TestClient로 포트 없이 요청하며, /health와 422 차단 요청에서는 모델 호출(과금)이 발생하지 않습니다.</p>
+        <p>1~5절은 TestClient로 포트 없이 요청하고 6절에서 임시 빈 포트 uvicorn 실기동을 확인하며, /health와 422 차단 요청에서는 모델 호출(과금)이 발생하지 않습니다.</p>
       </div>
       <!-- /lesson-setup -->
 
-<p class="lesson-lead">
-        최종 프로젝트에서 풀스택반 백엔드는 우리 코드를 <code>import</code>할 수 없습니다. 서로 다른 서버에서 돌기 때문입니다. 그래서 노트북 안에서 부르던 모델 호출을 <mark class="hl-yellow">주소 하나(<code>POST /api/ask</code>)로 감싸 JSON으로 질문을 받고 JSON으로 답을 돌려주는 서비스</mark>로 바꿉니다. 이번 강의에서는 <span class="hl-blue">요청·응답 모델로 주고받을 모양을 먼저 정하고</span>, <span class="hl-green">모델을 부르는 엔진(<code>ChatModelEngine</code>)을 앱 밖에서 만들어 넣는 구조</span>를 가장 작은 크기로 만듭니다.
-        
+      <p class="lesson-lead">
+        혼자 노트북에서 프로토타입을 만들 때는 <code>llm.invoke("질문")</code>처럼 파이썬 함수를 직접 호출하면 그만이지만, 실서비스에서는 웹·모바일 프런트엔드나 Java·Node.js 비즈니스 백엔드가 별도 서버에서 동작하므로 우리 파이썬 모듈을 직접 <code>import</code>할 수 없습니다.
+        실제로는 모델 호출 로직을 <mark class="hl-yellow">HTTP 엔드포인트(<code>POST /api/ask</code>)로 감싸 약속된 요청·응답 스키마로 소통하는 독립 마이크로서비스</mark>로 분리해야 언어와 배포 경계를 넘어 안전하게 협업할 수 있습니다.
+        <span class="hl-blue"><code>AskRequest</code> · <code>AskResponse</code> 입출력 계약</span>을 먼저 세우고, <span class="hl-green">실모델 엔진(<code>ChatModelEngine</code>)을 앱 바깥에서 주입하는 최소 모델 서비스</span>를 처음부터 직접 조립해 봅시다!
       </p>
 
-<div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
-        <span>🔗 <strong style="color:var(--text-primary);">막히면 2분 복습:</strong> <a href="03-fastapi-async-lifespan-and-pydantic-contracts.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 13-03 FastAPI 주소 등록과 Pydantic 요청 모델</a> · <a href="../../pre-mid/unit-04/05-python-async-for-llm.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 04-05 async/await 진동벨 원리</a></span>
+      <div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
+        <span>🔗 <strong style="color:var(--text-primary);">선수 지식 연결:</strong> <a href="03-fastapi-async-lifespan-and-pydantic-contracts.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 13-03 FastAPI 라우트 등록과 Pydantic 요청 모델</a> · <a href="../../pre-mid/unit-04/05-python-async-for-llm.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 04-05 async/await 비동기 호출 원리</a></span>
         <a href="../../concept-map.html" style="margin-left:auto;font-size:12.2px;font-weight:700;color:var(--text-muted);text-decoration:none;">🗺️ 개념 지도 →</a>
       </div>
 
-<div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 함수를 창구로 바꾸기</div>
+      <div class="callout callout-key">
+        <div class="callout-title">학습 목표 &amp; 사전 지식</div>
+        <ul>
+          <li>노트북 안의 <code>llm.ainvoke()</code> 호출을 <code>POST /api/ask</code> HTTP 창구로 감싸 구조화된 페이로드로 주고받을 수 있습니다.</li>
+          <li><code>AskRequest</code>와 <code>AskResponse</code>로 입출력 모양을 먼저 고정하고, 형식 위반 요청이 유료 모델 호출 전에 <code>422</code>로 차단되어 호출 횟수가 <code>0회</code>로 지켜짐을 확인할 수 있습니다.</li>
+          <li>실모델 호출 엔진(<code>ChatModelEngine</code>)을 라우터 바깥에서 생성해 <code>build_ask_app(engine)</code>에 의존성으로 주입할 수 있습니다.</li>
+          <li>과정 기준 서버(<code>apps/unit-09/model_api.py</code>)에서 정상 <code>200</code>, 스키마 오류 <code>422</code>, 인증 누락 <code>401</code> 응답 계약을 대조할 수 있습니다.</li>
+          <li>임시 빈 포트에서 실제 <code>uvicorn</code> 서버 자식 프로세스를 띄워 <code>httpx.get("/health")</code> TCP 응답을 확인하고 <code>finally:</code>에서 안전하게 종료할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;"><strong>사전 지식:</strong> Unit 13-03 FastAPI·Pydantic 기초, Unit 04-05 async/await 비동기 모델 호출</p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 파이썬 함수를 누구나 찾아올 수 있는 ‘은행 접수 창구’로 바꾸기</div>
         <p>
-          지금까지는 같은 노트북 안에서 <code>llm.invoke("질문")</code>처럼 함수를 직접 불렀습니다. 서비스는 은행 창구와 같습니다. <mark class="hl-yellow">주소 하나를 열어 두고, 정해진 신청서(JSON)를 받으면 정해진 답변서(JSON)를 돌려줍니다.</mark> 창구 안에서 어떤 모델을 쓰는지, 프롬프트가 무엇인지 손님은 몰라도 됩니다.
+          노트북 안에서 함수를 직접 부르는 것이 주방 안쪽 요리사에게 구두로 부탁하는 일이라면, 웹 API 서비스는 정해진 창구를 여는 일과 같습니다.
+          <mark class="hl-yellow">창구 주소 하나를 열어 두고 약속된 신청서(<code>AskRequest</code>)를 내밀면 약속된 답변서(<code>AskResponse</code>)를 내어 주는 구조</mark>여서, 호출하는 다른 팀 서버는 우리 내부에서 어떤 모델이나 프롬프트를 쓰는지 전혀 몰라도 연동할 수 있습니다.
         </p>
-        <p>
-          오늘 여는 창구는 두 개입니다. <code>POST /api/ask</code>는 질문을 받아 답을 돌려주고, <code>GET /health</code>는 “영업 중입니다”만 알려 줍니다. 이 두 주소가 74일차부터 최종 프로젝트까지 LLM반이 풀스택반에 넘기는 약속의 출발점입니다.
+        <p style="margin-bottom:0;">
+          오늘 여는 창구는 딱 두 개입니다. 질문을 받아 답변을 생성하는 <code>POST /api/ask</code>와 과금 없이 서버 생존 여부만 알려 주는 <code>GET /health</code>이며, <span class="hl-green">이 두 엔드포인트가 실무에서 AI 모델 서버가 호출 측 백엔드·프런트엔드 팀에 건네는 가장 기본적인 API 계약의 출발점</span>이 됩니다.
         </p>
       </div>
 
-<div class="callout callout-key"><div class="callout-title">🎯 학습 목표</div><p><strong>학습 목표</strong><br />1. 노트북 안의 <code>llm.invoke()</code> 호출을 <code>POST /api/ask</code> 주소 하나로 감싸 JSON으로 주고받을 수 있습니다.<br />2. <code>AskRequest</code>와 <code>AskResponse</code>로 입출력 모양을 먼저 고정하고 위반 요청이 모델 호출 전에 <code>422</code>로 차단됨을 확인할 수 있습니다.<br />3. 실모델 엔진(<code>ChatModelEngine</code>)을 앱 밖에서 만들어 <code>build_ask_app(engine)</code>에 주입할 수 있습니다.<br />4. <code>load_course_app(&quot;unit-09&quot;, &quot;model_api.py&quot;)</code> 기준 서버에서 정상 <code>200</code>, 스키마 오류 <code>422</code>, 인증 누락 <code>401</code> 응답을 관찰할 수 있습니다.</p></div>
-<div class="callout callout-key"><strong>사전 지식</strong>: <code>Unit 13-03</code>(FastAPI·Pydantic 기초), <code>Unit 04-05</code>(async/await)</div>
+      <h2 id="sec-1">1. 주고받을 모양부터 정하기 — 요청·응답 스키마 계약</h2>
+      <p>
+        API 서버를 짤 때 라우트 함수부터 먼저 적기 쉽지만, 실무에서는 항상 <strong>들어올 신청서(<code>AskRequest</code>)와 나갈 답변서(<code>AskResponse</code>)의 데이터 계약</strong>부터 고정합니다.
+        특히 요청 모델에 <span class="hl-blue"><code>ConfigDict(extra="forbid")</code></span>를 선언해 두면, 호출 측 팀이 필드 이름을 <code>query</code>나 <code>prompt</code>처럼 오타 내어 보냈을 때 조용히 무시하지 않고 즉시 <code>422</code>로 알려 주어 연동 버그를 초기에 잡아 줍니다.
+      </p>
 
-<h2 id="sec-1-328">1. 주고받을 모양부터 정합니다</h2>
-<p>🔑 <strong>한 줄 비유</strong>: 은행 창구처럼 정해진 신청서(<code>AskRequest</code>)를 내면 정해진 답변서(<code>AskResponse</code>)를 돌려받습니다. ⚠️ <strong>자주 하는 실수</strong>: <code>extra=&quot;forbid&quot;</code>를 빼면 호출하는 쪽이 오타 필드를 보냈을 때 조용히 무시되어 버그를 놓칩니다.</p>
-<h4>셀 1 · 요청과 응답 모델 정의</h4>
-
-<div class="code-block-header"><span>Python · 셀 1 · 요청과 응답 모델 정의</span></div>
+      <p>먼저 질문 길이를 1~2,000자로 제한하고 미정의 필드를 거부하는 <code>AskRequest</code>와, 답변 본문·모델명을 담아 돌려줄 <code>AskResponse</code>를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 질문·답변 요청과 응답 모델 정의 (셀 1)</span></div>
 <pre><code># ---------------------------------------------------
 # 질문 하나에 답 하나 서비스의 요청·응답 모델 정의
 # ---------------------------------------------------
@@ -74,31 +88,36 @@ ROOT = load_course_env()
 
 class AskRequest(BaseModel):
     # 약속에 없는 필드는 422로 거절합니다.
-    model_config = ConfigDict(extra=&quot;forbid&quot;)
-    question: str = Field(min_length=1, max_length=2000)  # 질문 길이 제한
+    <span class="code-hl" data-tip="question 외에 약속되지 않은 여분 필드가 들어오면 모델 호출 전에 422 extra_forbidden으로 거절합니다.">model_config = ConfigDict(extra=&quot;forbid&quot;)</span>
+    <span class="code-hl" data-tip="빈 질문(0자)과 과도한 장문(2000자 초과)을 입구에서 차단해 불필요한 토큰 과금을 막습니다.">question: str = Field(min_length=1, max_length=2000)  # 질문 길이 제한</span>
 
 
 class AskResponse(BaseModel):
     answer: str  # 모델이 생성한 답변
     model: str   # 응답을 만든 모델 이름</code></pre>
 
-<h4>셀 2 · 모델 인스턴스 출력 확인</h4>
-
-<div class="code-block-header"><span>Python · 셀 2 · 모델 인스턴스 확인 확인</span></div>
+      <p>정의한 두 <code>Pydantic</code> 모델에 샘플 데이터를 넣어 <code>.model_dump()</code>로 네트워크 전송 시 직렬화될 딕셔너리 구조를 미리 눈으로 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 요청·응답 모델 인스턴스 직렬화 확인 (셀 2)</span></div>
 <pre><code># 정의한 두 Pydantic 모델에 샘플 값을 넣어 봅니다.
 req_sample = AskRequest(question=&quot;HTTP 422가 무엇인가요?&quot;)
 res_sample = AskResponse(answer=&quot;요청 형식이 맞지 않을 때 반환하는 상태 코드입니다.&quot;, model=&quot;gpt-6-luna&quot;)
 # 딕셔너리 형태 그대로 네트워크 JSON으로 직렬화됩니다.
 print(&quot;요청:&quot;, req_sample.model_dump())
 print(&quot;응답:&quot;, res_sample.model_dump())</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>요청: {&#x27;question&#x27;: &#x27;HTTP 422가 무엇인가요?&#x27;}
-응답: {&#x27;answer&#x27;: &#x27;요청 형식이 맞지 않을 때 반환하는 상태 코드입니다.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+<pre class="nb-output-pre"><code>요청: {&#x27;question&#x27;: &#x27;HTTP 422가 무엇인가요?&#x27;}
+응답: {&#x27;answer&#x27;: &#x27;요청 형식이 맞지 않을 때 반환하는 상태 코드입니다.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}</code></pre>
+      </div>
 
-<h2 id="sec-1-526">2. 실모델 엔진(<code>ChatModelEngine</code>) 정의</h2>
-<p><code>gpt-6-luna</code>에서 <code>temperature=0</code>을 쓸 때는 반드시 <code>reasoning_effort=&quot;none&quot;</code>을 함께 지정합니다.</p>
-<h4>셀 3 · 실모델 엔진 클래스 정의</h4>
+      <h2 id="sec-2">2. 실모델 엔진(<code>ChatModelEngine</code>) 정의와 역할 분리</h2>
+      <p>
+        라우트 함수 안에 <code>ChatOpenAI(...)</code> 생성과 프롬프트 조립 코드를 한데 뒤섞어 놓으면, 나중에 모델을 교체하거나 실제 호출 횟수를 감사하기가 까다로워집니다.
+        따라서 HTTP 요청·응답 처리는 FastAPI에 맡기고, 실제 <code>gpt-6-luna</code>를 비동기(<code>await self._llm.ainvoke(...)</code>)로 호출하며 통과한 질문 목록(<code>self.calls</code>)을 기록하는 <mark class="hl-yellow"><code>ChatModelEngine</code> 클래스를 별도 부품으로 분리</mark>합니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 3 · 실모델 엔진 클래스 정의</span></div>
+      <p><code>temperature=0</code>과 필수 짝꿍 옵션인 <code>reasoning_effort="none"</code>으로 실모델을 초기화하고, 실제 API로 전송된 질문만 <code>self.calls</code>에 기록하는 <code>ChatModelEngine</code>을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 실모델 호출 엔진 클래스 정의 (셀 3)</span></div>
 <pre><code># ---------------------------------------------------
 # 실제 OpenAI ChatOpenAI를 호출하는 답변 엔진 정의
 # ---------------------------------------------------
@@ -114,7 +133,7 @@ class ChatModelEngine:
         # temperature=0 사용 시 reasoning_effort=&quot;none&quot; 필수입니다.
         self._llm = ChatOpenAI(
             model=model_name,
-            reasoning_effort=&quot;none&quot;,  # 짧은 응답 속도 최적화
+            <span class="code-hl" data-tip="gpt-6-luna에서 temperature=0을 쓸 때 HTTP 400 오류를 막고 응답 지연을 줄이기 위해 반드시 함께 지정합니다.">reasoning_effort=&quot;none&quot;,  # 짧은 응답 속도 최적화</span>
             temperature=0,            # 일관된 상담 답변 유도
             use_responses_api=False,  # 표준 Chat Completions 경로
         )
@@ -125,14 +144,17 @@ class ChatModelEngine:
             (&quot;system&quot;, &quot;친절한 상담원입니다. 요청의 길이 조건에 맞춰 한국어로 간결하게 답하세요.&quot;),
             (&quot;human&quot;, question),  # 사용자 질문 메시지
         ]
-        reply = await self._llm.ainvoke(msgs)  # 비동기 실모델 호출
+        <span class="code-hl" data-tip="비동기 코루틴 안에서 이벤트 루프를 막지 않고 다른 요청을 동시에 처리할 수 있도록 ainvoke로 호출합니다.">reply = await self._llm.ainvoke(msgs)  # 비동기 실모델 호출</span>
         return str(reply.content)</code></pre>
 
-<h2 id="sec-1-667">3. 창구 두 개 열기 — <code>POST /api/ask</code>와 <code>GET /health</code></h2>
-<p>엔진을 앱 밖에서 만들어 <code>build_ask_app(engine)</code>에 주입하면 나중에 모델이나 설정을 쉽게 바꿀 수 있습니다.</p>
-<h4>셀 4 · 앱 생성 함수 정의</h4>
+      <h2 id="sec-3">3. 창구 두 개 열기 — <code>POST /api/ask</code>와 <code>GET /health</code></h2>
+      <p>
+        이제 방금 만든 엔진 인스턴스를 바깥에서 주입받아 두 개의 창구를 여는 앱 팩토리 <span class="hl-blue"><code>build_ask_app(engine)</code></span>을 작성합니다.
+        상태 확인용 <code>GET /health</code>는 로드밸런서가 몇 초마다 반복 호출하는 경로이므로 <span class="hl-red">절대 내부에서 유료 LLM을 호출하지 않도록 가볍게 구성</span>하고, <code>POST /api/ask</code>에는 <code>response_model=AskResponse</code>를 걸어 반환 형식까지 계약으로 고정합니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 4 · 앱 생성 함수 정의</span></div>
+      <p>외부에서 준비한 <code>engine</code>을 받아 <code>/health</code>와 <code>/api/ask</code> 두 엔드포인트를 등록해 돌려주는 <code>build_ask_app</code> 함수를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 엔진 주입형 FastAPI 앱 생성 함수 정의 (셀 4)</span></div>
 <pre><code># ---------------------------------------------------
 # 답변 엔진을 주입받아 FastAPI 앱을 만드는 함수 정의
 # ---------------------------------------------------
@@ -146,7 +168,7 @@ def build_ask_app(engine) -&gt; FastAPI:
         return {&quot;status&quot;: &quot;ok&quot;, &quot;model&quot;: engine.model_name}
 
     # 응답 모양을 AskResponse로 고정해 계약 문서를 자동 생성합니다.
-    @app.post(&quot;/api/ask&quot;, response_model=AskResponse)
+    <span class="code-hl" data-tip="응답 스키마를 AskResponse로 고정해 약속에 없는 내부 필드가 외부로 새어 나가는 것을 막고 OpenAPI 명세를 자동 생성합니다.">@app.post(&quot;/api/ask&quot;, response_model=AskResponse)</span>
     async def ask(payload: AskRequest) -&gt; AskResponse:
         # 모델 응답을 기다리는 동안 다른 요청을 처리할 수 있습니다.
         answer = await engine.answer(payload.question)
@@ -154,10 +176,8 @@ def build_ask_app(engine) -&gt; FastAPI:
 
     return app</code></pre>
 
-<h4>셀 5 · 정상 호출(<code>200</code>)과 스키마 오류(<code>422</code>) 관찰</h4>
-<p><code>with TestClient(ask_app) as client:</code>로 정상 질문 1회와 잘못된 본문 3건을 보내 엔진 호출 횟수를 확인합니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 5 · 정상 호출(200)과 스키마 오류(422) 관찰</span></div>
+      <p>실모델 엔진을 장착한 앱에 헬스체크 1건, 정상 질문 1건, 그리고 규칙 위반 본문 3건(빈 문자열·여분 필드·타입 오류)을 차례로 보내 총 몇 번만 실모델이 호출되었는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 호출 200과 스키마 오류 422 관찰 (셀 5)</span></div>
 <pre><code># 실모델 엔진을 주입해 앱을 만듭니다.
 engine = ChatModelEngine()
 ask_app = build_ask_app(engine)
@@ -181,18 +201,27 @@ with TestClient(ask_app) as client:
 
 # 잘못된 요청 3건은 입구에서 막혀 호출 횟수가 1건뿐입니다.
 print(&quot;실제 모델 호출 횟수:&quot;, len(engine.calls))</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>GET  /health  -&gt; 200 {&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}
-POST /api/ask -&gt; 200 {&#x27;answer&#x27;: &#x27;미개봉 상품의 반품 기한은 구매처와 상품에 따라 다릅니다. 구매하신 곳과 상품 종류를 알려주시면 확인해 드릴게요.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+<pre class="nb-output-pre"><code>GET  /health  -&gt; 200 {&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}
+POST /api/ask -&gt; 200 {&#x27;answer&#x27;: &#x27;미개봉 반품 기한은 구매처와 상품에 따라 다릅니다. 구매하신 곳의 주문 내역이나 반품·교환 안내에서 확인해 주세요. 구매처와 상품을 알려주시면 더 정확히 안내해 드릴게요.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}
 위반(빈 문자열) -&gt; 422 · string_too_short
 위반(여분 필드) -&gt; 422 · extra_forbidden
 위반(타입 오류) -&gt; 422 · string_type
-실제 모델 호출 횟수: 1</code></pre></div>
+실제 모델 호출 횟수: 1</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 총 5번의 HTTP 요청(<code>/health</code> 1회 + 정상 1회 + 위반 3회)을 보냈지만 마지막 줄의 <strong><code>실제 모델 호출 횟수: 1</code></strong>에서 보듯, 잘못된 요청 3건은 모두 <code>engine.answer()</code>에 도달하기 전에 <code>422</code>(<code>string_too_short</code> · <code>extra_forbidden</code> · <code>string_type</code>)로 차단되어 API 과금이 단 1원도 발생하지 않았습니다.
+      </div>
 
-<h2 id="sec-1-396">4. 과정 기준 서버 <code>apps/unit-09/model_api.py</code> 확인</h2>
-<p>이제 인증 토큰 검사와 통일된 오류 계약(<code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;, &quot;request_id&quot;}}</code>)이 들어 있는 기준 서버를 불러와 관찰합니다.</p>
-<h4>셀 6 · 기준 서버 불러오기와 <code>200</code> · <code>422</code> · <code>401</code> 관찰</h4>
+      <h2 id="sec-4">4. 과정 기준 서버 <code>apps/unit-09/model_api.py</code> 확인</h2>
+      <p>
+        방금 우리가 직접 만든 최소 골격에 <strong>서버 간 <code>Bearer</code> 토큰 검증, 요청 추적 번호(<code>X-Request-Id</code>), 그리고 통일된 오류 응답 봉투(<code>{"error": {"code", "message", "request_id"}}</code>)</strong>를 덧붙인 완성본이 바로 <code>apps/unit-09/model_api.py</code>입니다.
+        앞으로 06강(서버 간 인증과 타임아웃)과 07강(OpenAPI 계약 인수)에서도 이 기준 서버를 그대로 활용하므로 4가지 기본 응답 모양을 미리 눈에 익혀 둡니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 6 · 기준 서버 불러오기와 200 · 422 · 401 관찰</span></div>
+      <p><code>load_course_app</code>으로 기준 서버를 불러와 공개 <code>/health</code>, 인증 누락(<code>401</code>), 빈 질문 형식 오류(<code>422</code>), 정상 실모델 호출(<code>200</code>)을 차례로 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 기준 서버 불러오기와 200 · 422 · 401 대조 (셀 6)</span></div>
 <pre><code># 공용 로더로 apps/unit-09/model_api.py를 불러옵니다.
 from langchain_lecture.nb_helpers import load_course_app
 
@@ -202,7 +231,7 @@ model_api = load_course_app(
 )
 # 엔진을 비워 두면 실제 OpenAIAnswerEngine(gpt-6-luna)이 동작합니다.
 PRACTICE_TOKEN = &quot;local-practice-token&quot;  # 로컬 실습용 토큰
-ref_app = model_api.create_app(token=PRACTICE_TOKEN)
+<span class="code-hl" data-tip="서버 간 공유 토큰을 주입해 기준 모델 서비스 앱을 조립합니다. engine을 생략하면 실모델(gpt-6-luna) 엔진이 연결됩니다.">ref_app = model_api.create_app(token=PRACTICE_TOKEN)</span>
 hdr = {&quot;Authorization&quot;: f&quot;Bearer {PRACTICE_TOKEN}&quot;, &quot;X-Request-Id&quot;: &quot;req-03a&quot;}
 
 # TestClient 컨텍스트 안에서 401·422·200 응답을 한눈에 관찰합니다.
@@ -221,18 +250,24 @@ print(&quot;상태 확인 -&gt;&quot;, r_h.status_code, r_h.json())
 print(&quot;인증 누락 -&gt;&quot;, r_401.status_code, r_401.json()[&quot;error&quot;][&quot;code&quot;])
 print(&quot;형식 오류 -&gt;&quot;, r_422.status_code, r_422.json()[&quot;error&quot;][&quot;code&quot;])
 print(&quot;정상 응답 -&gt;&quot;, r_200.status_code, r_200.json())</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>상태 확인 -&gt; 200 {&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;auth_configured&#x27;: True, &#x27;model_key_configured&#x27;: True}
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+<pre class="nb-output-pre"><code>상태 확인 -&gt; 200 {&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;auth_configured&#x27;: True, &#x27;model_key_configured&#x27;: True}
 인증 누락 -&gt; 401 unauthorized
 형식 오류 -&gt; 422 invalid_request
-정상 응답 -&gt; 200 {&#x27;answer&#x27;: &#x27;미개봉 상품은 상품 수령일로부터 7일 이내에 반품 신청하실 수 있습니다.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;request_id&#x27;: &#x27;req-03a&#x27;}</code></pre></div>
+정상 응답 -&gt; 200 {&#x27;answer&#x27;: &#x27;미개봉 상품은 상품 수령일로부터 7일 이내에 반품 신청하실 수 있습니다.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;request_id&#x27;: &#x27;req-03a&#x27;}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> FastAPI 기본 <code>422</code>가 복잡한 리스트(<code>detail: [...]</code>)를 반환하던 것과 달리, 기준 서버는 <code>401</code>과 <code>422</code> 모두 <code>error.code</code>(<code>unauthorized</code>, <code>invalid_request</code>) 단일 형식으로 정돈하고 헤더로 보낸 <code>'request_id': 'req-03a'</code>를 그대로 되돌려 주어 호출 측 로그 추적을 쉽게 해 줍니다(약관 DB가 연결되지 않은 순수 모델 서비스이므로 이번 응답은 전자상거래 일반 기준인 7일로 답했으며, 프레시마켓 약관 연동은 04강에서 다룹니다).
+      </div>
 
-<div class="callout callout-key"><p>ℹ️ <strong>참고</strong>: 이 서버(<code>model_api.py</code>)는 약관 검색기가 연결되지 않은 순수 모델 API이므로 반품 기한 답변이 실제 정책(v2.0 기준 14일)과 다를 수 있으며 <code>04강</code>에서 약관 검색 에이전트와 연결합니다.</p></div>
+      <h2 id="sec-5">🧪 직접 값을 바꿔 실험해 보기</h2>
+      <p>
+        질문 문구와 약속되지 않은 여분 필드(<code>"user": "alice"</code>), 그리고 최대 길이 경계(<code>2001</code>자)를 직접 바꾸어 보내며 기준 서버가 정상 응답(<code>200</code>)과 입력 거부(<code>422</code>)를 어떻게 가르는지 실험해 봅시다.
+      </p>
 
-<h2 id="sec-1-239">🧪 직접 값을 바꿔 실험해 보기</h2>
-<p>질문 문구와 여분 필드를 바꿔 보며 <code>model_api.py</code>가 <code>200</code>과 <code>422</code>를 어떻게 구분하는지 확인해 보세요.</p>
-<h4>셀 7 · 여분 필드와 길이 경계 실험</h4>
-
-<div class="code-block-header"><span>Python · 셀 7 · 여분 필드와 길이 경계 실험</span></div>
+      <p>정상 질문과 여분 필드·길이 초과 본문 3종을 기준 서버에 차례로 전송해 반환되는 상태 코드와 응답 요약을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 여분 필드와 길이 경계 실험 (셀 7)</span></div>
 <pre><code># 자유롭게 질문 문구를 바꿔 실험해 보세요.
 test_payloads = [
     (&quot;정상 질문&quot;, {&quot;question&quot;: &quot;새벽배송 마감 시간을 한 문장으로 알려 주세요.&quot;}),
@@ -248,14 +283,24 @@ with TestClient(exp_app) as client:
         data = resp.json()  # 응답 딕셔너리 파싱
         detail = data.get(&quot;answer&quot;) or data[&quot;error&quot;][&quot;code&quot;]
         print(f&quot;[{label}] HTTP {resp.status_code} | {detail}&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[정상 질문] HTTP 200 | 새벽배송 주문은 보통 밤 11시까지 마감되지만, 지역과 상품에 따라 다를 수 있으니 앱에서 확인해 주세요.
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[정상 질문] HTTP 200 | 새벽배송 주문은 보통 밤 11시까지 마감되지만, 지역과 상품에 따라 다를 수 있으니 앱에서 확인해 주세요.
 [여분 필드] HTTP 422 | invalid_request
-[길이 초과] HTTP 422 | invalid_request</code></pre></div>
+[길이 초과] HTTP 422 | invalid_request</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 질문 본문이 멀쩡하더라도 약속에 없는 <code>"user": "alice"</code> 필드가 덧붙거나 2,000자 상한을 단 1자만 넘겨도(<code>2001</code>자) 즉시 <code>HTTP 422 | invalid_request</code>로 걸러집니다.
+      </div>
 
-<h2 id="sec-1-169">5. 직접 설계 연습 — 공지문 요약 서비스</h2>
-<h4>셀 8 · 요약 요청·응답 모델 정의</h4>
+      <h2 id="sec-6">5. 직접 설계 연습 — 공지문 요약 서비스</h2>
+      <p>
+        이번에는 앞서 만든 <code>ChatModelEngine</code>은 한 줄도 고치지 않고 그대로 재사용하면서, 사내 공지문 원문(10~5,000자)과 요약 문장 수 상한(<code>max_sentences</code>: 1~5문장)을 받아 요약본을 돌려주는 새로운 마이크로서비스 엔드포인트(<code>POST /api/summarize</code>)를 설계해 봅니다.
+        <span class="hl-green">엔진과 웹 계층을 분리해 두면 입출력 계약 모델만 새로 얹어 다른 업무 API로 손쉽게 확장</span>할 수 있습니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 8 · 요약 요청·응답 모델 정의</span></div>
+      <p>최소 10자 이상의 공지 본문과 숫자 범위 제약(<code>ge=1, le=5</code>)이 걸린 <code>SummarizeRequest</code> 및 <code>SummarizeResponse</code> 모델을 먼저 선언합니다.</p>
+      <div class="code-block-header"><span>Python · 공지문 요약 요청·응답 모델 정의 (셀 8)</span></div>
 <pre><code># ---------------------------------------------------
 # 사내 공지문 요약 서비스의 요청·응답 모델 정의
 # ---------------------------------------------------
@@ -263,16 +308,15 @@ class SummarizeRequest(BaseModel):
     # 약속 외 필드는 422로 거절하고 길이 범위를 지정합니다.
     model_config = ConfigDict(extra=&quot;forbid&quot;)
     text: str = Field(min_length=10, max_length=5000)  # 최소 10자 이상
-    max_sentences: int = Field(default=2, ge=1, le=5)  # 1~5문장 범위
+    <span class="code-hl" data-tip="ge=1, le=5 제약으로 1문장 이상 5문장 이하의 정수만 허용하고 범위를 벗어난 숫자는 422로 차단합니다.">max_sentences: int = Field(default=2, ge=1, le=5)  # 1~5문장 범위</span>
 
 
 class SummarizeResponse(BaseModel):
     summary: str  # 요약된 문장
     model: str    # 사용한 모델 이름</code></pre>
 
-<h4>셀 9 · 요약 앱 생성과 실모델 호출 관찰</h4>
-
-<div class="code-block-header"><span>Python · 셀 9 · 요약 앱 생성과 실모델 호출 관찰</span></div>
+      <p>공용 <code>ChatModelEngine</code>을 연결한 <code>/api/summarize</code> 엔드포인트를 열고, 3문장짜리 정상 공지문(<code>200</code>)과 10자 미만의 짧은 입력(<code>422</code>)을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 공지문 요약 앱 구성과 실모델 호출 관찰 (셀 9)</span></div>
 <pre><code># ---------------------------------------------------
 # 공지문 요약 앱 구성과 max_sentences·422 호출 관찰
 # ---------------------------------------------------
@@ -297,13 +341,85 @@ with TestClient(sum_app) as client:
     bad = client.post(&quot;/api/summarize&quot;, json={&quot;text&quot;: &quot;짧음&quot;})  # 10자 미만 위반
 print(&quot;정상 요약(2문장 허용) -&gt;&quot;, ok.status_code, ok.json())
 print(&quot;짧은 입력 -&gt;&quot;, bad.status_code, bad.json()[&quot;detail&quot;][0][&quot;type&quot;])</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>정상 요약(2문장 허용) -&gt; 200 {&#x27;summary&#x27;: &#x27;금요일 18시부터 2시간 동안 서버 점검이 진행됩니다. 문의는 운영팀으로 해 주세요.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}
-짧은 입력 -&gt; 422 string_too_short</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+<pre class="nb-output-pre"><code>정상 요약(2문장 허용) -&gt; 200 {&#x27;summary&#x27;: &#x27;금요일 18시부터 2시간 동안 서버 점검이 진행됩니다. 문의는 운영팀으로 해 주세요.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;}
+짧은 입력 -&gt; 422 string_too_short</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 3문장짜리 점검 공지가 요청한 <code>max_sentences: 2</code> 조건에 맞춰 깔끔한 2문장으로 요약되었고, 2글자짜리 <code>"짧음"</code> 입력은 실모델을 부르기 전에 <code>422 string_too_short</code>로 차단되었습니다.
+      </div>
 
-<h2 id="sec-1-654">핵심 요약</h2>
-<ul><li><code>POST /api/ask</code>는 요청(<code>AskRequest</code>)·응답(<code>AskResponse</code>) 계약을 먼저 정하고, 모델 호출은 앱 밖의 엔진 객체로 주입합니다.</li><li>잘못된 본문은 모델에 도달하기 전에 <code>422</code>로 차단되어 불필요한 토큰 비용이 발생하지 않습니다.</li><li>기준 서버 <code>apps/unit-09/model_api.py</code>는 <code>Bearer</code> 토큰이 없으면 <code>401</code>, 형식이 틀리면 <code>422</code>, 정상이면 <code>200</code>과 실모델 답을 돌려줍니다.</li></ul>
-<h2 id="sec-2-782">🔭 다음 강의 예고</h2>
-<p>다음 <code>13-04</code>강에서는 답변을 한 글자씩 흘려보내는 SSE 스트리밍과 사람 승인 <code>/resume</code> 엔드포인트를 다룹니다.</p>
+      <h2 id="sec-6b">6. 실제 <code>uvicorn</code> 서버 기동과 TCP HTTP 요청 확인</h2>
+      <p>
+        <code>TestClient</code>는 파이썬 메모리 안에서 앱 함수를 바로 호출해 주므로 빠른 단위 점검에는 제격이지만, 실제 서버가 운영체제 소켓 포트를 열고 네트워크 요청을 받을 때도 똑같이 동작하는지 처음에는 감이 잘 오지 않을 수 있습니다.
+        실무 배포에서는 <mark class="hl-yellow">ASGI 웹 서버인 <code>uvicorn</code>이 실제 TCP 포트를 바인딩해 외부 프로세스의 HTTP 요청을 받아 FastAPI 앱으로 전달</mark>하므로, 한 번은 진짜 서버 프로세스를 띄워 네트워크 왕복을 눈으로 확인해 두는 편이 좋습니다.
+        <span class="hl-blue">운영체제가 배정한 충돌 없는 임시 빈 포트</span>에 <code>uvicorn</code> 자식 프로세스를 띄워 <code>httpx.get("/health")</code> 응답을 받아 보고, <span class="hl-green"><code>finally:</code> 블록에서 좀비 프로세스가 남지 않도록 즉시 종료</span>해 봅시다!
+      </p>
+
+      <p>임시 빈 포트를 배정받아 기준 모델 서버(<code>model_api:app</code>)를 실제 <code>uvicorn</code> 프로세스로 실행한 뒤, 로컬 루프백 TCP 주소로 헬스체크 요청을 보내고 즉시 정리합니다.</p>
+      <div class="code-block-header"><span>Python · 임시 포트에서 uvicorn 실기동과 TCP 응답 확인 (셀 10)</span></div>
+<pre><code># 임시 빈 포트에 실제 uvicorn 서버를 띄우고 httpx로 TCP 응답을 확인합니다.
+import socket, subprocess, sys, time  # 포트 배정과 자식 프로세스 제어 도구예요
+import httpx  # 실제 TCP 네트워크 요청을 보내는 HTTP 클라이언트예요
+
+with socket.socket() as sock:  # 충돌 없는 로컬 임시 빈 포트를 배정받아요
+    <span class="code-hl" data-tip="포트 번호에 0을 넘기면 운영체제가 현재 아무도 쓰지 않는 빈 로컬 포트를 안전하게 골라 배정해 줍니다.">sock.bind((&quot;127.0.0.1&quot;, 0))</span>
+    port = sock.getsockname()[1]
+cmd = [sys.executable, &quot;-m&quot;, &quot;uvicorn&quot;, &quot;model_api:app&quot;,
+       &quot;--app-dir&quot;, str(ROOT / &quot;apps/unit-09&quot;), &quot;--port&quot;, str(port)]
+<span class="code-hl" data-tip="현재 노트북의 가상환경 파이썬으로 별도 uvicorn 서버 프로세스를 백그라운드에서 실행합니다.">proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)</span>
+try:
+    for _ in range(40):  # 서버 소켓이 열릴 때까지 최대 4초 동안 연결을 시도해요
+        try:
+            live = httpx.get(f&quot;http://127.0.0.1:{port}/health&quot;, timeout=1.0)
+            break
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    print(&quot;실제 TCP /health -&gt;&quot;, live.status_code, live.json())
+finally:
+    <span class="code-hl" data-tip="요청 확인 중 예외가 발생하더라도 백그라운드 uvicorn 프로세스가 포트에 남지 않도록 반드시 종료하고 회수합니다.">proc.terminate()  # 실습 직후 좀비 프로세스가 남지 않게 즉시 안전 종료해요</span>
+    proc.wait(timeout=5)
+# 예상 결과: 실제 TCP /health -&gt; 200 {&#x27;status&#x27;: &#x27;ok&#x27;, ...} 출력 후 안전 종료</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10 · stdout)</span></div>
+<pre class="nb-output-pre"><code>실제 TCP /health -&gt; 200 {&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;auth_configured&#x27;: False, &#x27;model_key_configured&#x27;: True}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 인메모리 <code>TestClient</code>가 아니라 실제 <code>127.0.0.1</code> TCP 소켓 위에 뜬 <code>uvicorn</code> 프로세스가 <code>200 {'status': 'ok', 'model': 'gpt-6-luna', ...}</code> 응답을 돌려주었고, 직후 <code>finally:</code> 블록이 서버 프로세스를 깨끗하게 회수했습니다.
+      </div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — 모델 마이크로서비스 분리 시 자주 놓치는 2가지</div>
+        <ul>
+          <li><strong><code>/health</code> 엔드포인트 안에서 시험 삼아 LLM 호출하기</strong>: 운영 환경의 쿠버네티스나 로드밸런서는 5~10초마다 <code>/health</code>를 찌릅니다. 여기에 <code>llm.ainvoke("ping")</code>을 넣으면 아무 손님이 없어도 하루 수만 건의 API 요금이 청구됩니다.</li>
+          <li><strong><code>response_model</code>을 생략한 채 원시 모델 객체 그대로 반환하기</strong>: <code>AIMessage</code>나 내부 상태 사전을 여과 없이 직렬화하면 프롬프트 메타데이터나 내부 구조가 노출되고 응답 키 이름이 바뀔 때 호출 측 파서가 깨집니다. 항상 <code>AskResponse</code> 같은 명시적 응답 계약으로 감싸 반환하세요.</li>
+          <li>임시 빈 포트에서 실제 <code>uvicorn</code> 서버 자식 프로세스를 띄워 <code>httpx.get("/health")</code> TCP 응답을 확인하고 <code>finally:</code>에서 안전하게 종료할 수 있습니다.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — 한 줄 번역 모델 서비스(<code>POST /api/translate</code>) 만들기</div>
+        <p>오늘 작성한 <code>ChatModelEngine</code>을 그대로 재사용해 빈 셀에서 아래 3단계를 직접 구현해 보세요.</p>
+        <ol>
+          <li><code>ConfigDict(extra="forbid")</code>, <code>text: str = Field(min_length=2, max_length=1000)</code>, <code>target_lang: str = Field(default="English")</code>를 가진 <code>TranslateRequest</code>와 <code>TranslateResponse(translated: str, model: str)</code>를 정의하세요.</li>
+          <li><code>POST /api/translate</code> 엔드포인트에서 <code>await engine.answer(...)</code>를 호출해 <code>TranslateResponse</code>를 반환하는 FastAPI 앱을 구성하세요.</li>
+          <li><code>with TestClient(app) as client:</code>로 정상 번역(<code>200</code>)과 1글자 입력(<code>422</code>)을 보내 <code>len(engine.calls) == 1</code>인지 확인하세요.</li>
+        </ol>
+      </div>
+
+      <div class="callout callout-key" id="sec-7">
+        <div class="callout-title">📌 핵심 요약 &amp; 🔭 다음 강의 예고</div>
+        <ul>
+          <li><strong>계약 우선·엔진 분리</strong>: <code>POST /api/ask</code>는 요청(<code>AskRequest</code>)·응답(<code>AskResponse</code>) 계약을 먼저 고정하고, 실모델 호출은 앱 바깥의 <code>ChatModelEngine</code> 객체로 분리해 주입합니다.</li>
+          <li><strong>과금 방어</strong>: 형식이나 길이 조건을 어긴 본문은 모델 엔진에 닿기 전에 <code>422</code>로 차단되어 불필요한 토큰 비용이 발생하지 않습니다.</li>
+          <li><strong>기준 서버 3대 응답과 실서버 기동</strong>: <code>apps/unit-09/model_api.py</code>는 토큰 누락 시 <code>401</code>, 본문 형식 위반 시 <code>422</code>, 정상 요청 시 <code>200</code>을 반환하며, <code>uvicorn</code>으로 실제 TCP 포트에 띄워 외부 프로세스와 통신합니다.</li>
+          <li>임시 빈 포트에서 실제 <code>uvicorn</code> 서버 자식 프로세스를 띄워 <code>httpx.get("/health")</code> TCP 응답을 확인하고 <code>finally:</code>에서 안전하게 종료할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;">
+          <strong>🔭 다음 강의 예고:</strong> 긴 에이전트 추론과 도구 실행을 끝날 때까지 한 번에 기다리면 사용자는 빈 화면만 보게 됩니다. 다음 <a href="04-sse-streaming-and-hitl-resume-endpoints.html"><strong>13-04. 에이전트 SSE 스트리밍과 표준 HITL /resume</strong></a>에서는 실시간 토큰 중계(<code>text/event-stream</code>)와 사람 승인 후 DB 원장 반영을 구현합니다.
+        </p>
+      </div>
 
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>

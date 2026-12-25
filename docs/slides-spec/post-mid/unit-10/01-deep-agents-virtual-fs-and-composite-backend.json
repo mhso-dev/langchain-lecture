@@ -7,7 +7,7 @@
   "goals": [
     "일반 `create_agent(tools=[])`와 그래프 등록 도구 10종을 갖춘 `create_deep_agent`의 구조 및 백엔드별 실제 노출 차이를 설명한다.",
     "15줄 지출 장부에서 `grep` 탐색(LLM)과 원장 `REVIEW` 행 독립 대조 · `calc_ledger_total` 금액 검산(Python)을 분리한다.",
-    "`CompositeBackend`를 2경로(`/` + `/workspace/`)에서 3경로(`/memories/` 추가)로 점진 확장하고 `FilesystemPermission` 쓰기 거부를 확인한다."
+    "`CompositeBackend`를 2경로(`/` + `/workspace/`) → 3경로(`/memories/` `StoreBackend` 저장 확인) → `memory` 자동 주입 → 새 `thread_id` 지침 유지 순서로 점진 확장한다."
   ],
   "notebook_complete": "notebooks/unit-10/01_deep_agents_virtual_fs_and_composite_backend.ipynb",
   "notebook_student": "notebooks-student/unit-10/01_deep_agents_virtual_fs_and_composite_backend.ipynb",
@@ -161,41 +161,41 @@
           "text": "매 대화 스레드가 시작될 때 `/memories/AGENTS.md` 본문을 읽어 시스템 프롬프트에 자동 주입합니다."
         },
         {
-          "title": "라우트 접두사 제거(`strip`) 주의!",
-          "text": "`CompositeBackend`가 `/memories`를 벗기고 넘기므로 Store 초기 적재 키는 `/AGENTS.md`여야 합니다."
+          "title": "라우트 접두사 제거(`strip`) 확인!",
+          "text": "에이전트가 `/memories/AGENTS.md`로 저장해도 `CompositeBackend`가 접두사를 벗겨 Store 키는 `/AGENTS.md`가 됩니다."
         },
         {
-          "title": "새 스레드(`audit-thread-2`) 공유 확인",
-          "text": "같은 프로세스 안의 다른 `thread_id`로 호출해도 첫 줄 `[AUDIT-OK]` 규칙이 그대로 유지됩니다."
+          "title": "이전 스레드가 남긴 지침을 새 스레드에서 유지",
+          "text": "`audit-thread-1`이 갱신한 `(공유지침적용)` 규칙이 새 `audit-thread-2`에서도 도구 호출 없이(`[]`) 그대로 적용됩니다."
         }
       ],
-      "speaker_notes": "초보자가 가장 많이 겪는 실수가 store.put(('memories',), '/memories/AGENTS.md', ...)처럼 접두사를 두 번 적는 것입니다. 반드시 '/AGENTS.md' 키로 넣어야 함을 강조하세요.",
+      "speaker_notes": "3-2단계에서 InMemoryStore 저장 키가 '/AGENTS.md'로 찍히는 것을 먼저 눈으로 보여 주면, 왜 CompositeBackend가 '/memories' 접두사를 벗기는지 직관적으로 이해합니다.",
       "source_anchor": "#sec-3"
     },
     {
       "kind": "code",
-      "eyebrow": "STEP 3 · TWO-STEP COMPOSITE BACKEND ASSEMBLY",
-      "title": "3단계: 2경로(`/` + `/workspace/`) 확인 후 `/memories/` 스레드 공유 점진 추가",
-      "code_label": "Python · 3-1단계 2경로 확인 → 3-2단계 3경로 확장",
-      "code": "# 3-1단계: 기본 상태('/')와 임시 작업 디스크('/workspace/') 2경로부터 연결\ntwo_route_backend = CompositeBackend(\n    default=StateBackend(),\n    routes={\"/workspace/\": FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True)},\n)\n\n# 3-2단계: 프로세스 내 스레드 간 공유 메모리('/memories/') 추가\nmemory_store.put((\"memories\",), \"/AGENTS.md\", create_file_data(AGENTS_RULE))\ncomposite_backend = CompositeBackend(\n    default=StateBackend(),\n    routes={\n        \"/workspace/\": FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True),\n        \"/memories/\": StoreBackend(namespace=lambda rt: (\"memories\",), store=memory_store),\n    },\n)\nrouted_agent = create_deep_agent(\n    model=model, backend=composite_backend, memory=[\"/memories/AGENTS.md\"],\n    checkpointer=InMemorySaver(), store=memory_store,\n)",
+      "eyebrow": "STEP 3 · FOUR-STEP COMPOSITE & MEMORY ASSEMBLY",
+      "title": "3단계: 경로 추가(`StoreBackend`) → 공용 지침(`memory`) → 새 `thread_id` 유지",
+      "code_label": "Python · 3-2 저장 위치 확인 → 3-3 memory 주입 → 3-4 새 스레드 유지",
+      "code": "# 3-2단계: '/memories/' StoreBackend 라우트만 먼저 추가해 저장 위치 확인\ncomposite_backend = CompositeBackend(\n    default=StateBackend(),\n    routes={\n        \"/workspace/\": FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True),\n        \"/memories/\": StoreBackend(namespace=lambda rt: (\"memories\",), store=memory_store),\n    },\n)\nstore_route_agent = create_deep_agent(model=model, backend=composite_backend)\n\n# 3-3단계: memory 인자 1개만 보태 read_file 없이([]) 자동 주입 확인\nmemory_agent = create_deep_agent(\n    model=model, backend=composite_backend, memory=[\"/memories/AGENTS.md\"],\n)\n\n# 3-4단계: checkpointer를 더해 thread-1이 남긴 지침을 새 thread-2에서 확인\nrouted_agent = create_deep_agent(\n    model=model, backend=composite_backend, memory=[\"/memories/AGENTS.md\"],\n    checkpointer=InMemorySaver(), store=memory_store,\n)",
       "highlights": [
         {
-          "match": "two_route_backend = CompositeBackend(",
-          "tip": "먼저 상태 메모리('/')와 임시 작업 디스크('/workspace/') 두 경로만 연결해 저장 위치 차이를 확인합니다."
+          "match": "\"/memories/\": StoreBackend(",
+          "tip": "먼저 /memories/ 경로만 추가해 write_file 결과가 디스크가 아닌 InMemoryStore('/AGENTS.md')에 남는지 확인합니다."
         },
         {
-          "match": "memory_store.put((\"memories\",), \"/AGENTS.md\"",
-          "tip": "라우트 접두사('/memories')를 제외한 '/AGENTS.md'를 키로 적재해야 CompositeBackend가 정확히 찾습니다."
+          "match": "memory=[\"/memories/AGENTS.md\"]",
+          "tip": "그다음 memory 인자 1개만 보태 read_file 호출 없이도([]) 지침이 자동 주입되는지 분리해 확인합니다."
         }
       ],
       "bullets": [
-        "**3-1단계(2경로)**: `/draft_memo.txt`는 디스크 미생성(`False`), `/workspace/reports/summary.md`는 작업 디스크 저장.",
-        "**3-2단계(3경로)**: 같은 프로세스 내 `audit-thread-1`과 새 `audit-thread-2` 모두 `[AUDIT-OK]` 규칙을 공유합니다."
+        "**3-2 · 3-3단계 분리**: `StoreBackend` 저장 키(`['/AGENTS.md']`, 디스크 `False`) 확인 후 `memory` 자동 주입(`[]`)을 검증합니다.",
+        "**3-4단계 스레드 간 유지**: `audit-thread-1`이 갱신한 `(공유지침적용)` 지침이 새 `audit-thread-2`에서도 그대로 관찰됩니다."
       ],
-      "output_label": "▶ 3-1 · 3-2단계 실제 실행 결과",
-      "output": "[1. StateBackend] state 파일: ['/draft_memo.txt'] | 작업 디스크 존재: False\n[2. 작업 디스크 ] reports/summary.md 내용: 검산 합계 320,000원 확인\n[thread-1 첫 줄]: [AUDIT-OK] 검산 합계 320,000원 확인\n[thread-2 첫 줄]: [AUDIT-OK] 준비되었습니다.",
-      "output_note": "새 인자를 한꺼번에 6개 넣지 않고 2경로 위치 확인과 3경로 스레드 공유 확인을 두 단계로 나누어 명확히 검증했습니다.",
-      "speaker_notes": "3-1단계에서 먼저 상태와 디스크 차이를 보고, 3-2단계에서 StoreBackend와 checkpointer를 보태 스레드 공유를 확인하는 점진 호흡을 따라가 주세요.",
+      "output_label": "▶ 3-2 ~ 3-4단계 실제 실행 결과",
+      "output": "작업 디스크 /memories/AGENTS.md 존재: False\nInMemoryStore ('memories',) 저장 키 : ['/AGENTS.md']\n호출된 도구 목록 : [] | 공용 지침 적용 답변: [AUDIT-OK] 준비되었습니다.\n[thread-1 첫 줄]   : [AUDIT-OK] 검산 합계 320,000원 확인 (공유지침적용)\n[thread-2 첫 줄]   : [AUDIT-OK] 준비되었습니다. (공유지침적용)",
+      "output_note": "경로 분기(StoreBackend) -> 공용 지침 자동 주입(memory) -> 새 thread_id 스레드 간 유지를 한 번에 한 개념씩 확인했습니다.",
+      "speaker_notes": "한 셀에 네 층을 한꺼번에 넣지 않고 3-2(저장 위치), 3-3(memory 자동 주입), 3-4(스레드 간 유지)로 한 인자씩 올리는 흐름을 강조해 주세요.",
       "source_anchor": "#sec-3"
     },
     {
@@ -241,17 +241,17 @@
     {
       "kind": "todo",
       "eyebrow": "HANDS-ON LAB · STUDENT NOTEBOOK",
-      "title": "학생용 노트북 실습: `# TODO 1 ~ # TODO 4` 완성하기",
+      "title": "학생용 노트북 실습: `# TODO 1 ~ # TODO 5` 완성하기",
       "student_file": "notebooks-student/unit-10/01_deep_agents_virtual_fs_and_composite_backend.ipynb",
       "timer_minutes": 15,
       "todos": [
-        "**`# TODO 1` (1단계)**: `create_deep_agent(model=model, middleware=[TodoListMiddleware()])`로 첫 Deep Agent를 만들고 그래프 등록 도구 10종을 확인하세요.",
-        "**`# TODO 2` (2단계)**: `FilesystemBackend(root_dir=WORKSPACE_DIR, virtual_mode=True)`를 장착한 `ledger_agent`로 `REVIEW` 항목을 탐색하세요.",
-        "**`# TODO 3` (2단계)**: `calc_ledger_total`에서 대상 ID의 정수 금액을 합산해 원장 `REVIEW` 대조와 `320,000원` 검산 결과를 확인하세요.",
-        "**`# TODO 4` (3-2단계)**: 제공된 `CompositeBackend(default=..., routes={...})` 틀 안에 `'/workspace/'` 경로 한 줄을 채워 두 스레드 공유를 확인하세요."
+        "**`# TODO 1` (1단계)**: `create_deep_agent(model=model, middleware=[TodoListMiddleware()])`로 첫 Deep Agent와 등록 도구 10종을 확인하세요.",
+        "**`# TODO 2 ~ 3` (2단계)**: `FilesystemBackend(virtual_mode=True)` 탐색 에이전트와 `calc_ledger_total` 코드 검산(`320,000원`)을 완성하세요.",
+        "**`# TODO 4` (3-2단계)**: `CompositeBackend`의 `routes`에 `'/workspace/'` 경로를 채워 `/memories/` 저장 키(`['/AGENTS.md']`)를 확인하세요.",
+        "**`# TODO 5` (3-4단계)**: `memory`·`checkpointer`·`store`를 결합한 `routed_agent`로 새 `thread_id` 스레드 간 지침 유지를 확인하세요."
       ],
-      "pitfall": "**`StoreBackend` 키 접두사 주의!** `memory_store.put`에는 `'/AGENTS.md'`로 넣고, `create_deep_agent(memory=[...])`에는 `'/memories/AGENTS.md'`로 연결하세요.",
-      "speaker_notes": "학생용 노트북은 미완성 상태에서 다음 셀을 실행해도 에러 대신 안내 문구가 출력됩니다. # TODO 1~4를 순서대로 채우며 출력을 관찰하도록 안내해 주세요.",
+      "pitfall": "**`StoreBackend` 키 접두사 주의!** 에이전트와 `memory=[...]`에는 `'/memories/AGENTS.md'`로 쓰고, `memory_store` 직접 조회 시에는 접두사가 빠진 `'/AGENTS.md'` 키를 확인하세요.",
+      "speaker_notes": "학생용 노트북은 미완성 상태에서 다음 셀을 실행해도 에러 대신 안내 문구가 출력됩니다. # TODO 1~5를 순서대로 채우며 출력을 관찰하도록 안내해 주세요.",
       "source_anchor": "#sec-3"
     },
     {

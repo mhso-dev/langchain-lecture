@@ -23,7 +23,11 @@
 
 <h1>05. AWS EC2 배포 선행 가드레일: IAM 최소 권한 · 보안 그룹 · 과금 알림(AWS Budgets)</h1>
 
-<p class="lesson-lead"><mark class="hl-yellow">핵심 실습</mark> — 서버를 띄우기 전에 <strong>권한 출입증(IAM)</strong>, <strong>네트워크 방화벽(보안 그룹)</strong>, <strong>요금 한도 알림(AWS Budgets)</strong> 세 가지 문서를 먼저 점검하는 습관이 대형 사고와 요금 폭탄을 막습니다.</p>
+<p class="lesson-lead">
+        클라우드 계정을 만들자마자 급하게 EC2 서버부터 띄우고 배포를 서두르면, 편의상 붙여 둔 관리자 마스터키(<code>*</code>)나 전 세계(<code>0.0.0.0/0</code>)에 열린 DB 포트 하나로 예상치 못한 침해 사고와 과금 폭탄을 맞기 쉽습니다.
+        실서비스 배포에서는 인스턴스를 기동하기 전에 반드시 <mark class="hl-yellow">IAM 최소 권한 출입증 · 보안 그룹 인바운드 방화벽 · AWS Budgets 실제 발생액(<code>ACTUAL</code>) 경보</mark> 세 가지 선행 가드레일부터 문서로 검증합니다.
+        과다 권한·전체 개방 위험 예시와 최소 권한 권장 문서를 파이썬 <span class="hl-blue"><code>ipaddress</code></span> 모듈과 조건 판정 코드로 나란히 대조하며 안전한 클라우드 출발선을 직접 눈으로 확인해 봅시다!
+      </p>
 
 <div class="callout callout-primer">
 <div class="callout-title">💡 개념 먼저 잡기 — 사원 출입증(IAM), 건물 정문 경비실(보안 그룹), 법인카드 문자 알림(Budgets)</div>
@@ -45,10 +49,14 @@
 <div class="callout callout-key"><p><strong>실습 전 안내</strong>: <strong>AWS 계정과 키가 필요 없습니다.</strong> 실제 리소스를 생성하거나 과금하지 않고 IAM 정책·보안 그룹·예산 알림 JSON 문서를 과다 권한 예시와 나란히 읽고 위험 항목을 로컬에서 대조합니다.</p><p><strong>학습 목표</strong></p><ul><li>과다 권한 IAM 정책(<code>Action: &quot;*&quot;</code>, <code>Resource: &quot;*&quot;</code>)과 최소 권한 정책(ECR Pull·로그 ARN 제한)을 나란히 대조할 수 있습니다.</li><li>보안 그룹 인바운드에서 DB 포트(<code>5432</code>)·내부 앱 포트(<code>8000</code>/<code>8010</code>)의 <code>0.0.0.0/0</code> 노출 위험과 단일 IP(<code>/32</code>) 제한을 구분할 수 있습니다.</li><li>비공개 모델 API(호출 서버 고정 IP <code>443</code>만 허용)와 공개 웹(<code>80/443</code>) 보안 그룹의 차이를 설명할 수 있습니다.</li><li>새 계정에서 예측 알림(<code>FORECASTED</code>)의 한계를 이해하고 <code>ACTUAL</code> 20%·80%·100% 알림 및 월 예상 요금을 계산할 수 있습니다.</li></ul><p><strong>사전 지식</strong>: <code>Unit 14-01</code> <code>127.0.0.1</code> vs <code>0.0.0.0</code> 바인딩, <code>Unit 14-03</code> PostgreSQL 내부 포트(<code>5432</code>)</p></div>
 
 <h2 id="sec-1">1. IAM 최소 권한 vs 과다 권한 정책 JSON 대조</h2>
-<p>AWS <code>IAM Policy</code>는 <em>&quot;어느 대상(<code>Resource</code>)에 무엇(<code>Action</code>)을 허용할지&quot;</em> 적는 JSON 명세서입니다. 과다 권한(<code>&quot;Action&quot;: &quot;*&quot;, &quot;Resource&quot;: &quot;*&quot;</code>)이 유출되면 공격자가 고성능 GPU 서버를 마구 띄울 수 있으므로, <strong>필요한 ECR 이미지 풀·지정 로그 그룹 기록 권한만 ARN으로 좁혀 허용</strong>합니다.</p>
-<ul><li>🔑 <strong>한 줄 비유</strong>: 인턴 사원증에 대표이사 마스터키(<code>*</code>)를 복사해 주지 않고, 출입할 층과 문 번호(ARN)만 찍어 주는 것과 같습니다.</li><li>⚠️ <strong>자주 하는 실수</strong>: <code>ecr:GetAuthorizationToken</code>은 AWS 규격상 <code>Resource: &quot;*&quot;</code>가 불가피하지만, 나머지 권한까지 습관적으로 <code>&quot;*&quot;</code>로 열어 두면 안 됩니다.</li></ul>
+<p>
+  AWS <code>IAM Policy</code>는 <em>“어느 대상(<code>Resource</code>)에 어떤 작업(<code>Action</code>)을 허용할지”</em> 적는 권한 명세서입니다.
+  인턴 사원증에 대표이사 마스터키(<code>"Action": "*", "Resource": "*"</code>)를 복사해 주면 자격증명이 한 번 유출됐을 때 공격자가 고성능 GPU 인스턴스를 수십 대씩 띄울 수 있으므로, <span class="hl-green">꼭 필요한 ECR 이미지 다운로드와 지정 로그 그룹 기록만 고유 식별자(ARN)로 좁혀 허용</span>해야 합니다.
+  (단, 로그인 토큰을 발급받는 <span class="hl-blue"><code>ecr:GetAuthorizationToken</code></span>은 AWS 규격상 <code>Resource: "*"</code>만 허용되므로 다른 작업까지 습관적으로 별표를 열어 두지 않도록 구별해 살펴봅시다.)
+</p>
 
-<div class="code-block-header"><span>Python · [위험 예시] 과다 권한 IAM 정책 문서(dict) 준비 (셀 1)</span></div>
+<p>먼저 비교 기준선으로 모든 작업과 모든 리소스를 별표(<code>*</code>) 하나로 열어 둔 위험한 과다 권한 정책 사전을 준비합니다.</p>
+<div class="code-block-header"><span>Python · 과다 권한 IAM 정책 사전 문서 준비 (셀 1)</span></div>
 <pre><code># ---------------------------------------------------
 # [위험 예시] 과다 권한 IAM 정책 JSON 문서 준비
 # ---------------------------------------------------
@@ -78,7 +86,8 @@ print(json.dumps(OVERPRIVILEGED_IAM, indent=2, ensure_ascii=False))
 }
 </code></pre></div>
 
-<div class="code-block-header"><span>Python · [권장 예시] 최소 권한 IAM 정책 문서(dict) 준비 (셀 2)</span></div>
+<p>이번에는 ECR 인증 토큰 발급, 지정된 <code>care-agent-api</code> 이미지 풀, 지정된 운영 로그 그룹 기록 세 문장만 최소한으로 허용한 권장 정책 사전을 정의합니다.</p>
+<div class="code-block-header"><span>Python · 최소 권한 IAM 정책 사전 문서 준비 (셀 2)</span></div>
 <pre><code># ---------------------------------------------------
 # [권장 예시] 최소 권한 IAM 정책 JSON 문서 준비
 # ---------------------------------------------------
@@ -97,7 +106,7 @@ LEAST_PRIVILEGE_IAM = {
         {
             &quot;Sid&quot;: &quot;PullCareImageOnly&quot;, &quot;Effect&quot;: &quot;Allow&quot;,
             &quot;Action&quot;: [&quot;ecr:BatchGetImage&quot;, &quot;ecr:GetDownloadUrlForLayer&quot;],
-            &quot;Resource&quot;: ECR_ARN,  # 대상 ECR 저장소 1개로 제한
+            <span class="code-hl" data-tip="계정 안의 모든 저장소가 아니라 care-agent-api 단일 ECR 저장소 ARN만 지정해 접근 범위를 묶습니다.">&quot;Resource&quot;: ECR_ARN,</span>  # 대상 ECR 저장소 1개로 제한
         },
         {
             &quot;Sid&quot;: &quot;WriteAppLogsOnly&quot;, &quot;Effect&quot;: &quot;Allow&quot;,
@@ -111,7 +120,8 @@ print(&quot;최소 권한 정책 문장 수:&quot;, len(LEAST_PRIVILEGE_IAM[&quo
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2)</span></div><pre class="nb-output-pre"><code>최소 권한 정책 문장 수: 3
 </code></pre></div>
 
-<div class="code-block-header"><span>Python · 두 정책의 Statement별 Action·Resource와 별표(*) 와일드카드 여부를 대조합니다. (셀 3)</span></div>
+<p>두 정책의 각 문장(<code>Statement</code>)을 순회하며 작업 권한(<code>Action</code>)에 별표(<code>*</code>) 와일드카드가 섞여 있는지와 대상 리소스(<code>Resource</code>) 범위를 나란히 비교합니다.</p>
+<div class="code-block-header"><span>Python · 두 IAM 정책의 와일드카드(*) 작업 권한과 리소스 범위 대조 (셀 3)</span></div>
 <pre><code># 두 정책의 Statement별 Action·Resource와 별표(*) 와일드카드 여부를 대조합니다.
 # 참고: 여기서는 Action 안의 &#x27;*&#x27;만 판정하고 Resource 값은 그대로 출력해 눈으로 확인합니다.
 for label, doc in [
@@ -124,7 +134,7 @@ for label, doc in [
         raw_act = stmt[&quot;Action&quot;]
         actions = [raw_act] if isinstance(raw_act, str) else raw_act
         # Action 문자열에 &#x27;*&#x27;가 포함되면 권한 범위가 지나치게 넓다는 신호입니다.
-        has_wild_act = any(&quot;*&quot; in a for a in actions)
+        <span class="code-hl" data-tip="허용 작업 이름에 별표(*)가 들어가 있는지 확인해 무제한 권한 문장을 탐지합니다.">has_wild_act = any(&quot;*&quot; in a for a in actions)</span>
         sid = stmt[&quot;Sid&quot;]  # 정책 문장 식별 이름
         print(f&quot;  - {sid:18s} | wide_action={has_wild_act!s:5s}&quot;)
         print(f&quot;      res={stmt[&#x27;Resource&#x27;]}&quot;)
@@ -142,10 +152,13 @@ for label, doc in [
   - WriteAppLogsOnly   | wide_action=False
       res=arn:aws:logs:ap-northeast-2:123456789012:log-group:/care-agent/prod:*
 </code></pre></div>
-<p class="output-note">💡 <strong>결과 읽기:</strong> Action의 &#x27;*&#x27;는 모든 권한 허용 위험을 뜻합니다. Resource 값은 출력으로 직접 확인합니다.</p>
+<div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 과다 권한의 <code>AdminAll</code>은 <code>wide_action=True</code>와 <code>res=*</code>로 계정 전체를 열어 둔 반면, 최소 권한의 세 문장은 모두 <code>wide_action=False</code>입니다. 특히 <code>EcrAuthTokenOnly</code>만 AWS 규격에 따라 <code>res=*</code>를 유지하고 실제 이미지 다운로드(<code>PullCareImageOnly</code>)와 로그 기록(<code>WriteAppLogsOnly</code>)은 특정 ARN 한 곳씩만 정확히 가리키고 있습니다.</div>
 
 <h2 id="sec-2">2. 보안 그룹(Security Group) 인바운드: <code>0.0.0.0/0</code> DB 포트 vs 최소 개방</h2>
-<p>보안 그룹은 EC2 앞을 지키는 가상 방화벽입니다. CIDR 뒤 숫자는 고정 비트 수여서 <strong><code>0.0.0.0/0</code>은 전 세계 약 43억 개 IP 전체</strong>, <strong><code>/32</code>는 오직 IP 1대만 허용</strong>을 뜻합니다.</p>
+<p>
+  EC2 인스턴스 앞을 지키는 보안 그룹(Security Group)에서는 CIDR 슬래시 뒤의 숫자가 고정 비트 수를 뜻합니다.
+  즉 <span class="hl-red"><code>0.0.0.0/0</code>은 전 세계 약 43억 개 IPv4 주소 전체 개방</span>이고, <mark class="hl-yellow"><code>/32</code>는 지정한 고정 IP 딱 1대만 출입 허용</mark>이므로 공개 웹 서버와 내부 전용 모델 API 서버의 출입 규칙을 명확히 나누어 설계해야 합니다.
+</p>
 <ul><li><strong>공개 웹 예제</strong>: <code>80/443</code>만 <code>0.0.0.0/0</code>, <code>22</code>(SSH)는 운영자 <code>/32</code> 1대, <code>5432</code>·<code>8000</code>·<code>8010</code>은 <strong>인바운드 등록 금지</strong></li><li><strong>비공개 모델 API</strong>: <code>80</code>과 <code>0.0.0.0/0</code>·<code>::/0</code> 없이 호출 서버 고정 IP 1대(<code>/32</code>)의 <code>443</code>만 허용</li></ul>
 
 <div class="focus-map">
@@ -155,7 +168,8 @@ for label, doc in [
 <figure class="diagram-card"><img alt="보안 그룹은 외부 네트워크 포트를 걸러 내고 IAM은 AWS API 호출 권한을 제한하며 Budgets는 비용 경고를 보내는 세 가지 역할 분담 구조도" loading="lazy" src="../../assets/images/focus-u10-05-sg-inbound-firewall.svg"/><figcaption class="diagram-caption">보안 그룹(SG)은 서버로 들어오는 네트워크 포트를 지키는 방화벽이고, IAM은 서버나 계정이 어떤 AWS 기능을 호출할 수 있는지 정하는 권한 출입증입니다. 또한 비용 알림(Budgets)은 한도 초과 이메일만 보내 줄 뿐 서버를 저절로 꺼 주지는 않으므로 세 가지를 각각 챙겨야 합니다.</figcaption></figure>
 <div class="wf-sim" data-interval="3600"><div class="wf-sim-header"><div class="wf-sim-title-wrap"><span class="wf-sim-badge">교육용 단계 모형 · 실제 실행 결과와 구분</span><strong class="wf-sim-title">EC2 앞단의 포트 허용 경계</strong></div><div class="wf-sim-controls"><button aria-label="이전 단계" class="wf-btn wf-prev" type="button">◀</button><button aria-label="자동재생 토글" class="wf-btn wf-play" type="button">⏸ 자동재생</button><button aria-label="다음 단계" class="wf-btn wf-next" type="button">▶</button></div></div><div class="wf-scenario active" data-scenario="0"><div class="wf-track"><div class="wf-node" data-node="s0">웹 진입<small>1 / 4</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="s1">DB 차단<small>2 / 4</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="s2">관리 분리<small>3 / 4</small></div><div class="wf-edge"><span class="wf-packet"></span></div><div class="wf-node" data-node="s3">권한 대조<small>4 / 4</small></div></div><div class="wf-steps"><div class="wf-step active" data-active="s0" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 1 · 웹 진입</span><strong><code>80/443</code>은 고객 브라우저가 들어오는 유일한 정문입니다. HTTPS 암호화와 HTTP 자동 전달(리다이렉트) 구성을 함께 확인합니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">inbound</span><code class="wf-v">80 / 443 허용</code></div></div></div></div><div class="wf-step" data-active="s1" data-status="block"><div class="wf-step-explain"><span class="wf-step-num">Step 2 · DB 차단</span><strong>PostgreSQL(<code>5432·15432</code>)과 내부 API(<code>8000·8010</code>)는 외부 인터넷에서 직접 찌를 수 없도록 보안 그룹 목록에서 아예 뺍니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-err"><span class="wf-k">public DB</span><code class="wf-v">허용 규칙 없음</code></div></div></div></div><div class="wf-step" data-active="s2" data-status="flow"><div class="wf-step-explain"><span class="wf-step-num">Step 3 · 관리 분리</span><strong>원격 접속용 SSH(<code>22</code>)는 관리자 PC의 고정 IP 딱 1대(<code>/32</code>)로만 좁히거나 AWS SSM 세션 매니저를 사용합니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">admin</span><code class="wf-v">고정 IP /32 또는 SSM</code></div></div></div></div><div class="wf-step" data-active="s3" data-status="done"><div class="wf-step-explain"><span class="wf-step-num">Step 4 · 권한 대조</span><strong>네트워크 포트를 안전하게 잠갔더라도 서버의 IAM 권한은 별개로 점검해 꼭 필요한 작업과 대상만 남겨 둡니다.</strong></div><div class="wf-state-panel"><div class="wf-state-label"><span>상태 스냅샷</span><span>개념 시뮬레이션</span></div><div class="wf-state-kv"><div class="wf-kv is-new"><span class="wf-k">IAM</span><code class="wf-v">최소 작업 + 최소 리소스</code></div></div></div></div></div></div></div>
 
-<div class="code-block-header"><span>Python · 위험·공개 웹·비공개 모델 API 3가지 보안 그룹 예시 정의 (셀 4)</span></div>
+<p>SSH와 DB 포트를 전 세계에 열어 둔 위험 설정, 공개 웹 권장 설정, 비공개 모델 API 전용 설정 세 가지 보안 그룹 인바운드 목록을 정의합니다.</p>
+<div class="code-block-header"><span>Python · 위험 · 공개 웹 · 비공개 모델 API 보안 그룹 3종 정의 (셀 4)</span></div>
 <pre><code># ---------------------------------------------------
 # 위험·공개 웹·비공개 모델 API 3가지 보안 그룹 예시 정의
 # ---------------------------------------------------
@@ -179,13 +193,14 @@ PRIVATE_MODEL_SG = [
 ]
 
 # 외부 인터넷에 절대 노출하면 안 되는 내부 전용 포트 집합입니다.
-INTERNAL_ONLY_PORTS = {5432, 15432, 6379, 8000, 8010}  # 외부 차단 대상 포트
+<span class="code-hl" data-tip="DB(5432·15432), 캐시(6379), 내부 앱(8000·8010)처럼 보안 그룹 인바운드에 열면 안 되는 내부 전용 포트 목록입니다.">INTERNAL_ONLY_PORTS = {5432, 15432, 6379, 8000, 8010}</span>  # 외부 차단 대상 포트
 print(&quot;보안 그룹 3종 정의 완료 (실제 AWS 적용 없음 · 문서 대조용)&quot;)
 # 예상 결과: 보안 그룹 3종 정의 완료 메시지가 출력됩니다.</code></pre>
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4)</span></div><pre class="nb-output-pre"><code>보안 그룹 3종 정의 완료 (실제 AWS 적용 없음 · 문서 대조용)
 </code></pre></div>
 
-<div class="code-block-header"><span>Python · 3가지 보안 그룹의 포트·허용 IP 개수·위험 여부를 한눈에 비교합니다. (셀 5)</span></div>
+<p>표준 <code>ipaddress.ip_network</code>로 각 CIDR 규칙이 허용하는 IP 개수와 내부 포트 노출 위험을 한눈에 대조합니다.</p>
+<div class="code-block-header"><span>Python · 보안 그룹 3종의 허용 IP 범위와 위험 등급 비교 (셀 5)</span></div>
 <pre><code># 3가지 보안 그룹의 포트·허용 IP 개수·위험 여부를 한눈에 비교합니다.
 for label, rules in [
     (&quot;위험 설정&quot;, UNSAFE_SG),
@@ -196,7 +211,7 @@ for label, rules in [
     for rule in rules:
         port = rule[&quot;port&quot;]  # 허용 포트 번호
         # ipaddress로 CIDR 문자열이 몇 개의 IP 주소를 뜻하는지 계산해요.
-        net = ipaddress.ip_network(rule[&quot;cidr&quot;], strict=False)
+        <span class="code-hl" data-tip="CIDR 대역 문자열을 파싱해 실제로 몇 개의 IP 주소가 출입을 허용받는지 정수로 계산합니다.">net = ipaddress.ip_network(rule[&quot;cidr&quot;], strict=False)</span>
         # 내부 전용 포트와 넓은 SSH 범위 두 가지 위험 조건만 판정합니다.
         if port in INTERNAL_ONLY_PORTS:
             flag = &quot;CRITICAL: 내부 포트 노출&quot;
@@ -221,12 +236,16 @@ for label, rules in [
 [비공개 모델 API]
   port=443  | 10.0.1.25/32     | ips=1          | OK
 </code></pre></div>
-<p class="output-note">💡 <strong>결과 읽기:</strong> 내부 전용 포트(5432 등)와 넓은 SSH(0.0.0.0/0)만 위험으로 표시한 예제 판정 결과입니다.</p>
+<div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>0.0.0.0/0</code>은 허용 주소 수가 <code>4,294,967,296</code>개($2^{32}$)나 되어 <code>port=22</code>(SSH 무차별 대입 공격 위험)와 <code>port=5432</code>(DB 직접 침투 위험)에서 즉시 경고가 울립니다. 반면 <code>/32</code>를 붙인 관리자 SSH(<code>203.0.113.42/32</code>)와 비공개 모델 API(<code>10.0.1.25/32</code>)는 허용 대상이 정확히 <code>ips=1</code>대로 잠겨 있음을 숫자로 확인할 수 있습니다.</div>
 
 <h2 id="sec-3">3. AWS Budgets 과금 알림 JSON과 예측(<code>FORECASTED</code>) 한계</h2>
-<p>AWS Budgets는 이메일 경고만 보내며 <strong>서버를 저절로 끄지 않습니다.</strong> 비용 집계도 보통 8~12시간 간격이며, 예측 알림(<code>FORECASTED</code>)은 새 계정 초기 약 5주 동안 작동하지 않을 수 있습니다. 따라서 실제 발생액(<strong><code>ACTUAL</code></strong>) 기준 <strong>20%($6) · 80%($24) · 100%($30)</strong> 조기·임계 알림을 이메일로 연결해 두어야 합니다.</p>
+<p>
+  예산 한도를 걸어 두면 한도를 넘는 순간 AWS가 알아서 서버를 꺼 줄 것이라고 오해하기 쉽지만, <span class="hl-red">기본 AWS Budgets는 이메일 알림만 보낼 뿐 인스턴스를 자동으로 중지하지 않으며</span> 비용 데이터 갱신에도 보통 8~12시간 시차가 있습니다.
+  게다가 예측 기반 알림(<code>FORECASTED</code>)은 과거 사용 이력이 쌓이지 않은 신규 계정에서 초기 약 5주 동안 작동하지 않을 수 있으므로, 반드시 <mark class="hl-yellow">실제 발생 요금(<code>ACTUAL</code>) 기준 20%($6) · 80%($24) · 100%($30) 다단계 조기 경보</mark>를 이메일 구독자와 함께 등록해야 합니다.
+</p>
 
-<div class="code-block-header"><span>Python · 월 $30 권장 예산 알림(ACTUAL) 설정 문서 정의 (실제 생성 없음) (셀 6)</span></div>
+<p>월 상한 <code>$30.0</code>에 대해 실제 발생액(<code>ACTUAL</code>) 20%·80%·100% 세 단계 이메일 경보를 연결한 권장 예산 문서를 정의합니다.</p>
+<div class="code-block-header"><span>Python · 월 30달러 권장 예산 알림(ACTUAL) 설정 문서 정의 (셀 6)</span></div>
 <pre><code># ---------------------------------------------------
 # 월 $30 권장 예산 알림(ACTUAL) JSON 문서 정의 (실제 생성 없음)
 # ---------------------------------------------------
@@ -239,7 +258,7 @@ SAFE_BUDGET = {
     &quot;NotificationsWithSubscribers&quot;: [
         {
             &quot;Notification&quot;: {
-                &quot;NotificationType&quot;: &quot;ACTUAL&quot;,  # 예측이 아닌 실제 발생액 기준
+                <span class="code-hl" data-tip="신규 계정에서도 사용 이력 대기 없이 실제 누적 청구액 기준으로 즉시 작동하는 경보 유형입니다.">&quot;NotificationType&quot;: &quot;ACTUAL&quot;,</span>  # 예측이 아닌 실제 발생액 기준
                 &quot;ComparisonOperator&quot;: &quot;GREATER_THAN&quot;,
                 &quot;Threshold&quot;: pct,  # 20%, 80%, 100% 단계별 경보
             },
@@ -255,7 +274,8 @@ print(&quot;권장 예산 한도:&quot;, json.dumps(SAFE_BUDGET[&quot;BudgetLimi
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6)</span></div><pre class="nb-output-pre"><code>권장 예산 한도: {&quot;Amount&quot;: &quot;30.0&quot;, &quot;Unit&quot;: &quot;USD&quot;}
 </code></pre></div>
 
-<div class="code-block-header"><span>Python · 비교용: 예측(FORECASTED) 알림만 설정된 위험 예시 문서 (셀 7)</span></div>
+<p>비교군으로 예측치(<code>FORECASTED</code>) 알림 하나만 걸어 둔 위험 예시 문서를 준비합니다.</p>
+<div class="code-block-header"><span>Python · 예측(FORECASTED) 전용 비교군 예산 설정 문서 정의 (셀 7)</span></div>
 <pre><code># ---------------------------------------------------
 # 비교용: 예측(FORECASTED) 알림만 설정된 위험 예시 JSON
 # ---------------------------------------------------
@@ -281,7 +301,8 @@ print(&quot;비교군 알림 유형:&quot;, fc_note)
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7)</span></div><pre class="nb-output-pre"><code>비교군 알림 유형: {&#x27;NotificationType&#x27;: &#x27;FORECASTED&#x27;, &#x27;Threshold&#x27;: 80}
 </code></pre></div>
 
-<div class="code-block-header"><span>Python · 월 한도($30) 대비 ACTUAL 알림 발송 금액($6, $24, $30)을 계산해 비교합니다. (셀 8)</span></div>
+<p>권장 예산 문서에서 각 <code>ACTUAL</code> 경보가 실제로 몇 달러 시점에 이메일을 발송하는지 계산해 비교군과 나란히 대조합니다.</p>
+<div class="code-block-header"><span>Python · 월 한도 대비 단계별 ACTUAL 경보 발송 금액 비교 (셀 8)</span></div>
 <pre><code># 월 한도($30) 대비 ACTUAL 알림 발송 금액($6, $24, $30)을 계산해 비교합니다.
 limit_usd = float(SAFE_BUDGET[&quot;BudgetLimit&quot;][&quot;Amount&quot;])  # 월 상한 금액(달러)
 # 실제 발생액(ACTUAL) 기준 알림만 (임계 비율, 이메일 주소) 튜플로 모아요.
@@ -294,7 +315,7 @@ actual_steps = [
 # 각 단계가 몇 달러 시점에 이메일을 보내는지 계산해 출력합니다.
 print(f&quot;[권장 예산] 월 한도=${limit_usd:.1f} | ACTUAL 알림 {len(actual_steps)}건&quot;)
 for pct, addr in actual_steps:
-    trigger_usd = round(limit_usd * pct / 100, 1)  # 경보 발송 금액(달러)
+    <span class="code-hl" data-tip="월 상한($30.0)에 단계별 비율을 곱해 실제 경보 이메일이 도착하는 달러 기준선을 구합니다.">trigger_usd = round(limit_usd * pct / 100, 1)</span>  # 경보 발송 금액(달러)
     print(f&quot;  - ACTUAL {pct:3d}% (${trigger_usd:4.1f}) -&gt; {addr}&quot;)
 
 # 비교군(예측 알림 전용)은 어떤 알림 유형만 들어 있는지 나란히 봅니다.
@@ -310,17 +331,22 @@ print(f&quot;[비교군 예산] 알림 유형={only_types} (새 계정 초기 �
   - ACTUAL 100% ($30.0) -&gt; ops-alert@example.com
 [비교군 예산] 알림 유형=[&#x27;FORECASTED&#x27;] (새 계정 초기 약 5주 미작동 가능)
 </code></pre></div>
+<div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 첫 번째 조기 경보가 <code>ACTUAL 20% ($6.0)</code>에 걸려 있어 실수로 큰 인스턴스를 띄워 놓았더라도 한도(<code>$30.0</code>)에 도달하기 한참 전에 이상 징후를 알아챌 수 있습니다. 반면 <code>['FORECASTED']</code>만 등록한 비교군은 신규 실습 계정에서 경보 자체가 발송되지 않는 사각지대가 생깁니다.</div>
 
 <h2 id="sec-4">4. <code>t3.small</code> + <code>gp3</code> 20GB 월 예상 비용과 중지(<code>Stop</code>) 후 잔여 요금</h2>
-<p>인스턴스를 <code>중지(Stop)</code>해도 <strong>연결된 EBS 디스크(<code>gp3</code>)와 방치된 탄력적 IP(Elastic IP)</strong> 요금은 계속 청구됩니다. 실습이 끝나면 인스턴스 종료(<code>Terminate</code>)와 탄력적 IP 해제(릴리스)까지 꼭 확인하세요.</p>
+<p>
+  클라우드 실습이 끝난 뒤 EC2 인스턴스를 <code>중지(Stop)</code>로만 바꿔 두면 요금이 <code>$0</code>이 될 것 같지만, 실제로는 <span class="hl-red">연결된 EBS 스토리지(<code>gp3</code>)와 연결이 풀린 채 남아 있는 탄력적 IP(Elastic IP) 요금이 매달 계속 청구</span>됩니다.
+  상시 가동 월 예상 비용을 미리 어림잡아 보고, 실습을 완전히 마쳤을 때는 반드시 <span class="hl-green">인스턴스 종료(<code>Terminate</code>)와 탄력적 IP 릴리스(해제)</span>까지 함께 챙기는 습관을 들여 봅시다.
+</p>
 
-<div class="code-block-header"><span>Python · 월 730시간 상시 가동 기준(서울 리전 근사 예시 단가) 예상 요금을 계산합니다. (셀 9)</span></div>
+<p>한 달 730시간 상시 가동 기준 <code>t3.small</code> + <code>gp3</code> 20GB 예상 요금과 중지 후 방치된 탄력적 IP 추가 비용을 계산합니다.</p>
+<div class="code-block-header"><span>Python · 상시 가동 월 예상 비용 및 중지 후 방치 자원 요금 계산 (셀 9)</span></div>
 <pre><code># 월 730시간 상시 가동 기준(서울 리전 근사 예시 단가) 예상 요금을 계산합니다.
 # 주의: 아래는 수업용 예시 단가이며 실제 배포 시 사용 중인 공인 IPv4 요금도 별도 확인하세요.
 HOURS_PER_MONTH = 730  # 한 달 평균 가동 시간
 ec2_usd = round(0.026 * HOURS_PER_MONTH, 2)  # t3.small 예시 시간당 단가
 ebs_usd = round(0.08 * 20, 2)  # gp3 20GB 월 단가 예시
-idle_eip_usd = round(0.005 * HOURS_PER_MONTH, 2)  # 방치된 탄력적 IP 월 요금
+<span class="code-hl" data-tip="중지된 인스턴스에 묶여 있거나 연결이 끊긴 탄력적 IP는 방치 시간당 요금이 청구되므로 해제 여부를 꼭 확인합니다.">idle_eip_usd = round(0.005 * HOURS_PER_MONTH, 2)</span>  # 방치된 탄력적 IP 월 요금
 
 active_total = round(ec2_usd + ebs_usd, 2)  # EC2 + EBS 합산 월 예상액
 budget_pct = active_total / limit_usd * 100  # 월 $30 한도 대비 비율(%)
@@ -332,13 +358,23 @@ print(f&quot;중지(Stop) 후 방치된 탄력적 IP 추가 요금: 월 ${idle_e
 월 $30 예산 대비 비율: 68.6% (20% 조기 경보 $6 초과 구간)
 중지(Stop) 후 방치된 탄력적 IP 추가 요금: 월 $3.65
 </code></pre></div>
+<div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 예시 단가 기준 상시 가동액은 <code>$20.58</code>(월 <code>$30</code> 한도의 <code>68.6%</code>)로 정상 <code>80% ($24.0)</code> 경보선 안쪽에 들어오며, 만약 예상 밖의 트래픽이나 추가 인스턴스가 붙으면 곧바로 <code>80%</code> 경보가 울립니다. 또한 서버를 <code>Stop</code>만 해 둔 채 잊어버리면 <code>EBS($1.6)</code>와 방치 탄력적 IP(<code>월 $3.65</code>)가 계속 쌓이므로 종료 후 자원 해제 확인이 필수입니다.</div>
+
+<div class="callout callout-pitfall">
+  <div class="callout-title">⚠️ 초보자 단골 실수 — 편의상 와일드카드 남발, 예측 알림 단독 의존, 인스턴스 중지 후 방치</div>
+  <ul>
+    <li><strong>권한 오류가 귀찮다고 <code>Action: "*"</code>나 <code>5432</code> 포트를 <code>0.0.0.0/0</code>으로 열기</strong>: 키 유출이나 포트 스캔 한 번에 계정 과금 폭주와 원장 탈취로 직결됩니다.</li>
+    <li><strong>신규 계정에서 <code>FORECASTED</code> 알림 하나만 걸고 안심하기</strong>: 초기 사용 이력이 쌓이기 전에는 경보가 울리지 않으므로 반드시 <code>ACTUAL</code> 다단계 알림을 기본으로 설정하세요.</li>
+    <li><strong>실습 종료 후 EC2를 <code>Stop</code>만 해 두고 EBS · 탄력적 IP 방치하기</strong>: <span class="hl-red">완전히 쓰지 않는 실습 자원은 <code>Terminate</code> 후 탄력적 IP 릴리스와 EBS 볼륨 잔존 여부까지 콘솔에서 확인</span>해야 잔여 과금이 남지 않습니다.</li>
+  </ul>
+</div>
 
 <h2 id="sec-summary">핵심 요약</h2>
 <ul><li><strong>IAM 최소 권한</strong>: <code>Action: &quot;*&quot;</code> · <code>Resource: &quot;*&quot;</code> 대신 ECR 풀·지정 로그 그룹 ARN만 허용합니다.</li><li><strong>보안 그룹 격리</strong>: DB(<code>5432</code>)·내부 앱(<code>8000</code>/<code>8010</code>)은 외부 개방 금지, SSH(<code>22</code>)는 <code>/32</code> 1대, 비공개 모델 API는 호출 서버 IP <code>443</code>만 허용합니다.</li><li><strong>예산 알림과 정리</strong>: 새 계정에서도 즉시 작동하는 <code>ACTUAL</code> 20%·80%·100% 알림을 걸고, 실습 후 인스턴스 종료·탄력적 IP 해제를 챙깁니다.</li></ul>
 <p>🔭 <strong>다음 강의 예고</strong>: 다음 <strong>14-06강</strong>에서는 Nginx SSE 설정(<code>proxy_buffering off</code>), <code>/health</code>·<code>/chat/stream</code> 실측 점검, <code>IMAGE_TAG</code> 롤백 절차를 다룹니다.</p>
 
 <div class="callout callout-blank-drill" id="sec-blank-drill">
-  <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill)</div>
+  <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — 회의록 요약 AI 서버용 최소 개방 보안 그룹 검증</div>
   <p>사내 회의록 요약 AI 서버용 보안 그룹을 작성해 <code>443</code>만 외부 개방하고 <code>22</code>는 단일 운영자 IP(<code>/32</code>)로 제한한 뒤, <code>INTERNAL_ONLY_PORTS</code>가 하나도 없는지 출력으로 확인해 보세요.</p>
   <details class="blank-solution">
     <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 코드와 비교하기)</summary>

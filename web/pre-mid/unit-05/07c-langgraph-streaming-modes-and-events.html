@@ -24,7 +24,7 @@
 
       <h1>07c. LangGraph 스트리밍 실전 (5대 모드 · <code>stream_writer</code> · <code>astream_events</code>)</h1>
       <p class="lesson-lead">
-        검색한 문서가 두 건이라는 알림을 답변보다 먼저 보여 주려면 어떻게 할까요? 두 노드가 각각 돌려주는 값과 노드 안에서 보낸 진행 문구를 구분해 봅니다. 그다음 실제 모델이 보내는 답변 조각만 골라 이어 붙이고 비동기 실행 기록을 읽습니다.
+        검색부터 답변 생성까지 수초가 걸리는 그래프에서 마지막 완료 결과만 한꺼번에 보여 주면 사용자는 화면이 멈춘 줄 알고 이탈하기 쉽습니다. LangGraph 스트리밍은 <mark class="hl-yellow">노드별 상태 변경분(<code>updates</code>)과 노드 안에서 직접 쏘는 진행률 문구(<code>custom</code>)</mark>, 그리고 <span class="hl-blue">실제 고객 화면에 노출할 모델의 토큰 조각(<code>messages</code> + <code>tags</code> 필터)</span>을 한 번의 실행에서 채널별로 분리해 생중계합니다. 5대 <code>stream_mode</code>의 출력 구조 차이부터 비동기 <span class="hl-green"><code>astream()</code> · <code>astream_events(version="v2")</code></span> 이벤트 추출까지 직접 비교해 봅시다.
       </p>
 
       <div class="callout callout-primer">
@@ -42,10 +42,8 @@
       </figure>
 
       <h2 id="sec-1">1. 5대 <code>stream_mode</code> 이해하기 (<code>values</code> · <code>updates</code> · <code>messages</code> · <code>custom</code> · <code>debug</code>)</h2>
-      <p>02강에서 본 <code>updates</code>부터 따라가 보세요. 검색이 docs, 요약이 answer를 반환해 두 건입니다. <code>values</code>에는 입력도 있어 세 건입니다. <code>writer</code>를 호출하면 상태와 별도로 진행 문구가 나갑니다. 검색에서 두 번, 요약에서 한 번 호출하면 <code>custom</code>에 세 건이 보입니다. 먼저 이 차이를 확인한 뒤 상세 실행 기록인 debug를 펼치세요.</p>
       <p>
-        LangGraph는 실행 중 바깥으로 내보내는 스트림 채널 중 실무에서 가장 자주 쓰는 <strong>핵심 5대 모드</strong>를 중심으로 조합해 사용합니다.
-        먼저 각 모드를 언제 골라 쓰는지 감을 잡아 두면 코드가 훨씬 쉽게 읽힙니다:
+        LangGraph는 한 번의 그래프 실행 중에도 바깥으로 내보내는 방송 채널을 용도에 맞게 골라 쓸 수 있도록 <mark class="hl-yellow">실무 핵심 5대 <code>stream_mode</code></mark>를 제공합니다. 02강에서 본 <span class="hl-green"><code>updates</code>가 노드별 반환값(검색 <code>docs</code> · 요약 <code>answer</code> 2건)</span>만 내보내고 <code>values</code>가 초기 입력까지 포함한 전체 스냅샷(3건)을 내보낸다면, <span class="hl-blue"><code>custom</code>은 상태와 별개로 노드 내부의 <code>get_stream_writer()</code>가 쏜 진행 문구</span>를 즉시 흘려보냅니다. 먼저 각 모드를 언제 선택하는지 역할을 구분한 뒤, 같은 2-노드 그래프에서 이벤트 개수와 모양이 어떻게 달라지는지 직접 대조해 봅시다.
       </p>
 
       <div class="wf-sim" data-interval="3200">
@@ -97,9 +95,8 @@
         <li><strong><code>custom</code></strong>: 노드 실행 도중 <code>get_stream_writer()</code>로 <em>"검색 1/3단계 진행 중..."</em> 같은 사용자 정의 진행률을 직접 쏠 때 씁니다.</li>
         <li><strong><code>debug</code></strong>: 노드 실행 시작·종료 시각과 태스크 페이로드를 모두 기록해 장애 원인이나 지연을 정밀 추적할 때 씁니다.</li>
       </ul>
-      <p class="output-note">
-        참고: LangGraph 공식 <code>StreamMode</code> 타입에는 <code>checkpoints</code> · <code>tasks</code> · <code>tools</code>를 포함해 총 8종이 정의되어 있으며(<code>debug</code>는 <code>checkpoints</code>+<code>tasks</code> 통합), 본 강의는 실무 핵심 5종을 다룹니다.
-      </p>
+      <div class="callout callout-key"><div class="callout-title">📌 공식 StreamMode 범위 참고</div><p>참고: LangGraph 공식 <code>StreamMode</code> 타입에는 <code>checkpoints</code> · <code>tasks</code> · <code>tools</code>를 포함해 총 8종이 정의되어 있으며(<code>debug</code>는 <code>checkpoints</code>+<code>tasks</code> 통합), 본 강의는 실무 핵심 5종을 다룹니다.
+      </p></div>
       <p>
         아래 1절에서는 먼저 LLM 호출 없이 API 비용 $0으로 확인할 수 있는 <strong>4개 비-LLM 모드(<code>values</code> · <code>updates</code> · <code>custom</code> · <code>debug</code>)</strong>의 출력 형태를 대조하고, 이어지는 2절에서 5번째 모드인 <strong><code>messages</code></strong>를 합쳐 5대 모드를 모두 실습합니다.
       </p>
@@ -139,7 +136,7 @@ class SearchFlowState(TypedDict, total=False):
 
 
 def retrieve_step(state: SearchFlowState) -&gt; dict:  # 1단계: 약관 검색 노드
-    writer = get_stream_writer()  # custom 채널 송신기 획득
+    <span class="code-hl" data-tip="노드 실행 도중 상태 병합을 기다리지 않고 custom 스트림 채널로 진행률 데이터를 즉시 내보내는 송신기를 가져옵니다.">writer = get_stream_writer()  # custom 채널 송신기 획득</span>
     writer({&quot;stage&quot;: &quot;1/3&quot;, &quot;msg&quot;: f&quot;&#x27;{state[&#x27;query&#x27;]}&#x27; 키워드로 약관 DB 검색 중...&quot;})
     docs = [
         &quot;[P100 v2.0] 미사용 상품은 수령 14일 이내 반품 가능&quot;,
@@ -166,7 +163,7 @@ demo_graph = (
 
 for mode in (&quot;values&quot;, &quot;updates&quot;, &quot;custom&quot;, &quot;debug&quot;):  # 4가지 스트림 채널 순회 비교
     print(f&quot;\n=== [stream_mode=&#x27;{mode}&#x27;] ===&quot;)
-    events = list(demo_graph.stream({&quot;query&quot;: &quot;P100 반품 기한&quot;}, stream_mode=mode))
+    <span class="code-hl" data-tip="단일 stream_mode 문자열을 지정해 해당 채널에서 방출되는 이벤트 목록을 순서대로 수집합니다.">events = list(demo_graph.stream({&quot;query&quot;: &quot;P100 반품 기한&quot;}, stream_mode=mode))</span>
     print(f&quot;총 이벤트 수: {len(events)}건&quot;)
     for idx, ev in enumerate(events[:3], 1):  # 앞쪽 3개 이벤트만 미리 보기
         preview = str(ev)
@@ -222,7 +219,7 @@ llm_internal = ChatOpenAI(
 ).with_config(tags=[&quot;internal_classifier&quot;])  # 화면 노출 차단 대상 태그
 llm_final = ChatOpenAI(
     model=&quot;gpt-6-luna&quot;, reasoning_effort=&quot;none&quot;, temperature=0
-).with_config(tags=[&quot;final_ui&quot;])  # 실시간 타자기 노출 대상 태그
+<span class="code-hl" data-tip="최종 고객 화면에 노출할 모델에만 고유 태그를 붙여 내부 분류기 토큰과 구분할 수 있게 표시합니다.">).with_config(tags=[&quot;final_ui&quot;])  # 실시간 타자기 노출 대상 태그</span>
 
 
 class ChatStreamState(TypedDict, total=False):
@@ -268,7 +265,7 @@ hidden_tokens = 0  # 숨겨진 내부 분류 토큰 개수
 
 for mode, chunk in chat_stream_graph.stream(
     {&quot;question&quot;: &quot;아침에 하기 좋은 간단한 스트레칭을 추천해 주세요.&quot;},
-    stream_mode=[&quot;updates&quot;, &quot;messages&quot;, &quot;custom&quot;],  # 리스트 -&gt; (mode, chunk) 반환!
+    <span class="code-hl" data-tip="stream_mode에 리스트를 넘기면 여러 채널을 동시에 구독하며 매 이벤트를 (mode, chunk) 2-튜플로 반환합니다.">stream_mode=[&quot;updates&quot;, &quot;messages&quot;, &quot;custom&quot;],  # 리스트 -&gt; (mode, chunk) 반환!</span>
 ):
     if mode == &quot;custom&quot;:  # 실시간 진행률 배지 채널
         print(f&quot;  ⏳ [진행률 {chunk[&#x27;stage&#x27;]}] {chunk[&#x27;msg&#x27;]}&quot;)
@@ -276,7 +273,7 @@ for mode, chunk in chat_stream_graph.stream(
         print(f&quot;  ✅ [노드 완료] {next(iter(chunk.keys()))}&quot;)
     elif mode == &quot;messages&quot;:  # LLM 토큰 스트림 채널
         msg_chunk, meta = chunk
-        if &quot;final_ui&quot; in meta.get(&quot;tags&quot;, []) and msg_chunk.content:
+        <span class="code-hl" data-tip="messages 채널의 메타데이터(meta)에서 final_ui 태그가 달린 청크만 골라내 내부 분류 토큰 노출을 막습니다.">if &quot;final_ui&quot; in meta.get(&quot;tags&quot;, []) and msg_chunk.content:</span>
             streamed_tokens.append(msg_chunk.content)
         elif msg_chunk.content:
             hidden_tokens += 1
@@ -305,8 +302,8 @@ UI로 실시간 전송한 최종 토큰 청크 수: 71
 
       <h2 id="sec-3">3. 비동기 <code>async def</code> 노드 · <code>astream()</code> · <code>astream_events(version="v2")</code></h2>
       <p>
-        Unit 04에서 대기하는 함수에 <code>await</code>를 붙였습니다. 이제 준비와 생성을 비동기 노드로 바꿉니다. 최종 결과 하나는 <code>await</code>로 받고, 중간 결과가 여러 번 도착하면 <code>async for</code>로 하나씩 읽습니다.
-        <span class="hl-red"><code>async def</code> 노드가 단 하나라도 들어 있는 그래프에 동기 <code>.invoke()</code>를 부르면 즉시 <code>TypeError</code>가 발생</span>하므로 반드시 <code>await graph.ainvoke(...)</code>, <code>async for ... in graph.astream(...)</code>, 또는 <code>astream_events(version="v2")</code>를 사용하세요.
+        FastAPI 웹 서버처럼 여러 사용자의 요청을 동시에 처리하는 환경에서는 Unit 04에서 배운 비동기 문법을 확장해 노드 함수를 <span class="hl-blue"><code>async def</code></span>로 작성합니다. 최종 결과 하나만 받을 때는 <code>await graph.ainvoke(...)</code>를, 스트리밍 청크를 도착하는 즉시 하나씩 읽을 때는 <span class="hl-green"><code>async for ... in graph.astream(...)</code></span>을 사용합니다.
+        특히 <span class="hl-red"><code>async def</code> 노드가 단 하나라도 들어 있는 그래프에 동기 <code>.invoke()</code>를 호출하면 즉시 <code>TypeError</code>가 발생</span>하므로, 반드시 비동기 호출 메서드나 <mark class="hl-yellow"><code>astream_events(version="v2")</code></mark>로 실행해야 합니다.
       </p>
 
       <div class="code-block-header"><span>Python · 비동기 async def 노드 그래프(async_graph) 정의 (셀 7)</span></div>
@@ -346,7 +343,7 @@ except TypeError as err:
     print(&quot;예상된 TypeError 포착:&quot;, str(err)[:80])
 
 print(&quot;\n=== [async for ... in async_graph.astream(...)] ===&quot;)
-async for mode, chunk in async_graph.astream(
+<span class="code-hl" data-tip="async def 노드가 포함된 그래프를 논블로킹 비동기 제너레이터로 실행해 (mode, chunk) 스트림을 실시간 수신합니다.">async for mode, chunk in async_graph.astream(</span>
     {&quot;topic&quot;: &quot;LangGraph 스트리밍&quot;},
     stream_mode=[&quot;custom&quot;, &quot;updates&quot;],  # 비동기 다중 모드 구독
 ):
@@ -371,7 +368,7 @@ Either initialize with a synchron
 event_counts: dict[str, int] = {}  # 이벤트 이름별 발생 횟수 집계 사전
 v2_tokens: list[str] = []  # 추출한 최종 답변 토큰 조각 목록
 
-async for ev in async_graph.astream_events(
+<span class="code-hl" data-tip="그래프 내부의 체인 시작·종료와 채팅 모델 토큰 스트림(on_chat_model_stream) 등 세부 실행 이벤트를 v2 표준 형식으로 구독합니다.">async for ev in async_graph.astream_events(</span>
     {&quot;topic&quot;: &quot;비동기 이벤트 스트림&quot;}, version=&quot;v2&quot;
 ):
     ev_type = ev[&quot;event&quot;]  # on_chain_start, on_chat_model_stream 등 이벤트 종류

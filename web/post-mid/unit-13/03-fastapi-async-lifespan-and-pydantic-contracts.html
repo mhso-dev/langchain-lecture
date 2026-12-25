@@ -32,47 +32,61 @@
       </div>
       <!-- /lesson-setup -->
 
-<p class="lesson-lead">
-        튼튼한 에이전트 웹 서버는 <strong>서버를 켤 때 DB 연결을 미리 열어 두고 끌 때 깔끔히 정리하는 일(수명 주기 관리)</strong>과 <strong>잘못된 요청을 입구에서 먼저 걸러내는 일</strong>에서 출발합니다. 이번 강의에서는 <mark class="hl-yellow"><code>@asynccontextmanager</code> 기반 <code>lifespan</code></mark>을 사용해 비동기 PostgreSQL 커넥션 풀과 대화·기억 저장소(<code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code>), 그리고 <code>HumanInTheLoopMiddleware</code> 에이전트를 서버 전체에서 안전하게 공유하는 방법을 익힙니다. 아울러 주고받을 데이터 형식을 미리 정해 두는 <span class="hl-blue"><code>Pydantic</code> 입출력 규칙(계약: <code>ChatStreamRequest</code> · <code>ResumeDecisionRequest</code>)</span>을 세워, 형식에 맞지 않는 요청 데이터를 본 코드가 실행되기 전에 입구에서 <code>422 Unprocessable Entity</code> 오류로 자동 차단하는 구조를 직접 실습합니다.
+      <p class="lesson-lead">
+        앞선 02강처럼 요청이 들어올 때마다 <code>with PostgresSaver.from_conn_string(...)</code>으로 DB 연결을 새로 만들고 닫으면, 동시 접속이 몰리는 순간 연결 수립 오버헤드로 서버가 금세 병목에 걸립니다.
+        튼튼한 에이전트 백엔드는 <mark class="hl-yellow"><code>@asynccontextmanager</code> 기반 <code>lifespan</code>으로 서버 기동 시 비동기 커넥션 풀과 에이전트를 딱 한 번 열어 공유</mark>하고, <span class="hl-blue"><code>Pydantic</code> 입출력 계약(<code>ChatStreamRequest</code> · <code>ResumeDecisionRequest</code>)</span>으로 형식이 어긋난 요청을 LLM이나 DB에 닿기 전에 <code>422 Unprocessable Entity</code>로 걸러냅니다.
+        워밍업 미니 앱부터 실제 <code>care_agent_api.py</code>의 커넥션 풀 공유·입력 검증까지 차례로 눈으로 확인해 봅시다!
       </p>
 
-<div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
-        <span>🔗 <strong style="color:var(--text-primary);">막히면 2분 복습:</strong> <a href="../../pre-mid/unit-02/07-pydantic-structured-output.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 02-07 Pydantic BaseModel 계약</a> · <a href="../../pre-mid/unit-04/05-python-async-for-llm.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 04-05 async/await 진동벨 원리</a> · <a href="../unit-11/06-async-psycopg-pool-and-session-lifecycle.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 11-06 비동기 DB 커넥션 풀</a></span>
+      <div class="prereq-bar" role="note" aria-label="선수지식 2분 복습" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:12px 0 18px;padding:9px 14px;border-radius:10px;border:1px solid var(--border-color);background:var(--bg-subtle);font-size:13.3px;line-height:1.55;color:var(--text-secondary);">
+        <span>🔗 <strong style="color:var(--text-primary);">선수 지식 연결:</strong> <a href="../../pre-mid/unit-02/07-pydantic-structured-output.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 02-07 Pydantic BaseModel 계약</a> · <a href="../../pre-mid/unit-04/05-python-async-for-llm.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 04-05 async/await 비동기 원리</a> · <a href="../unit-11/06-async-psycopg-pool-and-session-lifecycle.html" style="font-weight:600;color:var(--brand-primary);text-decoration:none;">Unit 11-06 비동기 DB 커넥션 풀</a></span>
         <a href="../../concept-map.html" style="margin-left:auto;font-size:12.2px;font-weight:700;color:var(--text-muted);text-decoration:none;">🗺️ 개념 지도 →</a>
       </div>
 
-<div class="callout callout-primer">
-        <div class="callout-title">💡 개념 먼저 잡기 — 영업 시작할 때 은행 창구 문을 한 번 열어 두는 <code>lifespan</code>과 입구 안내원 <code>Pydantic</code></div>
+      <div class="callout callout-key">
+        <div class="callout-title">학습 목표 &amp; 사전 지식</div>
+        <ul>
+          <li><code>@asynccontextmanager async def lifespan(app)</code>으로 비동기 DB 커넥션 풀을 서버 기동·종료 시 1회만 여닫는 이유를 설명할 수 있습니다.</li>
+          <li><code>Pydantic</code> 입력 스키마(<code>Field</code>, <code>Literal</code>, <code>ConfigDict(extra="forbid")</code>)로 잘못된 요청을 비즈니스 로직 실행 전에 <code>422</code>로 자동 거절할 수 있습니다.</li>
+          <li><code>load_course_app("unit-09", "model_api.py")</code>와 <code>with TestClient(app) as client:</code>로 정상 <code>200</code>(실모델 호출), 스키마 오류 <code>422</code>, 인증 누락 <code>401</code> 응답을 관찰할 수 있습니다.</li>
+          <li><code>care_agent_api.py</code>의 <code>/health</code> 영속 자원 준비 상태와 핵심 요청 모델(<code>ChatStreamRequest</code>, <code>ResumeDecisionRequest</code>)을 점검할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;"><strong>사전 지식:</strong> Unit 04-05 async/await 비동기 호출, Unit 13-01~02 PostgreSQL 격리 스키마와 영속 저장소</p>
+      </div>
+
+      <div class="callout callout-primer">
+        <div class="callout-title">💡 개념 먼저 잡기 — 아침 개점 때 은행 창구 문을 한 번 열어 두는 <code>lifespan</code>과 입구 안내원 <code>Pydantic</code></div>
         <p>
-          손님이 한 명 들어올 때마다 은행 정문 셔터를 올리고 금고 비밀번호를 새로 누른 뒤 손님이 나가면 다시 셔터를 내린다면 어떨까요? 손님이 10명만 몰려도 대기 줄이 끝없이 길어질 거예요.
-          웹 서버에서 요청이 올 때마다 <code>psycopg.connect()</code>나 체크포인터 연결을 매번 새로 여닫는 코드가 바로 그런 모습입니다.
+          손님이 한 명 들어올 때마다 은행 정문 셔터를 올리고 금고 비밀번호를 새로 누른 뒤 손님이 나가면 다시 셔터를 내린다면 손님 10명만 몰려도 대기 줄이 끝없이 길어집니다.
+          웹 서버에서 요청마다 <code>psycopg.connect()</code>나 체크포인터 연결을 매번 새로 여닫는 코드가 바로 그런 모습입니다.
         </p>
-        <p>
-          FastAPI의 <mark class="hl-yellow"><code>lifespan</code>(서버 시작·종료 관리 함수)</mark>은 <strong>아침 영업 시작 때 비동기 DB 풀과 <code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code> · <code>create_agent</code> 에이전트를 한 번만 미리 열어 두고(<code>yield</code> 이전), 영업이 끝날 때 깔끔히 닫는(<code>yield</code> 이후) 표준 장치</strong>입니다.
-          여기에 입구에서 글자 수와 승인 재개 데이터(<code>decisions</code>) 형식을 꼼꼼히 확인하는 <span class="hl-green"><code>Pydantic</code> 요청 모델</span>을 세워 두면, 약속된 형식을 어긴 요청을 DB나 LLM에 닿기도 전에 입구에서 바로 돌려보낼 수 있습니다(이후 단계에서 그 도구에 실제로 허용된 결정인지 한 번 더 확인하는 업무 규칙 검사는 04강에서 이어집니다).
-        </p>
-        <p>
-          실습에서 함께 살펴볼 기준 서버(<code>apps/unit-09/care_agent_api.py</code> v2.0.0)는 하나의 <code>create_agent(..., middleware=[HumanInTheLoopMiddleware(...)])</code> 구조 위에서 API 비용이 들지 않는 오프라인 <code>deterministic</code> 모드와 실제 <code>llm</code>(<code>gpt-6-luna</code>) 모드를 모두 지원합니다.
+        <p style="margin-bottom:0;">
+          FastAPI의 <mark class="hl-yellow"><code>lifespan</code>(서버 수명 주기 함수)</mark>은 <strong>영업 시작 때 비동기 DB 풀과 <code>AsyncPostgresSaver</code> · <code>AsyncPostgresStore</code> · <code>create_agent</code> 에이전트를 한 번만 열어 두고(<code>yield</code> 이전), 영업이 끝날 때 깔끔히 닫는(<code>yield</code> 이후) 표준 장치</strong>입니다.
+          여기에 입구에서 글자 수와 허용 결정 목록을 꼼꼼히 확인하는 <span class="hl-green"><code>Pydantic</code> 요청 모델</span>을 세워 두면, 약속된 형식을 어긴 요청을 과금 API나 DB에 닿기 전에 즉시 돌려보낼 수 있습니다.
         </p>
       </div>
 
-<div class="callout callout-primer">
-        <div class="callout-title">🔍 백엔드 기초 돋보기 — <code>WSGI</code> vs <code>ASGI</code>(Uvicorn) 그리고 <code>ASGITransport</code>란?</div>
+      <figure class="diagram-card">
+        <img src="../../assets/images/anim-u09-fastapi-lifespan-contracts.svg" alt="lifespan 자원을 공유하고 요청의 Pydantic 계약을 검사한 뒤 종료 시 정리합니다." loading="lazy" />
+        <figcaption class="diagram-caption">서버를 켤 때 <code>lifespan</code>으로 DB 커넥션 풀과 영속 에이전트를 딱 한 번 준비해 두고, 매 요청마다 <code>Pydantic</code>으로 입력 형식을 먼저 검사한 뒤 종료 시 자원을 반납하는 전체 흐름입니다.</figcaption>
+      </figure>
+
+      <div class="callout callout-key">
+        <div class="callout-title">🔍 백엔드 기초 돋보기 — <code>WSGI</code> vs <code>ASGI</code>(Uvicorn) 그리고 <code>ASGITransport</code></div>
         <ul>
-          <li><strong><code>WSGI</code>(전통적인 동기 서버 규격 · 예: 기본 Flask) vs <code>ASGI</code>(비동기 서버 규격 · FastAPI + Uvicorn)</strong>: 동기 방식에서는 작업자(스레드·프로세스) 1명이 손님 1명의 LLM 답변(3초)이 끝날 때까지 그 요청을 붙잡고 기다려야 해서 동시 접속을 늘리려면 워커 수를 많이 띄워야 합니다. 반면 <strong><code>ASGI</code> 비동기 서버(<code>Uvicorn</code>)</strong>는 하나의 이벤트 루프 안에서도 <code>await</code>로 OpenAI·PostgreSQL 응답을 기다리는 동안 다른 손님 요청을 쉼 없이 처리할 수 있습니다(단, <code>ASGI</code> 서버라도 함수 안에 느린 동기 코드를 넣으면 루프가 멈추므로 비동기 드라이버를 함께 써야 합니다).</li>
-          <li><strong>테스트 전용 직통 연결 <code>httpx.ASGITransport(app=...)</code></strong>: 실제 <code>8000</code>번 포트를 열거나 다른 터미널 창에 <code>uvicorn</code>을 띄우지 않고도, 파이썬 메모리 안에서 FastAPI 앱에 직접 요청을 보내 0.1초 만에 응답을 확인하는 표준 테스트 도구입니다.</li>
+          <li><strong><code>WSGI</code>(동기 서버 규격) vs <code>ASGI</code>(비동기 서버 규격 · FastAPI + Uvicorn)</strong>: 동기 방식에서는 작업자 1명이 손님 1명의 LLM 응답(수 초)이 끝날 때까지 그 요청을 붙잡고 기다려야 하지만, <strong><code>ASGI</code> 비동기 서버</strong>는 하나의 이벤트 루프 안에서도 <code>await</code>로 OpenAI·PostgreSQL I/O를 기다리는 동안 다른 손님 요청을 쉼 없이 처리합니다.</li>
+          <li><strong>포트 없는 인프로세스 호출(<code>TestClient</code> · <code>httpx.ASGITransport</code>)</strong>: 별도 터미널에 <code>8000</code>번 포트를 띄우지 않고도 파이썬 메모리 안에서 FastAPI 앱에 직접 HTTP 요청을 보내 응답을 검증하는 표준 테스트 통로입니다.</li>
         </ul>
       </div>
 
-<div class="callout callout-key"><div class="callout-title">🎯 학습 목표</div><p><strong>학습 목표</strong><br />1. <code>@asynccontextmanager async def lifespan(app)</code>으로 DB 커넥션 풀을 서버 기동·종료 시 1회만 여닫는 이유를 설명할 수 있습니다.<br />2. <code>Pydantic</code> 입력 규칙으로 잘못된 요청을 비즈니스 로직 실행 전에 <code>422</code>로 자동 차단할 수 있습니다.<br />3. <code>load_course_app(&quot;unit-09&quot;, &quot;model_api.py&quot;)</code>와 <code>with TestClient(app) as client:</code>로 정상 <code>200</code>(실모델 호출 포함), 스키마 오류 <code>422</code>, 인증 누락 <code>401</code> 응답을 관찰할 수 있습니다.<br />4. <code>care_agent_api.py</code>의 <code>/health</code> 준비 상태와 요청 스키마(<code>ChatStreamRequest</code>, <code>ResumeDecisionRequest</code>)를 점검할 수 있습니다.</p></div>
-<div class="callout callout-key"><strong>사전 지식</strong>: <code>Unit 04-05</code>(async/await), <code>Unit 13-01~02</code>(PostgreSQL·영속 저장소)</div>
-<div class="callout callout-primer">🎬 <strong>핵심 흐름 다이어그램 — 서버를 켤 때 <code>lifespan</code>으로 DB 풀과 에이전트를 한 번 준비해 두고, 매 요청마다 <code>Pydantic</code>으로 입력 형식을 먼저 검사한 뒤 서버를 끌 때 자원을 깔끔히 정리합니다.</strong><br /><p align="center"><img src="../../assets/images/anim-u09-fastapi-lifespan-contracts.svg" width="880" alt="lifespan 자원을 공유하고 요청의 Pydantic 계약을 검사한 뒤 종료 시 정리합니다." /></p></div>
+      <h2 id="sec-1">0. 워밍업 — FastAPI 주소 하나와 <code>Pydantic</code> 규칙 하나</h2>
+      <p>
+        본격적인 영속 에이전트 서버를 열기 전에, 식당 입구 안내판처럼 빈 주문서를 주방까지 보내지 않고 입구에서 돌려보내는 가장 작은 FastAPI 앱부터 손으로 만들어 봅시다.
+        <span class="hl-blue"><code>Field(min_length=1, max_length=20)</code></span> 제약이 걸린 <code>BaseModel</code>을 라우트 함수의 타입 힌트로 적어 두기만 하면, FastAPI가 본문 파싱과 검증·오류 응답 생성을 자동으로 맡아 줍니다.
+      </p>
 
-<h2 id="sec-1-548">0. 워밍업 — FastAPI 주소 하나와 <code>Pydantic</code> 규칙 하나</h2>
-<p>🔑 <strong>한 줄 비유</strong>: 식당 입구 안내판(Pydantic)이 빈 주문을 주방(DB·모델)까지 보내기 전에 돌려보내는 것과 같습니다. ⚠️ <strong>자주 하는 실수</strong>: <code>TestClient(app)</code>을 <code>with</code> 문 없이 쓰면 <code>lifespan</code> 시작·종료 코드가 실행되지 않습니다.</p>
-<h4>셀 1 · 최소 FastAPI 앱과 입력 모델 정의</h4>
-
-<div class="code-block-header"><span>Python · 셀 1 · 최소 FastAPI 앱과 입력 모델 정의</span></div>
+      <p>상태 확인용 <code>GET /health</code>와 1~20자 메시지만 허용하는 <code>POST /ask/{thread_id}</code> 두 엔드포인트를 가진 최소 FastAPI 앱을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 최소 FastAPI 앱과 입력 규칙 정의 (셀 1)</span></div>
 <pre><code># ---------------------------------------------------
 # 최소 FastAPI 앱과 Pydantic 입력 규칙 정의
 # ---------------------------------------------------
@@ -86,7 +100,7 @@ hello_app = FastAPI(title=&quot;Hello Care API&quot;)
 
 class Ask(BaseModel):
     # 1~20자 문자열만 허용하는 입력 규칙입니다.
-    message: str = Field(min_length=1, max_length=20)
+    <span class="code-hl" data-tip="빈 문자열(0자)이나 20자를 초과하는 입력은 라우트 함수가 실행되기 전에 HTTP 422로 자동 차단됩니다.">message: str = Field(min_length=1, max_length=20)</span>
 
 
 # 상태 확인용 GET 엔드포인트입니다.
@@ -100,12 +114,10 @@ def health():
 def ask(thread_id: str, body: Ask):
     return {&quot;thread&quot;: thread_id, &quot;echo&quot;: body.message}</code></pre>
 
-<h4>셀 2 · 정상 <code>200</code>과 빈 입력 <code>422</code> 관찰</h4>
-<p><code>with TestClient(hello_app) as client:</code>로 포트를 열지 않고 앱을 직접 호출해 정상 응답과 입력 검증 오류를 비교합니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 2 · 정상 200과 빈 입력 422 관찰</span></div>
+      <p><code>with TestClient(hello_app) as client:</code> 컨텍스트 안에서 정상 요청과 빈 문자열(<code>""</code>) 요청을 나란히 보내 응답 상태 코드를 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 정상 200과 빈 입력 422 응답 관찰 (셀 2)</span></div>
 <pre><code># with TestClient(app) as client: 로 앱 수명 주기를 깔끔히 열고 닫습니다.
-with TestClient(hello_app) as client:
+<span class="code-hl" data-tip="TestClient를 with 문으로 감싸야 앱에 연결된 lifespan 시작(yield 앞)과 종료(yield 뒤) 훅이 정상 실행됩니다.">with TestClient(hello_app) as client:</span>
     r_ok = client.get(&quot;/health&quot;)  # 상태 조회
     r_post = client.post(&quot;/ask/th_01&quot;, json={&quot;message&quot;: &quot;환불 되나요?&quot;})
     r_bad = client.post(&quot;/ask/th_01&quot;, json={&quot;message&quot;: &quot;&quot;})  # 빈 값 -&gt; 422
@@ -114,25 +126,24 @@ with TestClient(hello_app) as client:
 print(&quot;GET  /health      -&gt;&quot;, r_ok.status_code, r_ok.json())
 print(&quot;POST /ask (정상)  -&gt;&quot;, r_post.status_code, r_post.json())
 print(&quot;POST /ask (빈 값) -&gt;&quot;, r_bad.status_code, r_bad.json()[&quot;detail&quot;][0][&quot;type&quot;])</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>GET  /health      -&gt; 200 {&#x27;ok&#x27;: True}
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 2 · stdout)</span></div>
+<pre class="nb-output-pre"><code>GET  /health      -&gt; 200 {&#x27;ok&#x27;: True}
 POST /ask (정상)  -&gt; 200 {&#x27;thread&#x27;: &#x27;th_01&#x27;, &#x27;echo&#x27;: &#x27;환불 되나요?&#x27;}
-POST /ask (빈 값) -&gt; 422 string_too_short</code></pre></div>
-
-<div class="callout callout-primer">
-        <div class="callout-title">🔗 방금 워밍업에서 본 것 → 오늘 본론에서 실전으로 확장되는 것</div>
-        <ul>
-          <li><code>@hello_app.get</code> 주소 등록 → 실전 앱의 <code>@app.post("/api/chat/stream")</code> (75일차 04강에서 실시간 스트리밍으로 연결)</li>
-          <li><code>Ask(message: Field(min_length=1, max_length=20))</code> → <code>ChatStreamRequest(thread_id 3~64자, message 1~2000자)</code> (3절)</li>
-          <li><code>ASGITransport</code>로 포트 없이 곧바로 테스트 → 이번 강의의 모든 검증 셀이 똑같은 방식을 씁니다</li>
-          <li>새로 더 배울 핵심은 딱 하나입니다: 서버가 켜지고 꺼질 때 DB 풀을 <strong>딱 한 번만</strong> 여닫는 <code>lifespan</code>(2절)</li>
-        </ul>
+POST /ask (빈 값) -&gt; 422 string_too_short</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 정상 질문은 경로 변수(<code>th_01</code>)와 본문이 합쳐져 <code>200</code>으로 돌아왔지만, 빈 문자열(<code>""</code>)은 <code>ask()</code> 함수 본문에 진입하기 전에 FastAPI가 자동으로 <code>422 string_too_short</code> 오류를 돌려보냈습니다.
       </div>
 
-<h2 id="sec-1-675">1. 기준 모델 API(<code>model_api.py</code>) — <code>200</code> · <code>422</code> · <code>401</code> 한눈에 관찰</h2>
-<p><code>load_course_app(&quot;unit-09&quot;, &quot;model_api.py&quot;)</code>로 과정 기준 서버를 불러와, <code>with TestClient(app) as client:</code> 안에서 정상 실모델 호출(<code>200</code>), 스키마 오류(<code>422</code>), 인증 누락(<code>401</code>)을 차례로 확인합니다.</p>
-<h4>셀 3 · 기준 모델 API 불러오기와 앱 생성</h4>
+      <h2 id="sec-2">1. 기준 모델 API(<code>model_api.py</code>) — <code>200</code> · <code>422</code> · <code>401</code> 한눈에 관찰</h2>
+      <p>
+        방금 본 워밍업 규칙에 실모델(<code>gpt-6-luna</code>) 호출과 서버 간 <code>Bearer</code> 토큰 인증을 더한 과정 기준 서버(<code>apps/unit-09/model_api.py</code>, 실습 폴더 이름과 단원 번호 대조는 <a href="../reading-guide.html#folder-unit-map">후반부 학습 가이드</a> 참조)를 불러와 동작을 살펴봅니다.
+        실무 API에서는 <span class="hl-green">인증 누락(<code>401</code>), 입력 형식 위반(<code>422</code>), 정상 처리(<code>200</code>) 세 가지 경계가 명확히 나뉘어야</span> 호출 측 클라이언트와 유료 모델 과금을 모두 보호할 수 있습니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 3 · 기준 모델 API 불러오기와 앱 생성</span></div>
+      <p>공용 로더 <code>load_course_app("unit-09", "model_api.py")</code>로 기준 서버 모듈을 읽어 오고 로컬 실습용 토큰을 지정해 앱 인스턴스를 생성합니다.</p>
+      <div class="code-block-header"><span>Python · 기준 모델 API 불러오기와 앱 생성 (셀 3)</span></div>
 <pre><code># 환경 변수와 공용 앱 로더를 불러옵니다.
 import os
 from langchain_lecture import load_course_env
@@ -148,16 +159,17 @@ model_api = load_course_app(
 PRACTICE_TOKEN = &quot;local-practice-token&quot;  # 로컬 실습용 토큰
 m_app = model_api.create_app(token=PRACTICE_TOKEN)
 print(f&quot;로드 완료: {m_app.title} (v{m_app.version})&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>로드 완료: 모델 서비스 API (v1.0.0)</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 3 · stdout)</span></div>
+<pre class="nb-output-pre"><code>로드 완료: 모델 서비스 API (v1.0.0)</code></pre>
+      </div>
 
-<h4>셀 4 · <code>200</code>(실모델 1회) · <code>422</code> · <code>401</code> 응답 관찰</h4>
-
-<div class="code-block-header"><span>Python · 셀 4 · 200(실모델 1회) · 422 · 401 응답 관찰</span></div>
+      <p>하나의 <code>TestClient</code> 세션 안에서 인증 헤더 누락(<code>401</code>), 빈 질문 전송(<code>422</code>), 정상 실모델 호출(<code>200</code>) 세 요청을 차례로 보내 응답 본문을 비교합니다.</p>
+      <div class="code-block-header"><span>Python · 200 실모델 호출과 422 · 401 응답 대조 (셀 4)</span></div>
 <pre><code># 정상 토큰 헤더를 미리 준비합니다.
 auth_hdr = {&quot;Authorization&quot;: f&quot;Bearer {PRACTICE_TOKEN}&quot;}
 # 한 컨텍스트 안에서 상태 코드 3종(401, 422, 200)을 차례로 확인합니다.
 with TestClient(m_app) as client:
-    # 인증 헤더 없이 요청해 401 차단을 확인합니다.
     # 인증 헤더 없이 요청해 401 차단을 확인합니다.
     r_401 = client.post(&quot;/api/ask&quot;, json={&quot;question&quot;: &quot;반품 기한이 궁금해요.&quot;})
     r_422 = client.post(&quot;/api/ask&quot;, headers=auth_hdr, json={&quot;question&quot;: &quot;&quot;})
@@ -171,18 +183,29 @@ with TestClient(m_app) as client:
 print(&quot;인증 누락 -&gt;&quot;, r_401.status_code, r_401.json()[&quot;error&quot;][&quot;code&quot;])
 print(&quot;형식 오류 -&gt;&quot;, r_422.status_code, r_422.json()[&quot;error&quot;][&quot;code&quot;])
 print(&quot;정상 호출 -&gt;&quot;, r_200.status_code, r_200.json())</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>인증 누락 -&gt; 401 unauthorized
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 4 · stdout)</span></div>
+<pre class="nb-output-pre"><code>인증 누락 -&gt; 401 unauthorized
 형식 오류 -&gt; 422 invalid_request
-정상 호출 -&gt; 200 {&#x27;answer&#x27;: &#x27;미개봉 상품은 상품 수령일로부터 7일 이내에 반품 신청하실 수 있습니다.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;request_id&#x27;: &#x27;b3f922d0d714&#x27;}</code></pre></div>
+정상 호출 -&gt; 200 {&#x27;answer&#x27;: &#x27;미개봉 상품은 상품 수령일로부터 7일 이내에 반품 신청하실 수 있습니다.&#x27;, &#x27;model&#x27;: &#x27;gpt-6-luna&#x27;, &#x27;request_id&#x27;: &#x27;b3f922d0d714&#x27;}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 인증과 스키마 검증을 모두 통과한 세 번째 요청만 실제 <code>gpt-6-luna</code>를 호출해 <code>request_id</code>와 함께 답변을 돌려주었습니다. 참고로 <code>model_api.py</code>는 약관 DB 검색기가 붙지 않은 순수 모델 래퍼이므로 일반 상식인 <em>“7일 이내”</em>로 답하며, 다음 <code>04강</code>의 약관 에이전트 서버(<code>care_agent_api.py</code>)에서는 프레시마켓 <code>P100 v2.0</code> 규정인 <strong>14일 이내</strong>로 정확히 안내합니다.
+      </div>
 
-<div class="callout callout-key"><p>ℹ️ <strong>참고</strong>: 이 서버(<code>model_api.py</code>)는 약관 검색기가 연결되지 않은 순수 모델 API이므로 반품 기한 답변이 실제 정책(v2.0 기준 14일)과 다를 수 있으며 <code>04강</code>에서 약관 검색 에이전트와 연결합니다.</p></div>
+      <h2 id="sec-3">2. <code>@asynccontextmanager</code> 기반 <code>lifespan</code> 커넥션 풀 공유</h2>
+      <p>
+        이제 오늘 강의의 핵심 축인 비동기 수명 주기 관리를 구현합니다.
+        <mark class="hl-yellow"><code>@asynccontextmanager</code>가 붙은 <code>lifespan</code> 함수</mark> 안에서 <code>yield</code> 위쪽 코드는 서버가 켜질 때 단 1번 실행되어 비동기 DB 커넥션 풀을 <code>app.state.db_pool</code>에 실어 두고, <code>yield</code> 아래쪽 코드는 서버가 내려갈 때 단 1번 실행되어 열린 커넥션을 안전하게 회수합니다.
+      </p>
 
-<h2 id="sec-1-873">2. <code>@asynccontextmanager</code> 기반 <code>lifespan</code> 커넥션 풀 공유</h2>
-<p>서버를 켤 때(<code>yield</code> 앞) 비동기 DB 풀을 딱 1번 열어 <code>app.state.db_pool</code>에 담아 두고, 끌 때(<code>yield</code> 뒤) 닫아 자원 누수를 막습니다.</p>
-<div class="callout callout-primer">🎯 <strong>집중 포인트 — lifespan: 앱 기동 때 자원 열고 요청에 공유</strong><br /><p align="center"><img src="../../assets/images/focus-u09-03-lifespan-pool-spotlight.svg" width="860" alt="lifespan: 앱 기동 때 자원 열고 요청에 공유" /></p></div>
-<h4>셀 5 · 격리 스키마(<code>care_u13_03</code>) 초기화와 <code>lifespan</code> 정의</h4>
+      <figure class="diagram-card">
+        <img src="../../assets/images/focus-u09-03-lifespan-pool-spotlight.svg" alt="lifespan: 앱 기동 때 자원 열고 요청에 공유" loading="lazy" />
+        <figcaption class="diagram-caption">앱 기동 시점(<code>yield</code> 이전)에 비동기 DB 풀을 딱 1번 열어 <code>app.state</code>에 보관하면, 동시에 몰려드는 수많은 요청이 새 연결을 맺는 대기 시간 없이 풀에서 커넥션을 빌려 쓰고 즉시 반납합니다.</figcaption>
+      </figure>
 
-<div class="code-block-header"><span>Python · 셀 5 · 격리 스키마(care_u13_03) 초기화와 lifespan 정의</span></div>
+      <p>격리 스키마 <code>care_u13_03</code>을 초기화하고, 풀 열림(<code>pool_opened</code>)과 닫힘(<code>pool_closed</code>) 시점을 리스트에 기록하는 추적용 <code>traced_lifespan</code>을 작성합니다.</p>
+      <div class="code-block-header"><span>Python · 격리 스키마 초기화와 lifespan 수명 주기 정의 (셀 5)</span></div>
 <pre><code># ---------------------------------------------------
 # 격리 스키마 초기화와 추적용 lifespan 정의
 # ---------------------------------------------------
@@ -202,21 +225,23 @@ lifecycle_events: list[str] = []  # 열기/닫기 횟수 관찰 기록장
 
 
 # 서버 시작과 종료 시 각각 1회만 실행되는 수명 주기 함수입니다.
-@asynccontextmanager
+<span class="code-hl" data-tip="FastAPI의 lifespan에 전달할 비동기 컨텍스트 매니저를 정의합니다. yield 앞은 서버 기동 시 1회, 뒤는 종료 시 1회 실행됩니다.">@asynccontextmanager</span>
 async def traced_lifespan(demo_app: FastAPI):
     lifecycle_events.append(&quot;pool_opened&quot;)  # 시작 시 1회 기록
     async with open_async_schema_pool(SCHEMA_NAME, min_size=1, max_size=4) as pool:
-        demo_app.state.db_pool = pool  # 모든 요청이 공유할 DB 풀
+        <span class="code-hl" data-tip="열어 둔 비동기 커넥션 풀을 app.state에 보관해 모든 엔드포인트 코루틴이 안전하게 빌려 쓰도록 공유합니다.">demo_app.state.db_pool = pool  # 모든 요청이 공유할 DB 풀</span>
         yield  # 요청 처리 구간
     lifecycle_events.append(&quot;pool_closed&quot;)  # 종료 시 1회 기록
 
 
 print(f&quot;스키마 초기화 완료 ({SCHEMA_NAME}): {counts}&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>스키마 초기화 완료 (care_u13_03): {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5 · stdout)</span></div>
+<pre class="nb-output-pre"><code>스키마 초기화 완료 (care_u13_03): {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}</code></pre>
+      </div>
 
-<h4>셀 6 · 동시 요청 5건이 풀 1개를 공유하는지 확인</h4>
-
-<div class="code-block-header"><span>Python · 셀 6 · 동시 요청 5건이 풀 1개를 공유하는지 확인</span></div>
+      <p>공유 풀에서 커넥션을 빌려 주문 건수를 세는 <code>/orders-summary</code> 라우트를 연결하고, <code>asyncio.gather</code>로 동시 요청 5건을 한꺼번에 보내 풀이 몇 번 여닫혔는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 동시 요청 5건의 커넥션 풀 공유 확인 (셀 6)</span></div>
 <pre><code># ---------------------------------------------------
 # 공유 커넥션 풀을 사용하는 라우트 정의와 동시 요청 관찰
 # ---------------------------------------------------
@@ -227,7 +252,7 @@ demo_app = FastAPI(lifespan=traced_lifespan)
 # 매 요청마다 새 연결을 만들지 않고 풀에서 빌려 씁니다.
 @demo_app.get(&quot;/orders-summary&quot;)
 async def orders_summary():
-    async with demo_app.state.db_pool.connection() as conn:
+    <span class="code-hl" data-tip="새 TCP 연결을 맺지 않고 lifespan에서 미리 열어 둔 풀에서 유휴 커넥션을 잠시 빌려 쓴 뒤 블록 종료와 함께 즉시 반납합니다.">async with demo_app.state.db_pool.connection() as conn:</span>
         async with conn.cursor() as cur:
             await cur.execute(&quot;SELECT COUNT(*) AS cnt FROM orders;&quot;)
             row = await cur.fetchone()  # 주문 건수 1행 수신
@@ -244,14 +269,23 @@ async with traced_lifespan(demo_app):
 # 풀 열기/닫기가 각각 1회만 기록되었는지 확인합니다.
 print(&quot;상태 코드:&quot;, [r.status_code for r in resps])
 print(&quot;수명 주기:&quot;, lifecycle_events, &quot;| 응답:&quot;, resps[0].json())</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>상태 코드: [200, 200, 200, 200, 200]
-수명 주기: [&#x27;pool_opened&#x27;, &#x27;pool_closed&#x27;] | 응답: {&#x27;order_cnt&#x27;: 5}</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 6 · stdout)</span></div>
+<pre class="nb-output-pre"><code>상태 코드: [200, 200, 200, 200, 200]
+수명 주기: [&#x27;pool_opened&#x27;, &#x27;pool_closed&#x27;] | 응답: {&#x27;order_cnt&#x27;: 5}</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 최대 크기 4개(<code>max_size=4</code>)짜리 풀에 동시 요청 <strong>5건</strong>을 보냈는데도 5건 모두 <code>200</code>(<code>order_cnt: 5</code>)으로 처리되었고, <code>lifecycle_events</code>에는 <code>['pool_opened', 'pool_closed']</code>가 <strong>딱 한 쌍만 기록</strong>되었습니다. 커넥션 풀이 초과 요청 1건을 잠시 대기시켰다가 반납된 커넥션에 즉시 배정한 덕분입니다.
+      </div>
 
-<h2 id="sec-1-183">3. 실전 앱(<code>care_agent_api.py</code>) <code>/health</code>와 요청 스키마 점검</h2>
-<p><code>care_agent_api.py</code>를 실모델 모드(<code>llm</code>)로 불러와 <code>with TestClient(care_api.app) as client:</code>로 <code>/health</code> 응답과 <code>Pydantic</code> 제약을 확인합니다.</p>
-<h4>셀 7 · <code>care_agent_api</code> 헬스체크 관찰</h4>
+      <h2 id="sec-4">3. 실전 앱(<code>care_agent_api.py</code>) <code>/health</code>와 요청 스키마 점검</h2>
+      <p>
+        이제 똑같은 <code>lifespan</code> 패턴으로 비동기 DB 풀·<code>AsyncPostgresSaver</code>·<code>AsyncPostgresStore</code>·<code>HumanInTheLoopMiddleware</code> 에이전트까지 한꺼번에 공유하는 실전 서버(<code>apps/unit-09/care_agent_api.py</code>)를 점검합니다.
+        실모델 모드(<code>CARE_AGENT_MODE="llm"</code>)에서 영속 자원 준비 상태를 확인한 뒤, 채팅 스트리밍과 결재 재개 엔드포인트에 걸려 있는 <code>Pydantic</code> 스키마 제약을 5가지 위반 입력으로 시험합니다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 7 · care_agent_api 헬스체크 관찰</span></div>
+      <p>실모델 모드와 <code>care_u13_03</code> 스키마를 환경 변수로 지정해 <code>care_agent_api.py</code>를 로드하고, <code>GET /health</code>로 기동된 영속 구성 요소를 조회합니다.</p>
+      <div class="code-block-header"><span>Python · care_agent_api 헬스체크 준비 상태 관찰 (셀 7)</span></div>
 <pre><code># 실모델 모드와 전용 스키마를 지정해 앱을 불러옵니다.
 os.environ[&quot;CARE_AGENT_MODE&quot;] = &quot;llm&quot;  # 실모델 gpt-6-luna 사용
 os.environ[&quot;CARE_API_SCHEMA&quot;] = SCHEMA_NAME
@@ -264,14 +298,16 @@ with TestClient(care_api.app) as client:
 # 버전, 스키마, 모드, 영속 저장소 이름을 출력합니다.
 print(&quot;GET /health -&gt;&quot;, h_resp.status_code)
 print(h_resp.json())</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>GET /health -&gt; 200
-{&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;version&#x27;: &#x27;2.0.0&#x27;, &#x27;schema&#x27;: &#x27;care_u13_03&#x27;, &#x27;agent_mode&#x27;: &#x27;llm&#x27;, &#x27;customers&#x27;: 3, &#x27;persistent_checkpointer&#x27;: &#x27;AsyncPostgresSaver&#x27;, &#x27;persistent_store&#x27;: &#x27;AsyncPostgresStore&#x27;, &#x27;hitl_middleware&#x27;: &#x27;HumanInTheLoopMiddleware&#x27;}</code></pre></div>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7 · stdout)</span></div>
+<pre class="nb-output-pre"><code>GET /health -&gt; 200
+{&#x27;status&#x27;: &#x27;ok&#x27;, &#x27;version&#x27;: &#x27;2.0.0&#x27;, &#x27;schema&#x27;: &#x27;care_u13_03&#x27;, &#x27;agent_mode&#x27;: &#x27;llm&#x27;, &#x27;customers&#x27;: 3, &#x27;persistent_checkpointer&#x27;: &#x27;AsyncPostgresSaver&#x27;, &#x27;persistent_store&#x27;: &#x27;AsyncPostgresStore&#x27;, &#x27;hitl_middleware&#x27;: &#x27;HumanInTheLoopMiddleware&#x27;}</code></pre>
+      </div>
 
-<h4>셀 8 · <code>ChatStreamRequest</code> · <code>ResumeDecisionRequest</code> 제약 확인</h4>
-
-<div class="code-block-header"><span>Python · 셀 8 · ChatStreamRequest · ResumeDecisionRequest 제약 확인</span></div>
+      <p>실전 앱의 두 핵심 입력 계약인 <code>ChatStreamRequest</code>와 <code>ResumeDecisionRequest</code>에서 각 필드의 길이·타입·허용 열거값을 추출해 확인합니다.</p>
+      <div class="code-block-header"><span>Python · ChatStreamRequest · ResumeDecisionRequest 제약 확인 (셀 8)</span></div>
 <pre><code># 두 핵심 요청 모델의 JSON 스키마 제약을 꺼내 봅니다.
-chat_props = care_api.ChatStreamRequest.model_json_schema()[&quot;properties&quot;]
+<span class="code-hl" data-tip="Pydantic 모델에 선언된 길이 제한과 허용 값 규칙을 표준 스키마 사전으로 변환해 OpenAPI 문서와 검증기에 그대로 공급합니다.">chat_props = care_api.ChatStreamRequest.model_json_schema()[&quot;properties&quot;]</span>
 print(&quot;[ChatStreamRequest 제약]&quot;)
 for name in (&quot;thread_id&quot;, &quot;message&quot;, &quot;order_id&quot;):
     info = {k: v for k, v in chat_props[name].items() if k != &quot;title&quot;}
@@ -283,19 +319,20 @@ print(&quot;[ResumeDecisionRequest 제약]&quot;)
 for name in (&quot;decisions&quot;, &quot;decision&quot;, &quot;reviewer_note&quot;):
     info = {k: v for k, v in res_props[name].items() if k != &quot;title&quot;}
     print(f&quot;  - {name:14s}: {info}&quot;)  # 허용 결정 목록 출력</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[ChatStreamRequest 제약]
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[ChatStreamRequest 제약]
   - thread_id     : {&#x27;maxLength&#x27;: 64, &#x27;minLength&#x27;: 3, &#x27;type&#x27;: &#x27;string&#x27;}
   - message       : {&#x27;maxLength&#x27;: 2000, &#x27;minLength&#x27;: 1, &#x27;type&#x27;: &#x27;string&#x27;}
   - order_id      : {&#x27;anyOf&#x27;: [{&#x27;type&#x27;: &#x27;string&#x27;}, {&#x27;type&#x27;: &#x27;null&#x27;}], &#x27;default&#x27;: None}
 [ResumeDecisionRequest 제약]
   - decisions     : {&#x27;anyOf&#x27;: [{&#x27;items&#x27;: {&#x27;additionalProperties&#x27;: True, &#x27;type&#x27;: &#x27;object&#x27;}, &#x27;type&#x27;: &#x27;array&#x27;}, {&#x27;type&#x27;: &#x27;null&#x27;}], &#x27;default&#x27;: None}
   - decision      : {&#x27;anyOf&#x27;: [{&#x27;enum&#x27;: [&#x27;approve&#x27;, &#x27;reject&#x27;], &#x27;type&#x27;: &#x27;string&#x27;}, {&#x27;type&#x27;: &#x27;null&#x27;}], &#x27;default&#x27;: None}
-  - reviewer_note : {&#x27;default&#x27;: &#x27;&#x27;, &#x27;maxLength&#x27;: 300, &#x27;type&#x27;: &#x27;string&#x27;}</code></pre></div>
+  - reviewer_note : {&#x27;default&#x27;: &#x27;&#x27;, &#x27;maxLength&#x27;: 300, &#x27;type&#x27;: &#x27;string&#x27;}</code></pre>
+      </div>
 
-<h4>셀 9 · 형식 위반 요청 5종 <code>422</code> 차단 확인</h4>
-<p>잘못된 길이·타입·허용 목록 밖의 값은 에이전트나 DB에 닿기 전에 입구에서 <code>422</code>로 막힙니다.</p>
-
-<div class="code-block-header"><span>Python · 셀 9 · 형식 위반 요청 5종 422 차단 확인</span></div>
+      <p>빈 메시지, 2,000자 초과 장문, 2글자 스레드 ID, 리스트 대신 문자열을 넘긴 <code>decisions</code>, 허용 목록 밖의 <code>"hold"</code> 결정 등 5가지 위반 요청이 모두 입구에서 차단되는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 형식 위반 요청 5종 422 차단 확인 (셀 9)</span></div>
 <pre><code># 자주 들어오는 형식 위반 요청 5가지를 준비합니다.
 invalid_cases = [
     (&quot;빈 메시지&quot;, &quot;/api/chat/stream&quot;, {&quot;thread_id&quot;: &quot;th_001&quot;, &quot;message&quot;: &quot;&quot;}),
@@ -311,17 +348,26 @@ with TestClient(care_api.app) as client:
         err = r.json()[&quot;detail&quot;][0]  # 첫 번째 검증 오류 항목
         loc = &quot;.&quot;.join(str(p) for p in err[&quot;loc&quot;])  # 위반 필드 경로
         print(f&quot;[{label}] HTTP {r.status_code} | loc={loc} | type={err[&#x27;type&#x27;]}&quot;)</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>[빈 메시지] HTTP 422 | loc=body.message | type=string_too_short
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9 · stdout)</span></div>
+<pre class="nb-output-pre"><code>[빈 메시지] HTTP 422 | loc=body.message | type=string_too_short
 [길이 초과] HTTP 422 | loc=body.message | type=string_too_long
 [짧은 ID] HTTP 422 | loc=body.thread_id | type=string_too_short
 [타입 위반] HTTP 422 | loc=body.decisions | type=list_type
-[비허용 값] HTTP 422 | loc=body.decision | type=literal_error</code></pre></div>
+[비허용 값] HTTP 422 | loc=body.decision | type=literal_error</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 다섯 가지 잘못된 입력 모두 에이전트 그래프나 PostgreSQL에 닿기 전에 <code>HTTP 422</code>로 차단되었으며, <code>loc=body.decisions | type=list_type</code>처럼 <strong>어느 필드가 왜 거부되었는지 구조화된 위치 정보</strong>가 함께 반환됩니다. 덕분에 프런트엔드 개발자는 서버 로그를 뒤지지 않고도 요청 페이로드 오타를 즉시 수정할 수 있습니다.
+      </div>
 
-<h2 id="sec-1-95">4. 직접 설계 연습 — 결재 비서 API 계약 분리</h2>
-<p>먼저 받을 데이터의 규칙을 정하고, 다음 셀에서 그 규칙을 주소에 연결합니다.</p>
-<h4>셀 10 · 엄격한 <code>Pydantic</code> 계약 모델 정의</h4>
+      <h2 id="sec-5">4. 직접 설계 연습 — 결재 비서 API 계약 분리</h2>
+      <p>
+        실무에서 결재·송금 같은 민감한 엔드포인트를 설계할 때는 정의된 필드만 받고 약속에 없는 여분 필드(예: 오타로 보낸 <code>decision_type</code>이나 악의적인 <code>hack</code> 필드)까지 엄격히 거절하는 것이 안전합니다.
+        <span class="hl-blue"><code>ConfigDict(extra="forbid")</code></span>와 <span class="hl-blue"><code>Literal["approve", "reject"]</code></span>, 그리고 공백 정화용 <code>@field_validator</code>를 조합해 사내 결재 비서 계약을 직접 조립해 봅시다.
+      </p>
 
-<div class="code-block-header"><span>Python · 셀 10 · 엄격한 Pydantic 계약 모델 정의</span></div>
+      <p>먼저 여분 필드 금지(<code>extra="forbid"</code>), 스레드 ID 정규식 패턴, 허용 결정 2종 제한, 사유 문자열 공백 제거를 갖춘 <code>DecisionRequest</code> 모델을 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 엄격한 Pydantic 결재 요청 모델 정의 (셀 10)</span></div>
 <pre><code># ---------------------------------------------------
 # 사내 결재 비서 API의 엄격한 Pydantic 요청 모델 정의
 # ---------------------------------------------------
@@ -331,9 +377,9 @@ from pydantic import ConfigDict, field_validator  # 추가 필드 차단·검증
 
 class DecisionRequest(BaseModel):
     # 약속에 없는 여분 필드를 입구에서 거절합니다.
-    model_config = ConfigDict(extra=&quot;forbid&quot;)
+    <span class="code-hl" data-tip="스키마에 선언되지 않은 알 수 없는 필드가 하나라도 섞여 들어오면 조용히 무시하지 않고 422 extra_forbidden으로 즉시 거절합니다.">model_config = ConfigDict(extra=&quot;forbid&quot;)</span>
     thread_id: str = Field(min_length=3, max_length=64, pattern=r&quot;^[A-Za-z0-9_-]+$&quot;)
-    decision: Literal[&quot;approve&quot;, &quot;reject&quot;]  # 두 값만 허용
+    <span class="code-hl" data-tip="approve와 reject 두 문자열 외의 값이 들어오면 422 literal_error로 차단합니다.">decision: Literal[&quot;approve&quot;, &quot;reject&quot;]  # 두 값만 허용</span>
     reason: str = Field(default=&quot;&quot;, max_length=200)  # 선택 사유
 
     # 앞뒤 공백을 정리해 저장합니다.
@@ -342,9 +388,8 @@ class DecisionRequest(BaseModel):
     def strip_reason(cls, value: str) -&gt; str:
         return value.strip()</code></pre>
 
-<h4>셀 11 · 엔드포인트 연결 및 <code>200</code> / <code>422</code> 관찰</h4>
-
-<div class="code-block-header"><span>Python · 셀 11 · 엔드포인트 연결 및 200 / 422 관찰</span></div>
+      <p>정의한 <code>DecisionRequest</code>를 <code>POST /v1/approvals/decide</code> 라우트에 연결한 뒤, 정상 요청(<code>200</code>), 여분 필드 포함 요청(<code>422</code>), 비허용 결정 요청(<code>422</code>)을 나란히 검증합니다.</p>
+      <div class="code-block-header"><span>Python · 결재 엔드포인트 연결 및 200 · 422 관찰 (셀 11)</span></div>
 <pre><code># ---------------------------------------------------
 # 결재 비서 라우트 연결과 여분 필드·비허용 결정 검증
 # ---------------------------------------------------
@@ -363,19 +408,51 @@ with TestClient(approval_app) as client:
                         json={&quot;thread_id&quot;: &quot;ap_01&quot;, &quot;decision&quot;: &quot;approve&quot;, &quot;hack&quot;: 1})
     bad_dec = client.post(&quot;/v1/approvals/decide&quot;,
                           json={&quot;thread_id&quot;: &quot;ap_01&quot;, &quot;decision&quot;: &quot;hold&quot;})
-# 예상 결과: ok_r=200, bad_r=422(extra_forbidden), bad_dec=422(literal_error)
 # 세 가지 요청의 HTTP 상태와 오류 타입을 확인합니다.
 print(&quot;정상 요청 -&gt;&quot;, ok_r.status_code, ok_r.json())
 print(&quot;여분 필드 -&gt;&quot;, bad_r.status_code, bad_r.json()[&quot;detail&quot;][0][&quot;type&quot;])
-print(&quot;비허용 결정 -&gt;&quot;, bad_dec.status_code, bad_dec.json()[&quot;detail&quot;][0][&quot;type&quot;])  # Literal 차단</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (stdout)</span></div><pre class="nb-output-pre"><code>정상 요청 -&gt; 200 {&#x27;accepted&#x27;: True, &#x27;decision&#x27;: &#x27;approve&#x27;}
+print(&quot;비허용 결정 -&gt;&quot;, bad_dec.status_code, bad_dec.json()[&quot;detail&quot;][0][&quot;type&quot;])  # 차단
+# 예상 결과: ok_r=200, bad_r=422(extra_forbidden), bad_dec=422(literal_error)</code></pre>
+      <div class="nb-output">
+        <div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 11 · stdout)</span></div>
+<pre class="nb-output-pre"><code>정상 요청 -&gt; 200 {&#x27;accepted&#x27;: True, &#x27;decision&#x27;: &#x27;approve&#x27;}
 여분 필드 -&gt; 422 extra_forbidden
-비허용 결정 -&gt; 422 literal_error</code></pre></div>
+비허용 결정 -&gt; 422 literal_error</code></pre>
+      </div>
+      <div class="output-note">
+        <strong>🔍 출력 결과 읽기:</strong> 약속되지 않은 <code>"hack": 1</code> 필드는 <code>422 extra_forbidden</code>으로, 허용 목록 밖의 <code>"hold"</code>는 <code>422 literal_error</code>로 구분되어 거절되었습니다. <span class="hl-green">입구 스키마가 명확할수록 라우트 함수 내부에서 지저분한 <code>if not isinstance(...)</code> 방어 분기를 걷어낼 수 있습니다.</span>
+      </div>
 
-<h2 id="sec-1-654">핵심 요약</h2>
-<ul><li><code>lifespan</code>은 <code>yield</code> 앞(기동)과 뒤(종료)에 비동기 DB 풀을 딱 1회만 여닫아 동시 요청이 자원을 공유하게 합니다.</li><li><code>Pydantic</code> 규칙(<code>Field</code>, <code>Literal</code>, <code>extra=&quot;forbid&quot;</code>)은 잘못된 요청을 입구에서 <code>422</code>로 막아 불필요한 DB·모델 호출을 줄입니다.</li><li><code>with TestClient(app) as client:</code>를 쓰면 포트 없이도 <code>lifespan</code>과 <code>200</code> / <code>422</code> / <code>401</code> 응답을 깔끔하게 관찰할 수 있습니다.</li></ul>
-<h2 id="sec-2-782">🔭 다음 강의 예고</h2>
-<p>다음 <code>13-03a</code>강에서는 질문 하나를 받아 JSON 답 하나를 돌려주는 최소 모델 서비스를 직접 만들고 실모델 호출로 확인합니다.</p>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — FastAPI 비동기 서버 설계 시 자주 겪는 3가지 함정</div>
+        <ul>
+          <li><strong><code>TestClient(app)</code>을 <code>with</code> 문 바깥에서 그냥 호출하기</strong>: <span class="hl-red"><code>client = TestClient(app)</code>만 쓰면 <code>lifespan</code> 블록이 실행되지 않아 <code>app.state.db_pool</code> 참조 시 <code>AttributeError</code>가 발생합니다.</span> 반드시 <code>with TestClient(app) as client:</code>로 감싸세요.</li>
+          <li><strong><code>async def</code> 라우트 안에서 느린 동기 드라이버나 동기 <code>model.invoke()</code> 호출하기</strong>: 이벤트 루프 전체가 블로킹되어 다른 사용자의 헬스체크까지 함께 멈춥니다. 비동기 라우트에서는 <code>AsyncConnectionPool</code>과 <code>await model.ainvoke(...)</code>를 짝지어 사용합니다.</li>
+          <li><strong><code>extra="forbid"</code> 없이 느슨한 요청 모델 쓰기</strong>: 호출 측이 필드 이름을 오타 내어 보냈을 때 기본값이 조용히 들어가면 원인 파악이 훨씬 어려워지므로 핵심 API 계약에는 여분 필드 거부를 명시하세요.</li>
+        </ul>
+      </div>
+
+      <div class="callout callout-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — 공유 풀 조회와 엄격한 티켓 접수 계약 조립하기</div>
+        <p>앞 절의 코드를 보지 않고 새 셀에 아래 3단계를 직접 작성해 <code>200</code>과 <code>422</code> 경계를 재현해 보세요.</p>
+        <ol>
+          <li><code>ConfigDict(extra="forbid")</code>, <code>order_id: str = Field(min_length=5, max_length=32)</code>, <code>category: Literal["refund", "exchange"]</code>를 가진 <code>TicketCreateRequest</code> 모델을 정의하세요.</li>
+          <li><code>@asynccontextmanager</code>로 <code>care_u13_03</code> 비동기 풀을 <code>app.state.db_pool</code>에 연결하는 <code>lifespan</code>을 작성하고 <code>FastAPI(lifespan=...)</code>에 장착하세요.</li>
+          <li><code>with TestClient(app) as client:</code>로 정상 요청(<code>200</code>)과 미정의 필드가 섞인 요청(<code>422 extra_forbidden</code>)을 각각 확인하세요.</li>
+        </ol>
+      </div>
+
+      <div class="callout callout-key" id="sec-6">
+        <div class="callout-title">📌 핵심 요약 &amp; 🔭 다음 강의 예고</div>
+        <ul>
+          <li><strong><code>lifespan</code> 자원 공유</strong>: <code>yield</code> 앞(기동)과 뒤(종료)에 비동기 DB 풀과 영속 에이전트를 딱 1회만 여닫아 동시 요청이 안전하게 커넥션을 빌려 쓰게 합니다.</li>
+          <li><strong>입구 스키마 게이트</strong>: <code>Pydantic</code> 규칙(<code>Field</code>, <code>Literal</code>, <code>extra="forbid"</code>)으로 잘못된 요청을 입구에서 <code>422</code>로 막아 불필요한 DB·유료 LLM 호출을 차단합니다.</li>
+          <li><strong>포트 없는 검증</strong>: <code>with TestClient(app) as client:</code>와 <code>httpx.ASGITransport</code>를 활용하면 별도 서버 포트 없이도 수명 주기와 상태 코드를 즉시 점검할 수 있습니다.</li>
+        </ul>
+        <p style="margin-bottom:0;">
+          <strong>🔭 다음 강의 예고:</strong> 이어지는 보충 실습 <a href="03a-json-model-service.html"><strong>13-03a. 첫 JSON 모델 서비스(POST /api/ask)</strong></a>에서는 질문 하나를 받아 답변 하나를 돌려주는 독립 모델 마이크로서비스를 처음부터 직접 조립해 보고, <a href="04-sse-streaming-and-hitl-resume-endpoints.html"><strong>13-04강</strong></a>에서 실시간 SSE 스트리밍과 <code>/resume</code> 결재로 확장합니다.
+        </p>
+      </div>
 
       <footer class="lesson-footer" id="lesson-footer"></footer>
     </main>

@@ -33,14 +33,18 @@
       <!-- /lesson-setup -->
 
       <p class="lesson-lead">
-        포트 개방 없이 메모리 안에서 FastAPI 앱과 PostgreSQL 격리 스키마(<code>care_u14_07</code>)를 검증하는 <mark class="hl-yellow"><code>pytest</code> + <code>ASGITransport</code> 스모크 스위트</mark>를 직접 실행하고 눈으로 확인합니다.
-        실패 출력(<code>returncode=1</code>)을 먼저 본 뒤 <span class="hl-blue"><code>@pytest.fixture</code></span>와 <span class="hl-green"><code>monkeypatch.setenv</code></span>로 격리하고, 공식 <code>tests/test_care_service_smoke.py</code>의 <span class="hl-red">중복 환불 차단(<code>[200, 409×5]</code>)</span>과 <code>6 passed</code>를 확인합니다.
+        코드를 고칠 때마다 사람이 직접 서버를 띄우고 브라우저나 <code>curl</code>로 로그인·환불·중복 클릭을 일일이 눌러 보며 점검하면, 바쁜 핫픽스 순간에 반드시 빈틈이 생겨 타인의 상담방이 열리거나 환불 티켓이 두 번 발행되는 사고로 이어집니다.
+        실서비스 CI 파이프라인에서는 네트워크 포트를 열거나 불안정한 <code>sleep(3)</code>을 기다리지 않고, 메모리 안에서 라우터와 실제 PostgreSQL 격리 스키마(<code>care_u14_07</code>)를 직결하는 <mark class="hl-yellow"><code>pytest</code> + <code>httpx.ASGITransport</code> 비동기 스모크 스위트</mark>로 권한 격리(<code>401/403</code>)와 <span class="hl-blue">6회 동시 <code>/resume</code> 중복 차단(<code>[200, 409×5]</code>)</span>을 몇 초 만에 자동 검증합니다.
+        일부러 틀린 기댓값으로 <code>FAILED(returncode=1)</code> 경보가 울리는지 먼저 확인한 뒤, <span class="hl-blue"><code>@pytest.fixture</code></span>와 비동기 스모크 파일을 직접 작성해 공식 스위트 <code>6 passed</code> 완주까지 눈으로 확인해 봅시다!
       </p>
 
       <div class="callout callout-primer">
         <div class="callout-title">💡 개념 먼저 잡기 — 비행기 이륙 전 핵심 계기판 점검(Smoke Test)과 <code>ASGITransport</code></div>
         <p>
-          <mark class="hl-yellow">스모크 테스트 스위트</mark>는 별도 서버 프로세스나 <code>sleep(3)</code> 없이 메모리 안에서 <span class="hl-blue"><code>httpx.AsyncClient(transport=ASGITransport(app=mod.app))</code></span>로 라우터·DB 트랜잭션·자문 잠금을 몇 초 만에 검증합니다.
+          비행기가 활주로에 들어서기 전 조종사가 엔진·브레이크·유압 경고등부터 빠르게 훑어보듯, <mark class="hl-yellow">스모크 테스트 스위트(Smoke Test Suite)</mark>는 배포 직전에 <em>“인증·원장 보존·동시성 잠금·개인정보 마스킹이라는 핵심 안전장치가 살아 있는가?”</em>만 몇 초 안에 판별하는 자동 점검표입니다.
+        </p>
+        <p>
+          이때 별도 <code>uvicorn</code> 프로세스를 백그라운드로 띄우면 포트 충돌과 부팅 대기 때문에 CI가 자주 흔들리지만, <span class="hl-blue"><code>httpx.AsyncClient(transport=ASGITransport(app=mod.app))</code></span>를 쓰면 <span class="hl-green">TCP 포트 개방은 건너뛰면서 FastAPI 미들웨어·트랜잭션·PostgreSQL 자문 잠금은 실물 그대로 관통 검증</span>할 수 있습니다.
         </p>
       </div>
 
@@ -50,10 +54,17 @@
       </figure>
 
       <h2 id="sec-1">1. <code>pytest</code> 실패 확인(<code>returncode=1</code>)과 수정 후 통과(<code>returncode=0</code>)</h2>
-      <p>기댓값이 틀렸을 때 <code>FAILED</code>와 종료 코드 <code>1</code>이 정확히 뜨는지 먼저 확인합니다.</p>
-      <div class="callout callout-pitfall"><div class="callout-title">자주 하는 실수</div><p>파일명과 함수명이 <code>test_</code>로 시작하지 않으면 <code>pytest</code>가 테스트를 0개 수집합니다.</p></div>
+      <p>
+        처음부터 초록불(<code>PASSED</code>)만 뜨는 테스트는 조건식을 잘못 적었거나 테스트 함수가 아예 수집되지 않았을 때도 정상처럼 보여 운영자를 속이기 쉽습니다.
+        그래서 신뢰할 수 있는 자동 검증을 짤 때는 <span class="hl-green">일부러 틀린 기댓값을 넣어 <code>FAILED</code>와 종료 코드 <code>1</code>이 정확히 울리는지 먼저 확인(Red → Green)</span>한 뒤, <span class="hl-blue"><code>conftest.py</code></span>의 픽스처와 <span class="hl-blue"><code>monkeypatch.setenv</code></span>로 환경을 깔끔히 격리해 통과(<code>returncode=0</code>)시켜야 합니다.
+      </p>
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — test_ 접두사 누락으로 인한 0건 수집 착시</div>
+        <p>파이썬 파일명과 테스트 함수명이 <code>test_</code>로 시작하지 않으면 <code>pytest</code>가 함수를 하나도 실행하지 않고 <span class="hl-red"><code>collected 0 items</code></span>로 끝내므로, 통과 건수(<code>N passed</code>)와 종료 코드를 반드시 함께 확인하세요.</p>
+      </div>
 
-      <div class="code-block-header"><span>Python · 실습 환경 로드 및 연습용 임시 폴더(LAB) 준비 (셀 1)</span></div>
+      <p>연습용 테스트 파일을 마음껏 쓰고 지울 임시 폴더(<code>LAB</code>)와 현재 가상환경의 <code>pytest</code> 실행 파일 경로를 준비합니다.</p>
+      <div class="code-block-header"><span>Python · 실습 경로 로드 및 연습용 임시 폴더(LAB) 준비 (셀 1)</span></div>
 <pre><code># ---------------------------------------------------
 # 실습 환경 로드 및 연습용 임시 폴더(LAB) 준비
 # ---------------------------------------------------
@@ -76,7 +87,8 @@ print(&quot;임시 폴더 및 pytest 실행 파일 준비:&quot;, Path(PYTEST_BI
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 1)</span></div><pre class="nb-output-pre"><code>임시 폴더 및 pytest 실행 파일 준비: pytest
 </code></pre></div>
 
-      <div class="code-block-header"><span>Python · 임시 폴더(LAB)의 테스트를 실행하는 도우미 함수 정의 (셀 2)</span></div>
+      <p>임시 폴더(<code>LAB</code>) 안에서 <code>pytest</code>를 자식 프로세스로 실행해 함수별 판정 줄과 종료 코드(<code>returncode</code>)만 간결하게 보여 주는 <code>run_pytest</code> 도우미를 정의합니다.</p>
+      <div class="code-block-header"><span>Python · 임시 폴더용 pytest 자식 프로세스 실행 도우미 정의 (셀 2)</span></div>
 <pre><code># ---------------------------------------------------
 # 임시 폴더(LAB)의 테스트를 실행하는 도우미 함수 정의
 # ---------------------------------------------------
@@ -91,7 +103,7 @@ def run_pytest(*files: str) -&gt; int:
         &quot;no:cacheprovider&quot;,  # 임시 폴더에 캐시 생성 방지
         *files,
     ]
-    proc = subprocess.run(cmd, cwd=LAB, capture_output=True, text=True)
+    <span class="code-hl" data-tip="연습용 임시 폴더(LAB)를 작업 디렉터리로 삼아 pytest를 실행하고 CI와 동일한 종료 코드를 받아 옵니다.">proc = subprocess.run(cmd, cwd=LAB, capture_output=True, text=True)</span>
     keys = (&quot;::&quot;, &quot;E   &quot;, &quot;passed&quot;, &quot;failed&quot;)  # 요약 줄 필터 키워드
     for ln in proc.stdout.splitlines():  # stdout 줄별 순회
         if any(k in ln for k in keys):  # 핵심 결과 줄만 골라 출력
@@ -99,7 +111,8 @@ def run_pytest(*files: str) -&gt; int:
     print(f&quot;  -&gt; pytest 종료 코드(returncode) = {proc.returncode}&quot;)
     return proc.returncode</code></pre>
 
-      <div class="code-block-header"><span>Python · 일부러 틀린 기댓값을 적은 테스트 파일로 FAILED(returncode=1)를 확인해요. (셀 3)</span></div>
+      <p>휴대전화 마스킹 기댓값을 일부러 틀리게 적은(<code>010-0000-5432</code>) 테스트 파일을 생성해 <code>FAILED</code> 비교 줄과 종료 코드 <code>1</code>이 반환되는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 의도적 기댓값 불일치 테스트와 FAILED(returncode=1) 확인 (셀 3)</span></div>
 <pre><code># 일부러 틀린 기댓값을 적은 테스트 파일로 FAILED(returncode=1)를 확인해요.
 bad_test_src = textwrap.dedent(&#x27;&#x27;&#x27;
     from langchain_lecture.post_mid_db import (
@@ -135,9 +148,10 @@ _ = run_pytest(&quot;test_smoke_basics.py&quot;)  # 반환값 중복 출력 생�
   ========================= 1 failed, 1 passed in 0.05s ==========================
   -&gt; pytest 종료 코드(returncode) = 1
 </code></pre></div>
-<p class="output-note">💡 <strong>결과 읽기:</strong> 의도적으로 틀린 기댓값(010-0000-5432)으로 실패 경보가 정상 울리는지 먼저 확인했습니다.</p>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 두 번째 인젝션 테스트는 <code>PASSED</code>였지만 첫 번째 함수에서 실제 마스킹 값(<code>010-****-5432</code>)과 기댓값(<code>010-0000-5432</code>) 차이가 <code>- / +</code> 줄 단위로 정확히 찍히며 전체 <code>pytest 종료 코드(returncode) = 1</code>로 멈췄습니다. 테스트 1개만 깨져도 CI 배포 파이프라인이 즉시 차단되는 원리입니다.</div>
 
-      <div class="code-block-header"><span>Python · conftest.py에 @pytest.fixture(yield) 공용 주문 준비물을 작성합니다. (셀 4)</span></div>
+      <p>이제 <code>conftest.py</code>에 준비·정리를 자동 수행하는 <code>@pytest.fixture</code>(<code>yield</code>)를 작성하고 기댓값과 <code>monkeypatch.setenv</code> 격리를 맞춘 뒤 <code>2 passed (returncode=0)</code>를 확인합니다.</p>
+      <div class="code-block-header"><span>Python · conftest.py 공용 픽스처 작성 및 테스트 통과(returncode=0) 확인 (셀 4)</span></div>
 <pre><code># conftest.py에 @pytest.fixture(yield) 공용 주문 준비물을 작성합니다.
 conftest_src = textwrap.dedent(&#x27;&#x27;&#x27;
     import pytest
@@ -146,7 +160,7 @@ conftest_src = textwrap.dedent(&#x27;&#x27;&#x27;
     def sample_order():
         # 테스트에 전달할 주문 사전을 준비하고 끝난 뒤 비웁니다.
         order = {&quot;order_id&quot;: &quot;ORD-2026-1001&quot;, &quot;amount_krw&quot;: 68000}
-        yield order  # yield 앞은 준비(setup), 뒤는 정리(teardown)
+        <span class="code-hl" data-tip="yield 앞쪽에서 테스트 준비물을 건네주고 테스트 함수가 끝나면 뒤쪽 정리(teardown) 코드를 자동 실행합니다.">yield order</span>  # yield 앞은 준비(setup), 뒤는 정리(teardown)
         order.clear()
 &#x27;&#x27;&#x27;).strip() + &quot;\n&quot;
 (LAB / &quot;conftest.py&quot;).write_text(conftest_src, encoding=&quot;utf-8&quot;)
@@ -174,12 +188,16 @@ _ = run_pytest(&quot;test_smoke_basics.py&quot;)  # 통과 종료 코드 0 확�
 </code></pre></div>
 
       <h2 id="sec-2">2. <code>ASGITransport</code>와 격리 스키마(<code>care_u14_07</code>) 권한 격리</h2>
-      <p>실제 포트를 열지 않고도 메모리에서 라우터와 격리 DB 스키마를 호출해 <span class="hl-green"><code>200 / 401 / 403 / 404</code></span> 응답을 관찰합니다.</p>
+      <p>
+        FastAPI 서버를 테스트할 때 운영 스키마를 그대로 바라보면 테스트 데이터가 실제 고객 원장과 뒤섞여 테스트를 두 번 돌릴 때부터 결과가 깨집니다.
+        따라서 DB는 <mark class="hl-yellow">전용 격리 스키마(<code>care_u14_07</code>)로 매번 깨끗이 초기화</mark>하고, HTTP 호출은 <span class="hl-blue"><code>mod.lifespan(mod.app)</code></span> 안에서 <span class="hl-blue"><code>httpx.ASGITransport</code></span>로 직접 연결해 <span class="hl-green"><code>200 / 401 / 403 / 404</code> 권한 격리 계약</span>을 포트 충돌 없이 점검합니다.
+      </p>
       <figure class="diagram-card">
         <img src="../../assets/images/focus-u10-07-async-smoke-isolation.svg" alt="ASGITransport 포트 생략과 전용 스키마 격리" loading="lazy" />
         <figcaption class="diagram-caption">그림 2 — TCP 포트는 열지 않지만 실제 PostgreSQL 쿼리는 실행되므로 전용 스키마(<code>care_u14_07</code>)로 격리합니다.</figcaption>
       </figure>
 
+      <p>전용 격리 스키마(<code>care_u14_07</code>)를 깨끗이 초기화하고, 서버 재시작 시뮬레이션용 독립 모듈 로더(<code>load_api_for_test</code>)와 백그라운드 정리 함수를 정의합니다.</p>
       <div class="code-block-header"><span>Python · 격리 스키마(care_u14_07) 초기화 및 실모델 앱 로더 정의 (셀 5)</span></div>
 <pre><code># ---------------------------------------------------
 # 격리 스키마(care_u14_07) 초기화 및 실모델 앱 로더 정의
@@ -214,14 +232,15 @@ print(f&quot;[{TEST_SCHEMA}] 초기 행 수:&quot;, seed_counts)
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 5)</span></div><pre class="nb-output-pre"><code>[care_u14_07] 초기 행 수: {&#x27;customers&#x27;: 3, &#x27;orders&#x27;: 5, &#x27;service_tickets&#x27;: 2, &#x27;thread_sessions&#x27;: 2}
 </code></pre></div>
 
-      <div class="code-block-header"><span>Python · 포트 개방 없이 ASGITransport로 200/401/403/404 권한 격리를 확인합니다. (셀 6)</span></div>
+      <p>포트 개방 없이 <code>ASGITransport</code>로 헬스체크, 인증 헤더 누락(<code>401</code>), 타인 상담방 접근(<code>403</code>), 없는 스레드(<code>404</code>), 본인 정상 조회(<code>200</code>) 다섯 가지 응답 계약을 차례로 확인합니다.</p>
+      <div class="code-block-header"><span>Python · ASGITransport 기반 200 · 401 · 403 · 404 권한 격리 점검 (셀 6)</span></div>
 <pre><code># 포트 개방 없이 ASGITransport로 200/401/403/404 권한 격리를 확인합니다.
 ALICE = {&quot;X-User-Id&quot;: &quot;user_alice&quot;}  # 본인 상담방 소유자 헤더
 BOB = {&quot;X-User-Id&quot;: &quot;user_bob&quot;}  # 타인 접근 차단 확인용 헤더
 TH_ALICE = &quot;/api/threads/th_alice_001/state&quot;  # Alice 소유 상담방 경로
 
 async with mod.lifespan(mod.app):  # DB 풀과 체크포인터 초기화
-    tr = httpx.ASGITransport(app=mod.app)  # 포트 없이 메모리 라우터 연결
+    <span class="code-hl" data-tip="실제 TCP 소켓을 열지 않고 메모리 안에서 FastAPI 라우터와 미들웨어를 직접 호출합니다.">tr = httpx.ASGITransport(app=mod.app)</span>  # 포트 없이 메모리 라우터 연결
     async with httpx.AsyncClient(transport=tr, base_url=&quot;http://test&quot;) as cli:
         r_health = await cli.get(&quot;/health&quot;)  # 상태·모드·미들웨어 확인
         r_401 = await cli.get(TH_ALICE)  # 로그인 헤더 누락 거절
@@ -245,11 +264,16 @@ print(&quot;5) 본인 정상    :&quot;, r_200.status_code, r_200.json()[&quot;s
 4) 없는 상담방  : 404 존재하지 않는 thread_id입니다: th_none_999
 5) 본인 정상    : 200 idle
 </code></pre></div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 같은 <code>th_alice_001</code> 주소라도 헤더가 없으면 <code>401</code>, 다른 사용자(<code>user_bob</code>)이면 <code>403</code>으로 거절되고 소유자(<code>user_alice</code>)에게만 <code>200 idle</code>이 열립니다. 특히 <code>/health</code>의 <code>hitl_mw</code> 필드가 불리언이 아니라 클래스 이름 문자열 <code>'HumanInTheLoopMiddleware'</code>로 반환된다는 점을 눈여겨봐 두세요.</div>
 
       <h2 id="sec-3">3. <code>HumanInTheLoopMiddleware</code> 원장 보존 · 6회 동시 <code>/resume</code> · <code>reject</code></h2>
-      <p>승인 전 원장 보존(<code>DELIVERED</code>, 티켓 0건), 재시작 복원, 6회 동시 승인 시 <span class="hl-red"><code>[200, 409×5]</code></span> 단일 티켓 발행, 반려 무변경을 차례로 관찰합니다.</p>
+      <p>
+        실제 금융·커머스 운영에서 가장 까다로운 버그는 담당자가 승인 버튼을 두 번 연속 누르거나 두 대의 탭에서 동시에 승인 요청이 날아올 때 환불 티켓이 중복 발행되는 경쟁 상태(Race Condition)입니다.
+        이번 절에서는 ① 승인 대기 중 DB 원장이 원본(<code>DELIVERED</code>, 티켓 <code>0건</code>)으로 보존되는지, ② 새 서버 인스턴스 재기동 뒤에도 똑같은 <code>interrupt_id</code>가 살아나고 타인 승인(<code>403</code>)·임의 인자 변조(<code>400</code>)가 막히는지, ③ <mark class="hl-yellow">6개의 동시 <code>/resume</code> 요청이 몰려도 DB 자문 잠금이 <code>[200, 409×5]</code>로 단 1건만 통과</mark>시키는지 차례로 확인합니다.
+      </p>
 
-      <div class="code-block-header"><span>Python · 1단계: 환불 요청 시 승인 대기 전환과 끼워넣기 409 거절을 확인합니다. (셀 7)</span></div>
+      <p>먼저 Alice 상담방에 환불 요청을 보내 <code>interrupt</code> 상태로 전환하고, 대기 중인 방에 새 질문을 끼워 넣었을 때 <code>409</code> 충돌로 방어되는지 관찰합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 요청 승인 대기 전환 및 끼워넣기 409 거절 확인 (셀 7)</span></div>
 <pre><code># 1단계: 환불 요청 시 승인 대기 전환과 끼워넣기 409 거절을 확인합니다.
 refund_msg = &quot;연락처 010-1234-4821 입니다. ORD-2026-1001 미개봉 환불 요청.&quot;
 
@@ -275,13 +299,14 @@ await close_store_task(mod)  # 백그라운드 작업 정리
 events = [
     json.loads(ln[6:]) for ln in r_stream.text.splitlines() if ln.startswith(&quot;data: &quot;)
 ]
-interrupt_id = next(ev for ev in events if ev[&quot;type&quot;] == &quot;interrupt&quot;)[&quot;interrupt_id&quot;]
+<span class="code-hl" data-tip="SSE 이벤트 스트림에서 에이전트가 환불 도구 직전에 멈추며 발급한 고유 interrupt_id를 꺼냅니다.">interrupt_id = next(ev for ev in events if ev[&quot;type&quot;] == &quot;interrupt&quot;)[&quot;interrupt_id&quot;]</span>
 print(&quot;인터럽트 ID 확보:&quot;, interrupt_id[:16], &quot;| 끼워넣기:&quot;, r_inter.status_code)
 # 예상 결과: 인터럽트 ID가 출력되고 끼워넣기 응답은 409입니다.</code></pre>
-<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7)</span></div><pre class="nb-output-pre"><code>인터럽트 ID 확보: e4d729a084398060 | 끼워넣기: 409
+<div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 7)</span></div><pre class="nb-output-pre"><code>인터럽트 ID 확보: 153ba85a1eb9efff | 끼워넣기: 409
 </code></pre></div>
 
-      <div class="code-block-header"><span>Python · 승인 대기 직후 실제 DB 주문 상태와 환불 티켓 건수를 직접 확인합니다. (셀 8)</span></div>
+      <p>승인 도장이 찍히기 전인 지금 시점에 격리 스키마 DB를 직접 조회해 주문 상태가 <code>DELIVERED</code> 그대로이고 환불 티켓이 <code>0건</code>인지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 승인 대기 직후 DB 주문 상태(DELIVERED)와 티켓 0건 확인 (셀 8)</span></div>
 <pre><code># 승인 대기 직후 실제 DB 주문 상태와 환불 티켓 건수를 직접 확인합니다.
 # 승인 도장 전에는 주문 상태가 DELIVERED 그대로이고 티켓은 0건이어야 해요.
 with get_schema_conn(TEST_SCHEMA, autocommit=True) as conn:  # 격리 스키마 연결
@@ -298,7 +323,8 @@ print(f&quot;승인 대기 중 주문 상태={ord_status} | 환불 티켓={t_cnt
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 8)</span></div><pre class="nb-output-pre"><code>승인 대기 중 주문 상태=DELIVERED | 환불 티켓=0건
 </code></pre></div>
 
-      <div class="code-block-header"><span>Python · 2단계: 새 서버 인스턴스에서 대기 복원, 타인 403, edit 변조 400 확인. (셀 9)</span></div>
+      <p>서버가 재배포된 상황을 가정해 새 앱 인스턴스(<code>inst2</code>)를 띄운 뒤 대기 요청 ID가 그대로 복원되는지, 그리고 타인의 가로채기 승인(<code>403</code>)과 허용되지 않은 <code>edit</code> 금액 변조(<code>400</code>)가 거부되는지 점검합니다.</p>
+      <div class="code-block-header"><span>Python · 재시작 인스턴스 대기 복원 및 타인 승인(403)·변조(400) 차단 (셀 9)</span></div>
 <pre><code># 2단계: 새 서버 인스턴스에서 대기 복원, 타인 403, edit 변조 400 확인.
 mod_restarted = load_api_for_test(&quot;care_api_u14_07_inst2&quot;)  # 재시작 시뮬레이션
 forged_edit = {
@@ -322,15 +348,17 @@ async with mod_restarted.lifespan(mod_restarted.app):
         )
 await close_store_task(mod_restarted)  # 배치 작업 깔끔히 종료
 
-same_id = state[&quot;pending_interrupt&quot;][&quot;interrupt_id&quot;] == interrupt_id  # ID 일치 여부
+<span class="code-hl" data-tip="메모리가 초기화된 새 서버 인스턴스에서도 PostgreSQL 체크포인터를 통해 동일한 interrupt_id가 복원됐는지 검증합니다.">same_id = state[&quot;pending_interrupt&quot;][&quot;interrupt_id&quot;] == interrupt_id</span>  # ID 일치 여부
 print(f&quot;재시작 상태={state[&#x27;status&#x27;]} (동일 interrupt_id={same_id})&quot;)
 print(f&quot;타인 승인={r_hijack.status_code} | edit 변조={r_edit.status_code}&quot;)
 # 예상 결과: 상태=interrupted (True), 타인 승인=403, edit 변조=400</code></pre>
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 9)</span></div><pre class="nb-output-pre"><code>재시작 상태=interrupted (동일 interrupt_id=True)
 타인 승인=403 | edit 변조=400
 </code></pre></div>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 새 인스턴스(<code>inst2</code>)에서도 <code>재시작 상태=interrupted (동일 interrupt_id=True)</code>로 대기 상태가 온전히 살아났으며, <code>user_bob</code>의 대리 승인은 <code>403</code>, 환불 금액을 <code>999999</code>원으로 부풀리려는 비허용 <code>edit</code> 요청은 <code>400</code>으로 각각 차단되었습니다.</div>
 
-      <div class="code-block-header"><span>Python · 3단계: /resume(approve) 6건을 동시 전송해 단일 티켓 발행을 확인합니다. (셀 10)</span></div>
+      <p>이제 <code>asyncio.gather</code>로 똑같은 승인(<code>approve</code>) 요청 6개를 동시에 발사해 정확히 1건만 <code>200</code>으로 처리되고 나머지 5건은 <code>409</code>로 걸러지는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 6회 동시 승인(/resume) 전송과 단일 티켓 발행([200, 409×5]) 확인 (셀 10)</span></div>
 <pre><code># 3단계: /resume(approve) 6건을 동시 전송해 단일 티켓 발행을 확인합니다.
 async with mod_restarted.lifespan(mod_restarted.app):
     tr = httpx.ASGITransport(app=mod_restarted.app)
@@ -344,7 +372,7 @@ async with mod_restarted.lifespan(mod_restarted.app):
             for _ in range(6)  # 같은 승인 요청을 6개 코루틴으로 동시 전송
         ]
         # DB 자문 잠금으로 1건만 성공(200), 나머지 5건은 충돌(409)로 차단돼요.
-        concurrent_rs = await asyncio.gather(*tasks)
+        <span class="code-hl" data-tip="버튼 중복 클릭이나 동시 재시도를 재현하기 위해 6개의 승인 요청을 동시에 전송합니다.">concurrent_rs = await asyncio.gather(*tasks)</span>
 await close_store_task(mod_restarted)  # 배치 작업 깔끔히 종료
 
 codes = sorted(r.status_code for r in concurrent_rs)  # 상태 코드 정렬
@@ -364,9 +392,10 @@ print(f&quot;승인 후 주문 상태={after_ord} | APPROVED 티켓 수={app_cnt
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 10)</span></div><pre class="nb-output-pre"><code>6회 동시 /resume 상태 코드: [200, 409, 409, 409, 409, 409]
 승인 후 주문 상태=REFUNDED | APPROVED 티켓 수=1건
 </code></pre></div>
-<p class="output-note">💡 <strong>결과 읽기:</strong> 6건이 동시에 도착해도 DB 자문 잠금으로 1건만 200 승인되고 5건은 409 충돌로 차단돼 중복 티켓이 생기지 않습니다.</p>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 6개의 승인 요청이 한꺼번에 도착했지만 응답 코드는 <code>[200, 409, 409, 409, 409, 409]</code>로 갈렸고 실제 원장의 <code>APPROVED 티켓 수=1건</code>만 생성되었습니다. PostgreSQL 트랜잭션 자문 잠금(<code>pg_try_advisory_xact_lock</code>)이 멀티 인스턴스 환경의 중복 환불 사고를 막아 준 결과입니다.</div>
 
-      <div class="code-block-header"><span>Python · 4-1단계: 반려(reject) 응답에서 주문 상태와 ticket_id=None을 확인합니다. (셀 11)</span></div>
+      <p>반대로 다른 사용자(<code>user_chloe</code>)의 환불 대기 건에 반려(<code>reject</code>) 결정을 보냈을 때 주문 상태(<code>DELIVERED</code>)가 그대로 유지되고 티켓 번호가 <code>None</code>으로 남는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 환불 반려(reject) 시 주문 상태 유지와 티켓 미발행 확인 (셀 11)</span></div>
 <pre><code># 4-1단계: 반려(reject) 응답에서 주문 상태와 ticket_id=None을 확인합니다.
 # (여기서는 API 응답 필드를 관찰하며, 독립 원장 대조는 공식 스위트가 수행해요.)
 CHLOE = {&quot;X-User-Id&quot;: &quot;user_chloe&quot;}  # 반려 시나리오 테스트 사용자
@@ -397,9 +426,13 @@ print(f&quot;reject={rej[&#x27;decision&#x27;]} | 상태={rej[&#x27;order_status
 </code></pre></div>
 
       <h2 id="sec-4">4. 실전 적용 — 비동기 스모크 파일 작성과 공식 <code>6 passed</code></h2>
-      <p>핵심 계약을 비동기 <code>pytest</code> 파일 2개로 묶어 실행하고 공식 <code>tests/test_care_service_smoke.py</code> 전체를 완주합니다.</p>
+      <p>
+        지금까지 손으로 하나씩 확인한 권한 격리, 간접 인젝션 방어, 헬스체크 계약을 이제 GitHub Actions 러너가 매 커밋마다 자동으로 돌릴 수 있도록 <span class="hl-blue"><code>@pytest.mark.asyncio</code></span> 테스트 파일로 묶어 줍니다.
+        연습용 임시 폴더(<code>LAB</code>)에 비동기 스모크 파일 2개를 직접 작성해 통과시킨 뒤, 저장소의 공식 스위트인 <code>tests/test_care_service_smoke.py</code> 전체를 실행해 <code>6 passed</code>를 완주해 봅시다!
+      </p>
 
-      <div class="code-block-header"><span>Python · 4-2단계: 주문 메모에 숨은 간접 프롬프트 인젝션 차단 표식을 확인합니다. (셀 12)</span></div>
+      <p>먼저 주문 메모(<code>ORD-2026-1003</code>) 안에 숨겨진 악성 지시문이 조회될 때 SSE 스트림에 <code>"injection_blocked": true</code> 차단 표식이 기록되는지 확인합니다.</p>
+      <div class="code-block-header"><span>Python · 주문 메모 내 간접 프롬프트 인젝션 차단 표식 확인 (셀 12)</span></div>
 <pre><code># 4-2단계: 주문 메모에 숨은 간접 프롬프트 인젝션 차단 표식을 확인합니다.
 async with mod.lifespan(mod.app):
     tr = httpx.ASGITransport(app=mod.app)
@@ -421,14 +454,15 @@ print(&quot;인젝션 차단 표식:&quot;, blocked)
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 12)</span></div><pre class="nb-output-pre"><code>인젝션 차단 표식: True
 </code></pre></div>
 
-      <div class="code-block-header"><span>Python · care_u14_07 격리 스키마용 비동기 권한 격리 테스트 파일을 작성합니다. (셀 13)</span></div>
+      <p>헤더 누락(<code>401</code>)과 타인 상담방 접근(<code>403</code>) 계약을 검증하는 첫 번째 비동기 테스트 파일(<code>test_care_auth_smoke.py</code>)을 작성하고 <code>run_pytest</code>로 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 비동기 권한 격리(401 · 403) 스모크 테스트 파일 작성 및 실행 (셀 13)</span></div>
 <pre><code># care_u14_07 격리 스키마용 비동기 권한 격리 테스트 파일을 작성합니다.
 auth_test_src = textwrap.dedent(&#x27;&#x27;&#x27;
     import os, httpx, pytest
     from langchain_lecture.nb_helpers import load_course_app
     from langchain_lecture.post_mid_db import init_care_desk_schema
 
-    @pytest.mark.asyncio
+    <span class="code-hl" data-tip="async def로 작성된 비동기 테스트 코루틴을 pytest-asyncio 이벤트 루프에서 실행하도록 지정합니다.">@pytest.mark.asyncio</span>
     async def test_care_auth_isolation():
         os.environ[&quot;CARE_API_SCHEMA&quot;] = &quot;care_u14_07&quot;
         init_care_desk_schema(&quot;care_u14_07&quot;, reset=True)
@@ -446,43 +480,52 @@ auth_test_src = textwrap.dedent(&#x27;&#x27;&#x27;
 _ = run_pytest(&quot;test_care_auth_smoke.py&quot;)  # 반환값 중복 출력 생략
 # 예상 결과: 1 passed, pytest 종료 코드(returncode) = 0</code></pre>
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 13)</span></div><pre class="nb-output-pre"><code>  test_care_auth_smoke.py::test_care_auth_isolation PASSED                 [100%]
-  ============================== 1 passed in 0.51s ===============================
+  ============================== 1 passed in 0.56s ===============================
   -&gt; pytest 종료 코드(returncode) = 0
 </code></pre></div>
 
-      <div class="code-block-header"><span>Python · 같은 방식으로 /health 계약을 확인하는 두 번째 비동기 테스트를 실행해요. (셀 14)</span></div>
-<pre><code># 같은 방식으로 /health 계약을 확인하는 두 번째 비동기 테스트를 실행해요.
-# hitl_middleware 값은 bool이 아니라 문자열 &quot;HumanInTheLoopMiddleware&quot;입니다.
-health_test_src = textwrap.dedent(&#x27;&#x27;&#x27;
-    import httpx, pytest
-    from langchain_lecture.nb_helpers import load_course_app
+      <p>이번에는 문자열 템플릿이 아니라 파이썬 함수로 <code>async def test_care_health_contract():</code>를 직접 정의해 <code>/health</code>의 상태 코드(<code>200</code>)와 미들웨어 장착 문자열(<code>"HumanInTheLoopMiddleware"</code>)을 <code>assert</code>로 검증한 뒤, <code>inspect.getsource</code>로 테스트 파일에 내보내 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 비동기 헬스체크 계약 테스트 함수 직접 정의 및 실행 (셀 14)</span></div>
+<pre><code># ---------------------------------------------------
+# 직접 정의한 비동기 pytest 테스트 함수를 파일로 내보내 실행
+# ---------------------------------------------------
+import inspect, pytest  # 함수 소스 추출과 비동기 마커 모듈
 
-    @pytest.mark.asyncio
-    async def test_care_health_contract():
-        m = load_course_app(&quot;unit-09&quot;, alias=&quot;care_smoke_b&quot;, reload=True)
-        tr = httpx.ASGITransport(app=m.app)
-        async with m.lifespan(m.app), httpx.AsyncClient(
-            transport=tr, base_url=&quot;http://t&quot;
-        ) as c:
-            res = await c.get(&quot;/health&quot;)
-        assert res.status_code == 200
-        assert res.json()[&quot;hitl_middleware&quot;] == &quot;HumanInTheLoopMiddleware&quot;
-&#x27;&#x27;&#x27;).strip() + &quot;\n&quot;
-(LAB / &quot;test_care_health_smoke.py&quot;).write_text(health_test_src, encoding=&quot;utf-8&quot;)
+
+@pytest.mark.asyncio
+async def test_care_health_contract():
+    # /health의 200 응답과 HITL 미들웨어 클래스 문자열을 검증합니다.
+    m = load_course_app(&quot;unit-09&quot;, alias=&quot;care_smoke_b&quot;, reload=True)
+    tr = httpx.ASGITransport(app=m.app)
+    async with m.lifespan(m.app), httpx.AsyncClient(
+        transport=tr, base_url=&quot;http://t&quot;
+    ) as c:
+        res = await c.get(&quot;/health&quot;)
+    <span class="code-hl" data-tip="pytest 테스트 함수 안에서 /health의 상태 코드 200과 미들웨어 클래스 문자열이 계약과 일치하는지 직접 단언합니다.">assert res.status_code == 200</span>
+    assert res.json()[&quot;hitl_middleware&quot;] == &quot;HumanInTheLoopMiddleware&quot;
+
+
+hdr = (
+    &quot;import httpx, pytest\n&quot;
+    &quot;from langchain_lecture.nb_helpers import load_course_app\n\n&quot;
+)
+<span class="code-hl" data-tip="노트북에서 문법 강조를 받으며 작성한 파이썬 테스트 함수 소스를 그대로 추출해 임시 테스트 파일로 기록합니다.">health_src = hdr + inspect.getsource(test_care_health_contract)</span>
+(LAB / &quot;test_care_health_smoke.py&quot;).write_text(health_src, encoding=&quot;utf-8&quot;)
 _ = run_pytest(&quot;test_care_health_smoke.py&quot;)  # 통과 종료 코드 0 확인
 # 예상 결과: 1 passed, pytest 종료 코드(returncode) = 0</code></pre>
 <div class="nb-output"><div class="nb-output-header"><span>▶ 노트북 실행 결과 (셀 14)</span></div><pre class="nb-output-pre"><code>  test_care_health_smoke.py::test_care_health_contract PASSED              [100%]
-  ============================== 1 passed in 0.46s ===============================
+  ============================== 1 passed in 0.52s ===============================
   -&gt; pytest 종료 코드(returncode) = 0
 </code></pre></div>
-<p class="output-note">💡 <strong>결과 읽기:</strong> hitl_middleware 값이 bool이 아니라 문자열 &#x27;HumanInTheLoopMiddleware&#x27;와 일치해 통과했습니다.</p>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> <code>res.json()["hitl_middleware"]</code>를 막연히 <code>True</code>와 비교했다면 문자열 <code>"HumanInTheLoopMiddleware"</code>와 타입이 달라 실패했을 것입니다. 이처럼 API 계약 테스트는 2절에서 눈으로 확인한 실제 응답 스키마 값과 정확히 맞춰 단언해야 합니다.</div>
 
-<div class="code-block-header"><span>Python · 공식 스모크 스위트(tests/test_care_service_smoke.py) 전체를 실행합니다. (셀 15)</span></div>
+      <p>마지막으로 앞 셀의 모드 변수를 제거한 깨끗한 환경에서 저장소 공식 스모크 스위트(<code>tests/test_care_service_smoke.py</code>) 6종 전체를 실행합니다.</p>
+      <div class="code-block-header"><span>Python · 공식 상담 서비스 스모크 스위트 6종 전체 실행 (셀 15)</span></div>
 <pre><code># 공식 스모크 스위트(tests/test_care_service_smoke.py) 전체를 실행합니다.
 SMOKE_SUITE = ROOT / &quot;tests&quot; / &quot;test_care_service_smoke.py&quot;  # 공식 스위트 경로
 cmd = [PYTEST_BIN, str(SMOKE_SUITE.relative_to(ROOT)), &quot;-v&quot;, &quot;--color=no&quot;]
 # 앞 셀에서 지정한 CARE_AGENT_MODE를 빼고 공식 스위트 기본 환경으로 실행해요.
-clean_env = {k: v for k, v in os.environ.items() if k != &quot;CARE_AGENT_MODE&quot;}
+<span class="code-hl" data-tip="앞선 노트북 셀에서 설정한 CARE_AGENT_MODE를 제거해 공식 CI 스위트가 의도한 기본 결정론 환경으로 실행합니다.">clean_env = {k: v for k, v in os.environ.items() if k != &quot;CARE_AGENT_MODE&quot;}</span>
 pytest_proc = subprocess.run(
     cmd, cwd=ROOT, env=clean_env, capture_output=True, text=True
 )
@@ -501,9 +544,55 @@ for line in pytest_proc.stdout.splitlines():
   tests/test_care_service_smoke.py::test_hitl_reject_keeps_order_delivered_and_notice_edit_supported PASSED [ 66%]
   tests/test_care_service_smoke.py::test_multi_instance_advisory_lock_exclusivity PASSED [ 83%]
   tests/test_care_service_smoke.py::test_pii_masking_and_indirect_injection_sanitizer PASSED [100%]
-  ============================== 6 passed in 5.78s ===============================
+  ============================== 6 passed in 17.39s ==============================
 </code></pre></div>
-<p class="output-note">💡 <strong>결과 읽기:</strong> 격리 스키마 기본 환경에서 공식 6개 스모크 테스트가 모두 통과했습니다.</p>
+      <div class="output-note"><strong>🔍 출력 결과 읽기:</strong> 스키마 초기화, 인증·인젝션 방어, HITL 중단·재시작·6회 동시 승인, 반려 원장 보존, 다중 인스턴스 자문 잠금, PII 마스킹까지 공식 6개 스모크 테스트가 외부 포트 개방 없이 한 번에 모두 <code>PASSED</code>(<code>returncode: 0</code>)로 통과했습니다.</div>
+
+      <div class="callout callout-pitfall">
+        <div class="callout-title">⚠️ 초보자 단골 실수 — lifespan 생략, 운영 스키마 공용 사용, 비동기 데코레이터 누락</div>
+        <ul>
+          <li><strong><code>async with m.lifespan(m.app):</code> 없이 <code>ASGITransport</code>만 호출하기</strong>: FastAPI의 DB 커넥션 풀과 체크포인터가 초기화되지 않아 첫 요청에서 속성 누락 에러가 발생합니다.</li>
+          <li><strong>스모크 테스트에서 운영 스키마 이름을 그대로 쓰기</strong>: <span class="hl-red"><code>init_care_desk_schema(..., reset=True)</code>가 기존 테이블을 비우므로 반드시 <code>care_u14_07</code> 같은 테스트 전용 격리 스키마만 지정</span>해야 합니다.</li>
+          <li><strong><code>async def test_...</code> 위에 <code>@pytest.mark.asyncio</code> 빠뜨리기</strong>: 이벤트 루프 플러그인이 코루틴을 실행하지 않고 건너뛰거나 경고를 냅니다.</li>
+        </ul>
+      </div>
+
+      <h2 id="sec-summary">핵심 요약</h2>
+      <ul>
+        <li><strong>실패 선행 검증과 격리</strong>: 일부러 틀린 기댓값으로 <code>FAILED(returncode=1)</code> 경보가 정상 작동하는지 먼저 확인하고 <code>@pytest.fixture</code>와 <code>monkeypatch.setenv</code>로 테스트 간 간섭을 없앱니다.</li>
+        <li><strong>무포트 비동기 관통 점검</strong>: <code>mod.lifespan</code>과 <code>httpx.ASGITransport</code>를 결합해 포트 충돌 없이 <code>200 / 401 / 403 / 404</code> 권한 격리와 실제 PostgreSQL 쿼리를 검증합니다.</li>
+        <li><strong>원장 보존과 동시성 방어</strong>: 승인 대기 중 원장 무변경(<code>DELIVERED</code>), 재시작 후 동일 <code>interrupt_id</code> 복원, 6회 동시 <code>/resume</code> 시 <code>[200, 409×5]</code> 단일 티켓 발행을 공식 스위트 <code>6 passed</code>로 보장합니다.</li>
+      </ul>
+      <p>🔭 <strong>다음 강의 예고</strong>: 다음 <strong>14-08강</strong>에서는 스모크 테스트를 통과한 새 버전에 전체 트래픽 대신 10%만 먼저 흘려보내 지연·오류율·보류율을 감시하는 카나리(Canary) 모니터링과 롤백 잠금장치(Latch)를 구현합니다.</p>
+
+      <div class="callout callout-blank-drill" id="sec-blank-drill">
+        <div class="callout-title">✍️ 백지 훈련 (Blank-Sheet Drill) — 주민등록번호 마스킹 계약 스모크 테스트 작성하기</div>
+        <p>1절에서 준비한 임시 폴더(<code>LAB</code>)와 <code>run_pytest</code> 도우미를 그대로 재사용해, <code>mask_korean_pii("주민번호 900101-1234567 문의")</code> 호출 결과에 평문 뒷자리(<code>"1234567"</code>)가 사라지고 <code>"900101-*******"</code>가 포함되는지 검증하는 <code>test_rrn_smoke.py</code> 파일을 작성해 통과(<code>returncode=0</code>)를 확인해 보세요.</p>
+        <details class="blank-solution">
+          <summary>💡 강사의 풀이 예시 펼쳐 보기 (내 코드와 비교하기)</summary>
+          <div class="blank-solution-body">
+            <p class="blank-compare-note">🔗 본문 셀 1~2(<code>LAB</code>, <code>textwrap</code>, <code>run_pytest</code>)를 실행한 상태에서 이어서 실행하며, 함수 이름이 반드시 <code>test_</code>로 시작하는지 확인해 보세요.</p>
+            <div class="code-block-header"><span>Python · 백지 훈련 참고 풀이 — 주민등록번호 마스킹 스모크 테스트 작성 및 실행</span></div>
+<pre><code># ---------------------------------------------------
+# 백지 훈련 — 주민등록번호 마스킹 계약 pytest 파일 작성 및 실행
+# ---------------------------------------------------
+# 임시 폴더(LAB)에 주민번호 뒷자리 마스킹을 검증하는 테스트 파일을 저장합니다.
+rrn_test_src = textwrap.dedent(&#x27;&#x27;&#x27;
+    from langchain_lecture.post_mid_db import mask_korean_pii
+
+    def test_rrn_back_digits_masked():
+        out = mask_korean_pii(&quot;주민번호 900101-1234567 문의&quot;)
+        assert &quot;1234567&quot; not in out and &quot;900101-*******&quot; in out
+&#x27;&#x27;&#x27;).strip() + &quot;\n&quot;
+(LAB / &quot;test_rrn_smoke.py&quot;).write_text(rrn_test_src, encoding=&quot;utf-8&quot;)
+
+# 작성한 스모크 테스트를 실행해 1 passed와 종료 코드 0을 확인해요.
+rc_rrn = run_pytest(&quot;test_rrn_smoke.py&quot;)
+print(&quot;백지 훈련 종료 코드:&quot;, rc_rrn)
+# 예상 결과: 1 passed, 백지 훈련 종료 코드: 0</code></pre>
+          </div>
+        </details>
+      </div>
 
       <p class="callout callout-key">다음 수업 · <a href="08-canary-monitoring-and-feedback-collection.html">14-08 · 카나리 지표와 롤백 →</a></p>
       <footer class="lesson-footer" id="lesson-footer"></footer>
