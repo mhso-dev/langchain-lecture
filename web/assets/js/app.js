@@ -1426,6 +1426,7 @@
     if (sidebar) {
       const groupsHtml = COURSE_NAV.map((group, gIdx) => {
         const hasCurrent = group.items.some((it) => it.path === currentPath);
+        const doneCount = group.items.reduce((acc, it) => acc + (completed.has(it.path) ? 1 : 0), 0);
         const shouldOpen =
           hasCurrent ||
           (!group.isAppendix &&
@@ -1433,17 +1434,50 @@
               currentPath === "/index.html" ||
               currentPath === "/pre-mid/reading-guide.html" ||
               currentPath === "/post-mid/reading-guide.html"));
+
+        const gParts = String(group.group || "").split(" · ");
+        const gPrefix = gParts[0] || "";
+        const gTitle = gParts.slice(1).join(" · ") || gPrefix;
+        let gKind = "unit";
+        if (gIdx === 0) gKind = "intro";
+        else if (group.isAppendix) gKind = "appendix";
+        else if (!/^Unit\s+\d+/i.test(gPrefix)) gKind = "project";
+
         const links = group.items
           .map((item) => {
             const href = resolveRelativeHref(currentPath, item.path);
             const isActive = item.path === currentPath ? "active" : "";
             const isDone = completed.has(item.path) ? '<span class="done-dot">✓</span>' : "";
-            return `<li data-title="${item.title.toLowerCase()}"><a href="${href}" class="${isActive}">${item.title}${isDone}</a></li>`;
+            const codeMatch = String(item.title || "").match(
+              /^(\d{2}[a-d]?(?:-\d+)?|MP-\d{2}|A-\d{2}|C-\d{2}|D-\d{2}|UI-\d{2})\.\s+(.+)$/
+            );
+            let innerHtml = "";
+            if (codeMatch) {
+              const code = codeMatch[1];
+              let rest = codeMatch[2];
+              let optChip = "";
+              if (rest.startsWith("[선택] ")) {
+                optChip = '<span class="sn-opt">선택</span>';
+                rest = rest.slice(5);
+              }
+              const isMp = code.startsWith("MP-");
+              innerHtml = `<span class="sn-code${isMp ? " is-mp" : ""}">${escapeHtmlText(code)}</span><span class="sn-text">${optChip}${escapeHtmlText(rest)}</span>${isDone}`;
+            } else {
+              innerHtml = `<span class="sn-text">${escapeHtmlText(item.title)}</span>${isDone}`;
+            }
+            return `<li data-title="${escapeHtmlText(item.title.toLowerCase())}"><a href="${href}" class="${isActive}">${innerHtml}</a></li>`;
           })
           .join("");
+
+        const countPill = doneCount > 0 ? `<span class="sg-count">${doneCount}/${group.items.length}</span>` : "";
+        const summaryInner =
+          gParts.length > 1
+            ? `<span class="sg-head-main"><span class="sg-badge" data-kind="${gKind}">${escapeHtmlText(gPrefix)}</span><span class="sg-title" title="${escapeHtmlText(group.group)}">${escapeHtmlText(gTitle)}</span></span>${countPill}`
+            : `<span class="sg-head-main"><span class="sg-title">${escapeHtmlText(group.group)}</span></span>${countPill}`;
+
         return `
-          <details class="sidebar-group" ${shouldOpen ? "open" : ""}>
-            <summary class="sidebar-group-title">${group.group}</summary>
+          <details class="sidebar-group${hasCurrent ? " has-active" : ""}" ${shouldOpen ? "open" : ""}>
+            <summary class="sidebar-group-title">${summaryInner}</summary>
             <ul class="sidebar-nav">${links}</ul>
           </details>
         `;
@@ -1453,9 +1487,18 @@
         <div class="sidebar-search-wrap">
           <input type="search" class="sidebar-search" id="sidebar-search-input" placeholder="🔍 강의 검색 (예: 변수, 위젯, 청킹...)" aria-label="강의 검색" />
         </div>
-        <a href="${resolveRelativeHref(currentPath, "/appendix-d/index.html")}" class="btn-ghost">부록 D · 선택 실습 안내</a>
+        <a href="${resolveRelativeHref(currentPath, "/appendix-d/index.html")}" class="btn-ghost sidebar-quick-link">🧭 부록 D · 선택 확장 실습 안내</a>
         <div id="sidebar-groups-container">${groupsHtml}</div>
       `;
+
+      const activeNavLink = sidebar.querySelector(".sidebar-nav a.active");
+      if (activeNavLink) {
+        const sRect = sidebar.getBoundingClientRect();
+        const aRect = activeNavLink.getBoundingClientRect();
+        if (aRect.top < sRect.top + 72 || aRect.bottom > sRect.bottom - 36) {
+          sidebar.scrollTop += aRect.top - sRect.top - sRect.height * 0.38;
+        }
+      }
 
       const searchInput = document.getElementById("sidebar-search-input");
       if (searchInput) {
@@ -1571,6 +1614,373 @@
         h2.appendChild(jump);
       }
     });
+
+    // 모든 페이지 내부 목차 카드(.page-toc) + 스크롤 시 스크롤바 옆에 떴다가 멈추면 사라지는 위치 표시기(.scroll-toc-hud)
+    (function initPageTocAndScrollHud() {
+      if (urlParams.get("sim-modal") === "1") return;
+      const mainWrap = document.querySelector("main.content-wrap");
+      if (!mainWrap) return;
+
+      // 기존 단순 하이퍼링크 나열식 목차(MP 페이지의 맨몸 <ol> 앵커 목록, Git 실습의 '실습 바로가기' 링크 박스)를 흡수·정리
+      Array.from(mainWrap.children).forEach((child) => {
+        if (child.tagName === "OL" || child.tagName === "UL") {
+          const lis = Array.from(child.children).filter((el) => el.tagName === "LI");
+          if (
+            lis.length >= 2 &&
+            lis.every((li) => {
+              const a = li.querySelector("a[href^='#']");
+              return a && li.textContent.trim() === a.textContent.trim();
+            })
+          ) {
+            child.remove();
+          }
+        } else if (child.classList && child.classList.contains("callout")) {
+          const ct = child.querySelector(".callout-title");
+          const anchors = Array.from(child.querySelectorAll("a[href]"));
+          if (
+            ct &&
+            ct.textContent.trim() === "실습 바로가기" &&
+            anchors.length >= 3 &&
+            anchors.every((a) => (a.getAttribute("href") || "").startsWith("#"))
+          ) {
+            child.remove();
+          }
+        }
+      });
+
+      function cleanHeadingText(el) {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll(".h2-slide-jump").forEach((n) => n.remove());
+        return (clone.textContent || "").replace(/\s+/g, " ").trim();
+      }
+
+      function parseTocLabel(raw, idx) {
+        const cleaned = raw.replace(/^[📦🧭🗺️💡🧪🔑✍️🏁🚀🎬]+\s*/, "").trim() || raw;
+        let m = cleaned.match(/^Unit\s+(\d{2})\s*·\s*(.+)$/i);
+        if (m) {
+          return {
+            badge: "U" + m[1],
+            shortBadge: "U" + m[1],
+            badgeKind: "is-unit",
+            title: m[2].replace(/\s*\([^)]*시간[^)]*\)\s*$/, "").trim(),
+          };
+        }
+        m = cleaned.match(/^준비\s*[·:]\s*(.+)$/);
+        if (m) {
+          return { badge: "준비", shortBadge: "00", badgeKind: "is-step", title: m[1].trim() };
+        }
+        m = cleaned.match(/^(\d{1,2})\s*단계\s*[·:]\s*(.+)$/);
+        if (m) {
+          return {
+            badge: m[1] + "단계",
+            shortBadge: "S" + m[1],
+            badgeKind: "is-step",
+            title: m[2].trim(),
+          };
+        }
+        m = cleaned.match(/^([A-D]-\d{2}|MP-\d{2}|UI-\d{2})\s*[.·:]\s*(.+)$/i);
+        if (m) {
+          return {
+            badge: m[1].toUpperCase(),
+            shortBadge: m[1].toUpperCase(),
+            badgeKind: "is-step",
+            title: m[2].trim(),
+          };
+        }
+        m = cleaned.match(/^(\d{1,2})\.\s+(.+)$/);
+        if (m) {
+          const num = String(m[1]).padStart(2, "0");
+          return { badge: num, shortBadge: num, badgeKind: "is-num", title: m[2].trim() };
+        }
+        const fallbackNum = String(idx + 1).padStart(2, "0");
+        return { badge: fallbackNum, shortBadge: fallbackNum, badgeKind: "is-num", title: cleaned };
+      }
+
+      const rawTargets = [];
+      if (currentPath === "/concept-map.html") {
+        const detailSec = mainWrap.querySelector("section.cm-detail");
+        if (detailSec) {
+          if (!detailSec.id) detailSec.id = "cm-selected-detail";
+          rawTargets.push({ el: detailSec, id: detailSec.id, raw: "1. 선택한 개념 의존성 · 연결 강의 상세" });
+        }
+        Array.from(mainWrap.querySelectorAll(".cm-stage-row")).forEach((row, i) => {
+          if (!row.id) row.id = "cm-stage-" + (i + 1);
+          const stNum = row.querySelector(".cm-stage-num");
+          const stTitle = row.querySelector(".cm-stage-title");
+          let label = stTitle ? cleanHeadingText(stTitle) : "단계 " + (i + 1);
+          if (stNum) {
+            const numTxt = stNum.textContent.trim();
+            if (label.startsWith(numTxt)) label = label.slice(numTxt.length).trim();
+          }
+          rawTargets.push({ el: row, id: row.id, raw: (i + 2) + ". " + label });
+        });
+      } else if (currentPath === "/post-mid/reading-guide.html") {
+        Array.from(mainWrap.querySelectorAll(":scope > h2, :scope > h3")).forEach((hd, i) => {
+          if (!hd.id) hd.id = "guide-sec-" + (i + 1);
+          rawTargets.push({ el: hd, id: hd.id, raw: cleanHeadingText(hd) });
+        });
+      } else if (mainHeadings.length > 0) {
+        mainHeadings.forEach((h2, i) => {
+          const text = cleanHeadingText(h2);
+          if (text) {
+            rawTargets.push({ el: h2, id: h2.id || "sec-" + (i + 1), raw: text });
+          }
+        });
+      } else {
+        Array.from(mainWrap.querySelectorAll(".unit-card, h3")).forEach((node, i) => {
+          if (node.classList && node.classList.contains("unit-card")) {
+            if (!node.id) node.id = "card-sec-" + (i + 1);
+            const b = node.querySelector(".badge-unit");
+            const h = node.querySelector("h3");
+            const label = (b ? b.textContent.trim() + " · " : "") + (h ? cleanHeadingText(h) : "");
+            if (label.trim()) rawTargets.push({ el: node, id: node.id, raw: label.trim() });
+          } else if (!node.closest(".unit-card")) {
+            if (!node.id) node.id = "sub-sec-" + (i + 1);
+            const label = cleanHeadingText(node);
+            if (label) rawTargets.push({ el: node, id: node.id, raw: label });
+          }
+        });
+      }
+
+      if (!rawTargets.length) return;
+
+      const sections = rawTargets.map((item, idx) => {
+        const parsed = parseTocLabel(item.raw, idx);
+        return {
+          el: item.el,
+          id: item.id,
+          badge: parsed.badge,
+          shortBadge: parsed.shortBadge,
+          badgeKind: parsed.badgeKind,
+          title: parsed.title,
+        };
+      });
+
+      function jumpToSection(secId, ev) {
+        const found = sections.find((s) => s.id === secId);
+        const targetEl = (found && found.el) || document.getElementById(secId);
+        if (!targetEl) return;
+        if (ev) ev.preventDefault();
+        let det = targetEl.closest("details");
+        while (det) {
+          det.open = true;
+          det = det.parentElement ? det.parentElement.closest("details") : null;
+        }
+        targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (history && history.replaceState) {
+          history.replaceState(null, "", "#" + secId);
+        }
+      }
+
+      // 1) 본문 상단 카드형 목차 (.page-toc) 생성 및 삽입
+      if (!mainWrap.querySelector(".page-toc")) {
+        const tocNav = document.createElement("nav");
+        tocNav.className = "page-toc";
+        tocNav.setAttribute("aria-label", "이 페이지 목차");
+        const twoColClass = sections.length >= 4 ? " is-two-col" : "";
+        const itemsHtml = sections
+          .map(
+            (sec) => `
+            <li>
+              <a class="page-toc-link" href="#${escapeHtmlText(sec.id)}" data-toc-target="${escapeHtmlText(sec.id)}">
+                <span class="page-toc-num ${sec.badgeKind}">${escapeHtmlText(sec.badge)}</span>
+                <span class="page-toc-label">${escapeHtmlText(sec.title)}</span>
+                <span class="page-toc-arrow" aria-hidden="true">›</span>
+              </a>
+            </li>`
+          )
+          .join("");
+
+        tocNav.innerHTML = `
+          <div class="page-toc-header">
+            <div class="page-toc-head-left">
+              <span class="page-toc-icon" aria-hidden="true">☰</span>
+              <strong class="page-toc-heading">이 페이지 목차</strong>
+              <span class="page-toc-count">${sections.length}개 섹션</span>
+            </div>
+            <button type="button" class="page-toc-toggle" aria-expanded="true">접기 ▴</button>
+          </div>
+          <div class="page-toc-body">
+            <ol class="page-toc-grid${twoColClass}">${itemsHtml}</ol>
+          </div>
+        `;
+
+        const anchorAfter =
+          mainWrap.querySelector(":scope > p.lesson-lead") ||
+          mainWrap.querySelector(":scope > .lesson-setup") ||
+          mainWrap.querySelector(":scope > h1");
+        if (anchorAfter) {
+          anchorAfter.insertAdjacentElement("afterend", tocNav);
+        } else {
+          mainWrap.insertBefore(tocNav, mainWrap.firstChild);
+        }
+
+        const toggleBtn = tocNav.querySelector(".page-toc-toggle");
+        if (toggleBtn) {
+          toggleBtn.addEventListener("click", () => {
+            const collapsed = tocNav.classList.toggle("is-collapsed");
+            toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+            toggleBtn.textContent = collapsed ? "펼치기 ▾" : "접기 ▴";
+          });
+        }
+
+        tocNav.querySelectorAll("a[data-toc-target]").forEach((link) => {
+          link.addEventListener("click", (ev) => {
+            jumpToSection(link.getAttribute("data-toc-target"), ev);
+          });
+        });
+      }
+
+      // 2) 스크롤 시 스크롤바 옆에 떴다가 멈추면 사라지는 플로팅 위치 목차 (.scroll-toc-hud)
+      const hud = document.createElement("aside");
+      hud.className = "scroll-toc-hud";
+      hud.id = "scroll-toc-hud";
+      hud.setAttribute("aria-label", "현재 읽는 섹션 목차");
+      const hudItemsHtml = sections
+        .map(
+          (sec) => `
+          <li>
+            <a class="scroll-toc-link" href="#${escapeHtmlText(sec.id)}" data-toc-target="${escapeHtmlText(sec.id)}">
+              <span class="scroll-toc-dot">${escapeHtmlText(sec.shortBadge)}</span>
+              <span class="scroll-toc-text">${escapeHtmlText(sec.title)}</span>
+            </a>
+          </li>`
+        )
+        .join("");
+
+      hud.innerHTML = `
+        <div class="scroll-toc-head">
+          <span class="scroll-toc-live"><span class="scroll-toc-pulse"></span>현재 읽는 위치</span>
+          <span class="scroll-toc-meta" id="scroll-toc-meta">1 / ${sections.length} · 0%</span>
+        </div>
+        <div class="scroll-toc-progress"><span class="scroll-toc-progress-bar" id="scroll-toc-progress-bar"></span></div>
+        <ol class="scroll-toc-list" id="scroll-toc-list">${hudItemsHtml}</ol>
+      `;
+      document.body.appendChild(hud);
+
+      const hudMeta = hud.querySelector("#scroll-toc-meta");
+      const hudBar = hud.querySelector("#scroll-toc-progress-bar");
+      const hudList = hud.querySelector("#scroll-toc-list");
+      const hudLinks = Array.from(hud.querySelectorAll(".scroll-toc-link"));
+      const pageTocLinks = Array.from(mainWrap.querySelectorAll(".page-toc-link"));
+
+      hudLinks.forEach((link) => {
+        link.addEventListener("click", (ev) => {
+          jumpToSection(link.getAttribute("data-toc-target"), ev);
+        });
+      });
+
+      let hideTimer = null;
+      let isHoveringHud = false;
+      let readyForHud = false;
+      let rafPending = false;
+      let lastActiveIdx = -1;
+
+      setTimeout(() => {
+        readyForHud = true;
+      }, 220);
+
+      function scheduleHudHide(delayMs) {
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          if (!isHoveringHud) {
+            hud.classList.remove("is-visible");
+          }
+        }, delayMs);
+      }
+
+      hud.addEventListener("mouseenter", () => {
+        isHoveringHud = true;
+        if (hideTimer) clearTimeout(hideTimer);
+      });
+
+      hud.addEventListener("mouseleave", () => {
+        isHoveringHud = false;
+        scheduleHudHide(650);
+      });
+
+      hud.addEventListener("focusin", () => {
+        isHoveringHud = true;
+        if (hideTimer) clearTimeout(hideTimer);
+      });
+
+      hud.addEventListener("focusout", () => {
+        isHoveringHud = false;
+        scheduleHudHide(650);
+      });
+
+      function syncActiveSection(showHudNow) {
+        const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+        const pct = docHeight > 0 ? Math.min(100, Math.max(0, Math.round((window.scrollY / docHeight) * 100))) : 0;
+        const triggerY = Math.max(125, window.innerHeight * 0.28);
+
+        let activeIdx = 0;
+        const nearBottom = docHeight > 0 && window.scrollY >= docHeight - 24;
+        if (nearBottom) {
+          for (let i = sections.length - 1; i >= 0; i--) {
+            if (sections[i].el.offsetParent !== null) {
+              activeIdx = i;
+              break;
+            }
+          }
+        } else {
+          for (let i = 0; i < sections.length; i++) {
+            const el = sections[i].el;
+            if (el.offsetParent === null) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.top <= triggerY) {
+              activeIdx = i;
+            } else {
+              break;
+            }
+          }
+        }
+
+        if (hudMeta) {
+          hudMeta.textContent = `${activeIdx + 1} / ${sections.length} · ${pct}%`;
+        }
+        if (hudBar) {
+          hudBar.style.width = pct + "%";
+        }
+
+        if (activeIdx !== lastActiveIdx) {
+          lastActiveIdx = activeIdx;
+          hudLinks.forEach((lnk, idx) => {
+            lnk.classList.toggle("is-active", idx === activeIdx);
+            lnk.classList.toggle("is-passed", idx < activeIdx);
+          });
+          pageTocLinks.forEach((lnk, idx) => {
+            lnk.classList.toggle("is-active", idx === activeIdx);
+          });
+          const activeHudLink = hudLinks[activeIdx];
+          if (hudList && activeHudLink) {
+            const targetTop =
+              activeHudLink.offsetTop - hudList.clientHeight / 2 + activeHudLink.offsetHeight / 2;
+            hudList.scrollTop = Math.max(0, targetTop);
+          }
+        }
+
+        if (showHudNow && readyForHud && docHeight > 120) {
+          hud.classList.add("is-visible");
+          scheduleHudHide(1150);
+        }
+      }
+
+      syncActiveSection(false);
+
+      window.addEventListener(
+        "scroll",
+        () => {
+          if (rafPending) return;
+          rafPending = true;
+          window.requestAnimationFrame(() => {
+            rafPending = false;
+            syncActiveSection(true);
+          });
+        },
+        { passive: true }
+      );
+    })();
 
     // 동적 부여된 #sec-N 앵커로 초기 스크롤 보정
     if (window.location.hash && /^#sec-\d+$/.test(window.location.hash)) {
