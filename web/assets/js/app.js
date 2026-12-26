@@ -1875,6 +1875,24 @@
       let readyForHud = false;
       let rafPending = false;
       let lastActiveIdx = -1;
+      const mobileHudQuery =
+        typeof window.matchMedia === "function"
+          ? window.matchMedia("(max-width: 960px), (hover: none) and (pointer: coarse)")
+          : null;
+
+      function isHudSuppressed() {
+        if (mobileHudQuery) return mobileHudQuery.matches;
+        return window.innerWidth <= 960;
+      }
+
+      if (mobileHudQuery && typeof mobileHudQuery.addEventListener === "function") {
+        mobileHudQuery.addEventListener("change", (ev) => {
+          if (ev.matches) {
+            if (hideTimer) clearTimeout(hideTimer);
+            hud.classList.remove("is-visible");
+          }
+        });
+      }
 
       setTimeout(() => {
         readyForHud = true;
@@ -1960,7 +1978,9 @@
           }
         }
 
-        if (showHudNow && readyForHud && docHeight > 120) {
+        if (isHudSuppressed()) {
+          hud.classList.remove("is-visible");
+        } else if (showHudNow && readyForHud && docHeight > 120) {
           hud.classList.add("is-visible");
           scheduleHudHide(1150);
         }
