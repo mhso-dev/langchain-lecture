@@ -323,6 +323,53 @@ print(&quot;최종 calls   :&quot;, calls)  # draft_llm 재실행 없이 send_ap
         <strong>🔍 출력 결과 읽기:</strong> 최종 <code>calls</code>가 <mark class="hl-yellow"><code>{'draft_llm': 1, 'send_api': 2}</code></mark>로 기록된 것을 확인할 수 있습니다. 비싼 1단계 초안은 체크포인트에서 꺼내 재사용해 비용을 두 번 내지 않고, 실패했던 2단계 발송만 다시 실행되어 완료되었습니다.
       </div>
 
+      <div class="lg-flow">
+        <script type="application/json" class="lg-flow-spec">
+{
+  "title": "notice_flow — @entrypoint + @task 내구 실행(Durable Execution) 장애 복구",
+  "subtitle": "2단계 send_api에서 503 장애가 나도 이미 완료된 draft_llm 결과는 체크포인트에 보존되어, invoke(None, cfg) 재개 시 재실행 0회로 복원됩니다.",
+  "viewBox": [940, 245],
+  "groups": [
+    { "id": "g_ep", "label": "@entrypoint(checkpointer=InMemorySaver()) notice_flow", "x": 152, "y": 46, "w": 636, "h": 154, "tone": "indigo" }
+  ],
+  "nodes": [
+    { "id": "start", "label": "__start__", "kind": "start", "x": 75, "y": 128 },
+    { "id": "draft_llm", "label": "@task draft_llm", "sub": "1단계 초안 · 체크포인트 캐싱", "kind": "node", "x": 292, "y": 128, "w": 208 },
+    { "id": "send_api", "label": "@task send_api", "sub": "2단계 외부 발송 API", "kind": "node", "x": 625, "y": 128, "w": 192 },
+    { "id": "end", "label": "__end__", "kind": "end", "x": 865, "y": 128 }
+  ],
+  "edges": [
+    { "id": "e1", "from": "start", "to": "draft_llm" },
+    { "id": "e2", "from": "draft_llm", "to": "send_api", "label": "draft (.result())", "labelDy": -16 },
+    { "id": "e3", "from": "send_api", "to": "end" }
+  ],
+  "tabs": [
+    {
+      "id": "run1_outage",
+      "label": "💥 1차 실행 (503 장애 중단)",
+      "summary": "outage['on']=True 상태 — draft_llm 완료 결과가 체크포인트에 저장된 직후 send_api에서 ConnectionError 503 장애로 중단됩니다.",
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · notice_flow.invoke('적금 만기', cfg) 시작 (thread_id='notice-0701')", "state": "calls={'draft_llm': 0, 'send_api': 0} | outage['on']=True" },
+        { "nodes": ["draft_llm"], "edges": ["e1"], "groups": ["g_ep"], "caption": "Step 2 · @task draft_llm 실행 완료 → 반환 초안을 체크포인터에 즉시 기록", "state": "calls={'draft_llm': 1, 'send_api': 0} | 캐시='[초안] 적금 만기 안내드립니다.'" },
+        { "nodes": ["send_api"], "edges": ["e2"], "groups": ["g_ep"], "status": "warn", "caption": "Step 3 · @task send_api 실행 중 ConnectionError('메일 서버 503 장애') 중단! (완료 기록 없음)", "state": "calls={'draft_llm': 1, 'send_api': 1} | 1단계 캐시는 안전 보존" }
+      ]
+    },
+    {
+      "id": "run2_resume",
+      "label": "⚡ invoke(None, cfg) 재개 (캐시 복원)",
+      "summary": "장애 복구 후 같은 thread_id에 None으로 재개하면 draft_llm은 본문을 건너뛰고 캐시 복원(calls=1 유지), 실패한 send_api만 2회차 실행해 완주합니다.",
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · outage['on']=False 복구 후 notice_flow.invoke(None, cfg) 호출", "state": "thread_id='notice-0701' | @entrypoint 본문 첫 줄부터 재진입" },
+        { "nodes": ["draft_llm"], "edges": ["e1"], "groups": ["g_ep"], "status": "done", "caption": "Step 2 · draft_llm 캐시 적중(SKIP)! 본문 재실행 0회로 저장된 초안 즉시 반환", "state": "calls['draft_llm']=1 (증가 안 함!) | 복원='[초안] 적금 만기 안내드립니다.'" },
+        { "nodes": ["send_api"], "edges": ["e2"], "groups": ["g_ep"], "caption": "Step 3 · 미완료 상태였던 @task send_api만 2회차로 새로 실행해 발송 성공", "state": "calls={'draft_llm': 1, 'send_api': 2}" },
+        { "nodes": ["end"], "edges": ["e3"], "status": "done", "caption": "Step 4 · 내구 실행 완주 — 유료 1단계 중복 과금 없이 안전 종료", "state": "결과='발송 완료 → [초안] 적금 만기 안내드립니다.'" }
+      ]
+    }
+  ]
+}
+        </script>
+      </div>
+
       <div class="callout callout-key">
         <div class="callout-title">🔁 재개(resume) 때 실제로 일어나는 일</div>
         <ol style="margin-bottom:0;">
@@ -490,6 +537,39 @@ LLM 초안 호출 횟수: 1</pre>
         <strong>🔍 출력 결과 읽기:</strong> 74자(실행마다 변동 가능) 공지문에 <code>25,000원</code>과 <code>02-555-0199</code>가 원문 그대로 들어가 포맷 검사 3종(길이 120자 이하 · 참가비 · 전화번호)을 모두 통과했고, <code>LLM 초안 호출 횟수: 1</code>로 체크포인트에 기록되었습니다. 문장과 글자 수는 LLM 출력이라 재실행하면 조금 달라질 수 있습니다.
       </div>
 
+      <div class="lg-flow">
+        <script type="application/json" class="lg-flow-spec">
+{
+  "title": "live_notice — 실모델 gpt-6-luna 초안 @task + 포맷 규칙 검사 @task 파이프라인",
+  "subtitle": "유료·비결정적 LLM 호출(llm_draft)을 반드시 @task 안에 격리해 체크포인트에 고정하고, 뒤이은 포맷 검사(check_format)는 비용 0원 파이썬으로 검증합니다.",
+  "viewBox": [1040, 245],
+  "groups": [
+    { "id": "g_live", "label": "@entrypoint(checkpointer=InMemorySaver()) live_notice", "x": 152, "y": 46, "w": 736, "h": 154, "tone": "indigo" }
+  ],
+  "nodes": [
+    { "id": "start", "label": "__start__", "kind": "start", "x": 75, "y": 128 },
+    { "id": "extract_facts", "label": "@task extract_facts", "sub": "정규식 추출 ($0)", "kind": "node", "x": 272, "y": 128, "w": 196 },
+    { "id": "llm_draft", "label": "@task llm_draft", "sub": "gpt-6-luna 초안 격리", "kind": "tool", "x": 520, "y": 128, "w": 192 },
+    { "id": "check_format", "label": "@task check_format", "sub": "120자·금액·번호 검사", "kind": "node", "x": 768, "y": 128, "w": 198 },
+    { "id": "end", "label": "__end__", "kind": "end", "x": 965, "y": 128 }
+  ],
+  "edges": [
+    { "id": "e1", "from": "start", "to": "extract_facts" },
+    { "id": "e2", "from": "extract_facts", "to": "llm_draft", "label": "facts", "labelDy": -16 },
+    { "id": "e3", "from": "llm_draft", "to": "check_format", "label": "text", "labelDy": -16 },
+    { "id": "e4", "from": "check_format", "to": "end" }
+  ],
+  "stages": [
+    { "nodes": ["start"], "edges": [], "caption": "Step 1 · 서울숲 SPRING 피크닉 메모 입력 (thread_id='live-0701')", "state": "MEMO='서울숲 SPRING 피크닉 / 참가비 25,000원 / ... / 02-555-0199'" },
+    { "nodes": ["extract_facts"], "edges": ["e1"], "groups": ["g_live"], "caption": "Step 2 · @task extract_facts — 행사명·참가비·우천 기준·연락처 구조화 추출 및 캐싱", "state": "facts={'event': '서울숲 SPRING 피크닉', 'fee': '25,000원', 'phone': '02-555-0199', ...}" },
+    { "nodes": ["llm_draft"], "edges": ["e2"], "groups": ["g_live"], "caption": "Step 3 · @task llm_draft — gpt-6-luna 1회 호출(live_calls['draft']=1) 후 체크포인트 고정", "state": "text='서울숲 SPRING 피크닉 참가비는 25,000원입니다... (74자)' | LLM 호출=1회" },
+    { "nodes": ["check_format"], "edges": ["e3"], "groups": ["g_live"], "caption": "Step 4 · @task check_format — 길이 120자 이하 · 참가비 · 전화번호 3항목 모두 True 확인", "state": "checks={'길이 120자 이하': True, '참가비 원문 포함': True, '전화번호 원문 포함': True}" },
+    { "nodes": ["end"], "edges": ["e4"], "status": "done", "caption": "Step 5 · 종료 — 초안 텍스트와 포맷 검증 딕셔너리 반환 완료", "state": "LLM 초안 호출 횟수: 1 | 포맷 검사 3/3 통과" }
+  ]
+}
+        </script>
+      </div>
+
       <h2 id="sec-6">5. 필수 안전 수칙: <code>@entrypoint</code> 본문에서 매번 값이 바뀌는 코드 주의하기 &amp; 멱등성 키</h2>
       <div class="callout callout-pitfall">
         <div class="callout-title">⚠️ 초보자 단골 실수 — 재개하면 <code>@entrypoint</code> 본문은 처음부터 다시 실행됩니다</div>
@@ -654,6 +734,73 @@ print(&quot;결과:&quot;, out_sg[&quot;sent&quot;], &quot;| 호출 횟수:&quot
         <strong>🔍 출력 결과 읽기:</strong> <code>call_api</code>가 1·2번째 시도에서 <code>ConnectionError</code>를 냈지만 <code>RetryPolicy</code>가 해당 노드만 자동 재시도해 3번째에 성공했고, 앞선 <code>prepare</code> 노드는 단 <code>1회</code>만 실행되었습니다(<code>{'prepare': 1, 'call_api': 3}</code>).
       </div>
 
+      <div class="lg-flow">
+        <script type="application/json" class="lg-flow-spec">
+{
+  "title": "RetryPolicy 자동 재시도 — Functional API(retry_flow) vs Graph API(sg_app)",
+  "subtitle": "동일한 RetryPolicy(max_attempts=3)가 @task 데코레이터와 StateGraph.add_node 양쪽에서 일시적 네트워크 오류만 자동 재시도합니다.",
+  "tabs": [
+    {
+      "id": "func_retry",
+      "label": "🔁 Functional API (@task RetryPolicy · retry_flow)",
+      "summary": "flaky_send_api가 시도 1·2에서 ConnectionError를 내도 RetryPolicy가 지수 백오프로 자동 재시도해 사람 개입 0회로 3회차에 성공합니다.",
+      "viewBox": [880, 295],
+      "groups": [
+        { "id": "g_rf", "label": "@entrypoint(checkpointer=InMemorySaver()) retry_flow", "x": 205, "y": 42, "w": 470, "h": 225, "tone": "indigo" }
+      ],
+      "nodes": [
+        { "id": "start", "label": "__start__", "kind": "start", "x": 85, "y": 115 },
+        { "id": "flaky_send_api", "label": "@task flaky_send_api", "sub": "RetryPolicy(max_attempts=3)", "kind": "node", "x": 440, "y": 115, "w": 224 },
+        { "id": "retry_pol", "label": "RetryPolicy 백오프", "sub": "0.1s → 0.2s 자동 대기", "kind": "router", "x": 440, "y": 225, "w": 196 },
+        { "id": "end", "label": "__end__", "kind": "end", "x": 795, "y": 115 }
+      ],
+      "edges": [
+        { "id": "e1", "from": "start", "to": "flaky_send_api" },
+        { "id": "e_fail", "from": "flaky_send_api", "to": "retry_pol", "style": "dashed", "curve": 40, "label": "timeout", "labelDx": -26 },
+        { "id": "e_back", "from": "retry_pol", "to": "flaky_send_api", "style": "dashed", "curve": 40, "label": "자동 재시도", "labelDx": 34 },
+        { "id": "e_ok", "from": "flaky_send_api", "to": "end", "label": "3회차 성공", "labelDy": -16 }
+      ],
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · retry_flow.invoke('예금 금리 변경', retry_cfg) 호출", "state": "attempts['send_api']=0 | max_attempts=3" },
+        { "nodes": ["flaky_send_api"], "edges": ["e1"], "groups": ["g_rf"], "status": "warn", "caption": "Step 2 · 시도 1 실패 — ConnectionError('timeout') 발생", "state": "attempts['send_api']=1 (실패 #1)" },
+        { "nodes": ["retry_pol"], "edges": ["e_fail"], "groups": ["g_rf"], "status": "loop", "caption": "Step 3 · RetryPolicy가 0.1s 대기 후 시도 2·3으로 자동 백오프 재진입", "state": "시도 1·2 타임아웃 → 지수 백오프 자동 재시도 (사람 개입 0회)" },
+        { "nodes": ["flaky_send_api"], "edges": ["e_back"], "groups": ["g_rf"], "caption": "Step 4 · 3번째 시도에서 발송 성공! 호출자에게 예외 없이 정상 결과 반환", "state": "attempts['send_api']=3 | '발송 완료 → [초안] 예금 금리 변경'" },
+        { "nodes": ["end"], "edges": ["e_ok"], "status": "done", "caption": "Step 5 · 무중단 완주 (사람 개입 0회)", "state": "발송 API 실제 시도 횟수: 3 (사람 개입 0회)" }
+      ]
+    },
+    {
+      "id": "graph_retry",
+      "label": "🗺️ Graph API (StateGraph RetryPolicy · sg_app)",
+      "summary": "call_api 노드에만 retry_policy를 연결하면, 장애가 나도 앞선 prepare 노드는 1회만 실행되고 call_api만 3회 재시도해 성공합니다.",
+      "viewBox": [940, 295],
+      "nodes": [
+        { "id": "start", "label": "__start__", "kind": "start", "x": 75, "y": 110 },
+        { "id": "prepare", "label": "prepare", "sub": "초안 준비 (1회만 실행)", "kind": "node", "x": 280, "y": 110, "w": 184 },
+        { "id": "call_api", "label": "call_api", "sub": "retry_policy=RetryPolicy(3)", "kind": "node", "x": 580, "y": 110, "w": 218 },
+        { "id": "retry_pol", "label": "RetryPolicy 백오프", "sub": "0.05s 간격 노드 단위 재시도", "kind": "router", "x": 580, "y": 230, "w": 208 },
+        { "id": "end", "label": "__end__", "kind": "end", "x": 865, "y": 110 }
+      ],
+      "edges": [
+        { "id": "e1", "from": "start", "to": "prepare" },
+        { "id": "e2", "from": "prepare", "to": "call_api" },
+        { "id": "e_fail", "from": "call_api", "to": "retry_pol", "style": "dashed", "curve": 42, "label": "503 오류", "labelDx": -28 },
+        { "id": "e_back", "from": "retry_pol", "to": "call_api", "style": "dashed", "curve": 42, "label": "노드 재시도", "labelDx": 34 },
+        { "id": "e_ok", "from": "call_api", "to": "end", "label": "3회차 성공", "labelDy": -16 }
+      ],
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · sg_app.invoke({'topic': '체크카드 점검 안내', ...}) 실행", "state": "sg_calls={'prepare': 0, 'call_api': 0}" },
+        { "nodes": ["prepare"], "edges": ["e1"], "caption": "Step 2 · prepare 노드 1회 완료 — 이후 call_api가 재시도되어도 다시 실행되지 않음!", "state": "sg_calls['prepare']=1 | draft='[공지] 체크카드 점검 안내'" },
+        { "nodes": ["call_api"], "edges": ["e2"], "status": "warn", "caption": "Step 3 · call_api 시도 1·2에서 ConnectionError('503 temporary') 발생", "state": "sg_calls={'prepare': 1, 'call_api': 2}" },
+        { "nodes": ["retry_pol"], "edges": ["e_fail"], "status": "loop", "caption": "Step 4 · RetryPolicy가 실패한 call_api 노드만 0.05s 간격으로 자동 재시도", "state": "prepare 재실행 0회 | call_api만 재진입" },
+        { "nodes": ["call_api"], "edges": ["e_back"], "caption": "Step 5 · call_api 3회차 발송 성공", "state": "sg_calls={'prepare': 1, 'call_api': 3}" },
+        { "nodes": ["end"], "edges": ["e_ok"], "status": "done", "caption": "Step 6 · 완료 — prepare 1회 · call_api 3회로 StateGraph 정상 종료", "state": "결과: 발송 완료 → [공지] 체크카드 점검 안내 | {'prepare': 1, 'call_api': 3}" }
+      ]
+    }
+  ]
+}
+        </script>
+      </div>
+
       <h2 id="sec-8">7. <code>previous</code> 파라미터 · <code>entrypoint.final(value, save)</code> · <code>durability</code> 3대 모드</h2>
       <p>이 예제는 주문 번호를 문자열로 이어 붙이고 <code>InMemorySaver</code>에 기록합니다. 저장 시점은 달라도 결과 문자열의 형식은 같습니다. <code>exit</code>는 한 개, <code>async</code>와 <code>sync</code>는 두 개의 스냅샷을 남깁니다. 메모리 기록은 커널 종료 시 사라집니다. 같은 주문의 중복 처리는 앞에서 다룬 멱등성 키로 별도로 막아야 합니다.</p>
       <p>
@@ -753,6 +900,65 @@ durability=sync  | 결과=settled(fetched:ORD-SYNC)    | 저장 스냅샷=2개 |
       </div>
       <div class="output-note">
         <strong>🔍 출력 결과 읽기:</strong> <code>durability="exit"</code>는 실행 종료 시점에 최종 스냅샷 <strong>1개</strong>만 남기는 반면, <code>"async"</code>와 <code>"sync"</code>는 중간 스텝까지 포함해 <strong>2개</strong> 스냅샷을 저장하여 중간 장애 시 재개가 가능합니다.
+      </div>
+
+      <div class="lg-flow">
+        <script type="application/json" class="lg-flow-spec">
+{
+  "title": "payment_flow — durability 3대 모드(exit · async · sync) 체크포인트 저장 시점 비교",
+  "subtitle": "같은 2단계 워크플로(step_fetch → step_settle)라도 durability 옵션에 따라 저장되는 스냅샷 개수(1개 vs 2개)와 동기 대기 여부가 달라집니다.",
+  "viewBox": [940, 245],
+  "groups": [
+    { "id": "g_pay", "label": "@entrypoint(checkpointer=durability_saver) payment_flow", "x": 152, "y": 46, "w": 636, "h": 154, "tone": "emerald" }
+  ],
+  "nodes": [
+    { "id": "start", "label": "__start__", "kind": "start", "x": 75, "y": 128 },
+    { "id": "step_fetch", "label": "@task step_fetch", "sub": "1단계 주문 조회", "kind": "node", "x": 295, "y": 128, "w": 192 },
+    { "id": "step_settle", "label": "@task step_settle", "sub": "2단계 정산 확정", "kind": "node", "x": 625, "y": 128, "w": 196 },
+    { "id": "end", "label": "__end__", "kind": "end", "x": 865, "y": 128 }
+  ],
+  "edges": [
+    { "id": "e1", "from": "start", "to": "step_fetch" },
+    { "id": "e2", "from": "step_fetch", "to": "step_settle", "label": "tok (.result())", "labelDy": -16 },
+    { "id": "e3", "from": "step_settle", "to": "end" }
+  ],
+  "tabs": [
+    {
+      "id": "dur_exit",
+      "label": "⚡ durability='exit' (스냅샷 1개)",
+      "summary": "중간 단계에서는 체크포인트를 쓰지 않고 워크플로 종료 시점에만 1회 저장합니다(최저 오버헤드 · 중간 크래시 재개 불가).",
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · payment_flow.invoke('ORD-EXIT', durability='exit') 시작", "state": "thread_id='dur-exit' | 저장 스냅샷=0개" },
+        { "nodes": ["step_fetch"], "edges": ["e1"], "groups": ["g_pay"], "caption": "Step 2 · step_fetch 완료 — exit 모드이므로 중간 체크포인트 저장 생략", "state": "tok='fetched:ORD-EXIT' | 중간 스냅샷 미저장" },
+        { "nodes": ["step_settle"], "edges": ["e2"], "groups": ["g_pay"], "caption": "Step 3 · step_settle 실행 완료", "state": "out='settled(fetched:ORD-EXIT)'" },
+        { "nodes": ["end"], "edges": ["e3"], "status": "done", "caption": "Step 4 · 종료 시점에 최종 스냅샷 1개만 기록 (2.06ms)", "state": "durability=exit | 저장 스냅샷=1개 | 2.06ms" }
+      ]
+    },
+    {
+      "id": "dur_async",
+      "label": "🔄 durability='async' (스냅샷 2개 · 기본)",
+      "summary": "다음 단계 실행과 병행해 백그라운드로 중간 체크포인트를 저장하여 속도와 중간 재개 가능성의 균형을 맞춥니다.",
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · payment_flow.invoke('ORD-ASYNC', durability='async') 시작", "state": "thread_id='dur-async' | 기본 권장 모드" },
+        { "nodes": ["step_fetch"], "edges": ["e1"], "groups": ["g_pay"], "caption": "Step 2 · step_fetch 완료 → 백그라운드 비동기 스냅샷 #1 기록 시작", "state": "tok='fetched:ORD-ASYNC' | 비동기 스냅샷 #1" },
+        { "nodes": ["step_settle"], "edges": ["e2"], "groups": ["g_pay"], "caption": "Step 3 · 대기 없이 즉시 step_settle 실행 → 완료 시 스냅샷 #2 기록", "state": "out='settled(fetched:ORD-ASYNC)'" },
+        { "nodes": ["end"], "edges": ["e3"], "status": "done", "caption": "Step 4 · 완료 — 중간+최종 총 2개 스냅샷 보관 (1.67ms)", "state": "durability=async | 저장 스냅샷=2개 | 1.67ms" }
+      ]
+    },
+    {
+      "id": "dur_sync",
+      "label": "🔒 durability='sync' (스냅샷 2개 · 동기 확정)",
+      "summary": "매 스텝 체크포인트 저장 완료를 확인한 뒤에야 다음 단계로 진입해 정산·승인 업무의 일관성을 최우선으로 보장합니다.",
+      "stages": [
+        { "nodes": ["start"], "edges": [], "caption": "Step 1 · payment_flow.invoke('ORD-SYNC', durability='sync') 시작", "state": "thread_id='dur-sync' | 매 스텝 동기 저장 대기" },
+        { "nodes": ["step_fetch"], "edges": ["e1"], "groups": ["g_pay"], "status": "pause", "caption": "Step 2 · step_fetch 완료 → 스냅샷 #1 저장 완료 확인(동기 대기) 후 다음 단계 진입", "state": "tok='fetched:ORD-SYNC' | 스냅샷 #1 동기 확정!" },
+        { "nodes": ["step_settle"], "edges": ["e2"], "groups": ["g_pay"], "caption": "Step 3 · step_settle 완료 → 최종 스냅샷 #2 동기 확정", "state": "out='settled(fetched:ORD-SYNC)'" },
+        { "nodes": ["end"], "edges": ["e3"], "status": "done", "caption": "Step 4 · 완료 — 매 단계 저장 확정된 2개 스냅샷 기록 (2.57ms)", "state": "durability=sync | 저장 스냅샷=2개 | 2.57ms" }
+      ]
+    }
+  ]
+}
+        </script>
       </div>
 
       <div class="table-wrap">

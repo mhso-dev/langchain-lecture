@@ -440,6 +440,54 @@
     });
   }
 
+  let lgFlowPromise = null;
+  function ensureLgFlowLoaded() {
+    if (window.CourseLgFlow) {
+      return Promise.resolve(window.CourseLgFlow);
+    }
+    if (lgFlowPromise) return lgFlowPromise;
+
+    lgFlowPromise = new Promise((resolve) => {
+      let appScriptSrc = "";
+      try {
+        const found = document.querySelector('script[src*="app.js"]');
+        if (found) appScriptSrc = found.getAttribute("src") || "";
+      } catch (_) {}
+
+      const lfSrc = appScriptSrc
+        ? appScriptSrc.replace(/app\.js(\?[^#]*)?$/, "lg-flow.js$1")
+        : "assets/js/lg-flow.js";
+
+      const existing = document.querySelector('script[src*="lg-flow.js"]');
+      if (existing) {
+        if (window.CourseLgFlow) {
+          resolve(window.CourseLgFlow);
+          return;
+        }
+        existing.addEventListener("load", () => resolve(window.CourseLgFlow || null), { once: true });
+        existing.addEventListener("error", () => resolve(null), { once: true });
+        return;
+      }
+
+      const script = document.createElement("script");
+      script.src = lfSrc;
+      script.async = false;
+      script.onload = () => resolve(window.CourseLgFlow || null);
+      script.onerror = () => resolve(null);
+      (document.head || document.documentElement).appendChild(script);
+    });
+    return lgFlowPromise;
+  }
+
+  function initLgFlows() {
+    if (!document.querySelector(".lg-flow")) return;
+    ensureLgFlowLoaded().then((lf) => {
+      if (lf && typeof lf.initAll === "function") {
+        lf.initAll(document);
+      }
+    });
+  }
+
   function detectCodeMode(pre, text) {
     if (pre.classList.contains("nb-output-pre") || pre.closest(".nb-output")) {
       return null;
@@ -1590,6 +1638,7 @@
     initDiagramLightbox();
     initWorkflowSimulators();
     initMicroLabs();
+    initLgFlows();
 
     // 슬라이드 딥링크(#sec-1, #sec-2 ...) 자동 ID 부여 (강사 모드 ?instructor=1 에서만 섹션별 슬라이드 배지 표시)
     const isSlideMapped =
