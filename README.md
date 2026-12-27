@@ -4,7 +4,7 @@
 - **Git 실습**　[12. hello.txt로 배우는 Git 기록과 브랜치](web/pre-mid/unit-01/12-git-basics-branch.html) → [13. GitHub에서 Fork부터 PR 병합과 Issue 자동 종료까지](web/pre-mid/unit-01/13-github-pr-conflict-repro.html)
   - 12강은 Windows의 Git Bash 또는 macOS·Linux 터미널에 직접 입력합니다. 새 폴더에서 `hello.txt`에 `Hello`를 기록하고 브랜치에서 `Welcome`을 한 줄 더한 뒤 `main`에 합칩니다.
   - 13강은 `Hello` 한 줄만 있는 조별 원본에서 새로 시작합니다. 강의 저장소와 12강 폴더는 올리지 마세요. 동료가 인사말 PR을 승인하고 병합하면 [나눗셈 버그를 Issue로 신고하고 수정합니다](web/pre-mid/unit-01/13-github-pr-conflict-repro.html#git-issue). 계정이 없어도 예시 화면 28장으로 Issue 자동 종료까지 따라갈 수 있습니다.
-  - 전반부·전체 ZIP을 풀고 위 12·13강 HTML 파일을 브라우저에서 여세요. `notebooks-student/unit-01/`의 두 파일은 같은 명령을 읽어 보는 안내서입니다. 실행할 셀은 없습니다.
+  - 웹 교재(온라인 포털 또는 로컬 미리보기)에서 위 12·13강 페이지를 브라우저로 열고, 해당 강의 상단 `#lesson-downloads`에서 내려받은 `notebooks-student/unit-01/`의 두 명령 안내서 노트북을 함께 펼쳐 읽어 보세요. 실행할 셀은 없습니다.
 - **웹 교재** [온라인 포털](https://hankyung-tossbank-llm-textbook.vercel.app/) · [로컬 수업일별 목차](web/post-mid/reading-guide.html) · [부록 D](web/appendix-d/index.html)
 - **16:9 인터랙티브 강의 슬라이드 포털 (`web/slides/index.html` · 전 구간 221개 덱 · 2,492장 · SVG 애니메이션 실시간 재생 & `# TODO` 타이머 & 발표자 노트)**: [https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html](https://hankyung-tossbank-llm-textbook.vercel.app/slides/index.html)
 - **전 과정 개념 의존성 지도 (`web/concept-map.html` · 핵심 개념 선수/후속 경로 탐색 · 레슨/슬라이드/미니 프로젝트 바로가기)**: [https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html](https://hankyung-tossbank-llm-textbook.vercel.app/concept-map.html)
@@ -32,7 +32,7 @@
 |---|---|---|---|
 | **전반부** (`1~52일`) | 일반 수업 `336h`(`1~42일`) + 중간 프로젝트 `80h`(`43~52일`, `43일차` Unit 15 기초 연계) | **프롬프트 · 한국형(HWP/Kiwi) 멀티모달/문맥 부착 하이브리드 RAG · 고정 제어 흐름 · 상태 그래프 · RAGAS 평가**: 단일/추론(`gpt-6-luna`) 지시문·스트리밍·`web_search`, HWP/HWPX/웹 로더(`05b`)·`Kiwi + BM25 + Vector(RRF)`(`13b-2`)·`Parent-Child/Multi-Query`(`13d`)·`Contextual Retrieval`(`13c`)·리랭킹·Vision 표/차트 RAG(`14b`), LangExtract(`12b`), OpenAI SDK 5대 워크플로 패턴, LangGraph `StateGraph`·`Send`(`05b`)·Subgraphs(`05c`)·Functional API(`07b`)·Streaming(`07c`)·Self/Adaptive-RAG(`12b`), LangSmith·RAGAS(`06b`) 평가 및 `MP-01~09` | 웹 교재 **108페이지**(개요 6 + 강의 92 + MP 9 + 가이드 1) · 완성/학생 노트북 **각 101개(총 202개)** · Streamlit/MP 앱 **13개(+스타터 2개)** |
 | **후반부** (53~120일) | 일반 264h + 최종 프로젝트 248h + 특강·현장실습 32h | 에이전트 개발(도구·MCP → 컨텍스트·하네스 → 루프·그래프 → Deep Agents), 모델 평가, FastAPI 서비스와 운영·배포 | 웹 교재 94페이지 · 노트북 73쌍 (바이브 코딩 선택 자료와 부록 D 실습 포함) |
-| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 226페이지 · 슬라이드 221개 덱 · 2,492장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 922개 · SVG 343종 |
+| **합계** (120일) | **960시간** | 14개 미니 프로젝트 및 프로젝트 워크숍 | 웹 교재 226페이지 · 슬라이드 221개 덱 · 2,492장 · 노트북 총 386개(완성본 193 + 학생용 193) · 학생용 코드 TODO 920개 · SVG 343종 |
 
 ## 미니 프로젝트 진행 방법
 
@@ -48,7 +48,7 @@
 .
 ├── .github/workflows/
 │   └── care-agent-ci.yml             # PR/푸시마다 pgvector 서비스 · 스모크 스위트 · 배포 게이트 CLI · Docker 빌드 자동 실행
-├── .dockerignore                     # 로컬 .env 비밀 키·가상환경·노트북/교재 아티팩트의 Docker 이미지 유입 원천 차단
+├── .dockerignore                     # 로컬 .env 비밀 키·가상환경·노트북/교재 아티팩트가 Docker 이미지에 들어가지 않게 제외
 ├── web/                              # 정적 웹 교재와 실습집
 │   ├── index.html                    # 과정 통합 포털 홈
 │   ├── concept-map.html              # 전 과정 개념 의존성 지도 (선수/후속 경로 탐색 · 레슨/슬라이드/MP 연결)
@@ -58,8 +58,8 @@
 │   │   └── unit-01 ~ unit-06/        # 전반부 단원별 웹 교재 레슨 (단원 개요 6 + 세분화 강의 92 + 마일스톤 MP 9 = 107편)
 │   ├── post-mid/
 │   │   ├── reading-guide.html        # 후반부 세분화 목차 및 실습 가이드 (Unit 07~14 + Unit 15 Special 매핑)
-│   │   ├── unit-07 ~ unit-11/        # 후반부 원고와 부록 D 실습 원본
-│   │   └── unit-12/                  # 바이브 코딩과 DayPilot, 화면 제작 선택 실습 4편
+│   │   ├── unit-07 ~ unit-14/        # 후반부 정규 단원 웹 교재 레슨 (에이전트 · Deep Agents · PostgreSQL · 평가 · FastAPI · 배포/CI)
+│   │   └── unit-15/                  # 스페셜 단원: 바이브 코딩과 DayPilot 풀스택 (본편 13강 + 화면 제작 선택 실습 4편)
 │   ├── appendix-d/                   # Jev·MP-12·A2A·Pandas EDA·GEPA 선택 실습 목차
 │   ├── appendix-c/                   # Python 설계와 리팩터링 · Git 심화 (C-01~05와 개요)
 │   └── appendix/                     # 선택 심화 부록: 프로덕션 · 금융 규제 · 보안 · 3단계 GraphRAG(A-01~14 + 개요 = 15편)
@@ -80,7 +80,7 @@
 │   └── daypilot/                     # 스페셜 Unit 15 관통 풀스택 프로젝트 (AGENTS.md · specs/ · 3대 하네스 · FastAPI + React 19)
 ├── deploy/unit-10/                   # 후반부 Unit 14 비루트 Dockerfile, pgvector 멀티 컨테이너 Compose, 워크플로 참조본
 ├── scripts/
-│   ├── doctor.py                     # 100% 읽기 전용 원커맨드 환경 자가진단기 (--stage all --offline)
+│   ├── doctor.py                     # 읽기 전용 원커맨드 환경 자가진단기 (--stage all --offline)
 │   ├── validate_student_notebooks.py # 완성본 193 ↔ 학생용 193(총 386개) 1:1 대칭·문법·클린 출력·TODO 규격 검증기
 │   ├── build_course_stats.py         # 전 과정 실측 통계 docs/course-manifest.json 생성 및 SSOT·내부 링크·고아 SVG 검증기
 │   ├── validate_slides.py            # 221개 슬라이드 덱 무결성·SVG 매핑·코드 심볼 교차 검증기
@@ -102,25 +102,32 @@
 
 ## 빠른 실행 방법
 
-### 1) 환경 변수 · 패키지 설치 · 원커맨드 읽기 전용 자가진단 (`scripts/doctor.py`)
-첫날은 전체 또는 전반부 ZIP에서 `pyproject.toml`이 있는 폴더를 엽니다. API 키 없이 `uv sync --locked` 후 `uv run jupyter lab`을 실행합니다. 학생용 `notebooks-student/unit-01/01_variables_and_types.ipynb`의 첫 코드 셀을 직접 실행해 프로젝트 경로와 **데이터 폴더 존재 여부: True**를 확인합니다. 커널을 기다리는 동안에도 간식비 1,199원 · 1,200원 · 1,201원이 예산 1,200원을 초과하는지 종이로 풀고, 환경 확인과 따로 기록합니다.
+### 1) [수강생용] 개강 첫날 `uv` 환경 1회 구축 · 강의별 최신 파일 다운로드 · 읽기 전용 자가진단 (`scripts/doctor.py`)
+수강생은 386개 노트북과 스크립트를 거대한 통째 ZIP으로 미리 내려받지 않습니다. **개강 첫날 내 컴퓨터에 `langchain-lecture/` 표준 `uv` 프로젝트 폴더와 공용 환경(`course-core-helpers.zip`: `pyproject.toml`, `uv.lock`, `.python-version`, `.env.example`, `.gitignore`, `.dockerignore`, `src/langchain_lecture/`, `scripts/doctor.py`)만 1회 세팅**한 뒤, **매 수업 시간에는 실습 파일이 있는 각 강의 웹 페이지 상단의 `📦 이 강의 실습 파일 · 데이터 개별 다운로드` (`#lesson-downloads`) 카드에서 최신 `.ipynb` · `.py` · `data/` 파일만 지정된 폴더에 내려받아 실행**합니다(상세 Windows/macOS 복사·붙여넣기 명령과 49종 전체 라이브러리 표는 `web/index.html` 참조).
 
-Unit 01은 01~11강과 11b, Git 12~13강, MP-01까지 7일 56시간을 함께 진행합니다. 먼저 마치면 같은 과제의 경계 입력을 확장합니다. [부록 C](web/appendix-c/index.html)의 설계 패턴, Protocol, 계약 테스트, Git worktree는 루트 환경에서 선택 실행합니다.
+첫날은 API 키 없이 `uv sync --locked` 후 `01강`에서 내려받은 학생용 `notebooks-student/unit-01/01_variables_and_types.ipynb`의 첫 코드 셀을 직접 실행해 프로젝트 경로와 **데이터 폴더 존재 여부: True**를 확인합니다. 커널을 기다리는 동안에도 간식비 1,199원 · 1,200원 · 1,201원이 예산 1,200원을 초과하는지 종이로 풀고, 환경 확인과 따로 기록합니다.
 
-Unit 02의 01강과 02강의 첫 계산은 키 없이 진행합니다. 02강에서 마크다운을 포함해 7번 셀까지 마친 뒤 03강으로 이동합니다. 첫 요청 전에 루트에 `.env`가 없을 때만 `.env.example`을 복사하고 `OPENAI_API_KEY`를 설정합니다. 첫 응답과 사용량을 확인하면 02강의 8번 셀부터 문맥 실험을 이어 갑니다. 03강을 마치면 별책 Unit 01 미션 5에서 실제 API를 호출합니다.
+Unit 01은 01~11강과 11b, Git 12~13강, MP-01까지 7일 56시간을 함께 진행합니다. 먼저 마치면 같은 과제의 경계 입력을 확장합니다. [부록 C](web/appendix-c/index.html)의 설계 패턴, Protocol, 계약 테스트, Git worktree는 루트 환경에서 해당 강의 노트북만 내려받아 선택 실행합니다.
 
-`Unit 07`(53~55일 · 24h)에서는 무코드 5단계 진화 지도로 큰 그림을 잡은 뒤 도구 루프·미들웨어·MCP 서버 연동을 실습하고, `Unit 08`(56~60일 · 40h)에서 컨텍스트 엔지니어링(`SKILL.md`·단기 압축·`Store` 격리)과 하네스 통제(`HITL`·인젝션/PII 방어)를, `Unit 09`(61~64일 · 32h)에서 `GEV` 검증 루프와 멀티에이전트 그래프(`Subagent`·병렬·`Swarm`·`Supervisor`)를 차례로 구축한 뒤 `Unit 10`(65일 · 8h)에서 `Deep Agents` 통합 자율 하네스로 수렴합니다. 첫 재고 조회에는 DB가 필요 없습니다. 부록 D(`Unit 09-01b·01c`)의 TypeSafe `Jev` 실습은 `TYPESAFE_API_KEY`가 있으면 실제 API(`LIVE_API`)를, 없으면 같은 `TypeSafeClassifier`에 교육용 응답기를 꽂은 `EDU_MOCK`으로 실행됩니다(선택).
+Unit 02의 01강과 02강의 첫 계산은 키 없이 진행합니다. 02강에서 마크다운을 포함해 7번 셀까지 마친 뒤 03강으로 이동합니다. 첫 요청 전에 루트에 `.env`가 없을 때만 `.env.example`을 복사(`cp .env.example .env` / `Copy-Item .env.example .env`)하고 유료 `OPENAI_API_KEY`를 설정합니다(40일차 `Unit 06`부터는 `LANGSMITH_API_KEY`와 `LANGSMITH_TRACING="true"`를 함께 활성화합니다). 첫 응답과 사용량을 확인하면 02강의 8번 셀부터 문맥 실험을 이어 갑니다. 03강을 마치면 별책 Unit 01 미션 5에서 실제 API를 호출합니다.
+
+`Unit 07`(53~55일 · 24h)에서는 무코드 5단계 진화 지도로 큰 그림을 잡은 뒤 도구 루프·미들웨어·MCP 서버 연동을 실습하고, `Unit 08`(56~60일 · 40h)에서 컨텍스트 엔지니어링(`SKILL.md`·단기 압축·`Store` 격리)과 하네스 통제(`HITL`·인젝션/PII 방어)를, `Unit 09`(61~64일 · 32h)에서 `GEV` 검증 루프와 멀티에이전트 그래프(`Subagent`·병렬·`Swarm`·`Supervisor`)를 차례로 구축한 뒤 `Unit 10`(65일 · 8h)에서 `Deep Agents` 통합 자율 하네스로 수렴합니다. 첫 재고 조회에는 DB가 필요 없습니다. 부록 D(`Unit 09-01b·01c` 및 `MP-12`)의 TypeSafe `Jev` 노트북 실습은 `TYPESAFE_API_KEY`와 `OPENAI_API_KEY`로 실제 `TypeSafeClassifier()` 서버(`jev-latest`)를 직접 호출합니다(선택 심화).
 
 ```bash
-# macOS / Linux / Windows PowerShell
+# 1) uv 및 Python 3.12 설치 (최초 1회)
+#    macOS / Linux      : curl -LsSf https://astral.sh/uv/install.sh | sh && source $HOME/.local/bin/env
+#    Windows PowerShell : powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"  (새 창 재실행)
+uv python install 3.12
+
+# 2) langchain-lecture/ 폴더(pyproject.toml · uv.lock · src/ · scripts/doctor.py 배치 완료)에서 환경 동기화 및 자가진단
 uv sync --locked
 uv run python scripts/doctor.py --stage day1 --offline
 uv run jupyter lab
 ```
-> 🩺 `scripts/doctor.py`는 **100% 읽기 전용 자가진단기**입니다(파일·환경 변수·Docker 컨테이너를 절대 수정/중지하지 않으며 API 키·비밀번호는 마스킹만 출력합니다). 단계별 점검은 `--stage day1|unit02|unit08|unit09|unit10|unit12|appendix`와 `--json` 옵션을 지원합니다.
+> 🩺 `scripts/doctor.py`는 **읽기 전용 자가진단기**입니다(파일·환경 변수·Docker 컨테이너를 수정·중지하지 않으며 API 키·비밀번호는 마스킹만 출력합니다). 단계별 점검은 `--stage day1|unit02|unit08|unit09|unit10|unit12|appendix`와 `--json` 옵션을 지원합니다.
 
-### 2) 웹 교재 로컬 미리보기 (`총 226페이지` · 포트 `4000`)
-Unit 13~14 FastAPI(`8000`)와의 포트 충돌을 원천 차단하기 위해 정적 웹 교재는 **`4000`번 포트**를 사용합니다.
+### 2) 웹 교재 로컬 미리보기 (`총 226페이지` · 포트 `4000` · 저장소 전체 복제 환경용)
+수강생은 [온라인 웹 교재 포털](https://hankyung-tossbank-llm-textbook.vercel.app/)을 바로 사용하며, 전체 저장소를 복제한 강사·관리자는 Unit 13~14 FastAPI(`8000`)와의 포트 충돌을 피하기 위해 **`4000`번 포트**로 로컬 미리보기를 띄울 수 있습니다.
 ```bash
 # macOS / Linux
 python3 -m http.server -d web 4000
@@ -138,7 +145,7 @@ uv run jupyter lab
 ```
 
 ### 4) 전반부 Streamlit 기초·챗봇·워크플로·평가 앱 실행 (`Unit 02 ~ 06` · 11개)
-> 💡 아래 `apps/unit-XX/` 완성형 앱과 별도로 각 단원 `notebooks/unit-XX/streamlit-example/`(및 `appendix/notebooks/streamlit-example/`) 폴더에 단계별 `.py` 실습 예제가 수록되어 있습니다(`uv run streamlit run notebooks/unit-XX/streamlit-example/<파일명>.py`).
+> 💡 수강생은 각 강의 페이지 상단 `#lesson-downloads` 카드에서 그날 필요한 `notebooks/unit-XX/streamlit-example/*.py` 또는 `apps/unit-XX/*.py`를 내려받은 뒤 실행합니다. 아래 전체 목록은 단원별 앱 일람 및 저장소 전체를 복제한 강사·참고용 실행 명령입니다.
 
 ```bash
 uv run streamlit run apps/unit-02/01_streamlit_text_and_data.py
@@ -154,7 +161,7 @@ uv run streamlit run apps/unit-05/01_langgraph_rag_app.py
 uv run streamlit run apps/unit-06/01_eval_gate_dashboard.py
 ```
 
-### 4-B) 후반부 Streamlit 핸즈온 앱 실행 (`Unit 07 · 09 · 10 · 12 · 13` · 8개)
+### 4-B) 후반부 Streamlit 핸즈온 앱 실행 (`Unit 07 · 09 · 10 · 12 · 13` · 8개 · 단원 카드 다운로드 또는 전체 저장소 기준)
 ```bash
 uv run streamlit run apps/unit-07/01_agent_tool_memory_chat.py
 uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py        # 10-13b HITL 승인 챗봇 (DB 없음)
@@ -176,10 +183,10 @@ uv run uvicorn model_api:app --app-dir apps/unit-09 --env-file .env --host 127.0
 
 다른 터미널에서 상태를 확인하고 `/docs`의 명세대로 `POST /api/ask`를 호출합니다. 상태 응답만으로 모델 실행을 판정하지 않습니다. [모델 단독 Compose](deploy/unit-10/compose.model.yml)는 호스트 8010번을 사용합니다. 같은 포트의 로컬 모델 서버나 부록 A 서버를 먼저 종료하세요. 아래 Care Agent 예제는 8000번을 사용합니다.
 ```bash
-# 1. Unit 10(59일차) 로컬 MCPServer 도구 서버 실행 점검 (DB 컨테이너 불필요)
+# 1. Unit 07(55일차) 로컬 MCPServer 도구 서버 실행 점검 (해당 강의 파일 배치 후, DB 컨테이너 불필요)
 uv run python apps/unit-07/mcp_care_server.py
 
-# 2. Unit 11(66일차)부터 사용하는 로컬 실습용 Docker PostgreSQL(pgvector:pg16) 컨테이너 기동 및 스모크 테스트 (reading-guide.html과 100% 동일)
+# 2. Unit 11(66일차)부터 사용하는 로컬 실습용 Docker PostgreSQL(pgvector:pg16) 컨테이너 기동 및 스모크 테스트 (reading-guide.html과 동일한 설정 · 14-07강 테스트 묶음 배치 후)
 docker run -d --name hk-toss-pgvector \
   -e POSTGRES_USER=llm_student \
   -e POSTGRES_PASSWORD=llm_pass_local \
@@ -187,19 +194,18 @@ docker run -d --name hk-toss-pgvector \
   -p 127.0.0.1:15432:5432 pgvector/pgvector:pg16
 
 export COURSE_POSTGRES_URI="postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm"
-uv sync
+uv sync --locked
 uv run pytest tests/test_care_service_smoke.py -v
 
 # 3. Unit 13 영속 FastAPI 백엔드와 제공된 승인 테스트 콘솔 실행 (http://localhost:8000)
 uv run uvicorn care_agent_api:app --app-dir apps/unit-09 --reload --port 8000
-#    (DB 없는 축소판: uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --reload --port 8000
+#    (저장소 참고용 DB 없는 축소판: uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --reload --port 8000
 #  Unit 15 선택 HTML/JS 실습 2종 apps/unit-09/static/lab06.html · lab07_sse.html은 서버 없이 더블 클릭으로도 열립니다)
 
 # 3-B. 부록 D · 13-04b A2A 원격 배송 에이전트 서버 (DB 없음, http://localhost:9999/.well-known/agent-card.json)
 uv run uvicorn a2a_shipping_server:app --app-dir apps/unit-09 --port 9999
 
-# 4. Unit 14 실전 배포 차단 게이트 CLI 및 비루트 Docker 이미지 빌드 (.dockerignore · .github/workflows/care-agent-ci.yml 동일 경로)
-uv run python scripts/run_deploy_gate.py --schema care_ci_gate_cli
+# 4. Unit 14 비루트 Docker 이미지 빌드 (14-02강 · deploy/unit-10/Dockerfile)
 docker build -f deploy/unit-10/Dockerfile -t care-agent-api:local .
 ```
 
@@ -209,21 +215,33 @@ docker build -f deploy/unit-10/Dockerfile -t care-agent-api:local .
 - **Docker Compose 올인원 트랙 (`cd apps/daypilot && docker compose up --build`)**: Compose API(`:8020`) + 격리 PostgreSQL(`127.0.0.1:15434`) + React UI(`:5173`) — 기존 `hk-toss-pgvector(:15432)`와 `Care Agent(:8000)`를 중지하지 않고 즉시 공존 가능!
 
 ### 7) 선택 심화 부록 프로덕션 · 금융 · 3단계 GraphRAG · 취업 완결 워크스페이스 (`V15 · appendix/` · 루트 `.venv` 완전 격리)
-전·후반부 웹 교재(Unit 01~15, 200페이지 · 완성/학생 노트북 각 174개 · 600시간)의 초보자 학습 호흡과 루트 `.venv` 안정성을 100% 보존하기 위해, 프로덕션·보안·3단계 GraphRAG(인메모리 Python → Docker PostgreSQL `pgvector`+`WITH RECURSIVE` → 로컬 Docker Neo4j `Cypher`) 심화 14강(`web/appendix/index.html` + `01~14강` 총 15페이지 · 완성/학생 노트북 각 14개 · 하드닝 FastAPI/다형식·음성 Streamlit 앱 2종)은 독립된 `appendix/` `uv` 환경(`langchain-neo4j` · `neo4j` · `mcp 2.3` · `markitdown` · `alembic` · `ruff` · `pyjwt` · `argon2-cffi`)에서 선택 실행합니다.
+전·후반부 웹 교재(Unit 01~15, 200페이지 · 완성/학생 노트북 각 174개 · 600시간)의 초보자 학습 호흡과 루트 `.venv` 안정성을 그대로 유지하기 위해, 프로덕션·보안·3단계 GraphRAG(인메모리 Python → Docker PostgreSQL `pgvector`+`WITH RECURSIVE` → 로컬 Docker Neo4j `Cypher`) 심화 14강(`web/appendix/index.html` + `01~14강` 총 15페이지 · 완성/학생 노트북 각 14개 · 하드닝 FastAPI/다형식·음성 Streamlit 앱 2종)은 독립된 `appendix/` `uv` 환경(`langchain-neo4j` · `neo4j` · `mcp 2.3` · `markitdown` · `alembic` · `ruff` · `pyjwt` · `argon2-cffi`)에서 선택 실행합니다. 수강생은 프로젝트 루트(`langchain-lecture/`)에서 `appendix-core-helpers.zip`을 먼저 압축 해제(`appendix/` 폴더 자동 생성)한 뒤 `cd appendix && uv sync --locked`를 실행하고 원하는 부록 강의 카드의 노트북·앱만 내려받아 실행합니다.
 
 ```bash
+# 프로젝트 루트(langchain-lecture/)에서 appendix-core-helpers.zip 해제 후 실행
 cd appendix
 uv sync --locked
-uv run --locked pytest -v
 uv run uvicorn hardened_care_api:app --app-dir apps --port 8010 --reload
 uv run streamlit run apps/multimodal_office_voice_studio.py
+```
+
+### 8) 강사 · 저장소 관리자용 전체 검증 명령
+아래 명령은 **Git 저장소 전체를 복제한 강사 · 저장소 관리자 전용** 일괄 무결성·회귀·배포 게이트 검증 파이프라인입니다(개별 강의 파일만 내려받아 실습하는 수강생 폴더에서는 실행할 필요가 없습니다).
+
+```bash
+uv run python scripts/check_schedule_budget.py
+uv run python scripts/validate_student_notebooks.py --strict
+uv run python scripts/validate_slides.py --all --strict
+uv run python scripts/build_course_stats.py --check
+uv run python scripts/run_deploy_gate.py --schema care_ci_gate_cli
+(cd appendix && uv run --locked pytest -v)
 ```
 
 ## 한눈에 보는 표준 포트 할당표 (다중 충돌 방지 기준)
 
 | 포트 | 서비스 / 용도 | 사용 구간 | 비고 |
 |---:|---|---|---|
-| **`4000`** | 웹 교재 로컬 정적 미리보기 (`http.server -d web 4000`) | 전 구간 | FastAPI(`8000`)와의 충돌 원천 제거 |
+| **`4000`** | 웹 교재 로컬 정적 미리보기 (`http.server -d web 4000`) | 전 구간 | FastAPI(`8000`)와 겹치지 않게 분리 |
 | **`5173`** | DayPilot React 19 + Vite 프론트엔드 UI | Unit 15 | 로컬(`:8000`) 또는 Compose(`:8020`) API 연동 |
 | **`7474 / 7687`** | Neo4j HTTP Browser(`7474`) · Bolt(`7687`) | 부록 A-14 | 3단계 GraphRAG 선택 실습(`NEO4J_PASSWORD=llm_graph_2027`) |
 | **`8000`** | Care Agent FastAPI (및 DayPilot 로컬 단독 개발 API) | Unit 13~14 · Unit 15(로컬) | `care_agent_api.py` · `care_agent_api_lite.py` |

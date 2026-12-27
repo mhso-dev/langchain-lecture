@@ -54,3 +54,17 @@ def soft_check(condition: bool, label: str, detail: str = "") -> bool:
     suffix = f" ({detail})" if detail else ""
     print(f"[{icon}] {label}{suffix}")
     return bool(condition)
+
+
+from appendix_lab.pg_graphrag import SQLiteRecursiveGraphStore  # noqa: E402
+
+__all__ = [
+    "DEFAULT_POSTGRES_URI",
+    "SQLiteRecursiveGraphStore",
+    "get_appendix_root",
+    "get_postgres_uri",
+    "get_repo_root",
+    "get_runtime_dir",
+    "load_appendix_env",
+    "soft_check",
+]

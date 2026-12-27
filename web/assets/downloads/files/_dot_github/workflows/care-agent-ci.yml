@@ -1,0 +1,106 @@
+name: Care Agent CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  test-and-gate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: llm_student
+          POSTGRES_PASSWORD: llm_pass_ci
+          POSTGRES_DB: tossbank_llm
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U llm_student -d tossbank_llm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install uv & Python 3.12
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.24"
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run API, Session Auth & Concurrent HITL Smoke Suite
+        env:
+          COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
+          CARE_API_SCHEMA: care_ci_test
+        run: uv run --locked pytest tests/test_care_service_smoke.py tests/test_model_api.py apps/daypilot/backend/tests/test_api_auth_and_concurrency.py -v
+
+      - name: Run Strict Service Deploy Gate (Exit 1 on VETO / Regression)
+        env:
+          COURSE_POSTGRES_URI: postgresql://llm_student:llm_pass_ci@127.0.0.1:15432/tossbank_llm
+        run: uv run --locked python scripts/run_deploy_gate.py --schema care_ci_gate --commit-sha "${{ github.sha }}"
+
+      - name: Build Production Docker Image Tagged with Commit SHA
+        run: docker build -f deploy/unit-10/Dockerfile -t care-agent-api:${{ github.sha }} .
+
+      - name: Check model API image and Compose without calling a provider
+        env:
+          MODEL_API_TOKEN: ci-test-token
+          OPENAI_API_KEY: ci-placeholder
+        run: |
+          set -euo pipefail
+          export COMPOSE_FILE=deploy/unit-10/compose.model.yml
+          docker compose config --quiet
+          docker tag "care-agent-api:$GITHUB_SHA" "$(docker compose config --images)"
+          trap 'docker compose down' EXIT
+          docker compose up --no-build --wait --wait-timeout 90 model
+          curl -fsS http://127.0.0.1:8010/health | python -c 'import json, sys; h = json.load(sys.stdin); assert h["auth_configured"] and h["model_key_configured"]'
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --json '{"question":"hello"}' http://127.0.0.1:8010/api/ask)
+          test "$status" = 401
+
+  content-4way-sync-gate:
+    name: Content 4-Way Sync Gate & Offline Unit Tests ($0 / No DB)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install uv & Python 3.12
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.24"
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: 1. Validate Schedule Budget (336h + 264h, Daily <= 8.0h)
+        run: uv run --locked python scripts/check_schedule_budget.py
+
+      - name: 2. Validate Solution & Student Notebooks (Strict)
+        run: uv run --locked python scripts/validate_student_notebooks.py --strict
+
+      - name: 3. Validate Interactive Slide Decks & Code Symbols (Strict)
+        run: uv run --locked python scripts/validate_slides.py --all --strict
+
+      - name: 4. Validate Course Stats Manifest SSOT, Links & Orphan SVGs
+        run: uv run --locked python scripts/build_course_stats.py --check
+
+      - name: 5. Run Offline Unit Tests (Doctor, Jev Lab, DayPilot Domain & Harness Guards)
+        run: uv run --locked pytest tests/test_course_doctor.py tests/test_jev_lab.py apps/daypilot/backend/tests/test_domain_tdd.py apps/daypilot/backend/tests/test_agent_guards_and_mcp.py -q
+
+  deploy-production:
+    needs: [test-and-gate, content-4way-sync-gate]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm Verified Image Tag (Guarded by test-and-gate & content-4way-sync-gate)
+        run: echo "Verified image care-agent-api:${{ github.sha }} cleared all CI/CD gates."

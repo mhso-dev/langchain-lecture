@@ -1447,6 +1447,11 @@
       const topSlideHref = isSlideMappedPage
         ? resolveRelativeHref(currentPath, "/slides" + currentPath)
         : resolveRelativeHref(currentPath, "/slides/index.html");
+      const hasLocalDownloads = !!document.getElementById("lesson-downloads");
+      const topDownloadHref = hasLocalDownloads ? "#lesson-downloads" : `${homeHref}#source-download`;
+      const topDownloadTitle = hasLocalDownloads
+        ? "이 강의의 실습 노트북 · .py · 데이터 파일 다운로드로 이동"
+        : "개발 환경(uv) 초기 세팅 및 실습 파일 다운로드 안내";
       topbar.innerHTML = `
         <div style="display:flex;align-items:center;gap:10px;">
           <button class="btn-ghost menu-toggle" id="sidebar-toggle" type="button" aria-label="목차 열기">☰ 목차</button>
@@ -1457,7 +1462,7 @@
         </div>
         <div class="topbar-actions">
           <a class="btn-ghost" href="${topSlideHref}" aria-label="슬라이드" title="${isSlideMappedPage ? "현재 강의의 16:9 발표용 웹 슬라이드 열기" : "전 단원 강의 슬라이드 포털 열기"}">🎬<span>슬라이드</span></a>
-          <a class="btn-ghost" href="${homeHref}#source-download" aria-label="실습코드" title="전체 주피터 노트북·앱·데이터셋 ZIP 다운로드">📦<span>실습코드</span></a>
+          <a class="btn-ghost" href="${topDownloadHref}" aria-label="실습코드" title="${topDownloadTitle}">📦<span>실습코드</span></a>
           <button class="btn-ghost" id="highlight-focus-btn" type="button" aria-label="하이라이트 집중" title="형광펜 하이라이트 문장만 집중해서 봅니다">🖍️<span>하이라이트 집중</span></button>
           <button class="btn-ghost" id="theme-toggle-btn" type="button">${savedTheme === "dark" ? "☀️ 라이트" : "🌙 다크"}</button>
         </div>

@@ -131,7 +131,7 @@ def compute_course_stats() -> dict[str, Any]:
 
 
 def audit_links_and_svgs() -> dict[str, Any]:
-    """web/ 전체 HTML(fragment 제외) 및 web/slides/의 내부 상대 링크 깨짐과 미참조 고아 SVG를 검사합니다."""
+    """다운로드 자료와 별책 조각을 제외한 웹 페이지의 내부 링크와 고아 SVG를 검사합니다."""
     disk_svgs = {p.name for p in (WEB_DIR / "assets" / "images").glob("*.svg")}
     referenced_svgs: set[str] = set()
     broken_links: list[dict[str, str]] = []
@@ -139,6 +139,8 @@ def audit_links_and_svgs() -> dict[str, Any]:
 
     for html_path in sorted(WEB_DIR.rglob("*.html")):
         rel_web = html_path.relative_to(WEB_DIR).as_posix()
+        if rel_web.startswith("assets/downloads/"):
+            continue
         if rel_web.startswith("practice-book/") and rel_web.endswith(FRAGMENT_SUFFIXES):
             continue
         checked_html_count += 1

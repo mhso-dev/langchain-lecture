@@ -1,15 +1,59 @@
-"""웹 교재에서 내려받는 실습 소스와 독립 실습 별책 번들을 생성합니다."""
+"""Publish deterministic project-relative downloads. Never execute lesson code."""
 
 from __future__ import annotations
 
+import ast
+import json
 import os
-from pathlib import Path
 import re
+import shutil
+import tempfile
 import zipfile
+from functools import cache
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT_DIR = ROOT / "web" / "assets" / "downloads"
-
+WEB = ROOT / "web"
+OUT_DIR = WEB / "assets/downloads"
+OLD_BUNDLES = (
+    "langchain-lecture-full.zip",
+    "langchain-lecture-pre-mid.zip",
+    "langchain-lecture-post-mid.zip",
+    "langchain-lecture-appendix.zip",
+    "practice-book.zip",
+)
+CORE = "course-core-helpers.zip"
+APPENDIX = "appendix-core-helpers.zip"
+DAYPILOT = "daypilot-project.zip"
+PACKAGES = {
+    "langchain_lecture": "src/langchain_lecture",
+    "appendix_lab": "appendix/src/appendix_lab",
+}
+BRIDGE = "notebooks/unit-07/00_python_bridge.ipynb"
+SPECIAL_NOTEBOOKS = {
+    "pre-mid/unit-01/12-git-basics-branch.html": "notebooks/unit-01/12_git_basics_branch.ipynb",
+    "pre-mid/unit-01/13-github-pr-conflict-repro.html": "notebooks/unit-01/13_github_pr_conflict_repro.ipynb",
+    "post-mid/unit-07/index.html": BRIDGE,
+    "post-mid/unit-11/index.html": BRIDGE,
+}
+# These stand-alone apps need not appear in the notebook's imports or commands.
+STREAMLIT_APPS = {
+    "pre-mid/unit-02/10-streamlit-basics-text-display.html": "apps/unit-02/01_streamlit_text_and_data.py",
+    "pre-mid/unit-02/11-streamlit-widgets-and-layout.html": "apps/unit-02/02_streamlit_widgets_layout.py",
+    "pre-mid/unit-02/12-streamlit-rerun-and-session-state.html": "apps/unit-02/02b_streamlit_rerun_state.py",
+    "pre-mid/unit-02/13-streamlit-first-chatbot.html": "apps/unit-02/03_first_chatbot.py",
+}
+OPTIONAL_APPS = {
+    "post-mid/unit-09/01b-typesafe-jev-basics-and-langchain-decisions.html": "apps/unit-07/03_jev_decision_playground.py",
+    "post-mid/unit-09/01c-typesafe-jev-langgraph-and-agent-middleware.html": "apps/unit-07/03_jev_decision_playground.py",
+    "post-mid/unit-10/01-deep-agents-virtual-fs-and-composite-backend.html": "apps/unit-10b/01_deep_agent_streamlit_studio.py",
+    "post-mid/unit-10/02-coding-and-analysis-harness-skills-subagents.html": "apps/unit-10b/01_deep_agent_streamlit_studio.py",
+    "post-mid/unit-13/03-fastapi-async-lifespan-and-pydantic-contracts.html": "apps/unit-09/care_agent_api_lite.py",
+    "post-mid/unit-13/04-sse-streaming-and-hitl-resume-endpoints.html": "apps/unit-09/care_agent_api_lite.py",
+}
 EXCLUDED_DIR_NAMES = {
     ".git",
     ".github",
@@ -28,218 +72,566 @@ EXCLUDED_DIR_NAMES = {
     "reference",
     "runtime",
 }
-
-EXCLUDED_FILE_NAMES = {
-    ".runtime.json",
-    ".DS_Store",
-    ".env",
-    ".env.local",
-    ".env.production",
-    ".env.development",
-}
-
 SECRET_PATTERNS = [
-    re.compile(r"sk-proj-[A-Za-z0-9_-]{35,}"),
+    re.compile(r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{35,}"),
     re.compile(r"lsv2_(?:pt|sk)_[A-Za-z0-9_-]{25,}"),
+    re.compile(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{35,}"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 ]
 
 
 def should_skip(rel_path: Path) -> bool:
     parts = rel_path.parts
     excluded = EXCLUDED_DIR_NAMES
-    if parts[:3] == ("web", "practice-book", "post"):
-        # These folders contain the workflow and hook templates students edit.
-        excluded = excluded - {".github", ".claude"}
-    elif parts[:2] == (".github", "workflows"):
-        # Unit 14-11 and Unit 14-10 inspect the live GitHub Actions workflow.
+    if parts[:2] == (".github", "workflows"):
         excluded = excluded - {".github"}
     elif parts[:2] == ("apps", "daypilot"):
-        # Unit 15 DayPilot hands-on labs and tests read .agents/ and .claude/ harness configs.
         excluded = excluded - {".agents", ".claude"}
-    if any(part in excluded for part in parts):
-        return True
-    if any(part.startswith("chroma_") for part in parts):
+    if any(
+        part in excluded or part.lstrip(".").startswith(("chroma_", "faiss_"))
+        for part in parts
+    ):
         return True
     name = rel_path.name
-    if name in EXCLUDED_FILE_NAMES:
-        return True
-    if name.startswith(".env") and name != ".env.example":
-        return True
-    if name.endswith((".pyc", ".pyo", ".db-shm", ".db-wal")):
-        return True
-    return False
-
-
-def iter_clean_files(target: Path) -> list[Path]:
-    if not target.exists():
-        return []
-    if target.is_file():
-        rel = target.relative_to(ROOT)
-        return [] if should_skip(rel) else [target]
-    collected: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(target):
-        dp = Path(dirpath)
-        rel_dir = dp.relative_to(ROOT)
-        dirnames[:] = sorted(
-            d for d in dirnames if not should_skip(rel_dir / d)
+    return (
+        name in {".runtime.json", ".DS_Store", "credentials.json", "secrets.toml"}
+        or (name.startswith(".env") and name != ".env.example")
+        or name.endswith(
+            (".pyc", ".pyo", ".db-shm", ".db-wal", ".db", ".sqlite3", ".pem", ".key")
         )
-        for fn in sorted(filenames):
-            fp = dp / fn
-            if not should_skip(fp.relative_to(ROOT)):
-                collected.append(fp)
-    return collected
+    )
 
 
-def check_no_secrets(fp: Path) -> None:
-    if fp.suffix.lower() in {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".sqlite3", ".db"}:
-        return
-    try:
-        text = fp.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return
+def check_no_secrets(fp: Path) -> bytes:
+    """Return exactly the bytes that passed the publication scan."""
+    content = fp.read_bytes()
+    text = content.decode("utf-8", errors="ignore")
     for rx in SECRET_PATTERNS:
-        m = rx.search(text)
-        if m and "replace-with-your" not in m.group(0):
+        if any("replace-with-your" not in m[0] for m in rx.finditer(text)):
             raise RuntimeError(f"Secret-like token detected in {fp.relative_to(ROOT)}!")
+    return content
 
 
-def build_zip(zip_name: str, archive_root: str, targets: list[str]) -> tuple[Path, int, float]:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = OUT_DIR / zip_name
-    seen: set[Path] = set()
-    files: list[Path] = []
-    for rel_str in targets:
-        for fp in iter_clean_files(ROOT / rel_str):
-            rel = fp.relative_to(ROOT)
-            if rel not in seen:
-                seen.add(rel)
-                files.append(fp)
+def collect(*patterns: str) -> set[str]:
+    """Only allow explicitly selected project trees, pruning caches before descent."""
+    files = set()
+    for pattern in patterns:
+        matches = list(ROOT.glob(pattern))
+        if not matches:
+            raise FileNotFoundError(pattern)
+        for target in matches:
+            rel = target.relative_to(ROOT)
+            if should_skip(rel) or target.resolve() != target:
+                continue
+            if target.is_file():
+                files.add(rel.as_posix())
+                continue
+            for parent, dirs, names in os.walk(target):
+                folder = Path(parent).relative_to(ROOT)
+                dirs[:] = [d for d in dirs if not should_skip(folder / d)]
+                for name in names:
+                    file = folder / name
+                    if not should_skip(file) and not (ROOT / file).is_symlink():
+                        files.add(file.as_posix())
+    return files
 
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        for fp in sorted(files, key=lambda p: p.relative_to(ROOT).as_posix()):
-            check_no_secrets(fp)
-            rel = fp.relative_to(ROOT).as_posix()
-            zf.write(fp, arcname=f"{archive_root}/{rel}")
 
-    mb = out_path.stat().st_size / (1024 * 1024)
-    return out_path, len(files), mb
-
-
-def main() -> None:
-    common_root_files = [
-        "README.md",
-        "web/roadmap.html",
-        "web/roadmap.pdf",
+def inventory() -> tuple[set[str], dict[str, set[str]]]:
+    core = collect(
         "pyproject.toml",
         "uv.lock",
         ".python-version",
         ".env.example",
+        ".gitignore",
         ".dockerignore",
-    ]
-    pre_mid_units = [f"unit-0{i}" for i in range(1, 7)]
-    post_mid_nb_units = [f"unit-{n:02}" for n in range(7, 16)]
-    post_mid_app_units = ["unit-07", "unit-09", "unit-10b", "unit-11", "daypilot"]
-    # Preserve relative notebook and practice-book links even before publication.
-    # Do not include web/assets/downloads, which would embed other bundles.
-    offline_pages = [
-        "web/index.html", "web/concept-map.html", "web/roadmap.html", "web/roadmap.pdf",
-        "web/pre-mid", "web/post-mid", "web/slides",
-        "web/appendix", "web/appendix-b", "web/appendix-c", "web/appendix-d",
-        "web/assets/css", "web/assets/js", "web/assets/images",
-    ]
+        "scripts/doctor.py",
+        "src/langchain_lecture/*.py",
+    )
+    appendix = collect(
+        "appendix/pyproject.toml",
+        "appendix/uv.lock",
+        "appendix/.python-version",
+        "appendix/README.md",
+        "appendix/alembic.ini",
+        "appendix/alembic",
+        "appendix/src/appendix_lab/*.py",
+    )
+    files = (
+        core
+        | appendix
+        | collect(
+            ".github/workflows/care-agent-ci.yml",
+            "deploy/unit-10",
+            "notebooks/unit-*/*.ipynb",
+            "notebooks-student/unit-*/*.ipynb",
+            "notebooks/appendix-c/*.ipynb",
+            "notebooks-student/appendix-c/*.ipynb",
+            "notebooks-challenge/unit-*/*.ipynb",
+            "appendix/notebooks/*.ipynb",
+            "appendix/notebooks-student/*.ipynb",
+            "apps/unit-*",
+            "apps/mini-projects/*.py",
+            "apps-student/mini-projects/*.py",
+            "appendix/apps/*.py",
+            "data/docs",
+            "data/eval",
+            "data/mp04_samples",
+            "data/skills",
+            "data/unit-07",
+            "data/unit-08",
+            "data/unit-11",
+            # These are opened directly by the Streamlit and CI lessons.
+            "notebooks/unit-*/streamlit-example/*.py",
+            "appendix/notebooks/streamlit-example/*.py",
+            "scripts/run_deploy_gate.py",
+            "tests/test_care_service_smoke.py",
+            "tests/test_model_api.py",
+            "tests/test_unit05_hitl_app.py",
+        )
+    )
+    return files, {CORE: core, APPENDIX: appendix, DAYPILOT: collect("apps/daypilot")}
 
-    bundles = [
-        (
-            "practice-book.zip",
-            "langchain-practice",
-            ["web/practice-book", *offline_pages],
-        ),
-        (
-            "langchain-lecture-full.zip",
-            "langchain-lecture",
-            [
-                *common_root_files,
-                *offline_pages,
-                "docs/agent-course-tasks.md",
-                ".github/workflows/care-agent-ci.yml",
-                "docs/curriculum.md",
-                "docs/post-mid-reorganization.md",
-                "docs/course-manifest.json",
-                "src",
-                "notebooks",
-                "notebooks-student",
-                "notebooks-challenge",
-                "apps",
-                "apps-student",
-                "data",
-                "deploy",
-                "scripts",
-                "tests",
-                "appendix",
-            ],
-        ),
-        (
-            "langchain-lecture-pre-mid.zip",
-            "langchain-lecture-pre-mid",
-            [
-                *common_root_files,
-                *offline_pages,
-                "src",
-                "scripts/doctor.py",
-                "data/docs",
-                "data/eval",
-                "notebooks/appendix-c",
-                "notebooks-student/appendix-c",
-                *[f"notebooks/{u}" for u in pre_mid_units],
-                *[f"notebooks-student/{u}" for u in pre_mid_units],
-                *[f"apps/{u}" for u in pre_mid_units if (ROOT / "apps" / u).exists()],
-                "apps/mini-projects/mp03_interview_coach_app.py",
-                "apps/mini-projects/mp05_hr_hybrid_rag_app.py",
-                "apps-student/mini-projects/mp03_interview_coach_starter.py",
-                "apps-student/mini-projects/mp05_hr_hybrid_rag_starter.py",
-            ],
-        ),
-        (
-            "langchain-lecture-post-mid.zip",
-            "langchain-lecture-post-mid",
-            [
-                *common_root_files,
-                *offline_pages,
-                "docs/agent-course-tasks.md",
-                ".github/workflows/care-agent-ci.yml",
-                "docs/curriculum.md",
-                "docs/post-mid-reorganization.md",
-                "docs/course-manifest.json",
-                "src",
-                "data",
-                "deploy",
-                "scripts",
-                "tests",
-                "notebooks-challenge",
-                *[f"notebooks/{u}" for u in post_mid_nb_units],
-                *[f"notebooks-student/{u}" for u in post_mid_nb_units],
-                *[f"apps/{u}" for u in post_mid_app_units if (ROOT / "apps" / u).exists()],
-                "apps/mini-projects/mp12_hitl_guardrail_desk_app.py",
-                "apps/mini-projects/mp13_sales_sse_api.py",
-                "apps/mini-projects/mp13_sales_hitl_console_app.py",
-                "apps-student/mini-projects/mp12_hitl_guardrail_desk_starter.py",
-                "apps-student/mini-projects/mp13_sales_sse_api_starter.py",
-            ],
-        ),
-        (
-            "langchain-lecture-appendix.zip",
-            "langchain-lecture-appendix",
-            [
-                ".env.example",
-                "appendix",
-                "web/assets/images",
-            ],
-        ),
-    ]
 
-    for zip_name, arc_root, targets in bundles:
-        out_path, count, mb = build_zip(zip_name, arc_root, targets)
-        print(f"Built {out_path.relative_to(ROOT)}: {count} files ({mb:.2f} MB)")
+def lesson_pages() -> list[str]:
+    patterns = (
+        "pre-mid/**/*.html",
+        "post-mid/**/*.html",
+        "appendix/*.html",
+        "appendix-c/*.html",
+    )
+    return sorted(
+        p.relative_to(WEB).as_posix()
+        for pattern in patterns
+        for p in WEB.glob(pattern)
+        if p.name != "reading-guide.html"
+    )
+
+
+@cache
+def reading_guide_rows() -> dict[str, str]:
+    """Index each guide row by its lesson link, keeping file references local to that row."""
+    rows = {}
+    for phase in ("pre-mid", "post-mid"):
+        guide = WEB / phase / "reading-guide.html"
+        soup = BeautifulSoup(guide.read_text(encoding="utf-8"), "html.parser")
+        for row in soup.select("tr"):
+            links = [a["href"] for a in row.select("a[href]")]
+            text = "\n".join([row.get_text(" ", strip=True), *links])
+            for href in links:
+                url = urlsplit(urljoin(f"/{phase}/", href))
+                if url.scheme or url.netloc or not url.path.endswith(".html"):
+                    continue
+                page = url.path.lstrip("/")
+                rows[page] = rows.get(page, "") + "\n" + text
+    return rows
+
+
+def notebooks(page: str, soup: BeautifulSoup, files: set[str]) -> list[str]:
+    complete = [SPECIAL_NOTEBOOKS[page]] if page in SPECIAL_NOTEBOOKS else []
+    for badge in soup.select(".badge-nb"):
+        complete.extend(
+            re.findall(r"(?:appendix/)?notebooks/[\w./-]+\.ipynb", badge.get_text())
+        )
+    result = []
+    for path in dict.fromkeys(complete):
+        if path not in files:
+            raise FileNotFoundError(f"{page}: {path}")
+        for folder in ("notebooks-student", "notebooks", "notebooks-challenge"):
+            sibling = path.replace("notebooks/", folder + "/", 1)
+            if sibling in files:
+                result.append(sibling)
+    return result
+
+
+@cache
+def python_source(path: str) -> tuple[str, ast.Module]:
+    raw = (ROOT / path).read_text(encoding="utf-8")
+    if path.endswith(".ipynb"):
+        cells = []
+        for cell in json.loads(raw)["cells"]:
+            if cell["cell_type"] != "code":
+                continue
+            code = "".join(cell["source"])
+            if code.startswith("%%writefile "):
+                header, _, code = code.partition("\n")
+                if not header.endswith(".py"):
+                    continue
+            cells.append(code)
+        raw = "\n\n".join(cells)
+    return raw, ast.parse(raw, filename=path)
+
+
+@cache
+def assignment(path: str, name: str):
+    """Read the actual loader defaults and lazy exports without importing the course."""
+    for node in python_source(path)[1].body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0]
+            if isinstance(target, ast.Name) and target.id == name:
+                return ast.literal_eval(node.value)
+    raise ValueError(f"{path}: missing {name}")
+
+
+def imports(path: str, tree: ast.Module, files: set[str]) -> set[str]:
+    helpers = set()
+    lazy = {"nb_helpers": "_LAZY_NB_HELPERS", "jev_lab": "_LAZY_JEV_LAB"}
+    for stmt in tree.body:
+        # __getattr__ imports one of two modules only when the exported name is requested.
+        if (
+            path.endswith("/__init__.py")
+            and isinstance(stmt, ast.FunctionDef)
+            and stmt.name == "__getattr__"
+        ):
+            continue
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Import):
+                names = [item.name for item in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level:
+                    base = (Path(path).parent.name + "." + base).rstrip(".")
+                names = [f"{base}.{item.name}" for item in node.names]
+            else:
+                continue
+            for name in names:
+                package, _, sub = name.partition(".")
+                if package not in PACKAGES:
+                    continue
+                folder = PACKAGES[package]
+                init = f"{folder}/__init__.py"
+                helpers.add(init)
+                mod = f"{folder}/{sub.split('.')[0]}.py"
+                if mod in files:
+                    helpers.add(mod)
+                elif package == "langchain_lecture":
+                    for module, export in lazy.items():
+                        if sub == "*" or sub in assignment(init, export):
+                            helpers.add(f"{folder}/{module}.py")
+    return helpers
+
+
+def app_calls(tree: ast.Module) -> set[str]:
+    result = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+        if (
+            name in {"start_http_mcp_server", "astart_http_mcp_server"}
+            and not node.args
+        ):
+            result.add("apps/unit-07/mcp_care_server.py")
+        if (
+            name != "load_course_app"
+            or not node.args
+            or not isinstance(node.args[0], ast.Constant)
+        ):
+            continue
+        unit = node.args[0].value
+        filename = next(
+            (kw.value for kw in node.keywords if kw.arg == "filename"), None
+        )
+        if len(node.args) > 1:
+            filename = node.args[1]
+        if isinstance(filename, ast.Constant) and filename.value:
+            app = Path(filename.value).with_suffix(".py").as_posix()
+        else:
+            app = assignment(
+                "src/langchain_lecture/nb_helpers.py", "_DEFAULT_APP_FILES"
+            )[unit]
+        result.add(f"apps/{unit}/{app}")
+    return result
+
+
+def path_text(text: str) -> str:
+    # ROOT / "apps" / "unit-09" / "model_api.py" and literal paths share one matcher.
+    return re.sub(r"""["']\s*/\s*["']""", "/", text)
+
+
+def resources(text: str, files: set[str], *, bare_names: bool = True) -> set[str]:
+    text = path_text(text)
+    result = set()
+    tokens = set(re.findall(r"[a-zA-Z0-9_.-]+\.(?:py|html|json)", text))
+    for path in files:
+        if (
+            path.startswith(
+                ("apps/", "apps-student/", "appendix/apps/", "tests/", "scripts/")
+            )
+            or "/streamlit-example/" in path
+        ):
+            filename = Path(path).name
+            if path in text or (
+                bare_names and filename != "index.html" and filename in tokens
+            ):
+                result.add(path)
+        elif (
+            path.startswith((".github/", "data/"))
+            and bare_names
+            and path in text
+            # Extension boundaries matter for .hwp and .hwpx.
+            and re.search(re.escape(path) + r"(?![a-zA-Z0-9_-])", text)
+        ):
+            result.add(path)
+    if "static/index.html" in text:
+        result.add("apps/unit-09/static/index.html")
+    if "deploy/unit-10" in text and bare_names:
+        result.update(p for p in files if p.startswith("deploy/unit-10/"))
+        if "compose.model.yml" in text:
+            result.add("apps/unit-09/model_api.py")
+        if "docker compose up" in text or "care_agent_api:app" in text:
+            result.add("apps/unit-09/care_agent_api.py")
+    if ".dockerignore" in text:
+        result.add(".dockerignore")
+    if 'ROOT / ".env.example"' in text:
+        result.add(".env.example")
+    return result
+
+
+def datasets(tree: ast.Module, files: set[str], used: set[str]) -> set[str]:
+    # Fixture names in docstrings, synthetic citations and optional self-tests are not reads.
+    literals = set()
+    folders = set()
+    for stmt in tree.body:
+        if (
+            isinstance(stmt, ast.FunctionDef)
+            and stmt.name in {"run_evaluator_unit_tests", "load_dev_eval_items"}
+            and stmt.name not in used
+        ):
+            continue
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                if not isinstance(node.right, ast.Constant) or not isinstance(
+                    node.right.value, str
+                ):
+                    continue
+                left = node.left
+                if (
+                    isinstance(left, ast.Call)
+                    and getattr(left.func, "id", None) == "get_data_dir"
+                ):
+                    folders.add(node.right.value)
+                if (
+                    isinstance(left, ast.BinOp)
+                    and getattr(left.right, "value", None) == "data"
+                ):
+                    folders.add(node.right.value)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                literals.add(node.value)
+    found = set()
+    for data in files:
+        if not data.startswith("data/"):
+            continue
+        name = Path(data).name
+        relative = data.removeprefix("data/")
+        json_seed = data.endswith(".json") and (
+            name in literals or relative.removesuffix(".json") in literals
+        )
+        document = name in literals and (
+            Path(relative).parent.as_posix() in folders
+            or (relative.startswith("docs/") and "load_manual_pages" in used)
+        )
+        if data in literals or relative in literals or json_seed or document:
+            found.add(data)
+    for folder in ("skills", "unit-08/skills", "mp04_samples"):
+        if folder in folders or f"data/{folder}" in literals:
+            found.update(p for p in files if p.startswith(f"data/{folder}/"))
+    return found
+
+
+def resolve(page: str, files: set[str], daypilot: set[str]) -> dict:
+    source = (WEB / page).read_text(encoding="utf-8")
+    # Generated links must never be rediscovered as dependencies during a rebuild.
+    source = re.sub(
+        r"<!-- lesson-downloads -->.*?<!-- /lesson-downloads -->",
+        "",
+        source,
+        flags=re.DOTALL,
+    )
+    soup = BeautifulSoup(source, "html.parser")
+    books = notebooks(page, soup, files)
+    is_project = bool(
+        re.fullmatch(r"post-mid/unit-15/(?:index|(?:0[5-9]|1[0-2])-[^/]+)\.html", page)
+    )
+    # Overview links describe the rest of the unit, not prerequisites for the overview.
+    text = ""
+    if not page.endswith("/index.html"):
+        text = soup.get_text()
+        text += "\n" + "\n".join(a["href"] for a in soup.find_all("a", href=True))
+        text += reading_guide_rows().get(page, "")
+    direct = resources(text, files)
+    if page in STREAMLIT_APPS:
+        direct.add(STREAMLIT_APPS[page])
+    optional = OPTIONAL_APPS.get(page)
+    if optional and optional in files:
+        direct.add(optional)
+    # One mini-project can have multiple apps and independently named starters.
+    if match := re.match(r"(mp\d+)-", Path(page).name):
+        prefixes = (f"apps/mini-projects/{match[1]}_", f"apps-student/mini-projects/{match[1]}_")
+        direct.update(
+            p for p in files if p.startswith(prefixes) and p.endswith(".py")
+        )
+    if is_project:
+        direct.update(
+            p for p in daypilot if p in text or p.removeprefix("apps/daypilot/") in text
+        )
+    if page.startswith("appendix/") and "alembic.ini" in text:
+        direct.update(p for p in files if p.startswith("appendix/alembic"))
+    if page.startswith("appendix/") and 'APP_ROOT / "uv.lock"' in text:
+        direct.add("appendix/uv.lock")
+    helpers = set()
+    if page.startswith("appendix/") and (books or direct):
+        # Ship the whole helper package, including modules used via dynamic imports.
+        helpers.update(
+            p
+            for p in files
+            if p.startswith("appendix/src/appendix_lab/") and p.endswith(".py")
+        )
+    needed = set(books) | direct | helpers
+    pending = needed.copy()
+    used = set()
+    trees = []
+    while pending:
+        path = pending.pop()
+        if not path.endswith((".ipynb", ".py")) or path.startswith("apps/daypilot/"):
+            continue
+        raw, tree = python_source(path)
+        trees.append(tree)
+        deps = imports(path, tree, files)
+        helpers.update(deps)
+        if path not in helpers:
+            used.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name))
+            used.update(n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute))
+            if path != "scripts/doctor.py":
+                deps.update(resources(raw, files, bare_names=path.endswith(".ipynb")))
+            if path.startswith("apps/mini-projects/"):
+                starter = path.replace("apps/", "apps-student/").replace(
+                    "_app.py", ".py"
+                )
+                starter = starter.removesuffix(".py") + "_starter.py"
+                if starter in files:
+                    deps.add(starter)
+            deps.update(app_calls(tree))
+            if path.endswith(("/care_agent_api.py", "/care_agent_api_lite.py")):
+                deps.add("apps/unit-09/static/index.html")
+            # The studio reads the application/json output of the solution notebook.
+            if path.endswith("/01_multiturn_sim_and_gepa_studio.py"):
+                deps.add(
+                    "notebooks/unit-12/05b_gepa_reflective_prompt_optimization.ipynb"
+                )
+        pending.update(deps - needed)
+        needed.update(deps)
+    for tree in trees:
+        needed.update(datasets(tree, files, used))
+    missing = needed - files - daypilot
+    if missing:
+        raise FileNotFoundError(f"{page}: {sorted(missing)}")
+    py = {p for p in needed - helpers if p.endswith(".py")}
+    data = {p for p in needed if p.startswith("data/")}
+    return {
+        "web_rel_path": page,
+        "notebooks": books,
+        "py_files": sorted(py),
+        "helper_files": sorted(helpers),
+        "data_files": sorted(data),
+        "extra_files": sorted(needed - set(books) - py - helpers - data),
+        "daypilot_zip": DAYPILOT if is_project else None,
+    }
+
+
+def web_file_rel(path: str) -> str:
+    return "/".join(
+        ("_dot_" + part[1:] if part.startswith(".") else part)
+        for part in path.split("/")
+    )
+
+
+def build_zip(target: Path, files: set[str], contents: dict[str, bytes]) -> int:
+    with zipfile.ZipFile(target, "w") as archive:
+        for path in sorted(files):
+            info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(
+                info,
+                contents[path],
+                compress_type=zipfile.ZIP_DEFLATED,
+                compresslevel=9,
+            )
+    return target.stat().st_size
+
+
+def main() -> None:
+    python_source.cache_clear()
+    assignment.cache_clear()
+    reading_guide_rows.cache_clear()
+    files, bundles = inventory()
+    lessons = {}
+    for page in lesson_pages():
+        lesson_id = page.removesuffix(".html").replace("/", "--")
+        lesson = resolve(page, files, bundles[DAYPILOT])
+        lessons[lesson_id] = lesson
+    for lesson in lessons.values():
+        for key in ("py_files", "extra_files"):
+            files.update(p for p in lesson[key] if p.startswith("apps/daypilot/"))
+    contents = {}
+    for path in sorted(files | bundles[DAYPILOT]):
+        fp = ROOT / path
+        contents[path] = check_no_secrets(fp)
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUT_DIR) as tmp:
+        stage = Path(tmp)
+        (stage / "lessons").mkdir()
+        for path in sorted(files):
+            target = stage / "files" / web_file_rel(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(contents[path])
+        sizes = {
+            name: build_zip(stage / name, members, contents)
+            for name, members in bundles.items()
+        }
+        for lesson_id, lesson in lessons.items():
+            members = {
+                p
+                for key in (
+                    "notebooks",
+                    "py_files",
+                    "helper_files",
+                    "data_files",
+                    "extra_files",
+                )
+                for p in lesson[key]
+            }
+            lesson["file_sizes"] = {p: len(contents[p]) for p in sorted(members)}
+            name = f"lessons/{lesson_id}.zip" if members else None
+            lesson["lesson_zip"] = name
+            lesson["lesson_zip_size"] = (
+                build_zip(stage / name, members, contents) if name else 0
+            )
+            lesson["daypilot_zip_size"] = (
+                sizes[DAYPILOT] if lesson["daypilot_zip"] else 0
+            )
+        manifest = {
+            "bundles": sizes,
+            "files": {p: len(contents[p]) for p in sorted(files)},
+            "lessons": lessons,
+        }
+        output = stage / "manifest.json"
+        output.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        check_no_secrets(output)
+        for path in stage.iterdir():
+            destination = OUT_DIR / path.name
+            if destination.is_dir():
+                shutil.rmtree(destination)
+            path.replace(destination)
+        for name in OLD_BUNDLES:
+            (OUT_DIR / name).unlink(missing_ok=True)
+    print(
+        f"Published {len(files)} files, {len(lessons)} pages, "
+        f"{sum(bool(item['lesson_zip']) for item in lessons.values())} lesson ZIPs and {len(bundles)} bundles."
+    )
 
 
 if __name__ == "__main__":

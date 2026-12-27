@@ -1,4 +1,4 @@
-"""Unit 11-04b · 05b 멀티턴 가상 고객 리플레이 & GEPA 프롬프트 개선 스튜디오
+"""Unit 12-04b · 05b 멀티턴 가상 고객 리플레이 & GEPA 프롬프트 개선 스튜디오
 
 실행: uv run streamlit run apps/unit-11/01_multiturn_sim_and_gepa_studio.py
 - 탭 1: 페르소나 고정 대본을 $0 규칙형 상담봇(create_agent + InMemorySaver)으로 리플레이하거나,
@@ -126,7 +126,7 @@ def multiturn_policy_gate(board: pd.DataFrame, live: dict, candidate: str = "gua
     return {"decision": "DEPLOY_BLOCK" if failed else "DEPLOY_ALLOW", "exit_code": 1 if failed else 0,
             "blocking_failures": failed, "advisory_live_pass": f"{live_pass}/{len(live)}"}
 
-st.set_page_config(page_title="11-04b·05b 멀티턴 & GEPA 스튜디오", page_icon="🧪", layout="wide")
+st.set_page_config(page_title="12-04b·05b 멀티턴 & GEPA 스튜디오", page_icon="🧪", layout="wide")
 st.title("🧪 멀티턴 가상 고객 & GEPA 프롬프트 개선 스튜디오")
 tab_sim, tab_gepa = st.tabs(["🗣️ 멀티턴 가상 고객 리플레이", "🧬 GEPA 프롬프트 개선 & Holdout 판정"])
 

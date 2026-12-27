@@ -12,7 +12,7 @@ from alembic import command
 from alembic.config import Config
 from streamlit.testing.v1 import AppTest
 
-from appendix_lab import get_appendix_root, get_postgres_uri
+from appendix_lab import SQLiteRecursiveGraphStore, get_appendix_root, get_postgres_uri
 from hardened_care_api import create_hardened_app, settle_actual_usage
 
 
@@ -154,3 +154,30 @@ def test_multimodal_office_voice_studio_apptest_persistence():
     at.selectbox(key="doc_kind").select("운영브리핑.pptx").run()
     assert not at.exception
     assert any("D+1 영업일" in m.value for m in at.markdown)
+
+
+def test_sqlite_recursive_graph_store_cycle_guard_and_seed_search():
+    store = SQLiteRecursiveGraphStore()
+    store.init_schema(reset=True)
+    nodes = [
+        {"node_type": "Company", "name": "네오소재", "summary": "양극재 원재료 공급"},
+        {"node_type": "Part", "name": "양극재 분말", "summary": "배터리 핵심 원재료"},
+        {"node_type": "Part", "name": "고밀도 배터리셀", "summary": "전기차 배터리셀"},
+        {"node_type": "Product", "name": "EV-Pro 2027", "summary": "플래그십 전기 SUV"},
+    ]
+    vecs = [[1.0, 0.0, 0.0], [0.8, 0.2, 0.0], [0.2, 0.8, 0.0], [0.0, 0.0, 1.0]]
+    edges = [
+        ("네오소재", "SUPPLIES", "양극재 분말", "DOC-1"),
+        ("양극재 분말", "USED_IN", "고밀도 배터리셀", "DOC-2"),
+        ("고밀도 배터리셀", "USED_IN", "EV-Pro 2027", "DOC-3"),
+        ("고밀도 배터리셀", "RECYCLES_TO", "양극재 분말", "DOC-4"),
+    ]
+    store.upsert_nodes(nodes, vecs)
+    store.upsert_edges(edges)
+
+    seeds = store.vector_seed_search([1.0, 0.0, 0.0], top_k=1)
+    assert seeds[0]["name"] == "네오소재"
+
+    cycle_paths = store.recursive_multihop(["양극재 분말"], max_hops=5)
+    assert len(cycle_paths) == 2
+    assert all(len(p["path_nodes"]) == len(set(p["path_nodes"])) for p in cycle_paths)
