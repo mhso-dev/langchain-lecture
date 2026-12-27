@@ -120,7 +120,7 @@
 
 | 결정 사항 | 기본값 |
 |---|---|
-| PostgreSQL 컨테이너 정본 이름 (`CLAUDE.md`는 `care-pgvector-db`, 읽기 가이드는 `hk-toss-pgvector`) | 실제 실습 환경에서 쓰는 이름 확인 전까지 안내 문구만 통일하고 이름은 그대로 둠 |
+| PostgreSQL 컨테이너 정본 이름 | **결정됨(2026-12-28)**: 실습용 공유 DB는 `hk-toss-pgvector`. §10-1 참조 |
 | 미니 프로젝트 재설계 규모 | 기존 3단계 유지 + 조립 단계 1개 추가 |
 | `05-07` 도구 그래프를 07-03 뒤로 옮길지 | 옮기지 않고 "07-01에서 다시 조립합니다" 예고와 선택 표시만 추가(셀 46 TODO 5 의존성 때문) |
 | 모범 레퍼런스 `02-04`, `13-05` 처리 | 파일을 보강하고 `CLAUDE.md` 목록은 유지 |
@@ -158,3 +158,65 @@ for u in 11 13 14; do echo "u$u tip=$(cat web/post-mid/unit-$u/[0-9]*.html | gre
 - 슬라이드(`docs/slides-spec/`, `web/slides/`), 부록, 별책, `apps/` 내부, 노트북 재실행 결과는 감사하지 않았습니다.
 - 난이도 점수는 모델의 판단이며 실제 수강생 조사가 아닙니다.
 - 이 문서의 줄 번호는 커밋 `7d3f9a5e` 기준입니다. 앞선 Wave에서 파일을 고치면 줄 번호가 밀리므로 인용 문구로 다시 찾으세요.
+
+## 10. Wave 4 — 저자 결정 3건 반영 (2026-12-28)
+
+Wave 0~3 뒤 저자가 내린 결정입니다. `CLAUDE.md`, `docs/claude-handoff-gemini-style-guide.md`, `.agents/skills/textbook-review-workflow/`의 규칙 문구는 이미 이 결정에 맞춰 고쳐 두었고, 교재 본문은 아직 그대로입니다.
+
+### 10-1. 컨테이너 이름: 실습용 공유 DB는 `hk-toss-pgvector`
+
+두 이름은 원래 서로 다른 컨테이너입니다. `hk-toss-pgvector`는 읽기 가이드의 `docker run`으로 66일차에 만들어 Unit 11~15와 부록, 별책이 계속 쓰는 DB이고, `care-pgvector-db`는 `deploy/unit-10/docker-compose.yml`이 Unit 14 배포 실습에서 만드는 컨테이너입니다. 둘 다 `127.0.0.1:15432`를 쓰므로 동시에 뜨지 않습니다. Compose의 `container_name`을 바꾸면 이미 있는 컨테이너와 이름이 충돌하고, 반대로 책 전체를 `care-pgvector-db`로 바꾸면 `README.md`, `scripts/doctor.py`, 읽기 가이드, 별책 증거 JSON까지 고쳐야 하므로, 이름은 둘 다 두고 쓰임새를 나눕니다.
+
+- "지금 실습 PC에서 떠 있는 DB"를 가리키는 문장은 모두 `hk-toss-pgvector`로 씁니다.
+- `care-pgvector-db`는 Compose 명세를 읽거나 Compose로 띄운 환경(EC2 런북 포함)을 말할 때만 씁니다.
+
+고칠 곳입니다.
+
+| 위치 | 현재 | 고칠 내용 |
+|---|---|---|
+| `web/appendix/13-postgresql-pgvector-recursive-graphrag.html:86`, `:185`, 슬라이드 명세 `appendix/13…json:194` | 로컬 실습 DB를 `care-pgvector-db`라고 부름(같은 파일의 다른 줄은 `hk-toss-pgvector`) | `hk-toss-pgvector`로 통일 |
+| `14-03` 4절(완성본·학생본 노트북 제목·주석, 웹 `:93`, `:278~287`, 슬라이드 명세 `:220~222`) | "실행 중인 로컬 `care-pgvector-db`" 실측 | Compose를 띄우지 않은 학생이 접속하는 DB는 `hk-toss-pgvector`입니다. "지금 `15432`에 떠 있는 DB(기본은 `hk-toss-pgvector`)"로 고치고, Compose를 실제로 띄운 경우에만 `care-pgvector-db`라고 안내 |
+| `14-04` 사전 지식(완성본·학생본 `:30`, 웹 `:108`) | "로컬 `care-pgvector-db`" | 위와 같은 기준 |
+| `14-04` 완성본·학생본 | `PG_CONTAINER` 대상 안내가 도전본에만 있음 | 도전본 `:19`, `:432`의 "공유 DB는 `hk-toss-pgvector`, Compose는 `care-pgvector-db`" 안내를 같은 결로 맞춤 |
+| `14-06:431`(웹), 노트북 `db_backup_cmd` | `docker exec care-pgvector-db pg_dump …` | EC2에서 Compose로 띄운 환경의 명령이므로 유지. 로컬에서 따라 할 때는 이름이 다르다는 한 줄만 추가 |
+| `web/post-mid/unit-13/index.html:248` | `docker compose … up -d db` 한 줄만 실행하라고 안내 | 이미 `hk-toss-pgvector`가 떠 있으면 포트가 충돌합니다. `unit-11/index.html:266`처럼 `docker start hk-toss-pgvector` 안내로 교체 |
+| `scripts/doctor.py:655~657` | "Unit 08~11 표준 공유 DB", "Unit 10 Docker Compose DB" | 옛 단원 번호를 현재 번호(Unit 11~15 공유 DB, Unit 14 Compose DB)로 수정 |
+| `README.md:252`, `web/post-mid/reading-guide.html:137` | 두 이름을 `/`로 나란히 적음 | "공유 DB `hk-toss-pgvector`, Unit 14 Compose 실습 중에는 `care-pgvector-db`"로 구분해 표기 |
+
+`web/practice-book/postgres/evidence/*.json`은 실제 수집한 증거이므로 손대지 않습니다.
+
+### 10-2. 대역 모델 전면 금지: 테스트·리허설 절도 실모델로
+
+`GenericFakeChatModel`, `ToolFakeChatModel`, `TinyScriptedModel`, `RuleChatModel`, `ScriptedChatModel`처럼 대본대로 답하는 모델은 주제가 테스트인 절에서도 쓰지 않습니다. 각 절은 실모델(`gpt-6-luna`, `reasoning_effort="none"`, `temperature=0`)을 호출하고, 저장된 실제 출력으로 궤적·실행 건수·장부 상태를 확인하는 내용으로 다시 씁니다. "API 비용 `$0`", "수 밀리초", "결정론적 리허설" 같은 문구도 함께 사라져야 합니다.
+
+| 강의 | 대역이 쓰인 곳 | 다시 쓸 방향 |
+|---|---|---|
+| `09-02` 3절 (완성본 셀 11~13, 학생본 TODO 4, 도전본, 웹, 슬라이드) | `ToolFakeChatModel` 3턴 대본으로 궤적·장부 리허설 | 같은 `ORD-102` 요청을 실모델 에이전트로 실행해 `extract_trajectory`와 장부를 확인. 학습 목표 4번, 핵심 요약 3번째 줄, 학생본 TODO 4도 교체 |
+| `10-03` 2절 전체와 백지 훈련 (셀 12~18, 웹, 슬라이드, `web/post-mid/unit-10/index.html`, `10-02`의 다음 강의 예고) | `ToolFakeChatModel` + `save_limit`으로 승인 전 0건 → 승인 후 1건 | `save_limit` 도구와 `interrupt_on`은 그대로 두고 모델만 실모델로. 강의 제목의 "결정론적 테스트", 준비 안내("2절은 `GenericFakeChatModel` 대본으로"), 학습 목표 3번도 수정 |
+| `12-05b` (완성본·학생본·도전본 리허설 셀, 웹 `:30`, `:343~374`, 슬라이드) | `fake_reflector`로 `make_reflection_lm` 배선 확인 | 실모델로 어댑터를 한 번 호출해 반환 형태를 확인. `application/json` 출력의 최상위 10개 키는 보존 |
+| `12-04` 도전본 `:19`, `:324` | `RuleChatModel`로 승인 순서·DB 부작용 감사 | 실모델 에이전트로 교체 |
+| `12-04b` 도전본 `:113`, `:799~817` | `GenericFakeChatModel`로 2·3번째 턴 고객 대사 고정 | 실모델 고객 시뮬레이터로 교체 |
+| `14-04` 도전본 `:60~63` | `TinyScriptedModel` | 완성본과 같은 실모델 경로로 교체 |
+| `09-06` 도전본 `:1002` 부근 | 핑퐁만 하는 `scripted` 대본 모델로 `recursion_limit` 중단 확인 | 실모델 에이전트 구성으로 같은 중단을 관찰하도록 교체 |
+| `15-11` 웹 `:461`, `:486~488`, `:889` | `DeterministicDayPilotChatModel` 기본 모드, "`GenericFakeChatModel` 기반 $0 결정론적 테스트" 완료 관문 | 실모델 실행을 기본으로 서술하고 완료 관문 문구 교체. `apps/daypilot/backend/src/daypilot/agents/planner_agent.py`의 기본 모드도 함께 판단 |
+| 그림 | `focus-u10b-03-zero-cost-hitl-test-spotlight.svg`, `mermaid-u10b-03-interrupt-on-hitl-graph.svg`, `anim-u10-pytest-smoke-suite.svg` | 대본 모델·`$0` 문구 교체 |
+| 학생이 실행하는 앱 | `apps/unit-07/04_handoff_desk_chatbot.py`, `apps/unit-09/care_agent_api_lite.py`, `apps/unit-10b/01_deep_agent_streamlit_studio.py`, `apps/unit-11/01_multiturn_sim_and_gepa_studio.py`, `apps/mini-projects/mp13_sales_hitl_console_app.py` | `RuleChatModel` 데모 모드를 걷어 내고 실모델만 사용 |
+| 공용 모듈 | `src/langchain_lecture/fakes.py`, 다운로드 표의 `fakes.py` 링크(`12-05b` 웹 `:67`) | 위를 다 고친 뒤 참조가 0건이면 모듈과 링크 삭제 |
+| 검사기 | `scripts/check_notebook_web_sync.py:49` `FAKE_MODEL_RE` | 지금은 대역 셀을 `assert` 검사에서 빼 주는 용도입니다. 대역이 0건이 되면 "대역 모델 발견 시 실패"로 바꿈 |
+
+재실행이 필요한 완성본은 `09-02`, `10-03`, `12-05b`입니다(`12-05b`는 GEPA 탐색 비용이 큽니다). 실모델은 응답이 매번 조금씩 달라지므로 해설은 저장된 출력의 실제 수치에 맞추고, "항상 같은 결과"를 전제로 한 문장은 남기지 않습니다.
+
+저장소 내부 회귀 테스트(`tests/`, `apps/daypilot/backend/tests/`)에서 쓰는 대역은 학생이 읽는 교재가 아니므로 이번 범위에 넣지 않았습니다. 여기까지 금지할지는 저자 확인이 필요합니다.
+
+### 10-3. `Unit 15` pytest 발췌에서 `assert` 제거
+
+`14-07` 예외를 `Unit 15`로 넓히지 않습니다. 테스트 코드의 단언 줄을 싣는 대신, 그 테스트(또는 같은 요청)를 실제로 실행한 출력을 보여 주고 해설합니다.
+
+| 위치 | 현재 | 고칠 내용 |
+|---|---|---|
+| `15-06` 웹 `:364`, `:665`, `:699`, `:713` | pytest 발췌의 `assert` 줄 | 요청을 보내 상태 코드·겹침 분 수를 `print`한 실행 결과와 `.output-note` 해설로 교체 |
+| `15-11` 웹 `:743`, `:757` | 소유권 `403`, 동시 승인 6건 중 `200` 1건·`409` 5건 단언 | 실제 실행 출력(상태 코드 목록)과 해설로 교체 |
+| `15-02:132`, `15-06:134`, `:232` | 에이전트가 테스트를 고치는 사례를 설명하며 `assert …` 식을 인용 | 사례 설명 자체는 필요하므로, 식 인용을 "기대값 `409`를 `200`도 허용하도록 고친다"처럼 풀어 씀 |
+
+`14-07`의 기존 예외는 이번 결정의 대상이 아니라고 보고 그대로 두었습니다.
+

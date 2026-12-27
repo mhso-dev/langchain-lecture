@@ -31,7 +31,7 @@
 1. **Wave 1 (`Unit 07 ~ Unit 10`, 에이전트 트랙 32강)**:
    - Gemini 단일 집필 개편 → `GPT-6.3 Astra` + `Claude Opus 5.6` 전수 교차 검수 → Gemini 단일 편집자 반영 → 실모델(`OPENAI_API_KEY`) 실행 및 `--strict` 검증 완료 (`97fd188f`).
 2. **Wave 2 (`Unit 02 ~ Unit 06` 86강 + `Unit 11 ~ Unit 15` 40강 = 126강)**:
-   - 20개 파일 격리 샤드 Gemini 개편 → 전 단원 `GPT-6.3 Astra`(`--effort high`) + `Claude Opus 5.6` 양면 전수 교차 검수 → 12개 Gemini 단일 편집(Single-Writer) 샤드 피드백 전량 반영 → 실모델(`OPENAI_API_KEY`) 및 실 PostgreSQL(`care-pgvector-db`, `127.0.0.1:15432`) 실행·4면 1:1 동기화 및 전역 `--strict` 검증 게이트 통과 완료.
+   - 20개 파일 격리 샤드 Gemini 개편 → 전 단원 `GPT-6.3 Astra`(`--effort high`) + `Claude Opus 5.6` 양면 전수 교차 검수 → 12개 Gemini 단일 편집(Single-Writer) 샤드 피드백 전량 반영 → 실모델(`OPENAI_API_KEY`) 및 실 PostgreSQL(`hk-toss-pgvector`, `127.0.0.1:15432`) 실행·4면 1:1 동기화 및 전역 `--strict` 검증 게이트 통과 완료.
 
 ### 후속 유지보수·부분 수정 시 Claude 운영 수칙
 - 앞으로 새로운 수정 요청(특정 강의 예제 교체, 오탈자·문장 다듬기, 신규 심화 절 추가, API 버전 대응 등)을 Claude로 진행할 때는 **이 문서 §2~§5와 루트 `CLAUDE.md`를 그대로 적용**하여, 기존 Gemini 집필 구간과 새로 수정한 구간 사이에 **문체·하이라이트·코드 주석·셀 길이 차이가 전혀 느껴지지 않도록** 유지하세요.
@@ -152,10 +152,10 @@ else:
    - **본문 절대 금지**: `ChatOpenAI._generate` 장애 주입 상속, 전후방탐색(`(?<!...)`) 정규식 채점기, `sys.addaudithook`, 셀 내부 50~100줄 서버/SQL DDL 문자열 내장, 헤드리스 Streamlit `AppTest`, YAML 메타 린터, `copy.deepcopy` 변이 시험. (방어 로직은 `src/langchain_lecture/` 제공 모듈로, 회귀 검증은 `tests/`로 분리합니다.)
 4. **`G4` No-Assert 원칙 — 채점하지 않고 눈으로 보여 준다**:
    - `Unit 02 ~ Unit 15` 완성본(`notebooks/`), 학생본(`notebooks-student/`), 웹 풀이(`<details class="blank-solution">`) 어디에도 **`assert`, `soft_check`, 폭 정렬 ASCII 성적표(`{x:<26s}` PASS/FAIL 표)를 넣지 않습니다.**
-   - 유일한 예외: `14-07`(`07_pytest_api_and_agent_smoke_suite.ipynb`)에서 pytest 테스트 파일 작성법 자체를 가르치는 `def test_...(): assert ...` 내부만 허용(바깥 메타 채점 `assert`는 거기서도 금지).
+   - 유일한 예외: `14-07`(`07_pytest_api_and_agent_smoke_suite.ipynb`)에서 pytest 테스트 파일 작성법 자체를 가르치는 `def test_...(): assert ...` 내부만 허용(바깥 메타 채점 `assert`는 거기서도 금지). `Unit 15`의 pytest 발췌(`15-05`, `15-06`, `15-11`)는 예외가 아니므로 `assert` 줄을 싣지 않고, 실제로 실행한 결과 출력을 보여 준 뒤 해설합니다.
    - 대신 `print(...)`, `msg.pretty_print()`, `agent.stream(..., stream_mode="updates")`, 그리고 실행문 근처의 `# 예상 결과: ...` 주석으로 학습자가 결과를 직접 관찰하게 합니다.
 5. **`G5` 100% `OPENAI_API_KEY` 실모델 & 실 DB 실행 (오프라인 대역 병행 절대 금지)**:
-   - 본문에 `RuleChatModel`, `ScriptedChatModel`, `scripted(`, `force_mock=True`, `if not api_key:`, 암묵적 `EDU_MOCK` 폴백을 **절대 넣지 않습니다.** (`GenericFakeChatModel`은 대역 리허설 기법 자체가 강의 주제인 `09-02`, `10-03` 테스트 절, `12-05b` 어댑터 연결 확인 1셀에서만 원형 그대로 다룹니다.)
+   - 본문에 `RuleChatModel`, `ScriptedChatModel`, `scripted(`, `force_mock=True`, `if not api_key:`, 암묵적 `EDU_MOCK` 폴백을 **절대 넣지 않습니다.** `GenericFakeChatModel`도 금지 대상이며, `09-02`, `10-03` 테스트 절, `12-05b` 어댑터 연결 확인 셀, `15-11`도 예외 없이 실모델로 실행합니다.
    - **단원별 표준 API·모델 규칙**:
      - `Unit 02`, `Unit 04` (OpenAI SDK 직접 호출): 반드시 **`Responses API` (`client.responses.create` / `client.responses.parse`)**를 유지합니다(`chat.completions` 사용 금지).
      - LangChain `gpt-6-luna`에서 `temperature=0`을 쓸 때는 **반드시 `reasoning_effort="none"`을 함께 전달**해야 합니다(누락 시 HTTP 400 에러 발생):
@@ -164,7 +164,7 @@ else:
        # 또는 ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)
        ```
      - MCP 단원(`Unit 07-06~07`, `Unit 08-01`, `MP-11`): `from fastmcp import FastMCP, Client` (`Client(Path(...))` 사용, `mcp.run(show_banner=False)`) + `from langchain.mcp import MCPAdapter` 스택을 유지합니다(구버전 `mcp.server.fastmcp` 금지).
-     - PostgreSQL 단원(`Unit 11 ~ 14`): 로컬 Docker 컨테이너 `care-pgvector-db`(`127.0.0.1:15432`, `postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm`)의 강의별 격리 스키마(`care_u11_01`, `care_u12_04`, `care_u13_01` 등)에서 실제 실행합니다.
+     - PostgreSQL 단원(`Unit 11 ~ 14`): 로컬 Docker 컨테이너 `hk-toss-pgvector`(`127.0.0.1:15432`, `postgresql://llm_student:llm_pass_local@127.0.0.1:15432/tossbank_llm`)의 강의별 격리 스키마(`care_u11_01`, `care_u12_04`, `care_u13_01` 등)에서 실제 실행합니다.
 6. **`G6 ~ G7` 노트북 마크다운 발판 & 학생용 노트북(`notebooks-student/`) 설계**:
    - 모든 학생용 노트북 코드 셀은 **`outputs: []`, `execution_count: null`** 클린 상태를 유지하고 Python 3.12 AST 파싱 에러가 0건이어야 합니다.
    - 맨 앞 기계적 `decide_case` 산수 워밍업 셀과 `# [강사 참고 풀이 예시]` 정답 유출을 절대 두지 않습니다.
@@ -209,8 +209,8 @@ else:
 
 ### 5-1. 완성본 노트북 실모델 실행
 ```bash
-# 로컬 PostgreSQL(care-pgvector-db, 127.0.0.1:15432) 상태 확인 (Unit 11~14 실습 시)
-docker ps --filter name=care-pgvector-db
+# 로컬 PostgreSQL(hk-toss-pgvector, 127.0.0.1:15432) 상태 확인 (Unit 11~14 실습 시)
+docker ps --filter name=hk-toss-pgvector
 
 # 완성본 노트북 실행 및 출력 저장 (.env의 OPENAI_API_KEY 자동 로드)
 .venv/bin/jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=240 notebooks/unit-XX/파일명.ipynb

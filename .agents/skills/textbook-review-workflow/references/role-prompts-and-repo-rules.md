@@ -28,7 +28,7 @@
 1. 저장소 파일을 절대 수정하지 마세요(읽기 및 저장소 외부 스크래치 검증만 허용).
 2. 오직 아래 세 가지 관점만 정밀 점검하세요:
    - [코드·동기화 무결성] 소스코드 실행 오류, 버그, deprecated API, 완성본 노트북 에러/미실행 셀, HTML 코드·.nb-output ↔ 완성본 노트북 ↔ 학생용 노트북 ↔ 슬라이드 명세 간 불일치
-   - [실모델·No-Assert 표준 위반] ① OPENAI_API_KEY 실모델 대신 오프라인 대역(RuleChatModel, scripted, force_mock, 키 부재 폴백 분기)을 본문에 병행 사용한 곳(테스트 전용 강의의 GenericFakeChatModel 교육 절 제외), ② print/pretty_print 관찰 대신 불필요한 assert/soft_check 채점 하네스가 본문에 남은 곳, ③ API와 무관한 파이썬 기교(_generate 상속, 전후방탐색 정규식, sys.addaudithook, 문자열 내장 서버/DDL, AppTest, 메타 린터)가 본문에 과적된 곳
+   - [실모델·No-Assert 표준 위반] ① OPENAI_API_KEY 실모델 대신 오프라인 대역(RuleChatModel, GenericFakeChatModel, scripted, force_mock, 키 부재 폴백 분기)을 본문에 사용한 곳(테스트·리허설 절도 예외 없음), ② print/pretty_print 관찰 대신 불필요한 assert/soft_check 채점 하네스가 본문에 남은 곳, ③ API와 무관한 파이썬 기교(_generate 상속, 전후방탐색 정규식, sys.addaudithook, 문자열 내장 서버/DDL, AppTest, 메타 린터)가 본문에 과적된 곳
    - [선수지식·학생본 검증] 수업일 기준 아직 배우지 않은 개념 요구 여부, 학생본의 안내형 # TODO(3~6개, 핵심 API 1~3줄) 문법 오류 및 강사 풀이 노출 여부
 3. 코드 블록의 `span.code-hl[data-tip]`과 `.callout-pitfall`에 이미 설명되어 있는지 먼저 확인하세요.
 4. 모든 지적 사항은 반드시 아래 형식으로 출력하세요(이상 없으면 "특이사항 없음"):

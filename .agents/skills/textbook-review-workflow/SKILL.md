@@ -36,7 +36,7 @@ description: >-
    - `assert`는 `pytest`/테스트 코드 작성 자체가 학습 목표인 테스트 전용 강의(예: `14-07`)와 저장소 외부 `tests/` 회귀 테스트 스위트에만 한정합니다.
 2. **무조건 `OPENAI_API_KEY` 100% 실모델 실행 — 오프라인 대역(Mock) 병행 절대 금지**
    - 모든 완성본 노트북(`notebooks/`)은 반드시 `.env`의 실제 `OPENAI_API_KEY`(과정 표준 모델 `gpt-6-luna` 등)로 실행해 실제 응답 출력을 저장합니다.
-   - 본문에 `RuleChatModel`, `scripted(...)`, `force_mock`, `if not api_key:` 분기 같은 **오프라인 대역 병행·폴백 코드를 절대 넣지 않습니다.** (단, 대역 테스트 기법 자체가 수업 주제인 테스트 전용 절에서만 `GenericFakeChatModel` 원형을 교육 대상으로 다룰 수 있으며, 일반 강의 본문 연출용 가짜 모델은 전면 금지합니다.)
+   - 본문에 `RuleChatModel`, `scripted(...)`, `force_mock`, `if not api_key:` 분기 같은 **오프라인 대역 병행·폴백 코드를 절대 넣지 않습니다.** `GenericFakeChatModel`도 같은 금지 대상이며, 테스트·리허설이 주제인 절에서도 예외 없이 실모델로 실행합니다.
 3. **도메인 무게 0 — 공용 장난감 도구 우선, 실전 도메인은 마지막 1절 & `MP-*`**
    - 새 API를 처음 배우는 개념 절에서는 배경 설명이 필요 없는 **3~5줄 단일 반환 공용 도구**(`get_weather`, `add_memo`, `calculate`, `send_email`, `search_docs` 등)를 단원 내내 재사용합니다.
    - 프레시마켓(`P100/B200`, 해동 예외 등) 복합 도메인은 강의 마지막 **`실전 적용` 1절(새 규칙 1개 이하)**과 미니 프로젝트(`MP-*`)에만 배치합니다.

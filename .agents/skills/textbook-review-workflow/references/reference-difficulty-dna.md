@@ -54,7 +54,7 @@
      `model = init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)` (또는 `ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0)`).
    - `FastMCP` 로컬 서버 연결 시에는 문자열 대신 `Path(...)` 객체(`Client(ROOT / "apps/unit-07/servers/weather_server.py")`)를 전달해 deprecation 경고를 방지합니다.
 2. 본문에 `RuleChatModel`, `scripted(...)`, `force_mock=True`, `if not os.getenv("OPENAI_API_KEY"):` 같은 **오프라인 가짜 모델 병행·폴백 코드를 절대 작성하지 않습니다.**
-3. 결정론적 대역 모델(`GenericFakeChatModel`)은 **대역 기반 테스트 기법 자체가 수업 주제인 전용 절(`09-02`, `10-03` 테스트 절, `Unit 12` 대역 절)**에서만 숨기지 않고 5~10줄 원형으로 직접 설명하며, 일반 강의에서 특정 상황을 연출하려고 대역 모델을 끼워 넣지 않습니다.
+3. 결정론적 대역 모델(`GenericFakeChatModel`과 그 서브클래스)도 **예외 없이 쓰지 않습니다.** 테스트·리허설이 주제인 절(`09-02`, `10-03` 테스트 절, `Unit 12` 리허설 절, `15-11`)에서도 실모델(`gpt-6-luna`)을 호출하고, 저장된 실제 출력을 보며 궤적·실행 건수·장부 상태를 확인합니다.
 
 ### G6. 노트북 마크다운 학습 발판 고정 골격
 노트북만 단독으로 열어도 웹 교재 없이 막힘없이 읽히도록 아래 골격을 갖춥니다:

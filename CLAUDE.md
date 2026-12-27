@@ -34,8 +34,9 @@
    - 본문 코드 셀은 **30줄 이하(절대 <50줄), 한 줄 88자 이하**, **정의 셀과 실행 셀 분리**를 엄수합니다. 복잡한 예외/방어 로직은 `src/langchain_lecture/` 모듈로, 단언 검증은 `tests/`로 분리하세요.
 
 ## 3. 절대 어기면 안 되는 기술·저장소 하드 룰
-- **`Unit 02 ~ Unit 15` 본문·학생본·웹 풀이 `assert` / `soft_check` / 폭 정렬 성적표 / `AppTest` 0건** (`14-07`의 pytest 교육용 `def test_...` 내부만 유일한 예외). 모든 검증은 `print(...)`, `msg.pretty_print()`, `# 예상 결과:` 직접 관찰로 작성합니다.
-- **100% `OPENAI_API_KEY` 실모델 & 실 PostgreSQL(`care-pgvector-db`, `127.0.0.1:15432`) 실행**: `RuleChatModel`, `ScriptedChatModel`, `scripted(`, `force_mock`, `if not api_key:` 오프라인 모의 폴백 병행 절대 금지!
+- **`Unit 02 ~ Unit 15` 본문·학생본·웹 풀이 `assert` / `soft_check` / 폭 정렬 성적표 / `AppTest` 0건** (`14-07`의 pytest 교육용 `def test_...` 내부만 유일한 예외이며, `Unit 15`의 pytest 발췌는 예외가 아닙니다). 모든 검증은 `print(...)`, `msg.pretty_print()`, `# 예상 결과:` 직접 관찰로 작성합니다.
+- **100% `OPENAI_API_KEY` 실모델 & 실 PostgreSQL(`hk-toss-pgvector`, `127.0.0.1:15432`) 실행**: `RuleChatModel`, `ScriptedChatModel`, `GenericFakeChatModel`(및 그 서브클래스), `scripted(`, `force_mock`, `if not api_key:` 오프라인 모의 폴백 병행 절대 금지! 테스트·리허설 절(`09-02`, `10-03`, `12-05b`, `15-11` 등)도 예외 없이 실모델로 실행합니다.
+  - 실습용 공유 DB 컨테이너의 정본 이름은 `hk-toss-pgvector`입니다. `care-pgvector-db`는 `deploy/unit-10/docker-compose.yml`이 만드는 Unit 14 Compose 배포용 컨테이너 이름으로만 쓰고, 두 컨테이너는 같은 `15432` 포트를 쓰므로 동시에 띄우지 않습니다.
   - `Unit 02`, `Unit 04`: OpenAI `Responses API`(`client.responses.create` / `parse`) 유지.
   - `gpt-6-luna` + `temperature=0` 사용 시 반드시 `reasoning_effort="none"` 병기 (`init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)`).
   - 완성본 노트북 수정 시 반드시 `.venv/bin/jupyter nbconvert --to notebook --execute --inplace <경로>`로 재실행해 실제 출력과 본문·웹·슬라이드 해설 수치를 1:1 일치시킵니다.

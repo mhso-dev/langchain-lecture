@@ -159,6 +159,30 @@ docs/gemini-handoff-style-difficulty-improvements.md에 정리된 교재 개선 
 
 ---
 
+## Wave 4 프롬프트 — 저자 결정 3건 반영
+
+```text
+인수인계 문서 §10 "Wave 4 — 저자 결정 3건 반영"을 처리하세요. 저자가 확정한 결정이므로 다시 판단하지 말고 그대로 반영합니다. CLAUDE.md와 스타일 가이드, 워크플로 스킬의 규칙 문구는 이미 고쳐져 있으니 먼저 읽으세요.
+
+순서입니다.
+1. §10-1 컨테이너 이름. 실습 PC에서 떠 있는 DB를 가리키는 문장은 hk-toss-pgvector, Compose 명세와 Compose로 띄운 환경은 care-pgvector-db로 구분합니다. 표의 위치를 고친 뒤 두 이름을 다시 grep해 남은 줄이 기준에 맞는지 한 줄씩 확인하세요. web/practice-book/postgres/evidence는 건드리지 않습니다.
+2. §10-3 Unit 15의 assert. 발췌한 테스트를 실제로 실행해 출력을 얻고, assert 줄 대신 그 출력과 output-note 해설을 싣습니다. 실행하지 않은 출력을 지어내지 마세요.
+3. §10-2 대역 모델. 09-02 3절, 10-03 2절과 백지 훈련, 12-05b 리허설 셀 순서로 한 강의씩 진행합니다. 강의마다 완성본 노트북을 실모델로 고쳐 재실행하고, 저장된 출력에 맞춰 웹·슬라이드 명세·학생본·도전본을 같이 고칩니다. "$0", "수 밀리초", "결정론적", "항상 같은 결과" 같은 문구가 남지 않게 하세요. 그 뒤 도전본, 그림, 학생용 앱, fakes.py, 검사기 순으로 정리합니다.
+
+지킬 것입니다.
+- 실모델은 init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)입니다. 응답 문구가 실행마다 다를 수 있으니 해설은 궤적·건수·상태처럼 저장 출력에서 확인되는 사실만 짚습니다.
+- 12-05b는 application/json 출력의 최상위 10개 키를 보존합니다.
+- PostgreSQL이 필요한 강의는 hk-toss-pgvector가 떠 있는지 먼저 확인합니다.
+- 슬라이드 명세를 고친 뒤 scripts/render_slide_decks.py로 web/slides를 다시 만들고, 내려받기 묶음은 scripts/build_download_bundles.py로 갱신합니다.
+
+끝난 뒤 아래 grep의 남은 건수와 검증 명령 4종의 결과를 보고하세요.
+git grep -n -E "FakeChatModel|RuleChatModel|ScriptedChatModel|TinyScriptedModel" -- notebooks notebooks-student notebooks-challenge web docs/slides-spec apps src
+git grep -n -E "^\s*assert " -- web/post-mid/unit-15 notebooks/unit-15 notebooks-student/unit-15
+git grep -n "care-pgvector-db" -- . ':!docs/reviews' ':!web/assets/downloads'
+```
+
+---
+
 ## 마무리 확인 프롬프트 (모든 Wave 뒤, 새 세션에서)
 
 ```text
