@@ -3,32 +3,22 @@
 실행: uv run streamlit run apps/mini-projects/mp13_sales_hitl_console_app.py
 - 별도 uvicorn 서버를 띄우지 않아도 `apps/mini-projects/mp13_sales_sse_api.py`의 FastAPI 앱을
   `httpx.ASGITransport`로 인프로세스 호출하여 SSE 스트리밍 + HITL 허용/반려 + SQLite 쿠폰 원장을 실시간 체험합니다.
-- 기본은 $0 결정적 인프로세스 모드(RuleChatModel + 실제 SQLite DB + 실제 FastAPI SSE/HITL 라우트),
-  사이드바 토글로 실제 gpt-6-luna LLM 모드로도 전환할 수 있습니다.
+- .env의 OPENAI_API_KEY로 gpt-6-luna를 호출합니다.
 """
 
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
-import re
-import sqlite3
+import os
 import sys
 import tempfile
-import uuid
 from pathlib import Path
 
 import httpx
 import streamlit as st
-from langchain.agents import create_agent
-from langchain.agents.middleware import HumanInTheLoopMiddleware
-from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.tools import tool
-from langgraph.checkpoint.memory import InMemorySaver
 
 from langchain_lecture import load_course_env
-from langchain_lecture.fakes import RuleChatModel, make_tool_call_msg
 
 APP_DIR = Path(__file__).resolve().parent
 if str(APP_DIR) not in sys.path:
@@ -40,173 +30,23 @@ load_course_env()
 st.set_page_config(page_title="MP-13 B2B SaaS HITL 콘솔", page_icon="🎟️", layout="wide")
 
 
+
+if not os.getenv("OPENAI_API_KEY", "").strip():
+    st.error("저장소 루트의 .env에 OPENAI_API_KEY를 지정한 뒤 앱을 다시 실행하세요.")
+    st.stop()
+
+
 def _run_async(coro):
-    """일반 실행 및 Jupyter/AppTest 실행 환경 모두에서 안전하게 코루틴을 실행합니다."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+    """승인 대기와 재개 사이에도 모델 클라이언트의 이벤트 루프를 유지합니다."""
+    return st.session_state.runner.run(coro)
 
 
-def _build_deterministic_mp13_agent(db_path: Path):
-    """MP-13 백엔드와 동일한 SQLite 읽기/쿠폰 쓰기 도구 + HumanInTheLoopMiddleware를 $0 결정적 모델로 구동합니다."""
-
-    @tool
-    def list_saas_tables() -> str:
-        """B2B SaaS 분석 DB의 테이블 목록을 조회합니다."""
-        with api_mod.open_readonly_sqlite(db_path) as conn:
-            rows = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            ).fetchall()
-        return json.dumps({"tables": [r["name"] for r in rows]}, ensure_ascii=False)
-
-    @tool
-    def describe_saas_table(table_name: str) -> str:
-        """지정한 테이블의 컬럼 스키마와 샘플 2건을 조회합니다."""
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table_name):
-            return json.dumps({"error": "유효하지 않은 테이블명입니다."}, ensure_ascii=False)
-        with api_mod.open_readonly_sqlite(db_path) as conn:
-            cols = [dict(r) for r in conn.execute(f"PRAGMA table_info({table_name})").fetchall()]
-            if not cols:
-                return json.dumps({"error": f"테이블 {table_name}을 찾을 수 없습니다."}, ensure_ascii=False)
-            sample = [dict(r) for r in conn.execute(f"SELECT * FROM {table_name} LIMIT 2").fetchall()]
-        return json.dumps(
-            {"table": table_name, "columns": [c["name"] for c in cols], "sample_rows": sample},
-            ensure_ascii=False,
-        )
-
-    @tool
-    def execute_readonly_saas_sql(sql: str) -> str:
-        """읽기 전용 가드레일을 통과한 SELECT 쿼리만 실행하고 결과를 JSON으로 반환합니다."""
-        ok, safe_sql, msg = api_mod.validate_readonly_sql(sql)
-        if not ok:
-            return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
-        try:
-            with api_mod.open_readonly_sqlite(db_path) as conn:
-                rows = [dict(r) for r in conn.execute(safe_sql).fetchmany(api_mod.MAX_SQL_LIMIT)]
-            return json.dumps(
-                {
-                    "ok": True,
-                    "engine": "local_sqlite_embedded",
-                    "executed_sql": safe_sql,
-                    "row_cap": api_mod.MAX_SQL_LIMIT,
-                    "row_count": len(rows),
-                    "rows": rows,
-                },
-                ensure_ascii=False,
-            )
-        except sqlite3.Error as exc:
-            return json.dumps({"ok": False, "executed_sql": safe_sql, "error": f"SQL 실행 오류: {exc}"}, ensure_ascii=False)
-
-    @tool
-    def issue_retention_coupon(account_id: str, discount_pct: int, reason: str) -> str:
-        """[Write · 관리자 승인 필수] 이탈 위험 고객사에 리텐션 할인 쿠폰을 트랜잭션으로 발급합니다."""
-        pct = max(5, min(30, int(discount_pct)))
-        coupon_id = f"CPN-{uuid.uuid4().hex[:6].upper()}"
-        conn = sqlite3.connect(db_path)
-        try:
-            cur = conn.cursor()
-            exists = cur.execute("SELECT company_name FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
-            if not exists:
-                conn.rollback()
-                return json.dumps({"ok": False, "error": f"고객사 {account_id}를 찾을 수 없습니다."}, ensure_ascii=False)
-            cur.execute(
-                "INSERT INTO promo_coupons (coupon_id, account_id, discount_pct, reason, approved_by) VALUES (?, ?, ?, ?, ?)",
-                (coupon_id, account_id, pct, reason, "hitl_manager"),
-            )
-            conn.commit()
-            return json.dumps(
-                {
-                    "ok": True,
-                    "coupon_id": coupon_id,
-                    "account_id": account_id,
-                    "company_name": exists[0],
-                    "discount_pct": pct,
-                    "reason": reason,
-                },
-                ensure_ascii=False,
-            )
-        except Exception as exc:
-            conn.rollback()
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
-        finally:
-            conn.close()
-
-    def route_rule(messages):
-        last = messages[-1]
-        human_texts = [str(m.content) for m in messages if isinstance(m, HumanMessage)]
-        question = human_texts[-1] if human_texts else ""
-
-        if isinstance(last, ToolMessage):
-            content_str = str(last.content)
-            if last.name == "execute_readonly_saas_sql":
-                data = json.loads(content_str)
-                if not data.get("ok"):
-                    return f"읽기 전용 SQL 가드레일 차단: {data.get('error')}"
-                top_lines = [
-                    f"- **{r['company_name']}** (`{r['account_id']}`): 누적 MRR `{int(r['total_mrr']):,}원`"
-                    for r in data.get("rows", [])
-                ]
-                return "📊 읽기 전용 매출 Top 3 조회 완료 (HITL 중단 없이 즉시 통과):\n" + "\n".join(top_lines)
-            if last.name == "issue_retention_coupon":
-                if "rejected" in content_str.lower() or "반려" in content_str or "거절" in content_str or not content_str.strip().startswith("{"):
-                    return f"❌ 담당자가 VIP 쿠폰 발급을 반려했습니다. DB 원장(`promo_coupons`) 변경 0건을 유지합니다. ({content_str})"
-                data = json.loads(content_str)
-                if data.get("ok"):
-                    return (
-                        f"✅ VIP 리텐션 쿠폰 발급 완료: `{data['coupon_id']}` · 고객사 `{data['company_name']}` "
-                        f"(`{data['account_id']}`) · 할인율 **{data['discount_pct']}%** (DB 원장 기록 완료)"
-                    )
-                return f"쿠폰 발급 실패: {data.get('error')}"
-
-        if any(k in question for k in ("쿠폰", "할인", "VIP", "발급")):
-            return make_tool_call_msg(
-                "issue_retention_coupon",
-                {
-                    "account_id": "SAAS-101",
-                    "discount_pct": 20,
-                    "reason": "VIP 이탈 위험 고객(핀플로우랩) 20% 리텐션 할인 쿠폰",
-                },
-                f"call_cpn_{uuid.uuid4().hex[:6]}",
-            )
-
-        sql = (
-            "SELECT a.account_id, a.company_name, SUM(s.mrr_krw) AS total_mrr "
-            "FROM accounts a JOIN subscriptions s ON a.account_id = s.account_id "
-            "GROUP BY a.account_id, a.company_name ORDER BY total_mrr DESC LIMIT 3"
-        )
-        return make_tool_call_msg(
-            "execute_readonly_saas_sql",
-            {"sql": sql},
-            f"call_sql_{uuid.uuid4().hex[:6]}",
-        )
-
-    return create_agent(
-        model=RuleChatModel(rules=[(lambda _msgs: True, route_rule)]),
-        tools=[list_saas_tables, describe_saas_table, execute_readonly_saas_sql, issue_retention_coupon],
-        system_prompt="B2B SaaS 구독 매출·이탈 분석 코파일럿 (인프로세스 결정적 모드)",
-        middleware=[
-            HumanInTheLoopMiddleware(
-                interrupt_on={
-                    "list_saas_tables": False,
-                    "describe_saas_table": False,
-                    "execute_readonly_saas_sql": False,
-                    "issue_retention_coupon": {"allowed_decisions": ["approve", "reject"]},
-                }
-            )
-        ],
-        checkpointer=InMemorySaver(),
-    )
-
-
-def init_inprocess_backend(use_live_llm: bool) -> dict:
+def init_inprocess_backend() -> dict:
     """세션 전용 임시 SQLite DB와 MP-13 에이전트 컨텍스트를 초기화합니다."""
     tmp_dir = Path(tempfile.mkdtemp(prefix="mp13_console_"))
     db_path = tmp_dir / "saas_analytics.sqlite3"
     seed_counts = api_mod.seed_saas_analytics_db(db_path)
-    agent = api_mod.build_saas_copilot_agent(db_path) if use_live_llm else _build_deterministic_mp13_agent(db_path)
+    agent = api_mod.build_saas_copilot_agent(db_path)
     return {
         "tmp_dir": tmp_dir,
         "db_path": db_path,
@@ -283,11 +123,7 @@ async def _call_list_coupons(ctx: dict, user_id: str) -> list[dict]:
 with st.sidebar:
     st.header("⚙️ MP-13 인프로세스 콘솔 설정")
     user_id = st.text_input("X-User-Id (실습용 사용자 ID)", value="sales_mgr_hana")
-    use_live_llm = st.toggle(
-        "실제 LLM (gpt-6-luna)",
-        value=False,
-        help="끄면 API 비용 $0 결정적 모드로 실제 SQLite + FastAPI SSE/HITL 파이프라인을 검증합니다.",
-    )
+    st.caption("매출 조회와 쿠폰 발급 요청은 gpt-6-luna를 호출합니다.")
     st.divider()
     st.subheader("🎯 원클릭 프리셋 질문")
     st.caption("매출 조회에는 승인 카드가 뜨지 않습니다. SAAS-101의 20% 쿠폰을 승인한 뒤 새 세션에서 같은 요청을 반려해 발급 건수를 비교하세요.")
@@ -295,9 +131,11 @@ with st.sidebar:
     btn_coupon = st.button("🎟️ 고액 VIP 할인 쿠폰 발급 — HITL 승인 대기", key="btn_preset_coupon", width="stretch")
     btn_reset = st.button("🔄 새 세션 초기화", key="btn_reset", width="stretch")
 
-if btn_reset or st.session_state.get("mode") != use_live_llm or "backend_ctx" not in st.session_state:
-    st.session_state.mode = use_live_llm
-    st.session_state.backend_ctx = init_inprocess_backend(use_live_llm)
+if btn_reset or "backend_ctx" not in st.session_state:
+    if "runner" in st.session_state:
+        st.session_state.runner.close()
+    st.session_state.runner = asyncio.Runner()
+    st.session_state.backend_ctx = init_inprocess_backend()
     st.session_state.thread_seq = 0
     st.session_state.active_thread_id = None
     st.session_state.pending = None
@@ -360,7 +198,7 @@ st.caption(
 
 # ── 상단 메트릭 ──
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("구동 방식", "⚡ 인프로세스 ASGI ($0)" if not use_live_llm else "🌐 인프로세스 ASGI (LLM)")
+m1.metric("구동 방식", "인프로세스 ASGI · gpt-6-luna")
 m2.metric("발급 쿠폰 원장 (issued_coupons)", len(st.session_state.issued_coupons))
 m3.metric("반려 건수", st.session_state.rejected_count)
 m4.metric("HITL 대기 상태", "⏸️ 승인 대기" if st.session_state.pending else "✅ 대기 없음")

@@ -9,7 +9,9 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import date, timedelta
 from typing import Any
 
+from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -53,7 +55,7 @@ def calculate_focus_budget(daily_focus_hours: float, subtask_count: int = 4) -> 
 
 
 class DeterministicDayPilotChatModel(BaseChatModel):
-    """유료 API 키 없이도 LangChain `create_agent` Tool-Calling 루프를 실제 구동하는 결정론적 모델."""
+    """내부 회귀 테스트가 명시적으로 선택하는 도구 호출용 모델입니다."""
 
     bound_tool_names: list[str] = Field(default_factory=list)
 
@@ -171,19 +173,20 @@ class DeterministicDayPilotChatModel(BaseChatModel):
 
 
 def resolve_agent_mode() -> str:
-    requested = os.environ.get("DAYPILOT_AGENT_MODE", "deterministic").strip().lower()
-    if requested == "llm" and os.environ.get("OPENAI_API_KEY"):
-        return "llm"
-    return "deterministic"
+    requested = os.environ.get("DAYPILOT_AGENT_MODE", "llm").strip().lower()
+    if requested not in {"llm", "deterministic"}:
+        raise ValueError("지원하지 않는 DAYPILOT_AGENT_MODE입니다.")
+    return requested
 
 
 def _build_chat_model(mode: str) -> BaseChatModel:
-    if mode == "llm":
-        from langchain_openai import ChatOpenAI
+    if mode == "deterministic":
+        return DeterministicDayPilotChatModel()
 
-        model_name = os.environ.get("DAYPILOT_OPENAI_MODEL", "gpt-6-luna")
-        return ChatOpenAI(model=model_name, reasoning_effort="none", temperature=0.2, use_responses_api=False)
-    return DeterministicDayPilotChatModel()
+    load_dotenv()
+    if not os.getenv("OPENAI_API_KEY", "").strip():
+        raise RuntimeError("목표 분해와 브리핑에는 .env의 OPENAI_API_KEY가 필요합니다.")
+    return init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)
 
 
 async def decompose_goal_with_agent(req: GoalDecomposeRequest) -> tuple[list[SuggestedSubtask], str]:
@@ -195,7 +198,7 @@ async def decompose_goal_with_agent(req: GoalDecomposeRequest) -> tuple[list[Sug
         system_prompt=(
             "당신은 DayPilot 목표 분해 플래너입니다. calculate_focus_budget 도구를 호출한 뒤 "
             '{"subtasks": [{"title": ..., "priority": "HIGH|MEDIUM|LOW", "estimated_minutes": 45, "due_date": "YYYY-MM-DD"}]} '
-            "형식의 순수 JSON만 반환하십시오. 각 title은 200자 이하이며 모든 due_date는 target_date 이하여야 합니다."
+            "형식의 순수 JSON으로 하위 할 일 3~4개를 반환하십시오. 각 title은 200자 이하이며 모든 due_date는 target_date 이하여야 합니다."
         ),
     )
     prompt_json = json.dumps(
@@ -207,7 +210,7 @@ async def decompose_goal_with_agent(req: GoalDecomposeRequest) -> tuple[list[Sug
         ensure_ascii=False,
     )
     result = await agent.ainvoke({"messages": [{"role": "user", "content": prompt_json}]})
-    final_content = str(result["messages"][-1].content).strip()
+    final_content = result["messages"][-1].text.strip()
     if final_content.startswith("```"):
         final_content = final_content.strip("`").removeprefix("json").strip()
 
@@ -267,7 +270,7 @@ async def stream_daily_briefing(
         system_prompt="당신은 DayPilot 데일리 브리핑 비서입니다. 간결하고 실행 지향적인 한국어 브리핑을 작성하십시오.",
     )
     result = await agent.ainvoke({"messages": [{"role": "user", "content": json.dumps(summary_payload, ensure_ascii=False)}]})
-    briefing_text = str(result["messages"][-1].content)
+    briefing_text = result["messages"][-1].text
 
     chunk_size = 18
     for i in range(0, len(briefing_text), chunk_size):

@@ -1,14 +1,14 @@
 """Unit 10B · Deep Agent 하네스 스튜디오 — 할 일 체크리스트(⬜/🔄/✅) + 3버튼 HITL 승인 데스크 + SHA-256 무결성 배지
 
 실행: uv run streamlit run apps/unit-10b/01_deep_agent_streamlit_studio.py
-- 기본은 API 비용 $0 데모 모드: RuleChatModel(규칙형 가짜 모델)이 계획 → 읽기 → 수정 → 보고 순서로 도구를 부릅니다.
-- 사이드바의 [실제 LLM]을 켜면 gpt-6-luna가 같은 하네스를 구동합니다(.env의 OPENAI_API_KEY 필요).
+- .env의 OPENAI_API_KEY로 gpt-6-luna를 호출합니다.
 10B-03 노트북의 create_deep_agent(interrupt_on=...) · TodoListMiddleware를 화면으로 옮긴 것입니다.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import tempfile
 from pathlib import Path
 
@@ -16,18 +16,12 @@ import streamlit as st
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
 from langchain.agents.middleware import TodoListMiddleware
+from langchain.chat_models import init_chat_model
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from langchain_lecture import load_course_env
-from langchain_lecture.fakes import (
-    RuleChatModel,
-    last_tool_failed,
-    make_tool_call_msg,
-    no_tool_results,
-    tool_result_count_is,
-)
 
 load_course_env()
 st.set_page_config(page_title="Deep Agent 하네스 스튜디오", page_icon="🧭", layout="wide")
@@ -36,48 +30,17 @@ POLICY = '{\n  "club_name": "주말 독서·러닝 동아리",\n  "max_auto_tran
 ORIG_BYTES = POLICY.encode("utf-8")
 ORIG_SHA256 = hashlib.sha256(ORIG_BYTES).hexdigest()
 ICON = {"pending": "⬜", "in_progress": "🔄", "completed": "✅"}
-STEPS = ["정책 파일 읽기", "자동이체 한도 패치 요청(HITL 승인)", "결과 보고"]
+
+if not os.getenv("OPENAI_API_KEY", "").strip():
+    st.error("저장소 루트의 .env에 OPENAI_API_KEY를 지정한 뒤 앱을 다시 실행하세요.")
+    st.stop()
 
 
-def todos(call_id: str, *statuses: str):
-    """데모 대본: 3단계 할 일 목록의 상태만 바꿔 write_todos 호출."""
-    return make_tool_call_msg(
-        "write_todos",
-        {"todos": [{"content": c, "status": s} for c, s in zip(STEPS, statuses)]},
-        call_id,
-    )
-
-
-DEMO_RULES = [
-    (last_tool_failed, "총무가 패치를 거절하여 정책 파일을 바꾸지 않았습니다. (원본 한도 50,000원 · SHA-256 100% 보존)"),
-    (no_tool_results, todos("c1", "in_progress", "pending", "pending")),
-    (tool_result_count_is(1), make_tool_call_msg("read_file", {"file_path": "/club_budget_policy.json"}, "c2")),
-    (tool_result_count_is(2), todos("c3", "completed", "in_progress", "pending")),
-    (
-        tool_result_count_is(3),
-        make_tool_call_msg(
-            "edit_file",
-            {"file_path": "/club_budget_policy.json", "old_string": "50000", "new_string": "80000"},
-            "c4",
-        ),
-    ),
-    (tool_result_count_is(4), todos("c5", "completed", "completed", "completed")),
-]
-
-
-def build_agent(use_llm: bool):
-    """임시 작업 폴더 + 정책 파일 + (데모 또는 실제) 모델로 create_deep_agent 하네스를 만듭니다."""
+def build_agent():
+    """세션마다 독립된 임시 폴더에 정책 파일을 준비합니다."""
     ws = Path(tempfile.mkdtemp(prefix="u10b_studio_"))
     (ws / "club_budget_policy.json").write_bytes(ORIG_BYTES)
-    if use_llm:
-        from langchain_openai import ChatOpenAI
-
-        model = ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
-    else:
-        model = RuleChatModel(
-            rules=DEMO_RULES,
-            default="승인된 정책 파일 변경을 반영하고 3단계 계획을 모두 마쳤습니다.",
-        )
+    model = init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)
     agent = create_deep_agent(
         model=model,
         middleware=[TodoListMiddleware()],
@@ -86,7 +49,7 @@ def build_agent(use_llm: bool):
         interrupt_on={"edit_file": {"allowed_decisions": ["approve", "edit", "reject"]}},
         system_prompt=(
             "write_todos로 3단계 계획을 세우고 진행할 때마다 상태를 갱신하세요. "
-            "/club_budget_policy.json을 읽고 edit_file로 한 번만 수정한 뒤 결과를 보고하세요."
+            "/club_budget_policy.json을 읽고 edit_file로 한 번만 수정하세요. old_string과 new_string에는 숫자만 넣으세요. 거절되면 재시도하지 말고 결과를 보고하세요."
         ),
     )
     return agent, ws
@@ -94,7 +57,7 @@ def build_agent(use_llm: bool):
 
 with st.sidebar:
     st.header("🧭 할 일 체크리스트 & 제어")
-    use_llm = st.toggle("실제 LLM (gpt-6-luna)", value=False, help="끄면 API 비용 $0 데모 모드")
+    st.caption("gpt-6-luna로 계획을 세우고 파일 변경을 요청합니다.")
     todo_box = st.empty()
     st.divider()
     preset_patch = st.button(
@@ -106,10 +69,9 @@ with st.sidebar:
         st.session_state.clear()
         st.rerun()
 
-if st.session_state.get("mode") != use_llm or "agent" not in st.session_state:
-    agent, ws = build_agent(use_llm)
+if "agent" not in st.session_state:
+    agent, ws = build_agent()
     st.session_state.update(
-        mode=use_llm,
         agent=agent,
         ws=ws,
         chat=[],
@@ -144,8 +106,8 @@ def run(payload) -> None:
                 st.session_state.todos = value["todos"]
                 render_todos()
     last = agent.get_state(cfg()).values.get("messages", [])[-1]
-    if not st.session_state.pending and last.type == "ai" and last.content:
-        st.session_state.chat.append(("assistant", last.content))
+    if not st.session_state.pending and last.type == "ai" and last.text:
+        st.session_state.chat.append(("assistant", last.text))
 
 
 def submit_prompt(prompt_text: str) -> None:

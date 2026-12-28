@@ -21,7 +21,7 @@
       "langchain-core"
     ],
     "note": "도메인 테스트 후 실습 DB에서 인증과 동시 승인 테스트를 실행하세요.",
-    "extra": "루트 Python 환경을 사용합니다. API 테스트는 daypilot_test 스키마와 기본 모의 모델을 사용합니다."
+    "extra": "루트 Python 환경을 사용합니다. API 요청은 공유 PostgreSQL의 daypilot_test 스키마에서 실행합니다."
   },
   "slides": [
     {
@@ -53,7 +53,7 @@
         [
           "**③ 전 계층 Mock 도배**",
           "실제 SQL·도메인까지 `AsyncMock`으로 덮어 자기 가정만 통과",
-          "외부 유료 LLM만 `deterministic` Fake 대역, 도메인·DB는 실물 검증"
+          "도메인과 DB를 직접 실행하고 모델이 필요할 때는 실모델 호출"
         ],
         [
           "**④ 테스트 입력 하드코딩**",
@@ -61,7 +61,7 @@
           "구현 `git diff` 육안 검수 + 10강 격리 감사 서브에이전트 리뷰"
         ]
       ],
-      "speaker_notes": "특히 ③번 전 계층 Mock 도배는 학생들도 자주 빠집니다. '유료 OpenAI API만 deterministic 대역으로 대체하고, 도메인 함수와 PostgreSQL 트랜잭션은 반드시 실물로 돌려야 409 경합 버그를 잡는다'고 강조하세요.",
+      "speaker_notes": "도메인 함수와 PostgreSQL 트랜잭션을 직접 실행하는 이유를 물어보세요. 응답을 미리 정해 두면 동시에 승인한 여섯 요청이 실제로 몇 건 처리되는지 알 수 없습니다.",
       "source_anchor": "#sec-1"
     },
     {
@@ -91,25 +91,21 @@
       "kind": "code",
       "eyebrow": "TDD 1 · PURE DOMAIN SCHEDULER.PY",
       "title": "RED → GREEN ①: 순수 도메인 scheduler.py 10대 경계값 단위 TDD",
-      "code_label": "Python · backend/tests/test_domain_tdd.py 핵심 경계 단언",
-      "code": "def test_invalid_or_naive_datetimes_raise_value_error() -> None:\n    with pytest.raises(ValueError, match=\"타임존\"):\n        detect_time_conflicts(\n            datetime(2026, 12, 1, 10, 0),   # ❌ tzinfo 없는 naive 시각\n            datetime(2026, 12, 1, 11, 0),\n            [],\n        )\n    with pytest.raises(ValueError, match=\"end_at\"):\n        detect_time_conflicts(\n            datetime(2026, 12, 1, 11, 0, tzinfo=KST),\n            datetime(2026, 12, 1, 11, 0, tzinfo=KST),  # ❌ end_at <= start_at\n            [],\n        )",
+      "code_label": "Python · 끝점 접촉과 1분 겹침",
+      "code": "# 테스트와 같은 날짜와 시간대로 두 일정을 준비해요.\nfrom datetime import date, datetime, timedelta\nfrom test_domain_tdd import KST, _make_block\nfrom daypilot.domain.scheduler import detect_time_conflicts\nblocks = [\n    _make_block(\"blk-1\", \"설계 리뷰\", \"10:00\", \"11:00\"),\n    _make_block(\"blk-2\", \"코드 구현\", \"11:00\", \"12:00\"),\n]\nend = datetime(2026, 12, 1, 11, 0, tzinfo=KST)\nhour = timedelta(hours=1)\n# 첫 일정의 앞뒤 끝에 딱 맞춰 붙여 봅니다.\nprint(\"앞쪽 접촉\", detect_time_conflicts(end - 2 * hour, end - hour, blocks[:1]))\nprint(\"뒤쪽 접촉\", detect_time_conflicts(end, end + hour, blocks[:1]))\n# 이번에는 10시 59분부터 11시까지, 이어서 두 일정에 걸쳐 요청해요.\none_min = detect_time_conflicts(end - timedelta(minutes=1), end, blocks)\nprint(\"1분 겹침\", [(c.existing_block_id, c.overlap_minutes) for c in one_min])\nboth = detect_time_conflicts(\n    end - timedelta(minutes=30), end + timedelta(minutes=15), blocks\n)\nprint(\"두 일정\", [(c.existing_block_id, c.overlap_minutes) for c in both])",
       "highlights": [
         {
-          "match": "datetime(2026, 12, 1, 10, 0)",
-          "tip": "KST 타임존 정보가 빠진 naive datetime 유입을 도메인 경계에서 즉시 ValueError로 차단합니다."
-        },
-        {
-          "match": "match=\"end_at\"",
-          "tip": "종료 시각이 시작 시각과 같거나 앞선 0분/음수 구간 블록 등록을 원천 금지합니다."
+          "match": "end - timedelta(minutes=1)",
+          "tip": "11시 정각에서 1분을 뺀 시각에 시작하면 어느 일정과 겹치는지 읽어 보세요."
         }
       ],
       "bullets": [
         "**경계값 10건**은 끝점 접촉·1분 겹침·초 단위 올림·시각·마감일 검증과 미완료 0·1·2건 / 3·5건의 확인 여부를 다룹니다.",
         "**배포본은 이미 구현된 상태**입니다. RED는 별도 사본에서 함수가 `NotImplementedError`를 내는 스텁 시연입니다."
       ],
-      "output_label": "▶ apps/daypilot에서 같은 명령으로 비교",
-      "output": "PYTHONPATH=backend/src uv run pytest backend/tests/test_domain_tdd.py -q\n\n배포본 GREEN    10 passed\n스텁 시연 RED   10 failed · NotImplementedError",
-      "output_note": "경로 오류나 ImportError는 RED가 아닙니다. 현재 폴더에 backend/src와 backend/tests가 있는지 확인하세요.",
+      "output_label": "▶ 같은 일정에 시작과 종료 시각을 바꿔 넣은 결과",
+      "output": "앞쪽 접촉 []\n뒤쪽 접촉 []\n1분 겹침 [('blk-1', 1)]\n두 일정 [('blk-1', 30), ('blk-2', 15)]",
+      "output_note": "끝점만 닿으면 빈 목록입니다. 10시 59분부터 11시까지는 첫 일정과 1분만 겹치고, 두 일정에 걸치면 각각 30분과 15분입니다.",
       "speaker_notes": "루트에서 cd apps/daypilot으로 한 번만 이동합니다. 배포본에서 10건이 통과하면 정상입니다. RED를 재현할 때는 별도 연습 사본에서만 스텁을 사용하고 동일한 테스트로 구현 전후를 비교하세요.",
       "source_anchor": "#sec-2"
     },
@@ -150,25 +146,25 @@
       "kind": "code",
       "eyebrow": "TDD 2 · REAL DB API 401/403/409 & TIDY FIRST",
       "title": "RED → GREEN ②: 실물 PostgreSQL 401/403/409 검증 Fixture & 격리",
-      "code_label": "Python · api_client fixture + 401 비인증 검증",
-      "code": "@pytest_asyncio.fixture\nasync def api_client(monkeypatch: pytest.MonkeyPatch):\n    monkeypatch.setenv(\"DAYPILOT_DB_SCHEMA\", \"daypilot_test\")\n    monkeypatch.setenv(\"DAYPILOT_AGENT_MODE\", \"deterministic\")\n    async with lifespan(app):\n        await reset_test_schema_tables(app.state.pool, \"daypilot_test\")\n        transport = httpx.ASGITransport(app=app)\n        async with httpx.AsyncClient(transport=transport,\n            base_url=\"http://testserver\") as client:\n            yield client\n        await reset_test_schema_tables(app.state.pool, \"daypilot_test\")\n\n@pytest.mark.asyncio\nasync def test_missing_or_blank_user_header_returns_401(\n    api_client: httpx.AsyncClient):\n    assert (await api_client.get(\"/api/tasks\")).status_code == 401\n    assert (await api_client.get(\"/api/tasks\",\n        headers={\"X-User-Id\": \" \"})).status_code == 401",
+      "code_label": "Python · 테스트 스키마와 사용자 헤더 비교",
+      "code": "@pytest_asyncio.fixture\nasync def api_client(monkeypatch: pytest.MonkeyPatch):\n    monkeypatch.setenv(\"DAYPILOT_DB_SCHEMA\", \"daypilot_test\")\n    async with lifespan(app):\n        await reset_test_schema_tables(app.state.pool, \"daypilot_test\")\n        transport = httpx.ASGITransport(app=app)\n        async with httpx.AsyncClient(transport=transport,\n            base_url=\"http://testserver\") as client:\n            yield client\n        await reset_test_schema_tables(app.state.pool, \"daypilot_test\")\n\n@pytest.mark.asyncio\nasync def test_missing_or_blank_user_header_returns_401(\n    api_client: httpx.AsyncClient):\n    # 사용자 헤더가 없는 요청과 공백만 보낸 요청을 나란히 비교해요.\n    no_header = await api_client.get(\"/api/tasks\")\n    blank_header = await api_client.get(\"/api/tasks\", headers={\"X-User-Id\": \"   \"})\n    print(\"헤더 없음\", no_header.status_code)\n    print(\"공백 헤더\", blank_header.status_code)",
       "highlights": [
         {
           "match": "DAYPILOT_DB_SCHEMA\", \"daypilot_test\"",
           "tip": "개발 스키마(daypilot_dev)와 물리적으로 분리된 테스트 스키마를 매 테스트마다 초기화합니다."
         },
         {
-          "match": "httpx.ASGITransport(app=app)",
-          "tip": "실제 포트를 열지 않고도 FastAPI 라우터·의존성·DB 풀 전 구간을 비동기 실물 검증합니다."
+          "match": "print(\"공백 헤더\", blank_header.status_code)",
+          "tip": "공백만 보낸 경우와 헤더를 뺀 경우의 응답을 비교합니다."
         }
       ],
       "bullets": [
         "**401 · 403 · 409**를 확인하세요. 동시 승인 6건 중 한 건만 200으로 성공하고 나머지 다섯 건은 409로 거부됩니다.",
         "**Tidy First 리팩터링**: 초록불(GREEN)이 켜진 뒤에만 중복 정리를 별도 커밋으로 분리합니다."
       ],
-      "output_label": "▶ 전용 테스트 DB에서 API 8건과 기준 커밋 확인",
-      "output": "PYTHONPATH=backend/src uv run pytest backend/tests/test_api_auth_and_concurrency.py -q -rs\n인증 누락 401 · 타인 접근 403\n동시 승인 6건 → [200, 409, 409, 409, 409, 409]\ngit diff \"$RED_SHA\" -- backend/tests/  → 변경 없음",
-      "output_note": "fixture가 daypilot_test 테이블을 비웁니다. 폐기 가능한 실습 DB에서만 실행하고 8 passed, 스킵 0건을 확인하세요.",
+      "output_label": "▶ 헤더와 승인 요청을 바꾸어 얻은 상태 코드",
+      "output": "헤더 없음 401\n공백 헤더 401\n등록 201\n등록 201\n등록 201\n일괄 정리 200 PENDING\n승인 필요 True 삭제 0\n다른 사용자 403\n소유자 동시 승인 [200, 409, 409, 409, 409, 409]\n남은 할 일 []",
+      "output_note": "헤더가 없거나 공백이면 401, 다른 사용자의 승인에는 403이 돌아왔습니다. 소유자의 동시 승인 여섯 건 중 하나만 성공했습니다.",
       "speaker_notes": "Kent Beck의 Tidy First 원칙을 함께 짚어 주세요: 기능 구현 커밋과 구조 정리(리팩터링) 커밋을 섞지 말아야 회귀 발생 시 원인을 1초 만에 가려낼 수 있습니다.",
       "source_anchor": "#sec-3"
     },

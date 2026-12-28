@@ -152,7 +152,7 @@ def test_doctor_placeholder_key_and_matching_neo4j_password(
     unit02 = doctor.run_doctor(stage="unit02", offline=True, project_root=tmp_path)
     key_chk = next(c for c in unit02["checks"] if c["check_id"] == "unit02.openai_key")
     assert key_chk["status"] == "WARN"
-    assert "REPLAY" in key_chk["detail"]
+    assert "Unit 01" in key_chk["detail"]
     assert key_chk["fix_unix"] and key_chk["fix_windows"]
 
     appendix = doctor.run_doctor(stage="appendix", offline=True, project_root=tmp_path)

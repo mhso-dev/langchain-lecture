@@ -2,25 +2,23 @@
 
 실행: uv run streamlit run apps/unit-07/04_handoff_desk_chatbot.py
 - 원클릭 시나리오 프리셋 버튼: [📦 정상 주문→환불 데스크 핸드오프] vs [🛡️ 담당 밖 요청 핑퐁 상한 방어]를 즉시 비교
-- 규칙형 가짜 모델(RuleChatModel)로 API 비용 $0, 채팅 입력창은 OPENAI_API_KEY가 있으면 실제 gpt-6-luna로 전환
-두 모델이 같은 체크포인터·thread_id를 쓰므로 "지금 담당 데스크(active_agent)"와 핸드오프 횟수가 그대로 이어집니다.
+- 프리셋과 직접 입력 모두 gpt-6-luna를 호출하고 같은 대화방의 담당 데스크와 이관 횟수를 이어 갑니다.
 """
 
 import os
-import re
 import uuid
 from typing import NotRequired
 
 import streamlit as st
 from langchain.agents import AgentState, create_agent
 from langchain.agents.middleware import wrap_model_call
-from langchain.messages import HumanMessage, ToolMessage
+from langchain.chat_models import init_chat_model
+from langchain.messages import ToolMessage
 from langchain.tools import ToolRuntime, tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from langchain_lecture import load_course_env
-from langchain_lecture.fakes import RuleChatModel
 
 load_course_env()
 os.environ["LANGSMITH_TRACING"] = "false"  # 수업 중 추적 한도 소진·경고 로그 방지
@@ -96,12 +94,12 @@ to_refund = make_transfer_tool("refund_desk", "환불·결제·파손 요청을 
 to_order = make_transfer_tool("order_desk", "환불과 무관한 주문·배송 문의를 일반 주문 데스크로 되돌립니다.")
 DESKS = {
     "order_desk": (
-        "너는 프레시마켓 일반 주문 데스크다. 주문·배송만 직접 답한다. 환불·결제·파손은 직접 답하지 말고 반드시 넘긴다.",
+        "너는 프레시마켓 일반 주문 데스크다. 주문·배송만 직접 답한다. 환불·결제·파손은 직접 답하지 말고 반드시 넘긴다. 법인카드·세금계산서도 결제 데스크로 넘긴다.",
         [get_order_status, to_refund],
     ),
     "refund_desk": (
         "너는 프레시마켓 환불·결제 전문 데스크다. 대화 끝이 [핸드오프] 결과라면 연결 안내로 끝내지 말고 직전 고객 요청을 "
-        "도구로 바로 확인해 2문장 이내로 답한다. 주문·배송 문의는 되돌린다.",
+        "도구로 바로 확인해 2문장 이내로 답한다. 주문·배송 문의와 환불과 무관한 법인카드·세금계산서 문의는 주문 데스크로 되돌린다.",
         [check_refund_eligibility, get_refund_eta, to_order],
     ),
 }
@@ -122,56 +120,10 @@ def desk_router(request, handler):
     return handler(request.override(system_prompt=prompt, tools=tools))
 
 
-def offline_reply(messages):
-    """규칙형 $0 응답: 시스템 프롬프트로 현재 데스크·핑퐁 가드 상태를 읽고 다음 행동을 결정합니다."""
-    sys_text = str(messages[0].content)
-    refund_desk = "환불·결제 전문" in sys_text
-    guard_active = "PINGPONG_GUARD_ACTIVE" in sys_text
-    last = messages[-1]
-    asked = [str(m.content) for m in messages if isinstance(m, HumanMessage)]
-    ids = [x for q in asked for x in re.findall(r"ORD-\d{4}-\d{4}", q)]
-    order_id, question = (ids[-1] if ids else "ORD-2026-1001"), asked[-1]
-    out_of_scope = bool(re.search(r"법인카드|세금계산서|담당 밖|인사|채용|한도 증액", question))
-
-    if guard_active and out_of_scope:
-        return (
-            f"🛡️ [핑퐁 상한 방어 발동] 데스크 간 이관이 상한({MAX_HANDOFFS}회)에 도달해 자동 핸드오프를 차단했습니다. "
-            "법인카드·세금계산서 요청은 주문/환불 데스크 범위 밖이므로 전담 재무·운영팀 티켓으로 안전 보류합니다."
-        )
-
-    if out_of_scope:
-        if not refund_desk:
-            return ("transfer_to_refund_desk", {"reason": "법인카드·정산 키워드 확인 요청"})
-        return ("transfer_to_order_desk", {"reason": "환불 대상 아님 — 주문 데스크 재확인 요청"})
-
-    if isinstance(last, ToolMessage):
-        if last.name == "transfer_to_refund_desk":
-            return ("check_refund_eligibility", {"order_id": order_id, "reason": "상품 파손"})
-        if last.name == "transfer_to_order_desk":
-            return ("get_order_status", {"order_id": order_id})
-        return f"확인 결과를 안내드려요. {last.content}"
-
-    if not refund_desk and re.search("환불|결제|파손|깨져", question):
-        return ("transfer_to_refund_desk", {"reason": "환불 요청"})
-    if refund_desk and not re.search("환불|결제|파손", question):
-        return ("transfer_to_order_desk", {"reason": "배송 문의"})
-    if refund_desk and re.search("언제|들어", question):
-        return ("get_refund_eta", {"order_id": order_id})
-    if refund_desk:
-        return ("check_refund_eligibility", {"order_id": order_id, "reason": "상품 파손"})
-    return ("get_order_status", {"order_id": order_id})
-
-
-def build_agents():
-    saver = InMemorySaver()
+def build_agent():
+    model = init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)
     tools = [get_order_status, check_refund_eligibility, get_refund_eta, to_refund, to_order]
-    build = lambda model: create_agent(model, tools=tools, middleware=[desk_router], checkpointer=saver)
-    live = None
-    if os.getenv("OPENAI_API_KEY"):
-        from langchain_openai import ChatOpenAI
-
-        live = build(ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False))
-    return build(RuleChatModel(rules=[(lambda msgs: True, offline_reply)])), live
+    return create_agent(model, tools=tools, middleware=[desk_router], checkpointer=InMemorySaver())
 
 
 def reset_session() -> None:
@@ -185,9 +137,8 @@ def reset_session() -> None:
     )
 
 
-def run_turn(text: str, offline: bool, scenario_label: str = "직접 입력") -> None:
-    offline_agent, live_agent = st.session_state.agents
-    agent = offline_agent if offline or live_agent is None else live_agent
+def run_turn(text: str, scenario_label: str = "직접 입력") -> None:
+    agent = st.session_state.agent
     cfg = {"configurable": {"thread_id": st.session_state.thread_id}, "recursion_limit": 12}
     before = agent.get_state(cfg).values.get("active_agent", "order_desk")
     prev_len = len(agent.get_state(cfg).values.get("messages", []))
@@ -203,24 +154,30 @@ def run_turn(text: str, offline: bool, scenario_label: str = "직접 입력") ->
     st.session_state.handoff_count = int(result.get("handoff_count", len(st.session_state.handoffs)))
     st.session_state.guard_triggered = bool(result.get("guard_triggered", False))
     st.session_state.last_scenario = scenario_label
-    st.session_state.log += [("user", text, ""), ("assistant", result["messages"][-1].content, after)]
+    st.session_state.log += [("user", text, ""), ("assistant", result["messages"][-1].text, after)]
     if after != before:
         st.toast(f"{LABELS[after]}로 연결되었습니다")
 
 
 st.set_page_config(page_title="핸드오프 상담 데스크", page_icon="🔄", layout="wide")
 
-if "agents" not in st.session_state:
-    st.session_state.agents = build_agents()
+
+if not os.getenv("OPENAI_API_KEY", "").strip():
+    st.error("저장소 루트의 .env에 OPENAI_API_KEY를 지정한 뒤 앱을 다시 실행하세요.")
+    st.stop()
+
+if "agent" not in st.session_state:
+    st.session_state.agent = build_agent()
 
 with st.sidebar:
     st.header("🎛️ 상담 제어 · 프리셋")
+    st.caption("프리셋과 직접 입력 모두 gpt-6-luna를 호출합니다.")
     reset_clicked = st.button("🔄 새 상담 초기화", key="reset", width="stretch")
     st.divider()
-    st.subheader("🧪 단계별 턴 프리셋 ($0)")
+    st.subheader("🧪 단계별 턴 프리셋")
     turn_preset_clicked = None
     for i, preset in enumerate(PRESETS):
-        if st.button(f"턴 {i + 1} 프리셋 ($0)", key=f"preset_{i}", help=preset, width="stretch"):
+        if st.button(f"턴 {i + 1} 프리셋", key=f"preset_{i}", help=preset, width="stretch"):
             turn_preset_clicked = preset
 
 if reset_clicked or "thread_id" not in st.session_state:
@@ -236,12 +193,12 @@ st.caption(
 c_norm, c_guard, c_reset = st.columns([1.4, 1.4, 0.9])
 if c_norm.button("📦 정상 주문→환불 데스크 핸드오프", key="btn_scenario_handoff", type="primary", width="stretch"):
     reset_session()
-    run_turn(SCENARIO_NORMAL, offline=True, scenario_label="정상 핸드오프")
+    run_turn(SCENARIO_NORMAL, scenario_label="정상 핸드오프")
     st.rerun()
 
 if c_guard.button("🛡️ 담당 밖 요청 핑퐁 상한 방어", key="btn_scenario_pingpong", width="stretch"):
     reset_session()
-    run_turn(SCENARIO_PINGPONG, offline=True, scenario_label="핑퐁 상한 방어")
+    run_turn(SCENARIO_PINGPONG, scenario_label="핑퐁 상한 방어")
     st.rerun()
 
 if c_reset.button("🔄 새 상담 초기화", key="btn_top_reset", width="stretch"):
@@ -249,15 +206,14 @@ if c_reset.button("🔄 새 상담 초기화", key="btn_top_reset", width="stret
     st.rerun()
 
 if turn_preset_clicked:
-    run_turn(turn_preset_clicked, offline=True, scenario_label="턴 프리셋")
+    run_turn(turn_preset_clicked, scenario_label="턴 프리셋")
     st.rerun()
 
-if prompt := st.chat_input("문의를 입력하세요 (API 키가 있으면 실제 gpt-6-luna)"):
-    run_turn(prompt, offline=False, scenario_label="채팅 입력")
+if prompt := st.chat_input("문의를 입력하세요 (gpt-6-luna)"):
+    run_turn(prompt, scenario_label="채팅 입력")
     st.rerun()
 
-offline_agent, _ = st.session_state.agents
-desk = offline_agent.get_state({"configurable": {"thread_id": st.session_state.thread_id}}).values.get(
+desk = st.session_state.agent.get_state({"configurable": {"thread_id": st.session_state.thread_id}}).values.get(
     "active_agent", "order_desk"
 )
 

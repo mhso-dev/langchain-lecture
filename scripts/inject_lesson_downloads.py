@@ -22,7 +22,6 @@ LEAD = re.compile(
 )
 BOOKS = {
     "notebooks-student": ("학생용", "✏️ 학생용 실습 노트북 (.ipynb)"),
-    "notebooks": ("완성본", "📘 완성본 해설 노트북 (.ipynb)"),
     "notebooks-challenge": ("심화 도전", "🔥 심화 도전 노트북 (.ipynb)"),
 }
 
@@ -108,13 +107,12 @@ def render(page: Path, lesson: dict) -> str:
             "<code>apps/daypilot/</code> 폴더가 자동으로 생성됩니다."
         )
     else:
-        archive_label = "🗂️ 이 강의 전체 파일 묶음 (.zip)"
+        archive_label = "🗂️ 이 강의 실습 파일 묶음 (.zip)"
         guide = (
-            "처음 실습할 때는 <strong>🗂️ 이 강의 전체 파일 묶음(.zip)</strong> 하나만 받아 "
-            "프로젝트 루트(<code>langchain-lecture/</code>)에 압축을 푸는 방법을 권장합니다. "
-            "개별 파일로 받을 때는 <strong>학생용 노트북 → 실행·데이터 파일</strong> 순서로 "
-            "아래 표의 저장 폴더에 넣고, 완성본 노트북은 막혔을 때 비교용으로 여세요"
-            "(학생용과 완성본은 파일명이 같으므로 하나를 먼저 폴더로 옮긴 뒤 받으세요)."
+            "첫 페이지(과정 소개)에서 <strong>학생용 실습 프로젝트 전체 압축 파일(<code>langchain-lecture.zip</code>)</strong>을 받아 "
+            "압축을 풀었다면 학생용 노트북과 공용 모듈·데이터가 이미 들어 있습니다. "
+            "교재가 업데이트되어 이 강의 파일만 새로 받을 때는 <strong>🗂️ 이 강의 실습 파일 묶음(.zip)</strong>을 프로젝트 루트(<code>langchain-lecture/</code>)에 풀거나, "
+            "아래 표에서 개별 파일을 받아 저장 폴더에 덮어쓰세요."
         )
     lines = [
         f"      {START}",
@@ -155,7 +153,7 @@ def render(page: Path, lesson: dict) -> str:
         lines.extend(table(visible))
     if lesson["helper_files"]:
         appendix = lesson["helper_files"][0].startswith("appendix/")
-        bundle = "appendix-core-helpers.zip" if appendix else "course-core-helpers.zip"
+        bundle = "appendix-core-helpers.zip" if appendix else "langchain-lecture.zip"
         folder = "appendix/src/appendix_lab/" if appendix else "src/langchain_lecture/"
         lines.extend(
             [

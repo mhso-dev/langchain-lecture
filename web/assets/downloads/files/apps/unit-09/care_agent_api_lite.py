@@ -3,11 +3,11 @@
 실행: uv run uvicorn care_agent_api_lite:app --app-dir apps/unit-09 --reload --port 8000
 확인: http://127.0.0.1:8000/docs (Swagger) · http://127.0.0.1:8000/ (static/index.html 콘솔이 그대로 동작)
 본판과 같은 것: 경로 · X-User-Id(401) · 스레드 소유자(403) · 승인 대기 중복(409) · SSE 프레임 · /resume 본문
-본판과 다른 것: PostgreSQL 대신 dict + InMemorySaver, LLM 대신 RuleChatModel($0 규칙형 가짜 모델)
+본판과 다른 것: PostgreSQL 대신 dict + InMemorySaver, 모델은 gpt-6-luna(.env의 OPENAI_API_KEY 필요)
 """
 import asyncio
 import json
-import re
+import os
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.chat_models import init_chat_model
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -22,7 +23,11 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from langchain_lecture.post_mid_db import KoreanPIIStreamMasker, mask_korean_pii
-from langchain_lecture.fakes import RuleChatModel, last_tool_failed, last_tool_is, make_tool_call_msg, no_tool_results
+from langchain_lecture import load_course_env
+
+load_course_env()
+if not os.getenv("OPENAI_API_KEY", "").strip():
+    raise RuntimeError("케어 에이전트 Lite를 실행하려면 .env에 OPENAI_API_KEY를 지정하세요.")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ORDERS = {"ORD-2026-1001": {"user_id": "user_alice", "amount_krw": 68000, "order_status": "DELIVERED"}}
@@ -38,32 +43,22 @@ def get_order_detail(order_id: str) -> str:
 @tool
 def execute_refund_ticket(order_id: str, requested_krw: int) -> str:
     """환불 티켓을 발행하고 주문을 REFUNDED로 바꿉니다(사람 승인 필요)."""
-    ORDERS[order_id]["order_status"] = "REFUNDED"
+    order = ORDERS.get(order_id)
+    if not order or order["order_status"] != "DELIVERED" or requested_krw != order["amount_krw"]:
+        return json.dumps({"ok": False, "order_id": order_id, "error": "주문·상태·금액을 확인하세요."})
+    order["order_status"] = "REFUNDED"
     return json.dumps({"ok": True, "order_id": order_id, "ticket_status": "APPROVED"}, ensure_ascii=False)
 
 
-def _since_question(msgs):  # 같은 스레드에서 새로 질문하면 '마지막 질문 이후' 대화만 보고 판단
-    return msgs[max(i for i, m in enumerate(msgs) if m.type == "human"):]
-
-
-def _order_id(msgs) -> str:  # 마지막 사용자 메시지에서 주문번호를 찾습니다(없으면 기본 주문).
-    m = re.search(r"ORD-\d{4}-\d{4}", str(_since_question(msgs)[0].content))
-    return m.group(0) if m else "ORD-2026-1001"
-
-
-def latest(pred):
-    return lambda msgs: pred(_since_question(msgs))
-
-
-model = RuleChatModel(rules=[  # (조건, 응답) 표 — 위에서부터 처음 맞는 규칙을 고릅니다.
-    (latest(last_tool_failed), "담당자가 거절하여 환불 없이 상담을 마칩니다."),
-    (latest(no_tool_results), lambda msgs: ("get_order_detail", {"order_id": _order_id(msgs)})),
-    (latest(last_tool_is("get_order_detail")), lambda msgs: make_tool_call_msg(
-        "execute_refund_ticket", {"order_id": _order_id(msgs), "requested_krw": 68000},
-        content="주문을 확인했습니다. 환불 실행 전 담당자 승인을 요청합니다.")),
-], default="승인되어 환불 티켓을 발행했습니다. 주문 상태가 REFUNDED로 바뀌었습니다.")
+model = init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)
 agent = create_agent(
     model, tools=[get_order_detail, execute_refund_ticket], checkpointer=InMemorySaver(),
+    system_prompt=(
+        "주문번호가 없으면 먼저 물어보고 get_order_detail로 주문을 조회하세요. "
+        "조회만 요청하면 조회 결과만 답하세요. 환불 요청이고 주문 상태가 DELIVERED이면 "
+        "조회한 주문번호와 결제 금액으로 execute_refund_ticket을 한 번만 호출하세요. "
+        "승인이 거절되면 다시 요청하지 말고 환불되지 않았다고 답하세요."
+    ),
     middleware=[HumanInTheLoopMiddleware(interrupt_on={"execute_refund_ticket": {"allowed_decisions": ["approve", "reject"]}})],
 )
 app = FastAPI(title="케어 에이전트 API (Lite)")
@@ -136,7 +131,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                         yield sse({"type": "tool", "tool": msg.name, "order_id": json.loads(msg.content).get("order_id")})
                     elif msg.type == "ai" and msg.content:
                         masker = KoreanPIIStreamMasker()
-                        for word in msg.content.split(" "):  # 토큰 스트리밍 흉내: 단어마다 프레임 1개
+                        for word in msg.text.split(" "):  # 토큰 스트리밍 흉내: 단어마다 프레임 1개
                             safe = masker.feed(word + " ")
                             if safe:
                                 yield sse({"type": "token", "text": safe})
@@ -162,4 +157,4 @@ async def resume(thread_id: str, body: ResumeDecisionRequest, user_id: str = Dep
     state = await agent.ainvoke(Command(resume={"decisions": body.decisions}), cfg)
     order_id = pending["hitl_request"]["action_requests"][0]["args"]["order_id"]
     return {"thread_id": thread_id, "status": "idle", "decision": body.decisions[0]["type"], "order_id": order_id,
-            "order_status": ORDERS[order_id]["order_status"], "response_text": state["messages"][-1].content}
+            "order_status": ORDERS.get(order_id, {}).get("order_status"), "response_text": state["messages"][-1].text}

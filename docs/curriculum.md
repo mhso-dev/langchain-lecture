@@ -128,7 +128,7 @@
 
 | 주제 | 시수 | 실습과 결과물 |
 |---|---:|---|
-| Deep Agents 통합 캡스톤 | 8시간 | 10-00~03. Unit 07~09의 5대 기법을 `create_deep_agent`의 가상 파일 시스템(`CompositeBackend`), `AGENTS.md`·`SKILL.md`·서브에이전트, 권한·HITL과 `$0` 결정론적 테스팅으로 통합한다. |
+| Deep Agents 통합 캡스톤 | 8시간 | 10-00~03. Unit 07~09의 5대 기법을 `create_deep_agent`의 가상 파일 시스템(`CompositeBackend`), `AGENTS.md`·`SKILL.md`·서브에이전트, 파일 수정 결재(HITL)와 승인·거절 재개 점검으로 통합한다. |
 
 ### 66~68일 · PostgreSQL·트랜잭션과 비동기 Python 데이터 접근 · 24시간
 

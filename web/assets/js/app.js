@@ -205,7 +205,7 @@
         { title: "00. 5대 기법의 수렴: 통합 하네스 Deep Agents 지도", path: "/post-mid/unit-10/index.html" },
         { title: "01. Deep Agents 아키텍처와 가상 파일 시스템 오프로딩", path: "/post-mid/unit-10/01-deep-agents-virtual-fs-and-composite-backend.html" },
         { title: "02. 코딩 · 분석 하네스: 지침 · 스킬 · 서브에이전트 · 검수", path: "/post-mid/unit-10/02-coding-and-analysis-harness-skills-subagents.html" },
-        { title: "03. 하네스 보안 경계(HITL · 샌드박스)와 $0 결정론적 테스팅", path: "/post-mid/unit-10/03-harness-guardrails-hitl-and-deterministic-testing.html" }
+        { title: "03. Deep Agents 파일 수정 결재(HITL)와 승인·거절 재개 점검", path: "/post-mid/unit-10/03-harness-guardrails-hitl-and-deterministic-testing.html" }
       ]
     },
     {

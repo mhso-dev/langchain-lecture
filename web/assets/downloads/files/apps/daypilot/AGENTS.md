@@ -23,7 +23,7 @@
 
 - **기술 스택**: 백엔드는 Python 3.12(`uv`) · FastAPI(async) · PostgreSQL(`psycopg_pool.AsyncConnectionPool`) · LangChain v1(`langchain.agents.create_agent`), 프론트엔드는 React 19 · Vite · TypeScript(`strict: true`) · Tailwind CSS입니다. 폐기된 LangChain v0 API(`LLMChain`, `initialize_agent`, `langgraph.prebuilt.create_react_agent`)는 사용하지 않습니다.
 
-로컬 개발 시 PostgreSQL 스키마는 `DAYPILOT_DB_SCHEMA`(기본값 `daypilot_dev`, 자동화 테스트 시 `daypilot_test`)로 격리하며, 에이전트 모드는 `DAYPILOT_AGENT_MODE`(`deterministic` 기본, 유료 모델 연동 시 `llm`)로 제어합니다.
+로컬 개발 시 PostgreSQL 스키마는 `DAYPILOT_DB_SCHEMA`(기본값 `daypilot_dev`, 자동화 테스트 시 `daypilot_test`)로 격리합니다. 목표 분해와 데일리 브리핑은 기본 설정(`DAYPILOT_AGENT_MODE=llm`)에서 `gpt-6-luna`를 호출합니다. 저장소 루트의 `.env`에 `OPENAI_API_KEY`를 설정하세요.
 
 ---
 

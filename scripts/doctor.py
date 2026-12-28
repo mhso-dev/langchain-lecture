@@ -530,8 +530,8 @@ def _check_unit02(project_root: Path, *, offline: bool) -> list[CheckResult]:
     source = ".env" if dotenv_map.get("OPENAI_API_KEY") else ("환경변수" if os.environ.get("OPENAI_API_KEY") else "없음")
     masked = mask_secret(raw_key)
     replay_hint = (
-        "API 키 없이도 오프라인/REPLAY 모드로 학습 가능: Unit 01 전체 · Unit 07-00b/15b(EDU_MOCK) · "
-        "Unit 08 PostgreSQL · Unit 10B-03($0 결정론 테스트) · Unit 12 DayPilot(deterministic 모드)."
+        "API 키 없이 학습 가능한 구간: Unit 01 전체(파이썬 기초·Git 협업). "
+        "8일차 Unit 02-03강부터는 실제 OpenAI 유료 API 키가 필수입니다."
     )
 
     if not raw_key.strip():
@@ -652,9 +652,9 @@ def _check_unit08(project_root: Path) -> list[CheckResult]:
     owners = _containers_using_port(containers, 15432) if docker_running else []
     if p15432_open:
         if "hk-toss-pgvector" in owners:
-            owner_note = "점유 컨테이너: hk-toss-pgvector (Unit 08~11 표준 공유 DB)"
+            owner_note = "점유 컨테이너: hk-toss-pgvector (Unit 11~15 표준 공유 DB)"
         elif "care-pgvector-db" in owners:
-            owner_note = "점유 컨테이너: care-pgvector-db (Unit 10 Docker Compose DB — Unit 08~09와 동일 포트 공유)"
+            owner_note = "점유 컨테이너: care-pgvector-db (Unit 14 Docker Compose DB — 공유 DB와 동일 포트 공유)"
         elif owners:
             owner_note = f"점유 컨테이너: {', '.join(owners)}"
         else:

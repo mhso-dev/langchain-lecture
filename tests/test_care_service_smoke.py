@@ -41,6 +41,12 @@ def _parse_sse(raw_text: str) -> list[dict]:
     ]
 
 
+@pytest.fixture(autouse=True)
+def _default_deterministic_smoke_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.environ.get("CARE_SMOKE_LIVE_LLM") != "1":
+        monkeypatch.setenv("CARE_AGENT_MODE", "deterministic")
+
+
 def test_init_care_desk_schema_clean_business_tables():
     schema = "care_u10_schema_clean"
     counts = init_care_desk_schema(schema, reset=True)
@@ -517,6 +523,7 @@ def test_pii_masking_and_indirect_injection_sanitizer():
         ),
     }
 
+    sub_env = {**os.environ, "CARE_AGENT_MODE": "deterministic"}
     with tempfile.TemporaryDirectory() as tmp_dir:
         for idx, (m_name, m_src) in enumerate(mutations.items()):
             mut_api = Path(tmp_dir) / f"care_agent_api_{m_name}.py"
@@ -533,6 +540,7 @@ def test_pii_masking_and_indirect_injection_sanitizer():
                     "none",
                 ],
                 cwd=str(API_PATH.parents[2]),
+                env=sub_env,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -557,6 +565,7 @@ def test_pii_masking_and_indirect_injection_sanitizer():
                     "none",
                 ],
                 cwd=str(API_PATH.parents[2]),
+                env=sub_env,
                 capture_output=True,
                 text=True,
                 timeout=30,

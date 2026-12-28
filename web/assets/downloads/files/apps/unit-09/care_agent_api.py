@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.documents import Document
 from langchain_core.language_models import LanguageModelInput
@@ -30,7 +31,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Huma
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool, tool
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_openai import OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
@@ -38,7 +39,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
-from langchain_lecture import get_data_dir
+from langchain_lecture import get_data_dir, load_course_env
 from langchain_lecture.post_mid_db import (
     get_postgres_uri,
     init_care_desk_schema,
@@ -50,7 +51,7 @@ from langchain_lecture.post_mid_db import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_API_SCHEMA = os.environ.get("CARE_API_SCHEMA", "care_u09_api")
-DEFAULT_AGENT_MODE = "deterministic"
+DEFAULT_AGENT_MODE = "llm"
 
 _ORDER_ID_RE = re.compile(r"\bORD-\d{4}-\d{4}\b")
 _MANUAL_KEYWORD_RE = re.compile(
@@ -106,7 +107,7 @@ def _mask_structure_pii(value: Any) -> Any:
 
 
 def _load_offline_manual_chunks() -> list[Document]:
-    """API 키가 없는 오프라인($0) 모드에서도 실제 PDF 설명서 문단을 즉시 검색할 수 있도록 청크를 캐싱합니다."""
+    """로컬 PDF 설명서의 문단을 바로 검색할 수 있도록 청크를 캐싱합니다."""
     global _OFFLINE_MANUAL_CACHE
     if _OFFLINE_MANUAL_CACHE is not None:
         return _OFFLINE_MANUAL_CACHE
@@ -282,6 +283,8 @@ async def _ensure_pgvector_manual_table(
 
 
 def _msg_text(msg: BaseMessage) -> str:
+    if isinstance(msg, AIMessage):
+        return msg.text
     if isinstance(msg.content, str):
         return msg.content
     return json.dumps(msg.content, ensure_ascii=False)
@@ -306,7 +309,7 @@ def _has_refund_intent(user_text: str, hint: bool | None) -> bool:
 
 
 class DeterministicCareChatModel(BaseChatModel):
-    """오프라인($0) 테스트·CI에서도 create_agent + HumanInTheLoopMiddleware 표준 루프를 그대로 구동하는 결정론 채팅 모델."""
+    """내부 회귀 테스트가 명시적으로 선택하는 채팅 모델입니다."""
 
     bound_tool_names: tuple[str, ...] = ()
 
@@ -721,7 +724,7 @@ def _build_care_agent(
     agent_mode: str,
     app_state: Any = None,
 ):
-    """deterministic($0) 모드와 llm(ChatOpenAI) 모드가 100% 동일한 @tool · HumanInTheLoopMiddleware · create_agent 그래프를 공유합니다."""
+    """주문 조회와 환불 승인 도구를 같은 에이전트 그래프에 연결합니다."""
     embeddings: OpenAIEmbeddings | None = (
         OpenAIEmbeddings(model="text-embedding-3-small")
         if (agent_mode == "llm" and os.environ.get("OPENAI_API_KEY"))
@@ -992,7 +995,7 @@ def _build_care_agent(
         )
 
     model: BaseChatModel = (
-        ChatOpenAI(model="gpt-6-luna", reasoning_effort="none", temperature=0, use_responses_api=False)
+        init_chat_model("openai:gpt-6-luna", reasoning_effort="none", temperature=0)
         if agent_mode == "llm"
         else DeterministicCareChatModel()
     )
@@ -1199,10 +1202,14 @@ def _normalize_and_validate_decisions(
 # ── [Unit 09-03 대응 구간] FastAPI 비동기 lifespan 자원 초기화 & /health (care_agent_api_lite.py L110~113 대응) ──
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
+    load_course_env()
     schema = os.environ.get("CARE_API_SCHEMA", DEFAULT_API_SCHEMA)
     agent_mode = os.environ.get("CARE_AGENT_MODE", DEFAULT_AGENT_MODE).strip().lower()
     if agent_mode not in ("deterministic", "llm"):
         raise ValueError(f"지원하지 않는 CARE_AGENT_MODE입니다: {agent_mode!r}")
+
+    if agent_mode == "llm" and not os.getenv("OPENAI_API_KEY", "").strip():
+        raise RuntimeError("케어 에이전트를 실행하려면 .env에 OPENAI_API_KEY를 지정하세요.")
 
     init_care_desk_schema(schema_name=schema, reset=False)
     _load_offline_manual_chunks()
@@ -1383,7 +1390,7 @@ async def chat_stream(payload: ChatStreamRequest, user_id: str = Depends(require
                         and not getattr(msg_chunk, "tool_call_chunks", None)
                         and not getattr(msg_chunk, "tool_calls", None)
                     ):
-                        raw_tok = msg_chunk.content if isinstance(msg_chunk.content, str) else ""
+                        raw_tok = msg_chunk.text
                         safe_tok = masker.feed(raw_tok)
                         if safe_tok:
                             yield f"data: {json.dumps({'type': 'token', 'text': safe_tok}, ensure_ascii=False)}\n\n"
@@ -1501,7 +1508,17 @@ async def resume_pending_action(
             final_ai_text = mask_korean_pii(_msg_text(msg))
             break
 
+    # 모델이 요약하더라도 검토자의 반려 사유와 실제 발송 문구는 그대로 보여 줍니다.
+    if decisions[0]["type"] == "reject" and decisions[0]["message"] not in final_ai_text:
+        final_ai_text += f"\n반려 사유: {decisions[0]['message']}"
+
     for msg in new_msgs:
+        if isinstance(msg, ToolMessage) and msg.name == "send_customer_notice" and msg.status != "error":
+            notice = _parse_tool_json(_msg_text(msg))
+            if isinstance(notice, dict) and notice.get("ok") and notice.get("message_sent"):
+                sent = mask_korean_pii(notice["message_sent"])
+                if sent not in final_ai_text:
+                    final_ai_text += f"\n발송 문구: {sent}"
         if isinstance(msg, ToolMessage) and msg.name == "execute_refund_ticket" and msg.status != "error":
             parsed = _parse_tool_json(_msg_text(msg))
             if isinstance(parsed, dict) and parsed.get("ok") is True:

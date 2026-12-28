@@ -102,8 +102,8 @@
 
 ## 빠른 실행 방법
 
-### 1) [수강생용] 개강 첫날 `uv` 환경 1회 구축 · 강의별 최신 파일 다운로드 · 읽기 전용 자가진단 (`scripts/doctor.py`)
-수강생은 386개 노트북과 스크립트를 거대한 통째 ZIP으로 미리 내려받지 않습니다. **개강 첫날 내 컴퓨터에 `langchain-lecture/` 표준 `uv` 프로젝트 폴더와 공용 환경(`course-core-helpers.zip`: `pyproject.toml`, `uv.lock`, `.python-version`, `.env.example`, `.gitignore`, `.dockerignore`, `src/langchain_lecture/`, `scripts/doctor.py`)만 1회 세팅**한 뒤, **매 수업 시간에는 실습 파일이 있는 각 강의 웹 페이지 상단의 `📦 이 강의 실습 파일 · 데이터 개별 다운로드` (`#lesson-downloads`) 카드에서 최신 `.ipynb` · `.py` · `data/` 파일만 지정된 폴더에 내려받아 실행**합니다(상세 Windows/macOS 복사·붙여넣기 명령과 49종 전체 라이브러리 표는 `web/index.html` 참조).
+### 1) [수강생용] 개강 첫날 `langchain-lecture.zip` 압축 해제 · `uv sync` 자동 세팅 · 읽기 전용 자가진단 (`scripts/doctor.py`)
+공개 웹 교재(`web/index.html`)에는 **학생용 실습 프로젝트 전체 압축 파일(`langchain-lecture.zip`: `pyproject.toml`, `uv.lock`, `.python-version`, `.env`, `.gitignore`, `.dockerignore`, `src/langchain_lecture/`, `scripts/doctor.py`, `data/` 문서·데이터 일체, `notebooks-student/` 학생용 노트북, `notebooks-challenge/` 심화 도전 노트북, `apps/` 실행 앱)**이 제공되며, **강사용 완성본 해설 노트북(`notebooks/`, `appendix/notebooks/`)은 공개 웹 다운로드에서 제외**하고 별도 강사용 번들(`dist/langchain-lecture-instructor-notebooks.zip`)로만 패키징합니다. 수강생은 `uv`만 설치한 뒤 `langchain-lecture.zip` 압축을 풀고 `uv sync` 한 줄만 실행하면 Python 3.12와 모든 의존성이 자동 설치됩니다(학기 중 특정 강의가 수정되면 각 강의 페이지 상단 `#lesson-downloads` 카드에서 최신 학생용 파일만 받아 덮어쓸 수 있습니다).
 
 첫날은 API 키 없이 `uv sync --locked` 후 `01강`에서 내려받은 학생용 `notebooks-student/unit-01/01_variables_and_types.ipynb`의 첫 코드 셀을 직접 실행해 프로젝트 경로와 **데이터 폴더 존재 여부: True**를 확인합니다. 커널을 기다리는 동안에도 간식비 1,199원 · 1,200원 · 1,201원이 예산 1,200원을 초과하는지 종이로 풀고, 환경 확인과 따로 기록합니다.
 
@@ -165,8 +165,8 @@ uv run streamlit run apps/unit-06/01_eval_gate_dashboard.py
 ```bash
 uv run streamlit run apps/unit-07/01_agent_tool_memory_chat.py
 uv run streamlit run apps/unit-07/02_hitl_approval_chatbot.py        # 10-13b HITL 승인 챗봇 (DB 없음)
-uv run streamlit run apps/unit-07/03_jev_decision_playground.py     # 부록 D 10-15c TypeSafe Jev 의사결정 놀이터 (DB·생성형 LLM 없음, TYPESAFE_API_KEY 없으면 EDU_MOCK)
-uv run streamlit run apps/unit-07/04_handoff_desk_chatbot.py        # 10-12c 멀티에이전트 핸드오프 상담 데스크 (프리셋 $0)
+uv run streamlit run apps/unit-07/03_jev_decision_playground.py     # 부록 D 09-01b·01c TypeSafe Jev 의사결정 놀이터 (DB·생성형 LLM 없음, TYPESAFE_API_KEY 사용)
+uv run streamlit run apps/unit-07/04_handoff_desk_chatbot.py        # 09-06 멀티에이전트 핸드오프 상담 데스크 (gpt-6-luna 호출)
 uv run streamlit run apps/unit-09/01_streamlit_sse_care_client.py    # FastAPI(care_agent_api_lite 또는 본판) 실행 후
 uv run streamlit run apps/unit-09/02_a2a_agent_directory.py          # 부록 D 13-04b A2A 에이전트 디렉터리 (a2a_shipping_server 실행 후)
 uv run streamlit run apps/unit-10b/01_deep_agent_streamlit_studio.py
@@ -249,7 +249,7 @@ uv run python scripts/run_deploy_gate.py --schema care_ci_gate_cli
 | **`8020`** | DayPilot Docker Compose API (`daypilot-backend`) | Unit 15 (Compose) | Care Agent(`8000`)와 동시 실행 공존 |
 | **`8501`** | Streamlit 실습·미니 프로젝트 앱 | Unit 02~13 · 부록 | `uv run streamlit run ...` 기본 포트 |
 | **`9999`** | A2A 원격 배송 에이전트 서버 (`a2a_shipping_server.py`) | 부록 D · 13-04b | `/.well-known/agent-card.json` |
-| **`15432`** | 공유 PostgreSQL 16 + `pgvector` (`hk-toss-pgvector` / `care-pgvector-db`) | Unit 11~14 · 부록 A-13 | `127.0.0.1:15432` 로컬 보안 바인딩 · 단원별 스키마 격리 |
+| **`15432`** | 공유 PostgreSQL 16 + `pgvector` (공유 DB `hk-toss-pgvector`, Unit 14 Compose 실습 중에는 `care-pgvector-db`) | Unit 11~14 · 부록 A-13 | `127.0.0.1:15432` 로컬 보안 바인딩 · 단원별 스키마 격리 |
 | **`15434`** | DayPilot Docker Compose 격리 DB (`daypilot-postgres`) | Unit 15 (Compose) | `127.0.0.1:15434` · 공유 `15432`와 중지 없이 공존 |
 
 ### 후반부 실습 파일 선택

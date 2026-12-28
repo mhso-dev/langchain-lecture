@@ -9,7 +9,7 @@
 
 ## 1. 핵심 기능
 
-- **AI 목표 자동 분해 (`POST /api/goals/decompose`)**: LangChain v1 `create_agent` + `@tool` 기반 듀얼 모드(`deterministic` 무과금 기본 / `llm` `gpt-6-luna`)로 상위 목표를 마감일 이내의 실행 가능한 3~4개 하위 할 일로 분해합니다.
+- **AI 목표 자동 분해 (`POST /api/goals/decompose`)**: LangChain v1 `create_agent` + `@tool`에 `gpt-6-luna`를 연결해 상위 목표를 마감일 이내의 실행 가능한 3~4개 하위 할 일로 분해합니다.
 - **일정 블록 충돌 탐지 (`POST /api/time-blocks`)**: KST(`Asia/Seoul`, `+09:00`) 타임존 불변식과 끝점 접촉(`10:00~11:00` 직후 `11:00~12:00`) 허용 규칙을 적용해 실제 시간 교집합만 정밀 탐지합니다.
 - **로컬 데모 사용자 구분 칸반 보드 (`demo-alice` / `demo-bob`)**: 로컬 실습용 `X-User-Id` 헤더로 사용자를 구분하여 헤더 누락(`401`) 및 타 사용자 리소스 변경(`403 Forbidden`)을 차단합니다(실제 본인 인증이 아니며, 운영 환경에서는 검증된 세션·토큰에서 사용자 주체를 도출해야 합니다).
 - **파괴적 일괄 정리 2단계 확인 & 원자적 동시성 제어 (`409 Conflict`)**: 미완료 할 일이 **3건 이상**일 때 즉시 삭제하지 않고 `PENDING` 확인 레코드를 생성하며, 조건부 원자적 SQL 갱신으로 중복·동시 요청을 방어합니다.
@@ -43,7 +43,7 @@ $env:PYTHONPATH="backend/src"; $env:DAYPILOT_DB_SCHEMA="daypilot_dev"
 uv run uvicorn daypilot.api.app:app --reload --port 8000
 ```
 
-> 실제 OpenAI 모델을 사용하려면 `DAYPILOT_AGENT_MODE=llm`과 `OPENAI_API_KEY` 환경 변수를 함께 지정하십시오.
+> 목표 분해와 데일리 브리핑은 기본 설정(`DAYPILOT_AGENT_MODE=llm`)에서 `gpt-6-luna`를 호출합니다. 저장소 루트의 `.env`에 `OPENAI_API_KEY`를 준비하세요. 키가 비어 있으면 모델 요청을 진행할 수 없습니다.
 
 #### 프론트엔드 개발 서버 기동 (터미널 2 · 새 창)
 ```bash
@@ -62,7 +62,7 @@ npm run dev      # Vite 개발 서버 → http://localhost:5173 (기본 API 대�
 
 ```bash
 cd apps/daypilot
-docker compose up --build
+docker compose --env-file ../../.env up --build
 ```
 
 ### 2.3 초보자 트러블슈팅 Top 3 (증상 → 1줄 해결)

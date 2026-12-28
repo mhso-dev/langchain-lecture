@@ -25,9 +25,35 @@ OLD_BUNDLES = (
     "langchain-lecture-appendix.zip",
     "practice-book.zip",
 )
+STUDENT_PROJECT = "langchain-lecture.zip"
 CORE = "course-core-helpers.zip"
 APPENDIX = "appendix-core-helpers.zip"
 DAYPILOT = "daypilot-project.zip"
+INSTRUCTOR_OUT = ROOT / "dist" / "langchain-lecture-instructor-notebooks.zip"
+
+STUDENT_README = """# 2027 한국경제신문 × 토스뱅크 LLM 개발자·엔지니어 과정 — 학생용 실습 프로젝트
+
+## 빠른 시작 (압축 해제 후 1회 실행)
+
+1. `uv`가 설치된 상태에서 이 폴더(`langchain-lecture/`)에서 터미널을 열고 아래 명령 한 줄만 실행하면 **Python 3.12와 전 과정 의존성 라이브러리 49종이 자동으로 설치**됩니다.
+
+```bash
+uv sync
+```
+
+2. 설치가 끝나면 JupyterLab을 실행해 `notebooks-student/` 아래의 단원별 실습 노트북을 엽니다.
+
+```bash
+uv run jupyter lab
+```
+
+3. 1~7일차(`Unit 01`)는 API 키 없이 바로 실습하며, 8일차(`Unit 02-03강`)부터는 이 폴더의 `.env` 파일을 열어 본인 `OPENAI_API_KEY`를 입력하고 저장하세요.
+"""
+
+
+def is_solution_notebook(path: str) -> bool:
+    """강사용 완성본 해설 노트북(.ipynb)은 공개 웹 다운로드에서 제외하고 별도 강사용 번들로만 패키징합니다."""
+    return path.endswith(".ipynb") and path.startswith(("notebooks/", "appendix/notebooks/"))
 PACKAGES = {
     "langchain_lecture": "src/langchain_lecture",
     "appendix_lab": "appendix/src/appendix_lab",
@@ -238,7 +264,7 @@ def notebooks(page: str, soup: BeautifulSoup, files: set[str]) -> list[str]:
             raise FileNotFoundError(f"{page}: {path}")
         for folder in ("notebooks-student", "notebooks", "notebooks-challenge"):
             sibling = path.replace("notebooks/", folder + "/", 1)
-            if sibling in files:
+            if sibling in files and not is_solution_notebook(sibling):
                 result.append(sibling)
     return result
 
@@ -487,7 +513,14 @@ def resolve(page: str, files: set[str], daypilot: set[str]) -> dict:
             if p.startswith("appendix/src/appendix_lab/") and p.endswith(".py")
         )
     needed = set(books) | direct | helpers
-    pending = needed.copy()
+    scan_seeds = set(needed)
+    for badge in soup.select(".badge-nb"):
+        for sol in re.findall(r"(?:appendix/)?notebooks/[\w./-]+\.ipynb", badge.get_text()):
+            if sol in files:
+                scan_seeds.add(sol)
+    if page in SPECIAL_NOTEBOOKS and SPECIAL_NOTEBOOKS[page] in files:
+        scan_seeds.add(SPECIAL_NOTEBOOKS[page])
+    pending = scan_seeds.copy()
     used = set()
     trees = []
     while pending:
@@ -513,15 +546,15 @@ def resolve(page: str, files: set[str], daypilot: set[str]) -> dict:
             deps.update(app_calls(tree))
             if path.endswith(("/care_agent_api.py", "/care_agent_api_lite.py")):
                 deps.add("apps/unit-09/static/index.html")
-            # The studio reads the application/json output of the solution notebook.
             if path.endswith("/01_multiturn_sim_and_gepa_studio.py"):
-                deps.add(
-                    "notebooks/unit-12/05b_gepa_reflective_prompt_optimization.ipynb"
-                )
-        pending.update(deps - needed)
-        needed.update(deps)
+                deps.add("data/unit-11/gepa_precomputed_run.json")
+        non_sol_deps = {d for d in deps if not is_solution_notebook(d)}
+        pending.update(deps - scan_seeds)
+        scan_seeds.update(deps)
+        needed.update(non_sol_deps)
     for tree in trees:
         needed.update(datasets(tree, files, used))
+    needed = {p for p in needed if not is_solution_notebook(p)}
     missing = needed - files - daypilot
     if missing:
         raise FileNotFoundError(f"{page}: {sorted(missing)}")
@@ -564,30 +597,48 @@ def main() -> None:
     python_source.cache_clear()
     assignment.cache_clear()
     reading_guide_rows.cache_clear()
-    files, bundles = inventory()
+    all_files, bundles = inventory()
     lessons = {}
     for page in lesson_pages():
         lesson_id = page.removesuffix(".html").replace("/", "--")
-        lesson = resolve(page, files, bundles[DAYPILOT])
+        lesson = resolve(page, all_files, bundles[DAYPILOT])
         lessons[lesson_id] = lesson
     for lesson in lessons.values():
         for key in ("py_files", "extra_files"):
-            files.update(p for p in lesson[key] if p.startswith("apps/daypilot/"))
+            all_files.update(p for p in lesson[key] if p.startswith("apps/daypilot/"))
+
+    instructor_notebooks = {p for p in all_files if is_solution_notebook(p)}
+    public_files = {p for p in all_files if not is_solution_notebook(p)}
+
     contents = {}
-    for path in sorted(files | bundles[DAYPILOT]):
+    for path in sorted(all_files | bundles[DAYPILOT]):
         fp = ROOT / path
         contents[path] = check_no_secrets(fp)
+
+    student_project_contents = dict(contents)
+    student_project_contents["README.md"] = STUDENT_README.encode("utf-8")
+    student_project_contents[".env"] = contents[".env.example"]
+
+    student_project_members = (
+        {p for p in (public_files | bundles[DAYPILOT]) if not is_solution_notebook(p)}
+        | {"README.md", ".env"}
+    )
+    bundles[CORE] = bundles[CORE] | {"README.md", ".env"}
+    bundles[STUDENT_PROJECT] = student_project_members
+
+    INSTRUCTOR_OUT.parent.mkdir(parents=True, exist_ok=True)
+    instructor_zip_size = build_zip(INSTRUCTOR_OUT, instructor_notebooks, contents)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT_DIR) as tmp:
         stage = Path(tmp)
         (stage / "lessons").mkdir()
-        for path in sorted(files):
+        for path in sorted(public_files):
             target = stage / "files" / web_file_rel(path)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(contents[path])
         sizes = {
-            name: build_zip(stage / name, members, contents)
+            name: build_zip(stage / name, members, student_project_contents)
             for name, members in bundles.items()
         }
         for lesson_id, lesson in lessons.items():
@@ -601,6 +652,7 @@ def main() -> None:
                     "extra_files",
                 )
                 for p in lesson[key]
+                if not is_solution_notebook(p)
             }
             lesson["file_sizes"] = {p: len(contents[p]) for p in sorted(members)}
             name = f"lessons/{lesson_id}.zip" if members else None
@@ -613,7 +665,7 @@ def main() -> None:
             )
         manifest = {
             "bundles": sizes,
-            "files": {p: len(contents[p]) for p in sorted(files)},
+            "files": {p: len(contents[p]) for p in sorted(public_files)},
             "lessons": lessons,
         }
         output = stage / "manifest.json"
@@ -629,8 +681,11 @@ def main() -> None:
         for name in OLD_BUNDLES:
             (OUT_DIR / name).unlink(missing_ok=True)
     print(
-        f"Published {len(files)} files, {len(lessons)} pages, "
-        f"{sum(bool(item['lesson_zip']) for item in lessons.values())} lesson ZIPs and {len(bundles)} bundles."
+        f"Published {len(public_files)} public files (0 solution notebooks on web), "
+        f"{len(lessons)} pages, {sum(bool(item['lesson_zip']) for item in lessons.values())} lesson ZIPs, "
+        f"{len(bundles)} web bundles (student workspace={sizes[STUDENT_PROJECT]/1024/1024:.2f} MB), "
+        f"and local instructor bundle {INSTRUCTOR_OUT.relative_to(ROOT)} "
+        f"({len(instructor_notebooks)} notebooks, {instructor_zip_size/1024/1024:.2f} MB)."
     )
 
 

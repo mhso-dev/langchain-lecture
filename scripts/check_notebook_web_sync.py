@@ -15,9 +15,10 @@
             - .nb-output-pre 출력 블록이 비었거나, 짝 노트북 셀에 출력이 없는데 HTML에 출력이 있는 경우
   html    ③ HTML 구조 무결성: div/section/main/article/aside/header/footer/pre/table/details 열고 닫기 균형·중첩,
             <footer class="lesson-footer" id="lesson-footer">가 <main> 안에 있는지
-  asserts ④ 실제 LLM을 호출하는 셀의 하드 assert (ScriptedChatModel/RuleChatModel 등 가짜 모델 셀은 제외)
+  asserts ④ 실제 LLM을 호출하는 셀의 하드 assert
+  fakes   ⑤ Unit 02~15 완성본·학생본·도전본 코드 셀의 대역 모델 사용
 
-종료 코드: 기본 0. --strict 를 주면 html 구조 오류 또는 P0급(웹 미수록 ≥60줄 셀 · 숨김 정의) 이슈가 있을 때 1.
+종료 코드: 기본 0. --strict 를 주면 html 구조 오류 · 대역 모델 사용 또는 P0급(웹 미수록 ≥60줄 셀 · 숨김 정의) 이슈가 있을 때 1.
 """
 
 from __future__ import annotations
@@ -46,7 +47,12 @@ WALL_LINES = 60  # "60줄 이상" 벽 셀 기준
 SHOWN_RATIO = 0.15  # 셀 줄의 15% 이상이 HTML에 있으면 "수록(발췌 포함)"으로 봄
 BLOCK_MATCH_RATIO = 0.5  # HTML 블록 줄의 50% 이상이 한 셀과 겹치면 그 셀의 블록으로 봄
 BLOCK_TAGS = ("div", "section", "main", "article", "aside", "header", "footer", "pre", "table", "details")
-FAKE_MODEL_RE = re.compile(r"\b(ScriptedChatModel|RuleChatModel|GenericFakeChatModel|FakeChatModel\w*|Fake\w*ChatModel|Deterministic\w*Model|FakeListChatModel|scripted\()")
+FAKE_MODEL_RE = re.compile(
+    r"\b(?:[A-Za-z0-9_]*Fake\w*ChatModel[A-Za-z0-9_]*|RuleChatModel|\w*Scripted\w*Model|"
+    r"Deterministic\w*Model|scripted\s*\(|fake_reflector|force_mock\s*=\s*True|"
+    r"langchain_lecture\.fakes|from\s+langchain_lecture\s+import\s+fakes|"
+    r"""(?:DAYPILOT|CARE)_AGENT_MODE["']?\s*(?:\]|,)?\s*=?\s*["']?deterministic\b)"""
+)
 LIVE_MODEL_CTOR_RE = re.compile(r"\b(ChatOpenAI|AsyncOpenAI|OpenAI|init_chat_model|ChatAnthropic|AzureChatOpenAI)\s*\(")
 LIVE_CALL_RE = re.compile(r"\b(responses\.(create|parse)|chat\.completions\.create|make_llm_groundedness_evaluator)\b")
 BUILTIN_NAMES = set(dir(builtins)) | {"self", "cls", "display", "get_ipython", "__name__", "__file__"}
@@ -850,6 +856,28 @@ def _analyze_stmts(
     return called_live_here
 
 
+def audit_fake_models(unit: str | None) -> list[dict[str, Any]]:
+    """완성본에 짝이 없는 학생본·도전본도 각 디렉터리에서 독립적으로 찾습니다."""
+    findings = []
+    for root in (NB_DIR, ROOT / "notebooks-student", ROOT / "notebooks-challenge"):
+        for path in sorted(root.glob("unit-*/*.ipynb")):
+            name = path.parent.name
+            if (unit and name != unit) or not re.fullmatch(r"unit-(?:0[2-9]|1[0-5])b?", name):
+                continue
+            for cell in load_notebook(path):
+                if cell["type"] != "code":
+                    continue
+                match = FAKE_MODEL_RE.search(cell["src"])
+                if match:
+                    findings.append({
+                        "notebook": rel(path),
+                        "cell": cell["idx"],
+                        "line": cell["src"].count("\n", 0, match.start()) + 1,
+                        "pattern": match.group(),
+                    })
+    return findings
+
+
 def audit_live_asserts(notebooks: list[Path]) -> list[dict[str, Any]]:
     findings = []
     for nb_path in notebooks:
@@ -918,6 +946,9 @@ def run(unit: str | None, checks: set[str]) -> dict[str, Any]:
     if "asserts" in checks:
         f = audit_live_asserts(notebooks)
         report["asserts"] = {"cells": f, "cell_count": len(f), "assert_count": sum(x["assert_count"] for x in f)}
+    if "fakes" in checks:
+        hits = audit_fake_models(unit)
+        report["fakes"] = {"cells": hits, "cell_count": len(hits)}
     return report
 
 
@@ -945,6 +976,8 @@ def print_summary(r: dict[str, Any]) -> None:
     if "asserts" in r:
         a = r["asserts"]
         print(f"  ④ 하드 assert: 실제 LLM 셀 {a['cell_count']}개 · assert {a['assert_count']}개")
+    if "fakes" in r:
+        print(f"  ⑤ 대역 모델: 완성본·학생본·도전본 코드 셀 {r['fakes']['cell_count']}개")
 
 
 def print_detail(r: dict[str, Any], limit: int) -> None:
@@ -992,23 +1025,27 @@ def print_detail(r: dict[str, Any], limit: int) -> None:
             print(f"  ⚠️ {f['notebook']} · cell {f['cell']} · assert {f['assert_count']}개")
             for a in f["asserts"][:4]:
                 print(f"       L{a['line']}: {a['code']}")
+    if "fakes" in r:
+        for hit in r["fakes"]["cells"][:limit]:
+            print(f"  [대역] {hit['notebook']} · cell {hit['cell']} L{hit['line']} · {hit['pattern']}")
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="노트북 ↔ 웹 교재 동기화 · 복잡도 감사기")
     ap.add_argument("--unit", help="단원 필터 (예: unit-07, unit-10b)")
-    ap.add_argument("--check", default="all", help="cells,parity,html,asserts 중 쉼표로 선택 (기본 all)")
+    ap.add_argument("--check", default="all", help="cells,parity,html,asserts,fakes 중 쉼표로 선택 (기본 all)")
     ap.add_argument("--json", action="store_true", help="전체 결과를 JSON으로 출력")
-    ap.add_argument("--summary", action="store_true", help="요약 4줄만 출력")
+    ap.add_argument("--summary", action="store_true", help="요약만 출력")
     ap.add_argument("--limit", type=int, default=400, help="상세 출력 최대 행 수")
-    ap.add_argument("--strict", action="store_true", help="HTML 구조 오류·웹 미수록 ≥60줄 셀·숨김 정의가 있으면 종료 코드 1")
+    ap.add_argument("--strict", action="store_true", help="HTML 구조 오류·웹 미수록 ≥60줄 셀·숨김 정의·대역 모델 사용 시 종료 코드 1")
     args = ap.parse_args(list(argv) if argv is not None else None)
 
     unit = args.unit
     if unit and unit not in ("appendix", "appendix-c") and not unit.startswith("unit-"):
         unit = f"unit-{unit}"
-    checks = {"cells", "parity", "html", "asserts"} if args.check == "all" else {c.strip() for c in args.check.split(",") if c.strip()}
-    unknown = checks - {"cells", "parity", "html", "asserts"}
+    available = {"cells", "parity", "html", "asserts", "fakes"}
+    checks = available if args.check == "all" else {c.strip() for c in args.check.split(",") if c.strip()}
+    unknown = checks - available
     if unknown:
         ap.error(f"알 수 없는 --check 항목: {sorted(unknown)}")
 
@@ -1021,7 +1058,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         print_detail(report, args.limit)
 
     if args.strict:
-        bad = 0
+        bad = report.get("fakes", {}).get("cell_count", 0)
         if "html" in report:
             bad += len(report["html"]["pages_with_errors"])
         if "parity" in report:
