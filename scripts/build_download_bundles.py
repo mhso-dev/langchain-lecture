@@ -181,6 +181,7 @@ def inventory() -> tuple[set[str], dict[str, set[str]]]:
         "appendix/alembic.ini",
         "appendix/alembic",
         "appendix/src/appendix_lab/*.py",
+        "appendix/assets/images/*.svg",
     )
     files = (
         core
@@ -464,7 +465,35 @@ def datasets(tree: ast.Module, files: set[str], used: set[str]) -> set[str]:
     return found
 
 
-def resolve(page: str, files: set[str], daypilot: set[str]) -> dict:
+def notebook_images(nb_paths: set[str], image_pool: set[str]) -> set[str]:
+    """Return all SVG image assets referenced inside markdown cells of the given notebooks."""
+    img_html_re = re.compile(r'<img\b[^>]*\bsrc=["\']([^"\']+)["\']', re.I)
+    img_md_re = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+    found: set[str] = set()
+    for rel in nb_paths:
+        if not rel.endswith(".ipynb"):
+            continue
+        nb_file = ROOT / rel
+        nb = json.loads(nb_file.read_text(encoding="utf-8"))
+        for cell in nb.get("cells", []):
+            if cell.get("cell_type") != "markdown":
+                continue
+            src = "".join(cell.get("source", []))
+            urls = [m.group(1) for m in img_html_re.finditer(src)] + [
+                m.group(1).split()[0] for m in img_md_re.finditer(src)
+            ]
+            for url in urls:
+                if url.startswith(("http://", "https://", "data:")):
+                    continue
+                resolved = (nb_file.parent / url).resolve()
+                if resolved.is_relative_to(ROOT):
+                    cand = resolved.relative_to(ROOT).as_posix()
+                    if cand in image_pool:
+                        found.add(cand)
+    return found
+
+
+def resolve(page: str, files: set[str], daypilot: set[str], image_pool: set[str]) -> dict:
     source = (WEB / page).read_text(encoding="utf-8")
     # Generated links must never be rediscovered as dependencies during a rebuild.
     source = re.sub(
@@ -560,13 +589,15 @@ def resolve(page: str, files: set[str], daypilot: set[str]) -> dict:
         raise FileNotFoundError(f"{page}: {sorted(missing)}")
     py = {p for p in needed - helpers if p.endswith(".py")}
     data = {p for p in needed if p.startswith("data/")}
+    imgs = notebook_images(set(books), image_pool)
     return {
         "web_rel_path": page,
         "notebooks": books,
         "py_files": sorted(py),
         "helper_files": sorted(helpers),
         "data_files": sorted(data),
-        "extra_files": sorted(needed - set(books) - py - helpers - data),
+        "image_files": sorted(imgs),
+        "extra_files": sorted(needed - set(books) - py - helpers - data - imgs),
         "daypilot_zip": DAYPILOT if is_project else None,
     }
 
@@ -598,10 +629,15 @@ def main() -> None:
     assignment.cache_clear()
     reading_guide_rows.cache_clear()
     all_files, bundles = inventory()
+    image_pool = collect("web/assets/images/*.svg", "appendix/assets/images/*.svg")
+    # Keep individual files/ endpoint lean without duplicating web/assets/images/*.svg into downloads/files/
+    bundles[APPENDIX] = bundles[APPENDIX] | collect("appendix/assets/images/*.svg")
+    all_files = all_files - image_pool
+
     lessons = {}
     for page in lesson_pages():
         lesson_id = page.removesuffix(".html").replace("/", "--")
-        lesson = resolve(page, all_files, bundles[DAYPILOT])
+        lesson = resolve(page, all_files, bundles[DAYPILOT], image_pool)
         lessons[lesson_id] = lesson
     for lesson in lessons.values():
         for key in ("py_files", "extra_files"):
@@ -611,7 +647,7 @@ def main() -> None:
     public_files = {p for p in all_files if not is_solution_notebook(p)}
 
     contents = {}
-    for path in sorted(all_files | bundles[DAYPILOT]):
+    for path in sorted(all_files | bundles[DAYPILOT] | image_pool):
         fp = ROOT / path
         contents[path] = check_no_secrets(fp)
 
@@ -620,14 +656,15 @@ def main() -> None:
     student_project_contents[".env"] = contents[".env.example"]
 
     student_project_members = (
-        {p for p in (public_files | bundles[DAYPILOT]) if not is_solution_notebook(p)}
+        {p for p in (public_files | bundles[DAYPILOT] | image_pool) if not is_solution_notebook(p)}
         | {"README.md", ".env"}
     )
     bundles[CORE] = bundles[CORE] | {"README.md", ".env"}
     bundles[STUDENT_PROJECT] = student_project_members
 
     INSTRUCTOR_OUT.parent.mkdir(parents=True, exist_ok=True)
-    instructor_zip_size = build_zip(INSTRUCTOR_OUT, instructor_notebooks, contents)
+    instructor_members = instructor_notebooks | image_pool
+    instructor_zip_size = build_zip(INSTRUCTOR_OUT, instructor_members, contents)
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT_DIR) as tmp:
@@ -649,6 +686,7 @@ def main() -> None:
                     "py_files",
                     "helper_files",
                     "data_files",
+                    "image_files",
                     "extra_files",
                 )
                 for p in lesson[key]
